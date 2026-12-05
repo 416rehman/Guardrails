@@ -396,3 +396,35 @@ build_script = "none known; not audited"
 proc_macro = "none in the crate itself; der_derive, tls_codec_derive and zeroize_derive in its closure"
 licence = "Apache-2.0"
 registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission]]
+issue = 780
+crates = ["cryptoki"]
+consumers = [{ crate = "grdr-keys-pkcs11", kind = "normal", issue = 780 }]
+resolver = "cargo 1.99.1, resolver 3, default features"
+checked = [
+  "cargo-deny check licenses advisories bans sources with security/deny.toml: exit 0",
+  "crates.io sparse index: every checksum matches, no row yanked",
+]
+# PKCS#11 calls for the HSM helper only (design/20 dependency table: cryptoki, linked only into
+# grdr-keys-pkcs11). cryptoki-sys ships pre-generated bindings; its build script runs bindgen only
+# under the `generate-bindings` feature, which is off. No row was audited line by line.
+build_scripts = ["cryptoki-sys"]
+proc_macros = []
+closure = [
+  { name = "cryptoki", version = "0.12.1", licence = "Apache-2.0", checksum = "625cf4599c43d69a16996ce2573fc80745a0b0300c962f0bfa11d55b6cab2b2d" },
+  { name = "cryptoki-sys", version = "0.5.0", licence = "Apache-2.0", checksum = "f1fd850498411e4057f1cba79e6e2bc7cbe960544c1046ab46d4685c403a1121" },
+  { name = "libloading", version = "0.8.9", licence = "ISC", checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55" },
+  { name = "secrecy", version = "0.10.3", licence = "Apache-2.0 OR MIT", checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a" },
+]
+
+[[admission.justification]]
+crate = "cryptoki"
+purpose = "loads the HSM vendor's PKCS#11 module in the grdr-keys-pkcs11 helper and calls it"
+why_not_std = "std has no PKCS#11 binding, and native code outside Rust is refused (D-63, issue 194)"
+maintainers = ["github:parallaxsecond"]
+unsafe = "not audited; the FFI to the vendor module is the crate's purpose"
+build_script = "cryptoki-sys: bindgen only under the generate-bindings feature, which is off"
+proc_macro = "none"
+licence = "Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"

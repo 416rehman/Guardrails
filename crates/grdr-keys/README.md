@@ -11,6 +11,7 @@ The server, which keeps one key-encryption key (KEK) per organisation and wraps 
 - Root key back ends implementing `KeyPort` from [`grdr-ports`](../grdr-ports/):
   - `local`: an owner-only file of versioned AES-256 root keys, or a read-only systemd credential (`systemd_credential`), which systemd can seal to the machine's TPM with `systemd-creds encrypt --with-key=tpm2`. Several processes may share the file: `rotate_root` takes an exclusive lock on `<file>.lock` and re-reads the file under it, and never writes a file larger than it can read back.
   - `openbao_transit`: an OpenBao (or Vault) Transit key. The root key never leaves OpenBao; the server sends only KEKs to encrypt and decrypt, bound to the organisation and version. At start the key is checked: it must be `aes256-gcm96` or `chacha20-poly1305` with `exportable`, `allow_plaintext_backup` and `deletion_allowed` off, and a probe proves that associated data is enforced. HTTPS is required except on loopback. The token file must be owner-only and is re-read on every call, so an OpenBao agent can renew it; `client_identity_file` adds TLS certificate auth.
+  - `pkcs11`: a hardware security module, reached through the [`grdr-keys-pkcs11`](../../programs/grdr-keys-pkcs11/) helper over its Unix socket (`socket`), so no vendor PKCS#11 library is loaded into the server. Each call opens its own connection, bounded by `kms_request_timeout_ms` and `kms_max_response_bytes`; a stopped helper reads as `Unavailable` and the next call after it restarts succeeds. The request and reply types live in `pkcs11_wire`.
 - `KeyRing`: creates KEK versions, caches unwrapped KEKs, and wraps organisation secrets under them in process with AES-256-GCM. KMS is called only for KEKs, never per record.
   - Every call names the organisation it acts for (`SingleCtx`) and must match the KEK record. The Operator Plane never builds a `KeyRing` over tenant records.
   - A secret is opened for the purpose the caller's slot expects; a blob wrapped for another purpose does not open.
@@ -27,6 +28,7 @@ Example settings:
 ```json
 { "backend": "openbao_transit", "address": "https://bao.internal:8200",
   "key_name": "grdr-root", "token_file": "/run/openbao/token" }
+{ "backend": "pkcs11", "socket": "/run/grdr/keys/pkcs11.sock" }
 ```
 
 ## Use it
@@ -46,7 +48,7 @@ GRDR_TEST_OPENBAO_ADDR=http://127.0.0.1:8200 GRDR_TEST_OPENBAO_TOKEN_FILE=~/.vau
 
 ## Status
 
-The `local` and `openbao_transit` back ends and the KEK hierarchy are implemented. Still to come, each tracked in its own issue: AWS KMS and Google Cloud KMS back ends, the isolated PKCS#11 helper (`grdr-keys-pkcs11`), the `grdr server keys init --ceremony` command, wiring the server's stores to per-organisation KEKs, endpoint-sealed fields (K6), third-party checkpoint witnesses (K7), the portable organisation bundle (L4) and signed usage statements (L5).
+The `local`, `openbao_transit` and `pkcs11` back ends and the KEK hierarchy are implemented. Still to come, each tracked in its own issue: AWS KMS and Google Cloud KMS back ends, the `grdr server keys init --ceremony` command, wiring the server's stores to per-organisation KEKs, endpoint-sealed fields (K6), third-party checkpoint witnesses (K7), the portable organisation bundle (L4) and signed usage statements (L5).
 
 ## Related
 

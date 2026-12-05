@@ -24,5 +24,6 @@ The programs you build and run. Libraries are in [`crates/`](../crates/). Build 
 | Program | What it does |
 | --- | --- |
 | [`grdr-server`](grdr-server/) | The API, the Console and the separate Operator plane |
+| [`grdr-keys-pkcs11`](grdr-keys-pkcs11/) | Holds the server's root key in a hardware security module, outside the server process |
 
 For the web apps the server hosts, see [`web/`](../web/). To run the whole thing locally, follow the [Quickstart](../docs/product/tutorials/quickstart.md).

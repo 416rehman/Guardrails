@@ -21,6 +21,7 @@ pub const CODE_KEYS_CONFIG: &str = "GRDR-KEYS-0004";
 pub enum KeyBackendKind {
     Local,
     OpenbaoTransit,
+    Pkcs11,
 }
 
 /// Why a root operation failed; drives the organisation's key state, not only the message.
@@ -77,6 +78,7 @@ impl KeyBackendKind {
         match self {
             Self::Local => "local",
             Self::OpenbaoTransit => "openbao_transit",
+            Self::Pkcs11 => "pkcs11",
         }
     }
 }

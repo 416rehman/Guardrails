@@ -59,6 +59,7 @@ schema = "grdr.architecture.v1"
   "grdr-hook",
   "grdr-infer",
   "grdr-interface-gen",
+  "grdr-keys-pkcs11",
   "grdr-mcp",
   "grdr-proxy",
   "grdr-run",

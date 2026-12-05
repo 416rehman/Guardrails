@@ -394,10 +394,19 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "read_platform_unix_peer"
-lines = "58-190, 220-318, 468-495"
+lines = "60-192, 222-320, 470-497"
 invariant = "Verifies getsockopt ucred size and rejects u32::MAX; binds pidfd after reading /proc/<pid>/stat and /proc/<pid>/status Uid/Gid; converts USER_HZ via sysconf(_SC_CLK_TCK); on macOS requires LOCAL_PEERTOKEN + egid/pidversion check without pid=0 fallback; generic Unix fallback passes stack uid_t/gid_t pointers to POSIX getpeereid without pointer arithmetic."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_peer_ids.rs"
+symbol = "platform_peer_ids"
+lines = "18-49, 51-65"
+invariant = "Linux passes a stack ucred of exact socklen_t size to getsockopt(SO_PEERCRED) and rejects a short write or u32::MAX ids; other Unix passes stack uid_t/gid_t pointers to POSIX getpeereid. No pointer arithmetic and no process lookup, so it is valid across PID namespaces."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os --test unix_peer_ids"]
 
 [[entry]]
 crate = "grdr-peer-os"
@@ -682,7 +691,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "read_macos_bsd_info"
-lines = "402-426"
+lines = "404-428"
 invariant = "Passes aligned, zeroed storage for proc_bsdinfo to libproc and reads fields only after the full result is returned."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -691,7 +700,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "query_macos_proc_path"
-lines = "442-466"
+lines = "444-468"
 invariant = "Passes zeroed buffer of PROC_PIDPATHINFO_MAXSIZE to proc_pidpath, validates positive bounded return length, and stops at first NUL byte."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]

@@ -24,7 +24,8 @@ use grdr_crypto::{
 use grdr_ports::{KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
 
 use crate::cipher::{AesKey, KEY_LEN, bound_aad};
-use crate::foreign_key;
+use crate::envelope::{root_envelope, split_root_envelope};
+use crate::foreign_key_error;
 
 const FILE_FORMAT: &str = "grdr.keys.local.v1";
 const WRAP_DOMAIN: &[u8] = b"grdr.keys.local.root.v1";
@@ -181,7 +182,7 @@ impl KeyPort for LocalRootKeys {
         Ok(WrappedRootSecret {
             backend: KeyBackendKind::Local,
             key_ref: self.key_ref.clone(),
-            ciphertext: format!("v{version}.{token}"),
+            ciphertext: root_envelope(*version, &token),
         })
     }
 
@@ -191,9 +192,9 @@ impl KeyPort for LocalRootKeys {
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::Local || wrapped.key_ref != self.key_ref {
-            return Err(foreign_key());
+            return Err(foreign_key_error());
         }
-        let (version, token) = parse_envelope(&wrapped.ciphertext)?;
+        let (version, token) = split_root_envelope(&wrapped.ciphertext)?;
         if let Some(res) = self.open_with(version, aad, token) {
             return res.map(|s| SecretBytes::new(s.to_vec()));
         }
@@ -380,19 +381,6 @@ fn derive_key_ref(keys: &RootKeys) -> Result<String, KeyError> {
     let digest = domain_sha256_hex(KEY_REF_DOMAIN, first.expose());
     let short = digest.get(..KEY_REF_HEX_LEN).unwrap_or(&digest);
     Ok(format!("local:{short}"))
-}
-
-fn parse_envelope(ciphertext: &str) -> Result<(u32, &str), KeyError> {
-    let malformed = || {
-        KeyError::integrity(
-            "Wrapped key envelope is malformed.",
-            "Check that the record was not altered.",
-        )
-    };
-    let rest = ciphertext.strip_prefix('v').ok_or_else(malformed)?;
-    let (version, token) = rest.split_once('.').ok_or_else(malformed)?;
-    let version: u32 = version.parse().map_err(|_| malformed())?;
-    Ok((version, token))
 }
 
 fn file_error(path: &Path, detail: &str) -> KeyError {
