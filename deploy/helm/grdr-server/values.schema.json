@@ -11,7 +11,6 @@
     "upgrade",
     "serviceAccount",
     "preflight",
-    "pkcs11Sidecar",
     "security",
     "service",
     "probes",
@@ -35,34 +34,6 @@
           "upgrade": {
             "properties": {
               "strategy": { "const": "RollingUpdate" }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "pkcs11Sidecar": {
-            "properties": { "enabled": { "const": true } }
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "pkcs11Sidecar": {
-            "properties": {
-              "image": {
-                "properties": {
-                  "digest": {
-                    "type": "string",
-                    "pattern": "^sha256:[0-9a-f]{64}$",
-                    "not": {
-                      "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-                    }
-                  }
-                }
-              }
             }
           }
         }
@@ -135,27 +106,6 @@
       "required": ["enabled", "resources"],
       "properties": {
         "enabled": { "type": "boolean" },
-        "resources": { "type": "object" }
-      }
-    },
-    "pkcs11Sidecar": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["enabled", "image", "modulePath", "moduleVolumeClaimName", "resources"],
-      "properties": {
-        "enabled": { "type": "boolean" },
-        "image": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["repository", "digest", "pullPolicy"],
-          "properties": {
-            "repository": { "type": "string", "minLength": 1 },
-            "digest": { "type": "string" },
-            "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
-          }
-        },
-        "modulePath": { "type": "string", "minLength": 1 },
-        "moduleVolumeClaimName": { "type": "string" },
         "resources": { "type": "object" }
       }
     },

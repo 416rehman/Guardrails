@@ -18,11 +18,7 @@ Each release carries the Linux kernel object for x86_64 and aarch64: `grdr-kerne
 
 ## Use it
 
-Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema and the files that refer to it, run `node scripts/verify-deploy-artifacts.mjs`.
-
-## Status
-
-`dist.toml` names an update root file (The Update Framework, TUF) (`deploy/release/tuf/1.root.json`) and a Sigstore trusted root file that are not in the repository yet, so a release cannot be verified from these settings alone until they are added.
+Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema, the files that refer to it and that every path in `dist.toml` exists, run `node scripts/verify-deploy-artifacts.mjs`.
 
 ## Related
 
