@@ -3,7 +3,7 @@ name: eval-diff
 description: "Clean-context reviewer of a change's diff, including the structure rubric and audit A01; runs on both models for high-tier and trust-core changes. Use on every change; at most three rounds per issue."
 model: claude-sonnet-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate
