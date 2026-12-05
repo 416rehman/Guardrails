@@ -346,10 +346,21 @@ fn reset_daemon_state(
     };
     let store = open_store(data_dir, signing_key, sealing_key, false)
         .map_err(|e| format!("open the snapshot store: {e}"))?;
-
+    let snapshot_path = data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME);
+    let hwm_path = data_dir.join(SNAPSHOT_HWM_FILE);
+    let moved = (
+        backup_dir.join(SNAPSHOT_FILE_NAME),
+        backup_dir.join(SNAPSHOT_HWM_FILE),
+    );
+    // Seal above every moved generation: a moved copy opens once the new mark is one below it.
+    for (snapshot, hwm) in [(&snapshot_path, &hwm_path), (&moved.0, &moved.1)] {
+        store
+            .raise_snapshot_generation_floor(snapshot, hwm)
+            .map_err(|e| format!("read the snapshot generation: {e}"))?;
+    }
     for path in [
-        data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME),
-        data_dir.join(SNAPSHOT_HWM_FILE),
+        snapshot_path,
+        hwm_path,
         engine_state_dir(state_dir).join(ENGINE_SNAPSHOT_FILE),
         data_dir.join(ENGINE_SNAPSHOT_HWM_FILE),
     ] {

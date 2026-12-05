@@ -12,7 +12,9 @@ use grdr_crypto::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::fs_hardening::{atomic_write_private, read_bounded_nofollow, redact_path_label};
+use crate::fs_hardening::{
+    atomic_write_private, is_symlink_or_reparse, read_bounded_nofollow, redact_path_label,
+};
 use crate::{PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION, StoreError};
 
 pub const CODE_STORE_SEAL_INVALID: &str = "GRDR-LSTORE-0017";
@@ -158,6 +160,51 @@ pub(crate) fn load_and_verify_snapshot(
         StoreError::SealInvalid(format!("malformed sealed snapshot envelope: {err}"))
     })?;
     open_verified_envelope(&raw, envelope, hwm_opt, cfg, gen_tracker).map(Some)
+}
+
+/// Raises the next save above every generation the snapshot and mark at these paths may have
+/// been sealed at, so a store started over under the same key never seals a generation an older
+/// snapshot already holds. A file that is missing, not a plain file or cannot be parsed or
+/// verified adds nothing; only a read that may succeed later fails.
+pub(crate) fn raise_generation_floor(
+    snapshot_path: &Path,
+    hwm_path: &Path,
+    cfg: &SnapshotSealConfig,
+    gen_tracker: &AtomicU64,
+) -> Result<u64, StoreError> {
+    // A save writes the snapshot before its mark, so a snapshot one above the mark may exist.
+    let mark_floor = match read_plain_file(hwm_path, max_hwm_bytes()?)? {
+        Some(_) => match read_and_verify_hwm(hwm_path, &cfg.signing_key) {
+            Ok(hwm) => hwm.map_or(0, |hwm| hwm.generation.saturating_add(1)),
+            Err(err @ StoreError::Io { .. }) => return Err(err),
+            Err(_) => 0,
+        },
+        None => 0,
+    };
+    let envelope_generation = read_plain_file(snapshot_path, max_snapshot_bytes()?)?
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value.get("generation").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0);
+    let floor = mark_floor.max(envelope_generation);
+    Ok(gen_tracker.fetch_max(floor, Ordering::AcqRel).max(floor))
+}
+
+fn read_plain_file(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, StoreError> {
+    let io_error = |err: std::io::Error| StoreError::Io {
+        path: redact_path_label(path),
+        detail: err.to_string(),
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_file() => return Ok(None),
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_error(err)),
+    }
+    match read_bounded_nofollow(path, max_bytes) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(err) if err.kind() == ErrorKind::InvalidData => Ok(None),
+        Err(err) => Err(io_error(err)),
+    }
 }
 
 pub(crate) fn save_sealed_snapshot(

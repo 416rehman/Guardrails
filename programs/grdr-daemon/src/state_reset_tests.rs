@@ -227,6 +227,58 @@ fn a_request_left_after_its_reset_finished_keeps_the_state_saved_since() {
     );
 }
 
+fn snapshot_generation(path: &Path) -> u64 {
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    envelope["generation"].as_u64().unwrap()
+}
+
+#[test]
+fn a_snapshot_moved_aside_by_a_reset_never_loads_again() {
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    let moved = backup_dir.join(SNAPSHOT_FILE_NAME);
+    assert!(snapshot_generation(&dirs.snapshot_path()) > snapshot_generation(&moved));
+
+    // Save until the mark is one below the moved snapshot, if it ever was.
+    let store = open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &device_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap();
+    let fresh = store.load_snapshot().unwrap().unwrap();
+    while snapshot_generation(&dirs.snapshot_path()) + 1 < snapshot_generation(&moved) {
+        store.save_snapshot(&fresh).unwrap();
+    }
+    std::fs::copy(&moved, dirs.snapshot_path()).unwrap();
+    let state = dirs.start();
+    assert_recovery(&state, CODE_STORE_ROLLBACK);
+    assert_planted_trust_absent(&state);
+}
+
+#[test]
+fn a_retried_reset_seals_above_the_snapshot_it_already_moved() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    assert_healthy_fresh(&dirs.start());
+
+    // A power loss after the old files moved, before the fresh state was sealed.
+    std::fs::remove_file(backup_dir.join(RESET_DONE_FILE)).unwrap();
+    std::fs::remove_file(dirs.snapshot_path()).unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    write_request(&dirs, &request_bytes);
+    assert_healthy_fresh(&dirs.start());
+    let moved = backup_dir.join(SNAPSHOT_FILE_NAME);
+    assert!(snapshot_generation(&dirs.snapshot_path()) > snapshot_generation(&moved));
+}
+
 fn saved_reset_id(dirs: &Dirs, signing_key: &SigningKeypair) -> Option<String> {
     last_reset_id(&dirs.data, signing_key, KeyFileScope::User).unwrap()
 }

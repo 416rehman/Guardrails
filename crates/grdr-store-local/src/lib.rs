@@ -262,6 +262,22 @@ impl LocalStore {
         snapshot_seal::save_sealed_snapshot(&path, snapshot, &cfg, &self.snapshot_generation)
     }
 
+    /// Raises the next snapshot generation above any the snapshot and mark at these paths may
+    /// hold, so state started over under the same keys never reuses a generation of the old one.
+    pub fn raise_snapshot_generation_floor(
+        &self,
+        snapshot_path: &Path,
+        hwm_path: &Path,
+    ) -> Result<u64, StoreError> {
+        let cfg = self.resolve_seal_config()?;
+        snapshot_seal::raise_generation_floor(
+            snapshot_path,
+            hwm_path,
+            &cfg,
+            &self.snapshot_generation,
+        )
+    }
+
     pub fn append_receipt_wal(&self, receipt: &DecisionReceipt) -> Result<(), StoreError> {
         let wal_path = self.root_dir.join(RECEIPT_WAL_FILE);
         let mut line =
@@ -717,6 +733,62 @@ mod tests {
         let err = store.load_snapshot().unwrap_err();
         assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
         assert_eq!(fs::read(&hwm_path).unwrap(), hwm_gen1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_store_started_over_never_reuses_a_moved_generation() {
+        let root =
+            std::env::temp_dir().join(format!("grdr-store-local-floor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let snap_path = root.join("snapshot-store").join(SNAPSHOT_FILE);
+        let hwm_path = root.join("daemon-snapshot-hwm.sig");
+        let mut key_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        let cfg = SnapshotSealConfig {
+            sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
+            signing_key: grdr_crypto::SigningKeypair::generate().unwrap(),
+            hwm_path: hwm_path.clone(),
+            read_only: false,
+        };
+        let open = || LocalStore::open_sealed(root.join("snapshot-store"), cfg.clone()).unwrap();
+        let save = |store: &LocalStore, device_id: &str| {
+            store
+                .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, device_id))
+                .unwrap();
+        };
+        let old = open();
+        for device_id in ["dev-old1", "dev-old2", "dev-old3"] {
+            save(&old, device_id);
+        }
+        // The last save stopped before its mark, so the snapshot is one ahead of it.
+        let old_hwm = fs::read(&hwm_path).unwrap();
+        save(&old, "dev-old4");
+        let old_gen4 = fs::read(&snap_path).unwrap();
+        fs::write(&hwm_path, &old_hwm).unwrap();
+
+        let fresh = open();
+        assert_eq!(
+            fresh
+                .raise_snapshot_generation_floor(&snap_path, &hwm_path)
+                .unwrap(),
+            4
+        );
+        fs::remove_file(&snap_path).unwrap();
+        fs::remove_file(&hwm_path).unwrap();
+        save(&fresh, "dev-fresh");
+        assert_eq!(fresh.snapshot_generation(), 5);
+
+        // The moved snapshot alone, one below the fresh mark, is a rollback.
+        fs::write(&snap_path, &old_gen4).unwrap();
+        let err = open().load_snapshot().unwrap_err();
+        assert_eq!(err.code(), CODE_STORE_ROLLBACK);
+
+        // Files that cannot be parsed add nothing and do not fail.
+        fs::write(&snap_path, b"not json").unwrap();
+        fs::write(&hwm_path, b"not json").unwrap();
+        let floor = open().raise_snapshot_generation_floor(&snap_path, &hwm_path);
+        assert_eq!(floor.unwrap(), 0);
         let _ = fs::remove_dir_all(&root);
     }
 
