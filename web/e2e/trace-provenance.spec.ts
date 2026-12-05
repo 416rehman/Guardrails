@@ -50,6 +50,10 @@ test("shows steps with missing origin as unverified", async ({ page, request }, 
       steps.filter({ hasText: "Summarize changes" }).getByText("Claimed only", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText("Observed OS", { exact: true })).toHaveCount(0);
+    await expect(
+      steps.filter({ hasText: "Read release notes" }).getByText("No receipt", { exact: true }),
+    ).toBeVisible();
+    await expect(steps.filter({ hasText: "Read release notes" }).getByText("Allow")).toHaveCount(0);
     await assertNoHorizontalOverflow(page, `Trace at ${width}px`);
     await captureVerifiedScreenshot(page, project, `285-trace-${width}`);
   }

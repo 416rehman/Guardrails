@@ -339,7 +339,7 @@ fn sync_intel_packs(
     let env: IntelPacksSyncEnvelope = serde_json::from_slice(payload).map_err(|_| {
         EngineError::InvalidBundle("intel_packs_sync payload is malformed".to_owned())
     })?;
-    let report = engine.detector.sync_org_intel(&env.packs);
+    let report = engine.sync_org_intel(&env.packs);
     let encoded = serde_json::to_vec(&report).map_err(|_| {
         EngineError::InvalidBundle("intel_packs_sync report could not be encoded".to_owned())
     })?;
