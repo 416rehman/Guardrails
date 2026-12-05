@@ -454,6 +454,17 @@ odr_timeout_ms = 5000
 odr_dollar_accounts_max = 4096
 process_snapshot_max = 65536
 
+[endpoint.local_identity]
+# Agent sessions with a remembered owning account, in total and per account. When an account
+# reaches its quota its oldest claim without an active fleet Grant makes room; when the table is
+# full, new claims are refused and health reports it.
+session_owners_max = 4096
+session_owners_per_principal_max = 256
+admin_sids_retry_s = 30
+# A Microsoft signing chain whose revocation list is not cached: "deny" refuses the binary,
+# "allow_signature_only" trusts the signature alone and reports each downgrade in health.
+tcb_revocation_offline = "deny"
+
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64

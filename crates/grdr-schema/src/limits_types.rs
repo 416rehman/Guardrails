@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_keys::ServerKeysLimits;
+pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_tls::ServerTlsLimits;
@@ -69,6 +70,7 @@ pub struct EndpointLimits {
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
+    pub local_identity: EndpointLocalIdentityLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
 }

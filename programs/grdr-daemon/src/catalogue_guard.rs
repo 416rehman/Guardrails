@@ -18,7 +18,7 @@ use grdr_model::{
 use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchKind, HarnessMatchRule};
 use jiff::Timestamp;
 
-use crate::dir_guard::scrub_p8_text;
+use crate::p8_scrub::scrub_p8_text;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_catalogue.rs"));
 

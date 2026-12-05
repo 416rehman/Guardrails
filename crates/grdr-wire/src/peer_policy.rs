@@ -105,12 +105,7 @@ pub fn verify_client_peer(
                 connected_at_ticks,
                 policy.require_start_time_before_connect,
             )?;
-            Ok(VerifiedPeer::unix(
-                policy.profile,
-                unix.uid,
-                unix.gid,
-                unix.pid,
-            ))
+            Ok(VerifiedPeer::unix(policy.profile, unix))
         }
         OsPeerClaims::Windows(win) => {
             if policy.profile == Profile::Inherited {
@@ -204,12 +199,7 @@ pub fn verify_server_peer(
                 policy.require_start_time_before_connect,
                 allow_missing_protected_unix_start,
             )?;
-            Ok(VerifiedPeer::unix(
-                policy.profile,
-                unix.uid,
-                unix.gid,
-                unix.pid,
-            ))
+            Ok(VerifiedPeer::unix(policy.profile, unix))
         }
         OsPeerClaims::Windows(win) => verify_windows_server_claims(win, connected_at_ticks, policy),
     }
