@@ -3,7 +3,7 @@
 import { OPERATOR_ROUTES, routeLabel, type OperatorRouteId } from "@grdr/i18n";
 import { iconKeyToName, type GrdrIconName } from "@grdr/ui";
 
-export type ExtendedOperatorRouteId = OperatorRouteId | "op-orgs" | "op-keys";
+export type ExtendedOperatorRouteId = OperatorRouteId | "op-orgs" | "op-keys" | "op-support";
 
 export interface OperatorNavItem {
   id: ExtendedOperatorRouteId;
@@ -59,6 +59,13 @@ export const OPERATOR_NAV_ITEMS: readonly OperatorNavItem[] = [
     subtitle: "Deployment Ed25519 signing keys, key custody readiness, and rotation planning.",
     icon: "key-round",
   },
+  {
+    id: "op-support",
+    path: "/support",
+    label: "Support access",
+    subtitle: "Customer-approved, time-limited access to an organisation's account information, and emergency access.",
+    icon: "shield",
+  },
   coreNavItem("op-settings"),
   coreNavItem("op-upgrades"),
   coreNavItem("op-backups"),
@@ -74,6 +81,8 @@ export function deriveOperatorRoute(pathname: string): ExtendedOperatorRouteId {
       return "op-orgs";
     case "keys":
       return "op-keys";
+    case "support":
+      return "op-support";
     case "settings":
       return "op-settings";
     case "upgrades":

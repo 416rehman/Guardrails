@@ -106,6 +106,16 @@ Use `RotateDeviceKey` with signatures from the current and replacement device ke
 
 Review device enrollment, credential changes, and refused reports in the organisation's Console audit log. Use the Console API origin to list or export those records.
 
+## Support access
+
+The Operator Plane never reaches an organisation's data on its own. When operator staff need to look into an organisation, they ask for support access in the Operator app (**Support access**) or with `RequestSupportAccess`, giving the organisation id, a ticket reference and a reason. An owner of that organisation sees the request on the Console's **Settings & privacy** page and approves it after confirming with their passkey or approval key. Access then lasts 24 hours by default, or the duration the request named (at most 72), shows a banner on every Console page while it is on, and can be ended early from the same page. Requests that nobody approves stay waiting until the operator withdraws them or an owner declines them.
+
+Under an active grant, the operator who asked can read the organisation's overview (`GetOrganisationOverview`) and audit log (`ListOrganisationAuditEvents`) and nothing else: no session content, no exports, and no Console API methods on the Operator listener. Every request, decision and read is written to the organisation's audit log and to the operator's support activity, naming the staff member and the grant id.
+
+When no owner can answer, an operator can ask for emergency access (`break_glass`). A second operator, who must confirm with a passkey or approval key, opens it with `ApproveBreakGlass`; it lasts 4 hours by default, and the organisation is told at once through its audit log and banner. An owner can turn emergency access off on the same Console page, which also ends any emergency access that is open.
+
+Support access is always tied to a person: the shared `--operator-token` cannot ask for or approve it. Give each staff member their own Operator sign-in through your identity provider or a principal in `--principals-file` with the `operator:support` scope, and `operator:break_glass` for those on your security on-call rota. Durations and record counts are set in `contracts/limits.toml` under `[server.operator]`.
+
 ## Limits
 
 - `--demo-seed` is for trying the product; do not use it on a real deployment.

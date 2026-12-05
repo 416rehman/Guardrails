@@ -58,6 +58,11 @@ pub struct ServerOperatorLimits {
     pub rto_events_hours: u32,
     pub rollback_circuit_breaker_pct: u32,
     pub boot_file_max_bytes: u64,
+    pub support_grant_default_hours: u32,
+    pub support_grant_max_hours: u32,
+    pub break_glass_hours: u32,
+    pub support_text_max_chars: u32,
+    pub support_grant_records: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

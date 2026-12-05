@@ -330,6 +330,8 @@ pub struct SurfacesGovernanceState {
     pub compliance: Option<ComplianceGovernanceState>,
     pub provider: Option<ProviderGovernanceState>,
     pub operator: Option<OperatorGovernanceState>,
+    #[serde(default)]
+    pub support_access: super::support_access::SupportAccessState,
 }
 
 impl Default for FirstRunPersistedState {

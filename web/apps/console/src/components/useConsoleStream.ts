@@ -19,6 +19,7 @@ const STREAM_EVENTS: ReadonlyArray<ConsoleStreamEventName> = [
   "finding.updated",
   "kill_switch.updated",
   "privacy.updated",
+  "support.access",
 ];
 
 export function useConsoleStream(

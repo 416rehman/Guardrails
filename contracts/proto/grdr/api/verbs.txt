@@ -42,3 +42,14 @@ RunBackupDrill
 EnrolDevice
 RotateDeviceKey
 AllowDeviceReenrolment
+RequestSupportAccess
+ApproveBreakGlass
+EndSupportAccess
+ListSupportGrants
+GetOrganisationOverview
+ListOrganisationAuditEvents
+ListSupportAccess
+ApproveSupportAccess
+DenySupportAccess
+RevokeSupportAccess
+UpdateSupportAccessSettings

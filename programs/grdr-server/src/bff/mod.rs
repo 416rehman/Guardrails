@@ -245,7 +245,7 @@ impl Bff {
             confirmation,
         };
         if plane == AuthPlane::Operator && operator_policy::requires_passkey(request.uri().path()) {
-            operator_policy::authorize_revision(&auth, proof_age)?;
+            operator_policy::authorize_passkey_action(&auth, request.uri().path(), proof_age)?;
         }
         Ok(Some(auth))
     }

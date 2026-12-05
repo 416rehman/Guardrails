@@ -36,4 +36,18 @@ namespace Grdr::Operator {
     resource: [SigningKey],
     context: OperatorContext,
   };
+
+  // Support access to an organisation's metadata (design/21 section 8). Requests come from
+  // support staff; a break-glass request is opened by a second, passkey-verified operator.
+  action "support.request" appliesTo {
+    principal: [OperatorUser, OperatorServiceAccount],
+    resource: [Organisation],
+    context: OperatorContext,
+  };
+
+  action "support.break_glass.approve" appliesTo {
+    principal: [OperatorUser],
+    resource: [Organisation],
+    context: OperatorContext,
+  };
 }

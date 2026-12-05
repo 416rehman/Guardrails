@@ -67,6 +67,7 @@ export const consoleQueryKeys = {
     [CONSOLE_SCOPE, "providerWorkspace", { orgSet }] as const,
   whyExplanation: (reference: string) =>
     [CONSOLE_SCOPE, "whyExplanation", { reference }] as const,
+  supportAccess: () => [CONSOLE_SCOPE, "supportAccess", {}] as const,
 };
 
 export type ConsoleStreamEventName =
@@ -77,7 +78,8 @@ export type ConsoleStreamEventName =
   | "uplink.batch"
   | "finding.updated"
   | "kill_switch.updated"
-  | "privacy.updated";
+  | "privacy.updated"
+  | "support.access";
 
 export interface ConsoleSnapshotResult {
   snapshot: ConsoleSnapshot;
@@ -149,6 +151,10 @@ export function invalidateConsoleStreamEvent(
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "killSwitch"] }),
         queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "overview"] }),
+      ]);
+    case "support.access":
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE, "supportAccess"] }),
       ]);
     case "privacy.updated":
       return Promise.all([

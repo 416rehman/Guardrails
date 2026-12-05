@@ -361,6 +361,7 @@ pub fn build_console_router_with_federation(
             "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
             post(rpc::surfaces::advance_provider_ring),
         )
+        .merge(rpc::support_access::console_routes())
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
@@ -464,6 +465,7 @@ pub fn build_operator_router_with_security(
             "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
             post(rpc::operator::run_backup_drill),
         )
+        .merge(rpc::support_access::operator_routes())
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
