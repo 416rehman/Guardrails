@@ -220,6 +220,16 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             amsi_fault_window_s: req_u64(sections, ws, "amsi_fault_window_s")?,
             driver_reply_deadline_ms: req_u32(sections, ws, "driver_reply_deadline_ms")?,
             driver_reply_deadline_max_ms: req_u32(sections, ws, "driver_reply_deadline_max_ms")?,
+            driver_clean_uptime_reset_s: req_u64(sections, ws, "driver_clean_uptime_reset_s")?,
+            driver_max_early_bugchecks: req_u32(sections, ws, "driver_max_early_bugchecks")?,
+            driver_tracked_pids_max: req_usize(sections, ws, "driver_tracked_pids_max")?,
+            driver_floor_patterns_max: req_usize(sections, ws, "driver_floor_patterns_max")?,
+            driver_floor_pattern_max_chars: req_usize(
+                sections,
+                ws,
+                "driver_floor_pattern_max_chars",
+            )?,
+            driver_max_payload_bytes: req_u32(sections, ws, "driver_max_payload_bytes")?,
             max_buffered_findings: req_usize(sections, ws, "max_buffered_findings")?,
             wfp_sublayer_weight: req_u16(sections, ws, "wfp_sublayer_weight")?,
             wfp_weight_block_all: req_u64(sections, ws, "wfp_weight_block_all")?,
@@ -527,6 +537,15 @@ mod tests {
         assert_eq!(cfg.endpoint.linux_sensor.trampoline_cap, 36);
         assert_eq!(cfg.endpoint.windows_sensor.etw_agent_keys_max, 4096);
         assert_eq!(cfg.endpoint.windows_sensor.driver_reply_deadline_ms, 50);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_clean_uptime_reset_s, 600);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_max_early_bugchecks, 2);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_tracked_pids_max, 256);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_floor_patterns_max, 32);
+        assert_eq!(
+            cfg.endpoint.windows_sensor.driver_floor_pattern_max_chars,
+            64
+        );
+        assert_eq!(cfg.endpoint.windows_sensor.driver_max_payload_bytes, 65_536);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
     }
@@ -812,6 +831,30 @@ mod tests {
                 "max_drill_marker_bytes = 65536",
                 "max_drill_marker_bytes = 4194305",
             ),
+            (
+                "driver_clean_uptime_reset_s = 600",
+                "driver_clean_uptime_reset_s = 0",
+            ),
+            (
+                "driver_max_early_bugchecks = 2",
+                "driver_max_early_bugchecks = 0",
+            ),
+            (
+                "driver_tracked_pids_max = 256",
+                "driver_tracked_pids_max = 0",
+            ),
+            (
+                "driver_floor_patterns_max = 32",
+                "driver_floor_patterns_max = 0",
+            ),
+            (
+                "driver_floor_pattern_max_chars = 64",
+                "driver_floor_pattern_max_chars = 0",
+            ),
+            (
+                "driver_max_payload_bytes = 65536",
+                "driver_max_payload_bytes = 0",
+            ),
         ] {
             let bad = EMBEDDED_LIMITS_TOML.replace(needle, bad_val);
             assert!(
@@ -838,6 +881,12 @@ mod tests {
             "max_s3_response_bytes = 65536\n",
             "max_cert_pem_bytes = 2097152\n",
             "max_drill_marker_bytes = 65536\n",
+            "driver_clean_uptime_reset_s = 600\n",
+            "driver_max_early_bugchecks = 2\n",
+            "driver_tracked_pids_max = 256\n",
+            "driver_floor_patterns_max = 32\n",
+            "driver_floor_pattern_max_chars = 64\n",
+            "driver_max_payload_bytes = 65536\n",
         ] {
             let missing = EMBEDDED_LIMITS_TOML.replace(preflight_line, "");
             assert!(
