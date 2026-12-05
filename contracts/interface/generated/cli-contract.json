@@ -186,7 +186,22 @@
       "name": "doctor",
       "kind": "top-level",
       "verbs": [],
-      "desc": "Diagnose hook health, script fonts, daemon connectivity, and canary",
+      "desc": "Diagnose local service, daemon IPC, profile, enrolment, hooks, updates, and network",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "version",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Print installed Guardrails ADR CLI and component versions",
       "flags": [
         "--json",
         "--plain",

@@ -11,7 +11,7 @@ use grdr_wire::peer_auth::Profile;
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, import,
-    mcp_proxy, runner, server_cmd, status, support_bundle,
+    mcp_proxy, runner, server_cmd, status, support_bundle, version,
 };
 
 /// The name and verb the contract table lists this command under.
@@ -33,7 +33,8 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
         Command::UninstallHook { .. } => ("uninstall-hook", None),
         Command::McpProxy { .. } => ("mcp-proxy", None),
         Command::Run { .. } => ("run", None),
-        Command::Doctor { .. } => ("doctor", None),
+        Command::Doctor(_) => ("doctor", None),
+        Command::Version(_) => ("version", None),
         Command::Egress(_) => ("egress", None),
         Command::SupportBundle(_) => ("support-bundle", None),
         Command::Comply { .. } => ("comply", None),
@@ -176,17 +177,8 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         ),
         Command::Policy { action } => dispatch_hooks::policy(action),
         Command::Exceptions { action } => dispatch_hooks::exceptions(action),
-        Command::Doctor {
-            json,
-            profile,
-            strict,
-        } => {
-            let install_profile = match profile {
-                ProfileArg::User => InstallProfile::User,
-                ProfileArg::Protected => InstallProfile::Protected,
-            };
-            doctor::run_doctor(json, install_profile, strict)
-        }
+        Command::Doctor(args) => doctor::handle_doctor_args(args),
+        Command::Version(args) => version::handle_version_args(args),
         Command::Egress(args) => egress::handle_egress_args(args),
         Command::SupportBundle(args) => support_bundle::handle_support_bundle_args(args),
         Command::Comply { action } => comply::handle_comply_command(action),
