@@ -355,11 +355,7 @@ fn a_token_that_cannot_be_written_is_never_left_valid() {
     std::fs::write(&blocker, b"").unwrap();
     let (_app, bff) = operator(Delivery::LocalFile(blocker.join(TOKEN_FILE)));
     assert_eq!(bff.bootstrap_notice().err(), Some(Error::Unavailable));
-    let record = bff.kv.get::<Bootstrap>(bff.realm, SLOT).unwrap().unwrap();
-    let Bootstrap::Available { expires_at, .. } = record.value else {
-        panic!("the bootstrap slot is still open");
-    };
-    assert!(expired(expires_at));
+    assert!(bff.kv.get::<Bootstrap>(bff.realm, SLOT).unwrap().is_none());
 }
 
 #[test]
@@ -815,24 +811,21 @@ fn the_next_pass_runs_no_later_than_the_token_expiry() {
         Duration::from_secs(1)
     );
     assert_eq!(watching(now - 1).next_pass(interval, true), interval);
+    assert!(watching(now + 5).next_pass(interval, true) <= Duration::from_secs(5));
 }
 
 #[test]
-fn a_token_file_that_cannot_be_written_is_retried_after_a_whole_interval() {
+fn a_replica_that_cannot_write_its_token_file_is_never_named_as_holder() {
     let dir = TempDir::new();
     let blocker = dir.0.join("not-a-directory");
     std::fs::write(&blocker, b"").unwrap();
     let (_app, bff) =
         operator(Delivery::replica(blocker.join(TOKEN_FILE), "pod-a".into()).unwrap());
-    let interval = Duration::from_secs(30);
     let mut watch = lease::Watch::default();
-    let first = lease::tend(&bff, &mut watch);
-    assert!(first.is_err());
-    assert_eq!(watch.next_pass(interval, first.is_err()), interval);
-    // The record the failed delivery left is expired and unheld: the next pass fails the same way.
-    let second = lease::tend(&bff, &mut watch);
-    assert!(second.is_err());
-    assert_eq!(watch.next_pass(interval, second.is_err()), interval);
+    for _ in 0..2 {
+        assert!(lease::tend(&bff, &mut watch).is_err());
+        assert!(bff.kv.get::<Bootstrap>(bff.realm, SLOT).unwrap().is_none());
+    }
 }
 
 #[test]

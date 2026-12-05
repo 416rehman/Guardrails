@@ -151,38 +151,35 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Issued, Error
     issued_elsewhere(delivery, found)
 }
 
-/// Writes and delivers a new token, or `None` when another write moved the record first.
+/// Delivers a new token, then publishes it, or `None` when another write moved the record
+/// first. The file is written before the record names this replica as its holder, so no other
+/// replica can name a holder whose file was never written.
 fn write_token(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Issued>, Error> {
     let token = Zeroizing::new(random()?);
     let digest = sha256_hex(token.as_bytes());
-    let issued_at = Timestamp::now().as_second();
-    let expires_at = add_duration(issued_at, bff.app.limits.server.operator.bootstrap_ttl_s);
+    let expires_at = add_duration(
+        Timestamp::now().as_second(),
+        bff.app.limits.server.operator.bootstrap_ttl_s,
+    );
     let expiry = Timestamp::from_second(expires_at).map_err(|_| Error::Unavailable)?;
+    let notice = delivery.deliver(token, expiry)?;
     let record = Bootstrap::Available {
         digest: digest.clone(),
         expires_at,
         holder: delivery.holder().cloned(),
     };
-    let version = match bff.kv.put(bff.realm, SLOT, expect, &record) {
-        Ok(version) => version,
-        Err(KvError::Mismatch { .. }) => return Ok(None),
-        Err(KvError::Storage(_)) => return Err(Error::Unavailable),
-    };
-    match delivery.deliver(token, expiry) {
-        Ok(notice) => Ok(Some(Issued {
+    match bff.kv.put(bff.realm, SLOT, expect, &record) {
+        Ok(_) => Ok(Some(Issued {
             live: Some(Live { digest, expires_at }),
             notice: Some(notice),
         })),
-        Err(error) => {
-            let undelivered = Bootstrap::Available {
-                digest,
-                expires_at: issued_at,
-                holder: None,
-            };
-            bff.kv
-                .put(bff.realm, SLOT, Expect::Version(version), &undelivered)
-                .map_err(|_| Error::Unavailable)?;
-            Err(error)
+        Err(KvError::Mismatch { .. }) => {
+            delivery.discard();
+            Ok(None)
+        }
+        Err(KvError::Storage(_)) => {
+            delivery.discard();
+            Err(Error::Unavailable)
         }
     }
 }

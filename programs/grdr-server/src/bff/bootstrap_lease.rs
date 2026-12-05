@@ -45,18 +45,18 @@ impl Watch {
     /// How long to wait before the next pass: one renewal interval, or less when the token
     /// expires sooner, so an expired token is replaced as soon as it lapses. A token still
     /// expired after a pass that succeeded lost the race to replace it and is retried after a
-    /// second; after a failed pass the whole interval passes, so a store or token file that
-    /// stays broken is not hammered.
+    /// second; after a failed pass that left it expired the whole interval passes, so a store or
+    /// token file that stays broken is not hammered.
     pub(super) fn next_pass(&self, interval: Duration, failed: bool) -> Duration {
         let now = Timestamp::now().as_second();
         self.live.as_ref().map_or(interval, |live| {
             let left = u64::try_from(live.expires_at.saturating_sub(now)).unwrap_or(0);
-            let floor = if failed {
-                interval.as_secs()
-            } else {
-                EXPIRED_RETRY_S
+            let wait = match (left, failed) {
+                (0, true) => interval.as_secs(),
+                (0, false) => EXPIRED_RETRY_S,
+                _ => left,
             };
-            interval.min(Duration::from_secs(left.max(floor)))
+            interval.min(Duration::from_secs(wait))
         })
     }
 }
