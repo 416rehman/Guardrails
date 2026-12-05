@@ -276,6 +276,7 @@ fn live_postgres_start_upgrade_and_rollback() {
     let cred_err = PostgresRelationalStore::apply_schema_for_runtime(
         &runtime_dsn,
         &dsn,
+        grdr_ports::transport::BackendTransportPolicy::RequireVerifiedTls,
         SchemaApply::Additive,
     )
     .unwrap_err();

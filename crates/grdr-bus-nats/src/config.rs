@@ -9,6 +9,7 @@ use zeroize::Zeroize;
 
 use grdr_model::CodedError;
 use grdr_ports::OrgId;
+use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, PeerVerification};
 
 use crate::nkey::{parse_nats_creds, validate_nkey_seed};
 use crate::tls::validate_ca_pem;
@@ -91,6 +92,8 @@ pub struct NatsConfig {
     pub tls_handshake: NatsTlsHandshake,
     #[serde(default)]
     pub auth: Option<NatsAuthConfig>,
+    #[serde(default)]
+    pub transport_policy: BackendTransportPolicy,
 }
 
 impl Drop for NatsAuthConfig {
@@ -153,7 +156,13 @@ impl NatsConfig {
             tls_ca_pem: None,
             tls_handshake: NatsTlsHandshake::TlsFirst,
             auth: None,
+            transport_policy: BackendTransportPolicy::default(),
         }
+    }
+
+    pub fn with_transport_policy(mut self, policy: BackendTransportPolicy) -> Self {
+        self.transport_policy = policy;
+        self
     }
 
     pub fn with_ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
@@ -199,41 +208,37 @@ impl NatsConfig {
         Ok(cfg)
     }
 
-    /// Builds the distributed server's verified NATS connection settings.
-    pub fn for_server(
+    /// Builds server NATS connection settings under the profile transport rule.
+    pub fn for_policy(
         server_url: &str,
         ca_pem: Option<&str>,
         credentials: Option<&str>,
+        policy: BackendTransportPolicy,
     ) -> Result<Self, CodedError> {
-        let mut config = Self::parse_url(server_url)?;
+        let mut config = Self::parse_url(server_url)?.with_transport_policy(policy);
         config.tls_ca_pem = ca_pem.map(str::to_owned);
         if let Some(credentials) = credentials {
             config = config.with_creds_bundle(credentials)?;
         }
-        config.validate_for_server()?;
+        config.validate()?;
         Ok(config)
     }
 
-    /// Requires a remote TLS transport for distributed server storage.
-    pub fn validate_for_server(&self) -> Result<(), CodedError> {
-        self.verified_server_url()?;
-        self.validate()
-    }
-
-    pub(crate) fn verified_server_url(&self) -> Result<&str, CodedError> {
+    /// Only `tls://` verifies the server; the in-process bus has no network peer.
+    pub fn peer_verification(&self) -> PeerVerification {
         match &self.transport {
-            NatsTransportMode::JetStreamTcp { server_url } if server_url.starts_with("tls://") => {
-                Ok(server_url)
+            NatsTransportMode::JetStreamTcp { server_url } if !server_url.starts_with("tls://") => {
+                PeerVerification::Unverified
             }
-            _ => Err(CodedError::new(
-                CODE_NATS_CONFIG,
-                "Distributed server storage requires a TLS NATS endpoint.",
-                "Set storage.bus.url to tls://host:port.",
-            )),
+            NatsTransportMode::EmbeddedMemory | NatsTransportMode::JetStreamTcp { .. } => {
+                PeerVerification::VerifiedTls
+            }
         }
     }
 
     pub fn validate(&self) -> Result<(), CodedError> {
+        self.transport_policy
+            .check(BackendConnection::Nats, self.peer_verification())?;
         self.listener_guard.validate()?;
         if self.client_name.trim().is_empty()
             || self

@@ -3,7 +3,7 @@
 
 //! Strict zero-dependency TOML parser for `contracts/support.toml` (`P14`, `D-71`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::codes::CompatError;
 
@@ -15,7 +15,14 @@ use values::{
 };
 
 #[derive(Clone, Copy)]
-pub(crate) enum Section {
+enum ProfileSection {
+    Embedded,
+    Ha,
+    Distributed,
+}
+
+#[derive(Clone, Copy)]
+enum Section {
     Root,
     ReleasePolicy,
     OsLinux,
@@ -27,6 +34,7 @@ pub(crate) enum Section {
     PlatformNats,
     PlatformObjectStores,
     PlatformReplicaSafe,
+    Profile(ProfileSection),
     Agents,
     DeviceKeys,
     CompatMatrix,
@@ -71,6 +79,7 @@ pub(crate) struct SupportBuilder {
     pub(crate) max_upgrade_minor_hop: Option<u32>,
     pub(crate) rollback_window_minors: Option<u32>,
     pub(crate) postgresql_major: Option<u32>,
+    pub(crate) profile_tls: BTreeMap<String, bool>,
     pub(crate) kubernetes_supported: Option<Vec<String>>,
     pub(crate) helm_min_v3: Option<String>,
     pub(crate) helm_min_v4: Option<String>,
@@ -91,6 +100,24 @@ pub(crate) struct SupportBuilder {
     pub(crate) components: Vec<RawComponent>,
 }
 
+impl ProfileSection {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::Ha => "ha",
+            Self::Distributed => "distributed",
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Embedded => "profiles.embedded",
+            Self::Ha => "profiles.ha",
+            Self::Distributed => "profiles.distributed",
+        }
+    }
+}
+
 impl Section {
     fn tag(self) -> &'static str {
         match self {
@@ -105,6 +132,7 @@ impl Section {
             Self::PlatformNats => "platform.nats",
             Self::PlatformObjectStores => "platform.object_stores",
             Self::PlatformReplicaSafe => "platform.replica_safe",
+            Self::Profile(profile) => profile.tag(),
             Self::Agents => "agents",
             Self::DeviceKeys => "device_keys",
             Self::CompatMatrix => "compatibility_matrix",
@@ -242,6 +270,9 @@ fn parse_section_header(
         "agents" => Section::Agents,
         "device_keys" => Section::DeviceKeys,
         "compatibility_matrix" => Section::CompatMatrix,
+        "profiles.embedded" => Section::Profile(ProfileSection::Embedded),
+        "profiles.ha" => Section::Profile(ProfileSection::Ha),
+        "profiles.distributed" => Section::Profile(ProfileSection::Distributed),
         _ => return Err(parse_err(line_no, &format!("unknown section `[{hdr}]`"))),
     };
     if !seen_sections.insert(next.tag()) {
@@ -306,6 +337,13 @@ fn apply_kv(
         | Section::OsMacos
         | Section::PlatformReplicaSafe
         | Section::Agents => validate_aux_key(section, key, val, line_no)?,
+        Section::Profile(profile) => match key {
+            "require_verified_tls" => {
+                b.profile_tls
+                    .insert(profile.name().to_owned(), parse_bool(val, line_no)?);
+            }
+            _ => return Err(unknown_key_err(section, key, line_no)),
+        },
         Section::DeviceKeys => {
             if !b.device_keys.apply(key, parse_str(val, line_no)?) {
                 return Err(unknown_key_err(section, key, line_no));

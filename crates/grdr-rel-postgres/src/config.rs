@@ -29,6 +29,19 @@ pub enum PostgresSslMode {
     VerifyFull,
 }
 
+/// Where the pinned CA roots in `ca_cert_pem` came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostgresCaSource {
+    /// No pinned roots: platform trust anchors verify the server.
+    #[default]
+    Platform,
+    /// Roots pinned for this connection (`sslrootcert` or an explicit PEM).
+    SslRootCert,
+    /// The deployment-wide `tls.ca_file` bundle.
+    Deployment,
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PostgresTransport {
@@ -51,6 +64,8 @@ pub struct PostgresConfig {
     pub connect_timeout_ms: u32,
     #[serde(default)]
     pub ca_cert_pem: Option<String>,
+    #[serde(default)]
+    pub ca_source: PostgresCaSource,
     #[serde(default = "default_pool_size")]
     pub max_pool_size: u16,
 }
@@ -103,19 +118,6 @@ impl PostgresSslMode {
 }
 
 impl PostgresConfig {
-    /// Parses a DSN for a connection that verifies the database hostname and CA.
-    pub fn parse_verified_dsn(dsn: &str) -> Result<Self, CodedError> {
-        let config = Self::parse_dsn(dsn)?;
-        if config.ssl_mode != PostgresSslMode::VerifyFull {
-            return Err(CodedError::new(
-                CODE_PG_CONFIG,
-                "Guardrails requires sslmode=verify-full for PostgreSQL startup and migrations.",
-                "Use a PostgreSQL certificate valid for the DSN host and configure its CA.",
-            ));
-        }
-        Ok(config)
-    }
-
     pub fn offline() -> Self {
         Self {
             transport: PostgresTransport::OfflineEmbedded,
@@ -124,19 +126,24 @@ impl PostgresConfig {
             statement_timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
             ca_cert_pem: None,
+            ca_source: PostgresCaSource::Platform,
             max_pool_size: DEFAULT_POOL_SIZE,
         }
     }
 
     pub fn with_ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
         self.ca_cert_pem = Some(pem.into());
+        self.ca_source = PostgresCaSource::SslRootCert;
         self
     }
 
     /// Applies deployment trust when the DSN does not specify its own roots.
     pub fn with_default_ca_cert_pem(mut self, pem: Option<&str>) -> Self {
-        if self.ca_cert_pem.is_none() {
-            self.ca_cert_pem = pem.map(str::to_owned);
+        if self.ca_cert_pem.is_none()
+            && let Some(pem) = pem
+        {
+            self.ca_cert_pem = Some(pem.to_owned());
+            self.ca_source = PostgresCaSource::Deployment;
         }
         self
     }
@@ -246,6 +253,11 @@ impl PostgresConfig {
             application_name: "grdr-server".into(),
             statement_timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
+            ca_source: if ca_cert_pem.is_some() {
+                PostgresCaSource::SslRootCert
+            } else {
+                PostgresCaSource::Platform
+            },
             ca_cert_pem,
             max_pool_size,
         })
@@ -288,18 +300,6 @@ impl PostgresConfig {
             }
         }
         Ok(())
-    }
-
-    /// Requires certificate and hostname verification for server storage.
-    pub fn validate_for_server(&self) -> Result<(), CodedError> {
-        if self.ssl_mode != PostgresSslMode::VerifyFull {
-            return Err(CodedError::new(
-                CODE_PG_CONFIG,
-                "PostgreSQL server storage requires sslmode=verify-full.",
-                "Set sslmode=verify-full in the PostgreSQL DSN and configure trusted roots.",
-            ));
-        }
-        self.validate()
     }
 }
 

@@ -455,6 +455,92 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
 }
 
 #[test]
+fn support_toml_profile_tls_parsing_fails_closed() {
+    let support = load_embedded_support_contract().expect("parse embedded support.toml");
+    assert!(!support.requires_verified_tls("embedded").unwrap());
+    assert!(support.requires_verified_tls("ha").unwrap());
+    assert!(support.requires_verified_tls("distributed").unwrap());
+    assert_eq!(
+        support
+            .requires_verified_tls("unknown")
+            .expect_err("unknown profile must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+
+    let unknown_profile =
+        format!("{EMBEDDED_SUPPORT_TOML}\n[profiles.hah]\nrequire_verified_tls = true\n");
+    assert_eq!(
+        parse_support_toml(&unknown_profile)
+            .expect_err("unknown [profiles.*] section must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+
+    let empty_ha = EMBEDDED_SUPPORT_TOML
+        .replace(
+            "[profiles.ha]\nrequire_verified_tls = true",
+            "[profiles.ha]",
+        )
+        .replace(
+            "[profiles.ha]\r\nrequire_verified_tls = true",
+            "[profiles.ha]",
+        );
+    assert_eq!(
+        parse_support_toml(&empty_ha)
+            .expect_err("empty [profiles.ha] section must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+
+    let omitted_dist = EMBEDDED_SUPPORT_TOML
+        .replace("[profiles.distributed]\nrequire_verified_tls = true", "")
+        .replace("[profiles.distributed]\r\nrequire_verified_tls = true", "");
+    assert_eq!(
+        parse_support_toml(&omitted_dist)
+            .expect_err("omitted [profiles.distributed] section must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+
+    let dup_section =
+        format!("{EMBEDDED_SUPPORT_TOML}\n[profiles.ha]\nrequire_verified_tls = true\n");
+    assert_eq!(
+        parse_support_toml(&dup_section)
+            .expect_err("duplicate [profiles.ha] section must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+
+    let non_bool = EMBEDDED_SUPPORT_TOML.replace(
+        "require_verified_tls = true",
+        "require_verified_tls = \"true\"",
+    );
+    assert_eq!(
+        parse_support_toml(&non_bool)
+            .expect_err("non-boolean require_verified_tls must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+
+    let bad_profile_key = EMBEDDED_SUPPORT_TOML
+        .replace(
+            "[profiles.ha]\nrequire_verified_tls = true",
+            "[profiles.ha]\nrequire_verified_tls = true\nextra = true",
+        )
+        .replace(
+            "[profiles.ha]\r\nrequire_verified_tls = true",
+            "[profiles.ha]\r\nrequire_verified_tls = true\r\nextra = true",
+        );
+    assert_eq!(
+        parse_support_toml(&bad_profile_key)
+            .expect_err("unknown key in [profiles.ha] must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+}
+
+#[test]
 fn replica_safe_names_known_profiles_with_booleans() {
     load_embedded_support_contract().expect("the committed replica_safe table parses");
     for (from, to) in [

@@ -8,6 +8,7 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
     MigrationPhase, PendingMigration, ProfileKind, SchemaApply, SchemaReport, SchemaStatus,
 };
@@ -19,6 +20,9 @@ use super::CODE_MIGRATE_SOURCE_INVALID;
 use crate::server_preflight::boot::verify_boot_file_trust;
 
 pub const CODE_MIGRATE_SCHEMA_REPORT: &str = "GRDR-MIGRATE-0005";
+/// The schema command connects with owner credentials, and no profile runs PostgreSQL without
+/// verified TLS, so a PostgreSQL target is held to it whatever the installed boot profile.
+const POSTGRES_TRANSPORT: BackendTransportPolicy = BackendTransportPolicy::RequireVerifiedTls;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,7 +94,7 @@ impl SchemaMode {
 pub fn run_cli_schema_command(cli: &SchemaCliOptions<'_>, json: bool) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let resolved = match resolve_cli_schema_inputs(cli, &env) {
-        Ok(inputs) => inputs,
+        Ok(resolved) => resolved,
         Err(err) => {
             eprintln!("{} (next: {})", err, err.next_step);
             return ExitCode::FAILURE;
@@ -198,13 +202,13 @@ pub fn migrate_schema(opts: &SchemaMigrateOptions<'_>) -> Result<SchemaMigrateRe
             PostgresRelationalStore::apply_schema_for_runtime_with_ca(
                 runtime,
                 migration,
+                POSTGRES_TRANSPORT,
                 opts.ca_pem,
                 apply,
             )?,
         ),
         (Some(dsn), None, None) => {
-            let cfg =
-                PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(opts.ca_pem);
+            let cfg = PostgresConfig::parse_dsn_for_policy(dsn, POSTGRES_TRANSPORT, opts.ca_pem)?;
             let store = PostgresRelationalStore::connect(cfg)?;
             (SchemaTarget::Postgres, store.apply_schema(apply)?)
         }

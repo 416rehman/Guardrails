@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_rel_postgres::{
     CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport,
     inspect_postgres_runtime_schema, tls_server_end_point_binding,
@@ -23,6 +24,7 @@ const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F]
 
 pub(super) fn probe_postgres(
     cfg: &PostgresConfig,
+    policy: BackendTransportPolicy,
     clock_probe: PgClockProbe,
     thresholds: &PreflightThresholds,
     checks: &mut Vec<PreflightCheck>,
@@ -37,22 +39,26 @@ pub(super) fn probe_postgres(
         return;
     };
 
-    if cfg.ssl_mode != PostgresSslMode::VerifyFull {
+    if cfg.ssl_mode == PostgresSslMode::Disable {
+        let (outcome, code) = match policy {
+            BackendTransportPolicy::RequireVerifiedTls => {
+                (ProbeOutcomeKind::Fail, ErrCodeSlot::PgConfig)
+            }
+            BackendTransportPolicy::AdapterDefault => (ProbeOutcomeKind::Warn, ErrCodeSlot::None),
+        };
         checks.push(raw_to_check(pg_res(
             "PF-07",
             "postgres_tls_negotiation",
-            ProbeOutcomeKind::Fail,
-            ErrCodeSlot::PgConfig,
-            format!(
-                "PostgreSQL sslmode={} rejected; docs/design/24 section 6 requires verify-full TLS.",
-                cfg.ssl_mode.as_str()
-            ),
+            outcome,
+            code,
+            "PostgreSQL sslmode=disable: TLS negotiation and authentication were not probed."
+                .into(),
             Some("Set sslmode=verify-full on GRDR_POSTGRES_DSN."),
         )));
         return;
     }
 
-    match upgrade_pg_ssl_and_tls(cfg, endpoint, thresholds) {
+    match upgrade_pg_ssl_and_tls(cfg, policy, endpoint, thresholds) {
         Ok(mut tls_stream) => {
             checks.push(raw_to_check(pg_res(
                 "PF-07",
@@ -223,6 +229,7 @@ fn evaluate_pg_epoch_result(
 
 fn upgrade_pg_ssl_and_tls(
     config: &PostgresConfig,
+    policy: BackendTransportPolicy,
     endpoint: &str,
     thresholds: &PreflightThresholds,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
@@ -258,7 +265,11 @@ fn upgrade_pg_ssl_and_tls(
             continue;
         }
         match byte {
-            [b'S'] => return config.connect_verified_tls(tcp).map_err(|err| err.message),
+            [b'S'] => {
+                return config
+                    .connect_tls_for_policy(tcp, policy)
+                    .map_err(|err| err.message);
+            }
             [b'N'] => {
                 return Err(format!(
                     "PostgreSQL `{endpoint}` refused TLS SSLRequest ('N') while sslmode requires TLS."
