@@ -22,11 +22,14 @@ publicUrl: ""
 # more than one; the chart refuses more than 1 for any other profile.
 replicaCount: 1
 
-# A profile that runs one replica upgrades with maxSurge 0, so two server pods never overlap.
+# Left empty, the strategy follows the profile: a profile that runs one server replica is
+# recreated (the old pod stops before the new one starts) and a replica-safe profile rolls
+# with maxSurge and maxUnavailable. The embedded StatefulSet always replaces its one pod in
+# order.
 upgrade:
-  strategy: "RollingUpdate"
-  maxSurge: 0
-  maxUnavailable: 1
+  strategy: ""
+  maxSurge: 1
+  maxUnavailable: 0
 
 serviceAccount:
   create: true

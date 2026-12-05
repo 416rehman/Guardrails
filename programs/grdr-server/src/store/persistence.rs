@@ -2,9 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -14,12 +13,13 @@ use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{CodedError, Device, summarize_sessions};
 use grdr_ports::{
-    ErasureReceipt, EventsPort, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
+    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
     TenantUserRecord,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_rel_postgres::PostgresRelationalStore;
+use grdr_server_config::dir_lock::DirLock;
 
 use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
@@ -33,8 +33,8 @@ mod lease;
 #[path = "persistence_open.rs"]
 mod open;
 
-pub(crate) use lease::CODE_STORE_WRITER_STANDBY;
-use lease::{StoreWriter, replica_holder_id};
+use lease::WriterLease;
+pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
 
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
@@ -45,11 +45,34 @@ const STORE_CONSUMER_GROUP: &str = "store";
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
     pub(super) relational: ServerRelational,
-    bus: ServerBus,
+    bus: Arc<ServerBus>,
     jobs: Arc<dyn JobPort + Send + Sync>,
     lake: LakeStore<FilesystemBlobStore>,
-    holder: String,
-    writer: Mutex<StoreWriter>,
+    lease: Arc<WriterLease>,
+    /// Keeps a second process off the same data or state directory.
+    _dir_lock: DirLock,
+}
+
+/// The adapters one profile runs the store on.
+struct StoreAdapters {
+    relational: ServerRelational,
+    bus: ServerBus,
+    jobs: Arc<dyn JobPort + Send + Sync>,
+}
+
+impl super::AppState {
+    /// Frees the event-store lease as the server stops; its successor then writes at once.
+    pub(crate) fn release_store_writer(&self) {
+        if let Some(storage) = &self.storage {
+            storage.release_store_writer();
+        }
+    }
+}
+
+impl Drop for EmbeddedStorage {
+    fn drop(&mut self) {
+        self.lease.release();
+    }
 }
 
 impl EmbeddedStorage {
@@ -61,12 +84,17 @@ impl EmbeddedStorage {
     }
 
     fn open_with_adapters(
+        dir_lock: DirLock,
         state_dir: &Path,
         blobs_dir: &Path,
-        relational: ServerRelational,
-        bus: ServerBus,
-        jobs: Arc<dyn JobPort + Send + Sync>,
+        adapters: StoreAdapters,
+        lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
+        let StoreAdapters {
+            relational,
+            bus,
+            jobs,
+        } = adapters;
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
@@ -88,20 +116,41 @@ impl EmbeddedStorage {
             lake_kek,
         )?;
 
-        let storage = Self {
+        let bus = Arc::new(bus);
+        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease)?;
+        Ok(Self {
             org_ctx,
             relational,
             bus,
             jobs,
             lake,
-            holder: replica_holder_id(),
-            writer: Mutex::new(StoreWriter::Standby),
-        };
-        let writer = storage.acquire_writer(Timestamp::now().as_millisecond())?;
-        if let Ok(mut slot) = storage.writer.lock() {
-            *slot = writer;
-        }
-        Ok(storage)
+            lease,
+            _dir_lock: dir_lock,
+        })
+    }
+
+    /// The fence to write with, or `GRDR-STORE-0005` while this process stands by.
+    pub(crate) fn claim_store_writer(&self) -> Result<FencingToken, CodedError> {
+        let state = self.lease.lock()?;
+        WriterLease::fence(&state)
+    }
+
+    /// Frees the event-store lease when the server stops, so its successor writes at once.
+    pub(crate) fn release_store_writer(&self) {
+        self.lease.release();
+    }
+
+    /// Keeps the writer state but with a fence the lake has already passed, and frees the
+    /// real lease so a reopened store can take it.
+    #[cfg(test)]
+    pub(in crate::store) fn force_stale_bus_fence_for_test(&self) {
+        self.lease.release();
+        self.lease.set_for_test(lease::StoreWriter::Holding {
+            fence: FencingToken::new(0),
+            valid_until: std::time::Instant::now()
+                .checked_add(std::time::Duration::from_secs(3_600))
+                .unwrap_or_else(std::time::Instant::now),
+        });
     }
 
     pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
@@ -116,11 +165,13 @@ impl EmbeddedStorage {
         expected: Option<&str>,
         value: &str,
     ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
         self.relational
             .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
     }
 
     pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_kv(&self.org_ctx, namespace, key)
     }
 
@@ -209,6 +260,7 @@ impl EmbeddedStorage {
     }
 
     pub(crate) fn persist_store_data(&self, data: &StoreData) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         for pack in data.packs.iter().filter(|pack| pack.signature.is_some()) {
             self.relational.upsert_pack(&self.org_ctx, pack)?;
         }
@@ -294,18 +346,22 @@ impl EmbeddedStorage {
     }
 
     pub(super) fn persist_inventory_device(&self, device: &Device) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.upsert_device(&self.org_ctx, device)
     }
 
     pub(crate) fn delete_inventory_device(&self, id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_device(&self.org_ctx, id)
     }
 
     pub(crate) fn delete_finding(&self, id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_finding(&self.org_ctx, id)
     }
 
     pub(crate) fn delete_session_summary(&self, id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_session_summary(&self.org_ctx, id)
     }
 
@@ -333,6 +389,7 @@ impl EmbeddedStorage {
         reason: &str,
         now_ms: i64,
     ) -> Result<ErasureReceipt, CodedError> {
+        self.claim_store_writer()?;
         self.lake
             .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
     }

@@ -242,7 +242,7 @@ async fn reload_requires_a_matching_pair_and_keeps_established_connections() {
     )
     .expect("TLS");
     let app = Router::new().route("/", get(|| async { StatusCode::NO_CONTENT }));
-    let serve = tokio::spawn(transport.serve(tcp, app, "rotation"));
+    let serve = tokio::spawn(transport.serve(tcp, app, "rotation", std::future::pending()));
     let mut roots = RootCertStore::empty();
     roots.add(ca.der().clone()).expect("root store");
     let mut established = BufReader::new(open_tls(address, &roots).await);
@@ -351,8 +351,18 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
     };
     let console = routes::build_console_router_with_security(state.clone(), None, security.clone());
     let operator = routes::build_operator_router_with_security(state, None, security);
-    let console_task = tokio::spawn(console_transport.serve(console_tcp, console, "console"));
-    let operator_task = tokio::spawn(operator_transport.serve(operator_tcp, operator, "operator"));
+    let console_task = tokio::spawn(console_transport.serve(
+        console_tcp,
+        console,
+        "console",
+        std::future::pending(),
+    ));
+    let operator_task = tokio::spawn(operator_transport.serve(
+        operator_tcp,
+        operator,
+        "operator",
+        std::future::pending(),
+    ));
     let console_url = format!("https://{HOST}:{}", console_addr.port());
     let operator_url = format!("https://{HOST}:{}", operator_addr.port());
     let no_client_cert = cert_client(&ca).build().expect("HTTPS client");
@@ -515,7 +525,12 @@ async fn enrolment_credential_verification_is_disabled_on_loopback_http() {
         ..Default::default()
     };
     let router = routes::build_console_router_with_security(state, None, security);
-    let serve = tokio::spawn(Transport::LoopbackHttp.serve(tcp, router, "development"));
+    let serve = tokio::spawn(Transport::LoopbackHttp.serve(
+        tcp,
+        router,
+        "development",
+        std::future::pending(),
+    ));
     let reply = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -594,7 +609,7 @@ async fn fips_require_validated_strips_non_fips_ciphers_and_kx_groups() {
     )
     .expect("strict FIPS HTTPS transport");
     let app = Router::new().route("/", get(|| async { "ok" }));
-    let server = tokio::spawn(transport.serve(tcp, app, "console"));
+    let server = tokio::spawn(transport.serve(tcp, app, "console", std::future::pending()));
 
     let mut non_fips_provider = rustls::crypto::aws_lc_rs::default_provider();
     non_fips_provider
@@ -654,7 +669,7 @@ async fn operator_client_ca_rotation_reloads_and_keeps_valid_config_on_bad_ca() 
     )
     .expect("Operator mTLS");
     let app = Router::new().route("/", get(|| async { "ok" }));
-    let server = tokio::spawn(transport.serve(tcp, app, "operator"));
+    let server = tokio::spawn(transport.serve(tcp, app, "operator", std::future::pending()));
     let url = format!("https://{HOST}:{}/", address.port());
 
     let client_with = |client_ca: &CertifiedIssuer<'_, KeyPair>| {
@@ -792,7 +807,7 @@ async fn omitted_extensions_and_bad_intermediate_chains_fail_closed() {
     )
     .expect("valid leaf + intermediate chain");
     let app = Router::new().route("/", get(|| async { StatusCode::NO_CONTENT }));
-    let serve = tokio::spawn(transport.serve(tcp, app, "chain"));
+    let serve = tokio::spawn(transport.serve(tcp, app, "chain", std::future::pending()));
     let mut roots = RootCertStore::empty();
     roots.add(root.der().clone()).expect("root");
     let mut client = BufReader::new(open_tls(bound, &roots).await);
@@ -823,7 +838,7 @@ async fn enrolment_verify_enforces_per_ip_rate_limit_over_https() {
         ..Default::default()
     };
     let console = routes::build_console_router_with_security(state, None, security);
-    let server = tokio::spawn(transport.serve(tcp, console, "console"));
+    let server = tokio::spawn(transport.serve(tcp, console, "console", std::future::pending()));
     let client = cert_client(&ca).build().expect("client");
     let url = format!("https://{HOST}:{}{ENROLMENT_VERIFY_PATH}", addr.port());
 

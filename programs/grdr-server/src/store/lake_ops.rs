@@ -64,8 +64,8 @@ impl EmbeddedStorage {
                 payload,
             })
             .collect();
-        let mut writer = self.lock_store_writer()?;
-        let fence = self.claim_writer(&mut writer)?;
+        let writer = self.lease.lock()?;
+        let fence = super::WriterLease::fence(&writer)?;
         let range = self
             .bus
             .append(&self.org_ctx, EVENTS_STREAM, 0, &messages, now_ms)?;

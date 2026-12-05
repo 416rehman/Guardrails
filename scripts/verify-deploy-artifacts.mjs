@@ -7,6 +7,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, sta
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
+import { REPLICA_TPL, renderReplicaTpl, replicaSafeProfiles } from "./gen-replica-profiles.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -745,8 +746,6 @@ function checkPackagingUnits(errors) {
   }
 }
 
-const REPLICA_TPL = "deploy/helm/grdr-server/templates/_replicas.tpl";
-const REPLICA_LIST = /(define "grdr-server\.replicaSafeProfiles" -\}\}\s*)(\[[^\]]*\])/;
 
 function replicaArgs(profile) {
   const args = [
@@ -761,19 +760,18 @@ function replicaArgs(profile) {
 }
 
 // contracts/support.toml [platform.replica_safe] is the one list of profiles that may run
-// more than one server replica; the chart mirrors it and refuses more for any other profile.
+// more than one server replica; the chart's template is generated from it and refuses more
+// for any other profile.
 function checkReplicaSafety(errors) {
   const table = parseSimpleToml(readRel("contracts/support.toml")).platform?.replica_safe ?? {};
   const profiles = Object.keys(table).sort();
-  const safe = profiles.filter((p) => table[p] === true);
+  const safe = replicaSafeProfiles(ROOT);
   const schemaProfiles = JSON.parse(readRel("deploy/helm/grdr-server/values.schema.json")).properties.profile.enum;
   if (JSON.stringify([...schemaProfiles].sort()) !== JSON.stringify(profiles)) {
     errors.push("contracts/support.toml [platform.replica_safe] must name every grdr-server chart profile");
   }
-  const tpl = readRel(REPLICA_TPL);
-  const listed = tpl.match(REPLICA_LIST);
-  if (!listed || JSON.stringify(JSON.parse(listed[2]).sort()) !== JSON.stringify(safe)) {
-    errors.push(`${REPLICA_TPL}: replicaSafeProfiles must equal ${JSON.stringify(safe)} from contracts/support.toml`);
+  if (readRel(REPLICA_TPL).replaceAll("\r\n", "\n") !== renderReplicaTpl(safe)) {
+    errors.push(`${REPLICA_TPL}: stale; run node scripts/gen-replica-profiles.mjs`);
   }
   for (const profile of profiles) {
     const args = ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile), "--set", "replicaCount=2"];
@@ -788,8 +786,17 @@ function checkReplicaSafety(errors) {
     assertCommandFails("helm", args, `${profile} profile with two replicas`, errors, "runs one server replica");
     assertCommandFails("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile),
       "--set", "autoscaling.enabled=true"], `${profile} profile with autoscaling`, errors, "runs one server replica");
-    assertCommandFails("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile),
-      "--set", "upgrade.maxSurge=1"], `${profile} profile surging a second pod`, errors, "must not start a second pod");
+    if (profile !== "embedded") {
+      const rendered = mustCommand("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile)]);
+      if (!/strategy:\s*type: Recreate/.test(rendered)) {
+        errors.push(`grdr-server ${profile} profile must upgrade its one server pod with the Recreate strategy`);
+      }
+      for (const surge of ["0", "1"]) {
+        assertCommandFails("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile),
+          "--set", "upgrade.strategy=RollingUpdate", "--set", `upgrade.maxSurge=${surge}`, "--set", "upgrade.maxUnavailable=1"],
+        `${profile} profile rolling with maxSurge ${surge}`, errors, "must not start a second pod");
+      }
+    }
   }
 
   // A profile marked replica-safe renders several replicas with a budget and an autoscaler.
@@ -797,12 +804,18 @@ function checkReplicaSafety(errors) {
   try {
     const chart = join(dir, "grdr-server");
     cpSync(join(ROOT, "deploy/helm/grdr-server"), chart, { recursive: true });
-    writeFileSync(join(chart, "templates/_replicas.tpl"), tpl.replace(REPLICA_LIST, `$1${JSON.stringify(profiles)}`));
+    writeFileSync(join(chart, "templates/_replicas.tpl"), renderReplicaTpl(profiles));
     const out = mustCommand("helm", ["template", "r", chart, ...replicaArgs("ha"),
-      "--set", "replicaCount=2", "--set", "autoscaling.enabled=true", "--set", "upgrade.maxSurge=1"]);
+      "--set", "replicaCount=2", "--set", "autoscaling.enabled=true"]);
     if (!out.includes("kind: PodDisruptionBudget") || !out.includes("kind: HorizontalPodAutoscaler")) {
       errors.push("grdr-server replica-safe profile must render a PodDisruptionBudget and HorizontalPodAutoscaler");
     }
+    if (!/type: RollingUpdate\s*rollingUpdate:\s*maxSurge: 1\s*maxUnavailable: 0/.test(out)) {
+      errors.push("grdr-server replica-safe profile must roll with maxSurge 1 and maxUnavailable 0 by default");
+    }
+    assertCommandFails("helm", ["template", "r", chart, ...replicaArgs("ha"), "--set", "replicaCount=2",
+      "--set", "upgrade.maxSurge=0", "--set", "upgrade.maxUnavailable=0"],
+    "replica-safe profile rolling with maxSurge 0 and maxUnavailable 0", errors, "never replaces a pod");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

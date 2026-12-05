@@ -109,8 +109,10 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod users;
 
-pub(crate) use persistence::CODE_STORE_WRITER_STANDBY;
+pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
 pub(crate) use surfaces_operator::OperatorView;
+#[cfg(test)]
+pub(crate) use {kv::DurableKv, persistence::LeaseConfig};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -137,7 +139,6 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-use persistence::EmbeddedStorage;
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,

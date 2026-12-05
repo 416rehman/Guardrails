@@ -1,44 +1,264 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The event-store writer lease. Each server process holds it under its own holder id, so
-//! two replicas never both append to the event store; a replica that finds the lease held
-//! by another one stands by and does no store work.
+//! The event-store writer lease (design 20 section 2). One server process at a time holds
+//! it; a background thread renews it, and the holder writes only while its last renewal
+//! is recent enough on its own monotonic clock. A process that finds it held stands by and
+//! refuses store writes until it takes the lease over.
 
-use std::sync::MutexGuard;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::{FencingToken, LeaseAcquireOutcome, LeaseState};
+use grdr_ports::{FencingToken, JobPort, LeaseAcquireOutcome, LeaseState};
 
-use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
+use super::{EVENTS_STREAM, STORE_CONSUMER_GROUP, ServerBus};
 
 pub(crate) const CODE_STORE_WRITER_STANDBY: &str = "GRDR-STORE-0005";
-pub(super) const STORE_LEASE_NAME: &str = grdr_server_config::state_layout::EVENT_STORE_LEASE;
-pub(super) const LEASE_TTL_MS: i64 = 60_000;
-const LEASE_RENEW_MARGIN_MS: i64 = LEASE_TTL_MS / 2;
+const STORE_LEASE_NAME: &str = grdr_server_config::state_layout::EVENT_STORE_LEASE;
 const REPLICA_NAME_VARS: [&str; 2] = ["HOSTNAME", "COMPUTERNAME"];
 const REPLICA_NAME_MAX: usize = 63;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StoreWriter {
-    Holding { fence: FencingToken, expiry_ms: i64 },
+    /// May write with `fence` until `valid_until`, one renewal interval before the lease
+    /// could lapse for the other processes.
+    Holding {
+        fence: FencingToken,
+        valid_until: Instant,
+    },
     Standby,
+    /// The process is stopping; the lease is released and never renewed again.
+    Released,
 }
 
-/// `grdr-server/<replica>/<process uuid>`: the pod or host name tells an operator which
-/// replica holds the lease, and the uuid keeps two processes on one host apart.
-pub(super) fn replica_holder_id() -> String {
-    let replica = REPLICA_NAME_VARS
+/// Who writes the event store and for how long a renewal lets it.
+#[derive(Debug, Clone)]
+pub(crate) struct LeaseConfig {
+    pub(crate) holder: String,
+    pub(crate) ttl: Duration,
+    pub(crate) renew: Duration,
+}
+
+pub(super) struct WriterLease {
+    jobs: Arc<dyn JobPort + Send + Sync>,
+    bus: Arc<ServerBus>,
+    config: LeaseConfig,
+    state: Mutex<StoreWriter>,
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl LeaseConfig {
+    /// One process per directory lock: the holder name is the same across restarts, so a
+    /// restart after a crash takes the lease over at once.
+    pub(crate) fn exclusive(limits: &grdr_schema::limits::LimitsConfig) -> Self {
+        Self::with_holder(format!("grdr-server/{}", replica_name()), limits)
+    }
+
+    /// A replica sharing the lease with others: `grdr-server/<replica>/<process uuid>`
+    /// tells an operator which replica holds it, and the uuid keeps two processes apart.
+    pub(crate) fn shared(limits: &grdr_schema::limits::LimitsConfig) -> Self {
+        Self::with_holder(
+            format!("grdr-server/{}/{}", replica_name(), Uuid::new_v4()),
+            limits,
+        )
+    }
+
+    fn with_holder(holder: String, limits: &grdr_schema::limits::LimitsConfig) -> Self {
+        let relational = &limits.server.relational;
+        Self {
+            holder,
+            ttl: Duration::from_millis(relational.writer_lease_ttl_ms),
+            renew: Duration::from_millis(relational.writer_lease_renew_ms),
+        }
+    }
+}
+
+impl WriterLease {
+    /// Takes the lease, waiting up to one expiry for a lease a crashed process left, and
+    /// starts renewing it. A process that still finds it held starts as a standby.
+    pub(super) fn start(
+        jobs: Arc<dyn JobPort + Send + Sync>,
+        bus: Arc<ServerBus>,
+        config: LeaseConfig,
+    ) -> Result<Arc<Self>, CodedError> {
+        let lease = Arc::new(Self {
+            jobs,
+            bus,
+            state: Mutex::new(StoreWriter::Standby),
+            stopped: Mutex::new(false),
+            wake: Condvar::new(),
+            config,
+        });
+        let deadline = Instant::now()
+            .checked_add(lease.config.ttl.saturating_add(lease.config.renew))
+            .unwrap_or_else(Instant::now);
+        lease.renew()?;
+        while !lease.holds() && Instant::now() < deadline {
+            thread::sleep(lease.config.renew);
+            lease.renew()?;
+        }
+        let weak = Arc::downgrade(&lease);
+        thread::Builder::new()
+            .name("grdr-store-lease".into())
+            .spawn(move || renew_until_stopped(&weak))
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Failed starting the event-store lease renewal: {e}"),
+                    "Restart the server.",
+                )
+            })?;
+        Ok(lease)
+    }
+
+    /// Takes or renews the lease once. Only a failure to reach the lease store returns an
+    /// error, and then the current state stands until its own deadline passes.
+    pub(super) fn renew(&self) -> Result<(), CodedError> {
+        let started = Instant::now();
+        let ttl_ms = i64::try_from(self.config.ttl.as_millis()).unwrap_or(i64::MAX);
+        let outcome = self.jobs.acquire_lease(
+            STORE_LEASE_NAME,
+            &self.config.holder,
+            Timestamp::now().as_millisecond(),
+            ttl_ms,
+        )?;
+        let mut state = self.lock()?;
+        let held = match outcome {
+            LeaseAcquireOutcome::Acquired(record) => match record.state {
+                LeaseState::Held {
+                    fence, expiry_ms, ..
+                } => Some((fence, expiry_ms)),
+                LeaseState::Vacant | LeaseState::Expired { .. } => None,
+            },
+            LeaseAcquireOutcome::Contended { .. } => None,
+        };
+        let Some((fence, expiry_ms)) = held else {
+            if *state != StoreWriter::Released {
+                *state = StoreWriter::Standby;
+            }
+            return Ok(());
+        };
+        if *state == StoreWriter::Released {
+            drop(state);
+            let _ = self
+                .jobs
+                .release_lease(STORE_LEASE_NAME, &self.config.holder, fence);
+            return Ok(());
+        }
+        self.bus.subscribe(
+            STORE_CONSUMER_GROUP,
+            EVENTS_STREAM,
+            0,
+            &self.config.holder,
+            fence,
+            expiry_ms,
+        )?;
+        let usable = self.config.ttl.saturating_sub(self.config.renew);
+        *state = StoreWriter::Holding {
+            fence,
+            valid_until: started.checked_add(usable).unwrap_or(started),
+        };
+        Ok(())
+    }
+
+    /// The fence to write with, or `GRDR-STORE-0005` while another process holds the lease
+    /// or this one has not renewed it in time.
+    pub(super) fn fence(state: &StoreWriter) -> Result<FencingToken, CodedError> {
+        match *state {
+            StoreWriter::Holding { fence, valid_until } if Instant::now() < valid_until => {
+                Ok(fence)
+            }
+            StoreWriter::Holding { .. } | StoreWriter::Standby | StoreWriter::Released => {
+                Err(standby_error())
+            }
+        }
+    }
+
+    /// Holding the guard keeps event-store appends in offset order and the fence fixed.
+    pub(super) fn lock(&self) -> Result<MutexGuard<'_, StoreWriter>, CodedError> {
+        self.state.lock().map_err(|_| poisoned())
+    }
+
+    pub(super) fn holds(&self) -> bool {
+        self.lock().is_ok_and(|state| Self::fence(&state).is_ok())
+    }
+
+    /// Stops renewing and frees the lease, so the next process takes it at once.
+    pub(super) fn release(&self) {
+        if let Ok(mut stopped) = self.stopped.lock() {
+            *stopped = true;
+        }
+        self.wake.notify_all();
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if let StoreWriter::Holding { fence, .. } = *state {
+            // A failed release only delays the next writer until the lease lapses.
+            let _ = self
+                .jobs
+                .release_lease(STORE_LEASE_NAME, &self.config.holder, fence);
+        }
+        *state = StoreWriter::Released;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_for_test(&self, writer: StoreWriter) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = writer;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn config(&self) -> &LeaseConfig {
+        &self.config
+    }
+
+    fn wait_for_next_renewal(&self) -> bool {
+        let Ok(stopped) = self.stopped.lock() else {
+            return false;
+        };
+        match self
+            .wake
+            .wait_timeout_while(stopped, self.config.renew, |stopped| !*stopped)
+        {
+            Ok((stopped, _)) => !*stopped,
+            Err(_) => false,
+        }
+    }
+}
+
+fn renew_until_stopped(lease: &Weak<WriterLease>) {
+    loop {
+        let Some(current) = lease.upgrade() else {
+            return;
+        };
+        if !current.wait_for_next_renewal() {
+            return;
+        }
+        if let Err(err) = current.renew() {
+            tracing::warn!(
+                code = %err.code,
+                message = %err.message,
+                "Event-store lease renewal failed; writes stop if it keeps failing"
+            );
+        }
+    }
+}
+
+fn replica_name() -> String {
+    REPLICA_NAME_VARS
         .iter()
         .find_map(|var| std::env::var(var).ok())
         .map(|name| sanitise_replica_name(&name))
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "local".into());
-    format!("grdr-server/{replica}/{}", Uuid::new_v4())
+        .unwrap_or_else(|| "local".into())
 }
 
 fn sanitise_replica_name(raw: &str) -> String {
@@ -48,107 +268,11 @@ fn sanitise_replica_name(raw: &str) -> String {
         .collect()
 }
 
-impl EmbeddedStorage {
-    /// Takes or renews the writer lease and returns its fence, or refuses with
-    /// `GRDR-STORE-0005` while another replica holds it.
-    pub(crate) fn claim_store_writer(&self) -> Result<FencingToken, CodedError> {
-        let mut writer = self.lock_store_writer()?;
-        self.claim_writer(&mut writer)
-    }
-
-    /// Holding the lock keeps event-store appends in offset order.
-    pub(super) fn lock_store_writer(&self) -> Result<MutexGuard<'_, StoreWriter>, CodedError> {
-        self.writer.lock().map_err(|_| poisoned())
-    }
-
-    pub(super) fn claim_writer(
-        &self,
-        writer: &mut StoreWriter,
-    ) -> Result<FencingToken, CodedError> {
-        let now_ms = Timestamp::now().as_millisecond();
-        if let StoreWriter::Holding { fence, expiry_ms } = *writer
-            && expiry_ms.saturating_sub(now_ms) > LEASE_RENEW_MARGIN_MS
-        {
-            return Ok(fence);
-        }
-        *writer = self.acquire_writer(now_ms)?;
-        match *writer {
-            StoreWriter::Holding { fence, .. } => Ok(fence),
-            StoreWriter::Standby => Err(standby_error()),
-        }
-    }
-
-    pub(super) fn acquire_writer(&self, now_ms: i64) -> Result<StoreWriter, CodedError> {
-        let outcome =
-            self.jobs
-                .acquire_lease(STORE_LEASE_NAME, &self.holder, now_ms, LEASE_TTL_MS)?;
-        let LeaseAcquireOutcome::Acquired(record) = outcome else {
-            return Ok(StoreWriter::Standby);
-        };
-        let LeaseState::Held {
-            fence, expiry_ms, ..
-        } = record.state
-        else {
-            return Ok(StoreWriter::Standby);
-        };
-        self.bus.subscribe(
-            STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
-            0,
-            &self.holder,
-            fence,
-            expiry_ms,
-        )?;
-        Ok(StoreWriter::Holding { fence, expiry_ms })
-    }
-
-    #[cfg(test)]
-    fn holds_store_writer(&self) -> bool {
-        self.writer
-            .lock()
-            .is_ok_and(|w| matches!(*w, StoreWriter::Holding { .. }))
-    }
-
-    pub(super) fn release_store_writer(&self) {
-        let Ok(mut writer) = self.writer.lock() else {
-            return;
-        };
-        if let StoreWriter::Holding { fence, .. } = *writer {
-            // A failed release only delays the next writer until the lease lapses.
-            let _ = self
-                .jobs
-                .release_lease(STORE_LEASE_NAME, &self.holder, fence);
-        }
-        *writer = StoreWriter::Standby;
-    }
-
-    /// Keeps the writer state but with a fence the lake has already passed, and frees the
-    /// real lease so a reopened store can take it.
-    #[cfg(test)]
-    pub(in crate::store) fn force_stale_bus_fence_for_test(&self) {
-        self.release_store_writer();
-        if let Ok(mut writer) = self.writer.lock() {
-            *writer = StoreWriter::Holding {
-                fence: FencingToken::new(0),
-                expiry_ms: Timestamp::now()
-                    .as_millisecond()
-                    .saturating_add(LEASE_TTL_MS),
-            };
-        }
-    }
-}
-
-impl Drop for EmbeddedStorage {
-    fn drop(&mut self) {
-        self.release_store_writer();
-    }
-}
-
 fn standby_error() -> CodedError {
     CodedError::new(
         CODE_STORE_WRITER_STANDBY,
-        "Another server replica is writing the event store, so this replica did not record the request.",
-        "Retry the request; it succeeds once this replica takes over the event store.",
+        "Another server process is writing the event store, so this one did not record the request.",
+        "Retry the request; it succeeds once this process takes over the event store.",
     )
 }
 
@@ -161,74 +285,5 @@ fn poisoned() -> CodedError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replica_names_keep_only_label_characters() {
-        assert_eq!(sanitise_replica_name("grdr-0.pod\n:/x"), "grdr-0.podx");
-        assert_eq!(
-            sanitise_replica_name(&"a".repeat(80)).len(),
-            REPLICA_NAME_MAX
-        );
-    }
-
-    fn scratch_dir(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("grdr-lease-{name}-{}", Uuid::new_v4()))
-    }
-
-    #[test]
-    fn a_second_process_on_one_store_stands_by_and_writes_nothing() {
-        let dir = scratch_dir("standby");
-        let first = EmbeddedStorage::open(&dir).unwrap();
-        let second = EmbeddedStorage::open(&dir).unwrap();
-        assert!(first.holds_store_writer());
-        assert!(!second.holds_store_writer());
-
-        let held = first.claim_store_writer().unwrap();
-        let err = second.append_and_commit_event("dev-a", b"{}").unwrap_err();
-        assert_eq!(err.code, CODE_STORE_WRITER_STANDBY);
-        assert!(!second.holds_store_writer());
-        assert_eq!(first.claim_store_writer().unwrap(), held);
-        first.append_and_commit_event("dev-a", b"{}").unwrap();
-
-        drop(first);
-        let taken = second.claim_store_writer().unwrap();
-        assert!(taken > held);
-        second.append_and_commit_event("dev-a", b"{}").unwrap();
-        drop(second);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_lease_left_by_a_crashed_process_blocks_writes_until_it_lapses() {
-        let dir = scratch_dir("lapse");
-        let crashed = EmbeddedStorage::open(&dir).unwrap();
-        let fence = crashed.claim_store_writer().unwrap();
-        std::mem::forget(crashed);
-
-        let next = EmbeddedStorage::open(&dir).unwrap();
-        assert_eq!(
-            next.claim_store_writer().unwrap_err().code,
-            CODE_STORE_WRITER_STANDBY
-        );
-        let later = Timestamp::now()
-            .as_millisecond()
-            .saturating_add(LEASE_TTL_MS)
-            .saturating_add(1);
-        assert!(matches!(
-            next.acquire_writer(later).unwrap(),
-            StoreWriter::Holding { fence: taken, .. } if taken > fence
-        ));
-        drop(next);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn every_process_gets_its_own_holder_id() {
-        let a = replica_holder_id();
-        let b = replica_holder_id();
-        assert_ne!(a, b);
-        assert!(a.starts_with("grdr-server/"));
-    }
-}
+#[path = "persistence_lease_tests.rs"]
+mod tests;
