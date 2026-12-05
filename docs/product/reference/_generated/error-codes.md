@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (585 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (581 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -317,6 +317,10 @@ Generated automatically from `contracts/codes/registry.toml` (585 registered cod
 | `GRDR-JOBS-0002` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0003` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0004` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
+| `GRDR-KEYS-0001` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -465,14 +469,6 @@ Generated automatically from `contracts/codes/registry.toml` (585 registered cod
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
-| `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
-| `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
-| `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
-| `GRDR-SAAS-0004` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
-| `GRDR-SAAS-0005` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
-| `GRDR-SAAS-0006` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
-| `GRDR-SAAS-0007` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
-| `GRDR-SAAS-0008` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SANDBOX-0001` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0002` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0003` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |

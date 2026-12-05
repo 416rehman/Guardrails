@@ -52,13 +52,13 @@ Generated automatically from `contracts/architecture.toml` (68 registered crates
 | `3` | `grdr-integrations` |
 | `3` | `grdr-ipc-os` |
 | `3` | `grdr-jobs` |
+| `3` | `grdr-keys` |
 | `3` | `grdr-lake` |
 | `3` | `grdr-os-clock` |
 | `3` | `grdr-os-service` |
 | `3` | `grdr-peer-os` |
 | `3` | `grdr-rel-postgres` |
 | `3` | `grdr-rel-sqlite` |
-| `3` | `grdr-saas` |
 | `3` | `grdr-sandbox-engine` |
 | `3` | `grdr-sensor-linux` |
 | `3` | `grdr-sensor-macos` |
