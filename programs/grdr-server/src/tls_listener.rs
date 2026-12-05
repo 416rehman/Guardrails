@@ -19,48 +19,22 @@ use futures_util::stream::FuturesUnordered;
 use grdr_crypto::FipsStartupMode;
 use grdr_schema::limits::{ServerTlsLimits, load_embedded_limits};
 use rustls::ServerConfig;
-use rustls::server::{WebPkiClientVerifier, danger::ClientCertVerifier};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject as _};
+use rustls_pki_types::ServerName;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
-use tracing::{info, warn};
-use zeroize::Zeroizing;
+use tracing::info;
 
-use crate::tls_verify::{build_client_verifier, invalid, read_pem_verified, validate_server_chain};
-
-type IdentityDigest = ([u8; 32], [u8; 32], Option<[u8; 32]>);
+use crate::tls_identity::{KeyPairFiles, TlsIdentity};
+use crate::tls_rotation::TlsRotation;
+use crate::tls_verify::invalid;
 
 #[derive(Clone, Copy)]
 pub struct HttpsRequest;
 
 pub enum Transport {
     LoopbackHttp,
-    Https {
-        identity: Box<TlsIdentity>,
-        initial: Arc<ServerConfig>,
-    },
-}
-
-pub struct TlsIdentity {
-    cert_path: PathBuf,
-    key_path: PathBuf,
-    client_ca_path: Option<PathBuf>,
-    name: Option<ServerName<'static>>,
-    peer_name: Option<ServerName<'static>>,
-    startup_mode: FipsStartupMode,
-    digest: IdentityDigest,
-}
-
-struct IdentityPem {
-    cert: Zeroizing<Vec<u8>>,
-    key: Zeroizing<Vec<u8>>,
-    client_ca: Option<Zeroizing<Vec<u8>>>,
-}
-
-struct TlsSnapshot {
-    config: Arc<ServerConfig>,
-    digest: IdentityDigest,
+    Https { identity: Box<TlsIdentity> },
 }
 
 type Handshake =
@@ -83,7 +57,7 @@ struct HttpsListener {
 
 struct HttpsMakeService(Router);
 
-fn tls_limits() -> io::Result<&'static ServerTlsLimits> {
+pub(crate) fn tls_limits() -> io::Result<&'static ServerTlsLimits> {
     static CACHED: OnceLock<Result<ServerTlsLimits, String>> = OnceLock::new();
     match CACHED.get_or_init(|| {
         load_embedded_limits()
@@ -120,14 +94,15 @@ impl Transport {
         startup_mode: FipsStartupMode,
     ) -> io::Result<Self> {
         match (cert, key) {
-            (Some(cert), Some(key)) => {
-                let (identity, initial) =
-                    TlsIdentity::load(cert, key, client_ca, name, peer_name, startup_mode)?;
-                Ok(Self::Https {
-                    identity: Box::new(identity),
-                    initial,
-                })
-            }
+            (Some(cert), Some(key)) => Ok(Self::Https {
+                identity: Box::new(TlsIdentity::load(
+                    KeyPairFiles { cert, key },
+                    client_ca,
+                    name,
+                    peer_name,
+                    startup_mode,
+                )?),
+            }),
             (None, None) if bind.ip().is_loopback() && client_ca.is_none() => {
                 Ok(Self::LoopbackHttp)
             }
@@ -139,6 +114,18 @@ impl Transport {
 
     pub fn is_tls(&self) -> bool {
         matches!(self, Self::Https { .. })
+    }
+
+    /// Gates every change of the served key on `rotation`, with `next` as the staged certificate.
+    pub fn with_rotation(
+        mut self,
+        rotation: Arc<TlsRotation>,
+        next: Option<KeyPairFiles>,
+    ) -> io::Result<Self> {
+        if let Self::Https { identity } = &mut self {
+            identity.gate(rotation, next)?;
+        }
+        Ok(self)
     }
 
     pub async fn serve(
@@ -158,10 +145,10 @@ impl Transport {
                 .with_graceful_shutdown(stop)
                 .await
             }
-            Self::Https { identity, initial } => {
+            Self::Https { identity } => {
                 let limits = tls_limits()?;
                 let router = router.layer(Extension(HttpsRequest));
-                let (sender, config) = tokio::sync::watch::channel(initial);
+                let (sender, config) = tokio::sync::watch::channel(identity.serving_config());
                 let listener = HttpsListener {
                     tcp,
                     config,
@@ -178,140 +165,6 @@ impl Transport {
                 }
             }
         }
-    }
-}
-
-impl TlsIdentity {
-    fn load(
-        cert_path: PathBuf,
-        key_path: PathBuf,
-        client_ca: Option<&Path>,
-        name: Option<ServerName<'static>>,
-        peer_name: Option<ServerName<'static>>,
-        startup_mode: FipsStartupMode,
-    ) -> io::Result<(Self, Arc<ServerConfig>)> {
-        let client_ca_path = client_ca.map(Path::to_path_buf);
-        let pem = IdentityPem::read(&cert_path, &key_path, client_ca_path.as_deref())?;
-        let current = pem.config(name.as_ref(), peer_name.as_ref(), startup_mode)?;
-        let identity = Self {
-            cert_path,
-            key_path,
-            client_ca_path,
-            name,
-            peer_name,
-            startup_mode,
-            digest: pem.digest(),
-        };
-        Ok((identity, current))
-    }
-
-    async fn reload(
-        mut self,
-        sender: tokio::sync::watch::Sender<Arc<ServerConfig>>,
-        plane: &'static str,
-    ) -> std::convert::Infallible {
-        let interval_ms = tls_limits().map(|l| l.reload_interval_ms).unwrap_or(2_000);
-        let mut interval = tokio::time::interval(Duration::from_millis(interval_ms));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last_error = None;
-        loop {
-            interval.tick().await;
-            match self.read_replacement().await {
-                Ok(Some(snapshot)) => {
-                    sender.send_replace(snapshot.config);
-                    self.digest = snapshot.digest;
-                    last_error = None;
-                    info!(plane, "Reloaded HTTPS certificate");
-                }
-                Ok(None) => last_error = None,
-                Err(err) => {
-                    let message = err.to_string();
-                    if last_error.as_ref() != Some(&message) {
-                        warn!(plane, error = %err, "Keeping the last valid HTTPS certificate");
-                        last_error = Some(message);
-                    }
-                }
-            }
-        }
-    }
-
-    async fn read_replacement(&self) -> io::Result<Option<TlsSnapshot>> {
-        let (cert, key, client_ca) = (
-            self.cert_path.clone(),
-            self.key_path.clone(),
-            self.client_ca_path.clone(),
-        );
-        let previous = self.digest;
-        let name = self.name.clone();
-        let peer_name = self.peer_name.clone();
-        let startup_mode = self.startup_mode;
-        tokio::task::spawn_blocking(move || {
-            let pem = IdentityPem::read(&cert, &key, client_ca.as_deref())?;
-            let digest = pem.digest();
-            if digest == previous {
-                return Ok(None);
-            }
-            Ok(Some(TlsSnapshot {
-                config: pem.config(name.as_ref(), peer_name.as_ref(), startup_mode)?,
-                digest,
-            }))
-        })
-        .await
-        .map_err(io::Error::other)?
-    }
-}
-
-impl IdentityPem {
-    fn read(cert_path: &Path, key_path: &Path, client_ca_path: Option<&Path>) -> io::Result<Self> {
-        let max_bytes = tls_limits()?.max_pem_bytes;
-        Ok(Self {
-            cert: read_pem_verified(cert_path, max_bytes, false)?,
-            key: read_pem_verified(key_path, max_bytes, true)?,
-            client_ca: client_ca_path
-                .map(|path| read_pem_verified(path, max_bytes, false))
-                .transpose()?,
-        })
-    }
-
-    fn digest(&self) -> IdentityDigest {
-        (
-            grdr_crypto::sha256_digest(&self.cert),
-            grdr_crypto::sha256_digest(&self.key),
-            self.client_ca
-                .as_deref()
-                .map(|pem| grdr_crypto::sha256_digest(pem.as_slice())),
-        )
-    }
-
-    fn config(
-        &self,
-        name: Option<&ServerName<'_>>,
-        peer_name: Option<&ServerName<'_>>,
-        startup_mode: FipsStartupMode,
-    ) -> io::Result<Arc<ServerConfig>> {
-        let provider = server_crypto_provider(startup_mode)?;
-        let verifier: Arc<dyn ClientCertVerifier> = match self.client_ca.as_deref() {
-            Some(pem) => build_client_verifier(certificates(pem)?, Arc::clone(&provider))?,
-            None => WebPkiClientVerifier::no_client_auth(),
-        };
-        let certs = certificates(&self.cert)?;
-        validate_server_chain(&certs, name, peer_name, &provider)?;
-        let mut keys = PrivateKeyDer::pem_slice_iter(&self.key);
-        let key = keys
-            .next()
-            .ok_or_else(|| invalid("empty TLS private key"))?
-            .map_err(invalid)?;
-        if keys.next().is_some() {
-            return Err(invalid("provide exactly one TLS private key"));
-        }
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(invalid)?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(certs, key)
-            .map_err(invalid)?;
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Ok(Arc::new(config))
     }
 }
 
@@ -365,12 +218,6 @@ impl Listener for HttpsListener {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.tcp.local_addr()
     }
-}
-
-fn certificates(pem: &[u8]) -> io::Result<Vec<CertificateDer<'static>>> {
-    CertificateDer::pem_slice_iter(pem)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)
 }
 
 impl<'a> tower::Service<IncomingStream<'a, HttpsListener>> for HttpsMakeService {

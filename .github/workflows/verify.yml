@@ -181,6 +181,48 @@ jobs:
       - run: cargo clippy --manifest-path desktop/grdr-desktop/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path desktop/grdr-desktop/Cargo.toml --locked
 
+  windows-driver:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    name: Windows driver fmt, clippy, tests and WDK build (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: platform/windows/grdr-driver
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --manifest-path platform/windows/grdr-driver/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path platform/windows/grdr-driver/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml --locked
+      # The kernel image needs the WDK's km headers; the step reports, not skips, when they are absent.
+      - name: Build the kernel image where the WDK is installed
+        run: |
+          kits="/c/Program Files (x86)/Windows Kits/10/Include"
+          if ! compgen -G "$kits/*/km" > /dev/null; then
+            echo "::warning::WDK km headers not found under $kits; kernel image not built"
+            exit 0
+          fi
+          cargo build --manifest-path platform/windows/grdr-driver/Cargo.toml --locked --release --features wdk
+
   deny:
     needs: plan
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'

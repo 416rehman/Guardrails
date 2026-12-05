@@ -10,8 +10,9 @@ use crate::icons;
 use crate::kit::{
     DesktopApp, ledger_header, primary_button, secondary_button, setup_progress, status_inline,
 };
-use crate::theme::{StudioTheme, space};
+use crate::theme::{StudioTheme, icon_size, radius, space};
 use crate::viz::{attention_card, elevated_card};
+use crate::words::tr;
 
 #[must_use]
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
@@ -53,10 +54,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             })
             .build(&t.kit);
 
-    let mut list = col()
-        .w_full()
-        .gap(space::xs())
-        .child(ledger_header("Onboarding steps", "", t));
+    let mut list = col().w_full().gap(space::xs()).child(ledger_header(
+        &tr(MessageKey::DesktopFirstRunStepsHeader),
+        "",
+        t,
+    ));
 
     for step in &vm.steps {
         let (step_glyph, icon_color) = match step.state {
@@ -64,13 +66,24 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             SetupStepState::Pending | SetupStepState::NotChecked => (&icons::SHIELD, t.c.ink_muted),
         };
         let status_el = match step.state {
-            SetupStepState::Done => status_inline("Done", Some(&icons::CHECK_CIRCLE), t.c.allow, t),
-            SetupStepState::Pending => {
-                status_inline("Pending", Some(&icons::ARROW_RIGHT), t.c.ink_muted, t)
-            }
-            SetupStepState::NotChecked => {
-                status_inline("Not checked", Some(&icons::CIRCLE_OFF), t.c.ink_muted, t)
-            }
+            SetupStepState::Done => status_inline(
+                &tr(MessageKey::DesktopFirstRunStepDone),
+                Some(&icons::CHECK_CIRCLE),
+                t.c.allow,
+                t,
+            ),
+            SetupStepState::Pending => status_inline(
+                &tr(MessageKey::DesktopFirstRunStepPending),
+                Some(&icons::ARROW_RIGHT),
+                t.c.ink_muted,
+                t,
+            ),
+            SetupStepState::NotChecked => status_inline(
+                &tr(MessageKey::CommonStateNotChecked),
+                Some(&icons::CIRCLE_OFF),
+                t.c.ink_muted,
+                t,
+            ),
         };
         list = list.child(
             row()
@@ -79,7 +92,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .pb(space::sm())
                 .center_y()
                 .gap(space::md())
-                .child(icon(step_glyph, 16.0).color(icon_color))
+                .child(icon(step_glyph, icon_size::lg()).color(icon_color))
                 .child(
                     col()
                         .grow(1.0)
@@ -103,12 +116,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .w_full()
         .gap(space::md())
         .child(
-            text("First run setup")
+            text(tr(MessageKey::DesktopFirstRunTitle))
                 .font(t.display_headline)
                 .color(t.c.ink_primary),
         )
         .child(
-            text("Read-only agent scan complete. Choose Protected so your agents cannot remove hooks or local rules.")
+            text(tr(MessageKey::DesktopFirstRunIntro))
                 .font(t.body)
                 .color(t.c.ink_secondary)
                 .wrap()
@@ -117,7 +130,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .child(
             elevated_card(
                 "first-run-stage",
-                12.0,
+                radius::lg(),
                 t,
                 col()
                     .w_full()
@@ -128,13 +141,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             .w_full()
                             .center_y()
                             .gap(space::sm())
-                            .child(icon(&icons::SHIELD_CHECK, 15.0).color(t.c.accent))
+                            .child(icon(&icons::SHIELD_CHECK, icon_size::lg()).color(t.c.accent))
                             .child(
-                                text("Setup progress")
+                                text(tr(MessageKey::DesktopFirstRunProgress))
                                     .font(t.body_strong)
                                     .color(t.c.ink_primary),
-                            )
-                            ,
+                            ),
                     )
                     .child(setup_progress(done, total, t)),
             )
@@ -146,9 +158,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .center_y()
                 .child(profile_picker)
                 .child(
-                    text(if read_only { recommendation } else { String::new() })
-                        .font(t.caption)
-                        .color(t.c.ink_secondary),
+                    text(if read_only {
+                        recommendation
+                    } else {
+                        String::new()
+                    })
+                    .font(t.caption)
+                    .color(t.c.ink_secondary),
                 )
                 .child(if read_only {
                     crate::kit::locked_button("confirm-protection-btn", &confirm_label, t)
@@ -162,7 +178,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     if let Some(ref prop) = app.vm.pending_widening {
         let banner = attention_card(
             "first-run-widening",
-            12.0,
+            radius::lg(),
             t,
             row()
                 .w_full()
@@ -183,7 +199,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 )
                 .child(secondary_button(
                     "first-run-widen-cancel",
-                    "Keep Protected",
+                    &tr(MessageKey::DesktopActionKeepProtected),
                     t,
                     |s| {
                         s.dispatch(Intent::DismissWidening);
@@ -191,7 +207,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 ))
                 .child(primary_button(
                     "first-run-widen-confirm",
-                    "Confirm step-up",
+                    &tr(MessageKey::DesktopActionConfirmStepUp),
                     t,
                     |s| {
                         s.dispatch(Intent::ConfirmWidening);

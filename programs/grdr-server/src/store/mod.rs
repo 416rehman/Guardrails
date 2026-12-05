@@ -107,6 +107,7 @@ mod surfaces_respond_webauthn;
 mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
+pub(crate) mod tls_pins;
 pub(crate) mod users;
 
 pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
@@ -178,6 +179,7 @@ pub struct AppState {
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
+    pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
 }
 
 impl AppState {
@@ -328,6 +330,7 @@ impl AppState {
         Ok(Self {
             limits: Arc::new(limits),
             kv,
+            tls_rotation: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

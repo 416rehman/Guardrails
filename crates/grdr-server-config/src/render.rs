@@ -61,6 +61,10 @@ pub struct RenderTlsBoot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_file: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cert_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_key_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub operator_cert_file: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operator_key_file: Option<PathBuf>,
@@ -81,6 +85,8 @@ impl RenderTlsBoot {
     fn is_empty(&self) -> bool {
         self.cert_file.is_none()
             && self.key_file.is_none()
+            && self.next_cert_file.is_none()
+            && self.next_key_file.is_none()
             && self.operator_cert_file.is_none()
             && self.operator_key_file.is_none()
             && self.ca_file.is_none()
@@ -149,6 +155,8 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         && parsed.keys.pkcs11_socket.is_none();
     let tls_empty = parsed.tls.cert_file.is_none()
         && parsed.tls.key_file.is_none()
+        && parsed.tls.next_cert_file.is_none()
+        && parsed.tls.next_key_file.is_none()
         && parsed.tls.operator_cert_file.is_none()
         && parsed.tls.operator_key_file.is_none()
         && parsed.tls.ca_file.is_none()
