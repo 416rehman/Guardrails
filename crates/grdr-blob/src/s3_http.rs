@@ -27,6 +27,7 @@ pub(crate) enum S3HttpMethod {
     Put,
     Head,
     Delete,
+    Post,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,9 @@ pub(crate) struct S3HttpResponse {
     pub(crate) status: S3ResponseStatus,
     pub(crate) etag: Option<String>,
     pub(crate) version_id: Option<String>,
+    pub(crate) delete_marker: bool,
+    /// The `Server` header, which names the S3 implementation.
+    pub(crate) server: Option<String>,
     pub(crate) content_length: u64,
     pub(crate) body: Vec<u8>,
 }
@@ -111,6 +115,7 @@ impl S3HttpMethod {
             Self::Put => "PUT",
             Self::Head => "HEAD",
             Self::Delete => "DELETE",
+            Self::Post => "POST",
         }
     }
 
@@ -120,6 +125,7 @@ impl S3HttpMethod {
             Self::Put => Method::PUT,
             Self::Head => Method::HEAD,
             Self::Delete => Method::DELETE,
+            Self::Post => Method::POST,
         }
     }
 }
@@ -362,6 +368,16 @@ async fn execute_single_request(
         .get("x-amz-version-id")
         .and_then(|v| v.to_str().ok())
         .map(ToString::to_string);
+    let delete_marker = resp
+        .headers()
+        .get("x-amz-delete-marker")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    let server = resp
+        .headers()
+        .get(reqwest::header::SERVER)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
     let content_length_hdr = resp
         .headers()
         .get(reqwest::header::CONTENT_LENGTH)
@@ -406,6 +422,8 @@ async fn execute_single_request(
         status: S3ResponseStatus::from_code(status_raw.as_u16()),
         etag,
         version_id,
+        delete_marker,
+        server,
         content_length,
         body,
     })

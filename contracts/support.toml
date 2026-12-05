@@ -54,10 +54,16 @@ embedded = "sqlite-log"
 ha = "postgresql-log"
 distributed = "nats-jetstream-2.15.2"
 
+[platform.nats]
+# Leafnode and MQTT default ports; preflight refuses a NATS host that answers on either.
+unused_listener_ports = ["7422", "1883"]
+
 [platform.object_stores]
 tier1 = ["aws-s3", "gcs", "azure-blob", "seaweedfs-4.53", "ceph-rgw"]
 tier2 = ["s3-compatible-conformant"]
 excluded = ["minio-archived"]
+# The `Server` response header text each tested S3 implementation sends.
+tier1_server_headers = ["aws-s3=AmazonS3", "seaweedfs-4.53=SeaweedFS", "ceph-rgw=Ceph"]
 
 [agents]
 tier1 = ["claude-code", "codex", "cursor", "copilot-cli"]

@@ -444,6 +444,8 @@ pub struct ServerRelationalLimits {
     pub migration_lock_poll_ms: u64,
     pub sqlite_busy_timeout_ms: u64,
     pub schema_health_interval_ms: u64,
+    pub migration_copy_chunk_bytes: usize,
+    pub migration_bus_batch: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,6 +476,7 @@ pub struct ServerPreflightLimits {
     pub tcp_probe_timeout_ms: u64,
     pub pg_wire_timeout_ms: u64,
     pub probe_http_timeout_s: u64,
+    pub s3_data_probe_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
     pub max_pg_query_rows: usize,

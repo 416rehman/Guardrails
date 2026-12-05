@@ -301,6 +301,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "migration_lock_poll_ms",
             "sqlite_busy_timeout_ms",
             "schema_health_interval_ms",
+            "migration_copy_chunk_bytes",
+            "migration_bus_batch",
         ],
     ),
     (
@@ -333,6 +335,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "tcp_probe_timeout_ms",
             "pg_wire_timeout_ms",
             "probe_http_timeout_s",
+            "s3_data_probe_timeout_s",
             "max_pg_wire_frame_bytes",
             "max_pg_frames",
             "max_pg_query_rows",
