@@ -683,3 +683,47 @@ async fn siem_sink_reaches_an_internal_range_only_once_the_organisation_allows_i
         .expect("allowed range delivers");
     assert!(matches!(delivered, DeliveryOutcome::Delivered { .. }));
 }
+
+const PACK_MARKERS_YAML: &str =
+    include_str!("../../../packs/credential-locator/lists/secret-markers.yaml");
+const PACK_LOCATORS_YAML: &str =
+    include_str!("../../../packs/credential-locator/lists/locators.yaml");
+
+#[test]
+fn default_markers_are_the_credential_locator_pack_content() {
+    let from_pack =
+        SecretMarkerPack::from_pack_lists(PACK_MARKERS_YAML, PACK_LOCATORS_YAML).expect("pack");
+    assert_eq!(&from_pack, default_secret_markers());
+    assert_eq!(from_pack.schema, "grdr.secret-markers.v1");
+    for pfx in ["sk-", "ghp_", "github_pat_", "AKIA", "Bearer ", "xoxb-"] {
+        assert!(from_pack.token_prefixes.iter().any(|p| p == pfx), "{pfx}");
+    }
+}
+
+#[test]
+fn pack_with_an_extra_prefix_hides_values_with_that_prefix() {
+    let value = "acmecorp_live_9f8e7d6c5b4a";
+    let default = default_secret_markers();
+    assert_ne!(
+        redact_untrusted_text_with(value, RedactionPolicy::StrictP8, default),
+        default.replacement
+    );
+
+    let extended = PACK_MARKERS_YAML.replacen(
+        "token_prefixes:",
+        "token_prefixes:\n  - \"acmecorp_live_\"",
+        1,
+    );
+    let pack = SecretMarkerPack::from_pack_lists(&extended, PACK_LOCATORS_YAML).expect("pack");
+    assert!(pack.token_prefixes.iter().any(|p| p == "acmecorp_live_"));
+    assert_eq!(
+        redact_untrusted_text_with(value, RedactionPolicy::StrictP8, &pack),
+        pack.replacement
+    );
+}
+
+#[test]
+fn pack_without_token_prefixes_is_rejected() {
+    let no_prefixes = "schema: grdr.secret-markers.v1\nauth_headers:\n  - \"authorization\"\n";
+    assert!(SecretMarkerPack::from_pack_lists(no_prefixes, PACK_LOCATORS_YAML).is_err());
+}

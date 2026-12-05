@@ -12,7 +12,8 @@ use url::Url;
 use crate::ExportError;
 
 const EMBEDDED_BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
-const EMBEDDED_SECRET_MARKERS_YAML: &str = include_str!("../patterns/secret-markers.yaml");
+const EMBEDDED_SECRET_MARKERS_YAML: &str =
+    include_str!("../../../packs/credential-locator/lists/secret-markers.yaml");
 const EMBEDDED_LOCATORS_YAML: &str =
     include_str!("../../../packs/credential-locator/lists/locators.yaml");
 
@@ -63,7 +64,15 @@ impl Default for SecretMarkerPack {
 }
 
 impl SecretMarkerPack {
-    pub fn from_yaml(raw: &str) -> Result<Self, ExportError> {
+    /// Builds the marker set from the credential-locator pack's `lists/secret-markers.yaml` and
+    /// the `prefix` of every entry in its `lists/locators.yaml`.
+    pub fn from_pack_lists(markers_yaml: &str, locators_yaml: &str) -> Result<Self, ExportError> {
+        let mut pack = Self::from_markers_yaml(markers_yaml)?;
+        pack.merge_locator_prefixes(locators_yaml);
+        Ok(pack)
+    }
+
+    fn from_markers_yaml(raw: &str) -> Result<Self, ExportError> {
         let mut schema = String::new();
         let mut max_redacted_chars = DEFAULT_REDACT_MAX_CHARS;
         let mut replacement = DEFAULT_REDACT_REPLACEMENT.to_owned();
@@ -138,7 +147,7 @@ impl SecretMarkerPack {
         })
     }
 
-    pub fn merge_credential_locators_yaml(&mut self, locators_yaml: &str) {
+    fn merge_locator_prefixes(&mut self, locators_yaml: &str) {
         let mut seen: BTreeSet<String> = self.token_prefixes.iter().cloned().collect();
         let mut current_prefix: Option<String> = None;
 
@@ -174,18 +183,14 @@ pub fn embedded_brand_identity() -> &'static BrandExportIdentity {
 #[must_use]
 pub fn default_secret_markers() -> &'static SecretMarkerPack {
     DEFAULT_SECRET_MARKERS.get_or_init(|| {
-        let mut pack =
-            SecretMarkerPack::from_yaml(EMBEDDED_SECRET_MARKERS_YAML).unwrap_or_else(|_| {
-                SecretMarkerPack {
-                    schema: "fallback".to_owned(),
-                    max_redacted_chars: DEFAULT_REDACT_MAX_CHARS,
-                    replacement: DEFAULT_REDACT_REPLACEMENT.to_owned(),
-                    token_prefixes: Vec::new(),
-                    auth_headers: Vec::new(),
-                }
-            });
-        pack.merge_credential_locators_yaml(EMBEDDED_LOCATORS_YAML);
-        pack
+        SecretMarkerPack::from_pack_lists(EMBEDDED_SECRET_MARKERS_YAML, EMBEDDED_LOCATORS_YAML)
+            .unwrap_or_else(|_| SecretMarkerPack {
+                schema: "fallback".to_owned(),
+                max_redacted_chars: DEFAULT_REDACT_MAX_CHARS,
+                replacement: DEFAULT_REDACT_REPLACEMENT.to_owned(),
+                token_prefixes: Vec::new(),
+                auth_headers: Vec::new(),
+            })
     })
 }
 

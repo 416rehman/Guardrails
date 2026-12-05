@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
 
 use grdr_egress::{DeliveryOutcome, pin_url};
+use grdr_export::{default_secret_markers, is_sensitive_header_name};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,12 +19,6 @@ use crate::test_support::strict_policy;
 const CASSETTE_MAX_AGE_SECS: i64 = 90 * 86_400;
 const SUNSET_WARNING_DAYS: i64 = 180;
 const SCRUBBED_TOKEN: &str = "[scrubbed]";
-const EMBEDDED_SECRET_MARKERS_YAML: &str =
-    include_str!("../../grdr-export/patterns/secret-markers.yaml");
-const EMBEDDED_LOCATORS_YAML: &str =
-    include_str!("../../../packs/credential-locator/lists/locators.yaml");
-
-static CACHED_SCRUB_PACK: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScaffoldedIntegration {
@@ -80,58 +74,9 @@ pub struct FaultVariantReport {
     pub detail: String,
 }
 
-fn load_cached_scrub_pack() -> &'static (Vec<String>, Vec<String>) {
-    CACHED_SCRUB_PACK.get_or_init(|| {
-        let mut prefixes = Vec::new();
-        let mut headers = Vec::new();
-        let mut section = 0_u8;
-        for raw in EMBEDDED_SECRET_MARKERS_YAML.lines() {
-            let trimmed = raw.split('#').next().unwrap_or("").trim();
-            if trimmed == "token_prefixes:" {
-                section = 1;
-            } else if trimmed == "auth_headers:" {
-                section = 2;
-            } else if let Some(item) = trimmed.strip_prefix("- ") {
-                let val = item.trim().trim_matches('"').trim_matches('\'');
-                if !val.is_empty() {
-                    if section == 1 {
-                        prefixes.push(val.to_owned());
-                    } else if section == 2 {
-                        headers.push(val.to_ascii_lowercase());
-                    }
-                }
-            } else if trimmed.contains(':') {
-                section = 0;
-            }
-        }
-        let mut seen: BTreeSet<String> = prefixes.iter().cloned().collect();
-        let mut current_prefix: Option<String> = None;
-        for raw in EMBEDDED_LOCATORS_YAML.lines() {
-            let trimmed = raw.split('#').next().unwrap_or("").trim();
-            if trimmed.starts_with("- id:") {
-                if let Some(p) = current_prefix.take()
-                    && p.len() >= 3
-                    && seen.insert(p.clone())
-                {
-                    prefixes.push(p);
-                }
-            } else if let Some(val) = trimmed.strip_prefix("prefix:") {
-                current_prefix = Some(val.trim().trim_matches('"').trim_matches('\'').to_owned());
-            }
-        }
-        if let Some(p) = current_prefix
-            && p.len() >= 3
-            && seen.insert(p.clone())
-        {
-            prefixes.push(p);
-        }
-        (prefixes, headers)
-    })
-}
-
 #[must_use]
 pub fn load_dynamic_scrub_markers() -> Vec<String> {
-    load_cached_scrub_pack().0.clone()
+    default_secret_markers().token_prefixes.clone()
 }
 
 #[must_use]
@@ -355,8 +300,7 @@ pub async fn run_fault_injection_suite(
 }
 
 fn is_sensitive_header(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    load_cached_scrub_pack().1.iter().any(|h| h == &lower)
+    is_sensitive_header_name(name, default_secret_markers())
 }
 
 fn scrub_text(input: &str, markers: &[String]) -> String {
