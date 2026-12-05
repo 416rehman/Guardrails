@@ -155,6 +155,7 @@ fn run_airgap(cmd: AirgapCommand) -> Result<ExitCode, AirgapCliError> {
 #[cfg(test)]
 #[path = "airgap_pack_tests.rs"]
 mod airgap_pack_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 #[path = "verify_artefact_offline_tests.rs"]
 mod verify_artefact_offline_tests;
