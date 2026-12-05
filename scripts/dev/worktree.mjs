@@ -21,7 +21,6 @@ const POSIX_GIT_PROC_RE = /^git(-|$)/;
 
 export function resolveWorktreeRoot(repoRoot, env = process.env) {
   if (env.GRDR_WT_ROOT && env.GRDR_WT_ROOT.trim()) return resolve(env.GRDR_WT_ROOT.trim());
-  if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-wt";
   return resolve(repoRoot, ".worktrees");
 }
 
