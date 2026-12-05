@@ -23,9 +23,9 @@ use crate::approval_ops::{
     MAX_APPROVAL_BYTES, approval_action_digest as action_digest, device_max_grade,
 };
 use crate::approval_streaks::{
-    approval_session, evict_for_capacity, record_outcome, refresh_expired,
+    entry_frozen, evict_for_capacity, record_outcome, refresh_expired,
     refresh_expired_with_persist, reserve_session, save_approvals, stage_approvals_in_memory,
-    streak_active, valid_queue_identity,
+    valid_queue_identity,
 };
 use crate::decision::ApprovalRequirement;
 use crate::grant_ops::{insert_queued_grant, policy_rules};
@@ -41,13 +41,7 @@ const APPROVAL_IDENTITY_MAX_BYTES: usize = 256;
 
 /// Whether `caller` may see, answer or spend the approval: the owner predicate of every Grant.
 fn may_act_for(entry: &StoredLocalApproval, caller: &CallerPrincipal) -> bool {
-    caller.may_use_grants_of(&CallerPrincipal::from_stored(entry.owner.clone()))
-}
-
-/// The owner itself, account and containment: a retry reuses or replaces only its own request.
-fn is_owner(entry: &StoredLocalApproval, caller: &CallerPrincipal) -> bool {
-    let owner = CallerPrincipal::from_stored(entry.owner.clone());
-    caller.may_use_grants_of(&owner) && owner.may_use_grants_of(caller)
+    caller.may_use_grants_of_stored(&entry.owner)
 }
 
 fn grant_note(entry: &StoredLocalApproval) -> Option<String> {
@@ -58,13 +52,13 @@ fn grant_note(entry: &StoredLocalApproval) -> Option<String> {
 pub(crate) fn grant_visible(data: &DaemonData, id: &str, caller: &CallerPrincipal) -> bool {
     if id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
         return data.approvals.iter().any(|entry| {
-            may_act_for(entry, caller)
-                && matches!(&entry.approval.request.state, ApprovalState::Approved { grant_id, .. } if grant_id == id)
+            matches!(&entry.approval.request.state, ApprovalState::Approved { grant_id, .. } if grant_id == id)
+                && may_act_for(entry, caller)
         });
     }
     data.local_grant_owners
         .get(id)
-        .is_none_or(|owner| caller.same_account(owner))
+        .is_none_or(|owner| caller.may_use_grants_of(owner))
 }
 
 pub(crate) fn matches_grant(
@@ -170,11 +164,11 @@ pub(crate) fn queue(
     let mut approvals = data.approvals.clone();
     if let Some(existing) = approvals.iter_mut().find(|entry| {
         let approval = &entry.approval;
-        is_owner(entry, caller)
-            && pending(&approval.request.state)
+        pending(&approval.request.state)
+            && approval.action_digest == action_digest
             && approval.request.session_id == req.session_id
             && approval.request.rule_id == rule_id
-            && approval.action_digest == action_digest
+            && caller.is_stored_owner(&entry.owner)
     }) {
         if existing.policy_context == requirement.policy_context {
             let grade = existing.approval.request.required_grade.max(required_grade);
@@ -308,11 +302,7 @@ fn answer(
     let click_approval = entry.approval.click_approval;
     let entry_for_grant = entry.clone();
     let mut streaks = data.approval_streaks.clone();
-    if decision == ApprovalAnswer::ApproveOnce
-        && streaks
-            .get(&approval_session(entry))
-            .is_some_and(|record| streak_active(record, now))
-    {
+    if decision == ApprovalAnswer::ApproveOnce && entry_frozen(&streaks, entry, now) {
         return Err("This session is frozen after denied or unanswered approvals.".to_owned());
     }
     let request = &mut entry.approval.request;
@@ -418,7 +408,7 @@ pub(crate) fn dispatch(
                 .approvals
                 .iter()
                 .filter(|entry| {
-                    may_act_for(entry, caller) && pending(&entry.approval.request.state)
+                    pending(&entry.approval.request.state) && may_act_for(entry, caller)
                 })
                 .map(|entry| visible_approval(&data, entry))
                 .collect();
@@ -495,7 +485,7 @@ pub(crate) fn dispatch(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use grdr_crypto::approver_test_keys::TestApproverKey;
     use grdr_fastpath::{FastActionClass, FastVerdict};
@@ -507,7 +497,7 @@ mod tests {
         DecideVerdictFrame, EngineResultFrame, WireControlPoint, WireVerdict,
     };
 
-    fn queue(
+    pub(crate) fn queue(
         data: &mut DaemonData,
         req: &DecideRequestFrame,
         frame: &DecideVerdictFrame,
@@ -528,7 +518,7 @@ mod tests {
         )
     }
 
-    fn eligible_grants(
+    pub(crate) fn eligible_grants(
         data: &DaemonData,
         req: &DecideRequestFrame,
         caller: &CallerPrincipal,
@@ -538,7 +528,7 @@ mod tests {
         crate::grant_ops::eligible_grant_ids(data, req, origin, Some(caller), now)
     }
 
-    fn prove(
+    pub(crate) fn prove(
         data: &mut DaemonData,
         id: &str,
         caller: &CallerPrincipal,
@@ -2073,172 +2063,6 @@ mod tests {
                 );
             }
         }
-        drop(state);
-        std::fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn contained_callers_never_spend_or_replace_a_standard_owners_approval() {
-        let base = crate::dir_guard::private_ephemeral_base_dir()
-            .join(format!("grdr-approval-c-{}", uuid::Uuid::now_v7().simple()));
-        let state =
-            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
-                .unwrap();
-        let standard = CallerPrincipal {
-            uid: Some(501),
-            windows_sid: None,
-            containment: crate::types::Containment::Standard,
-        };
-        let contained = CallerPrincipal {
-            containment: crate::types::Containment::Contained,
-            ..standard.clone()
-        };
-        let now = now_wall_checked().unwrap();
-        let mut data = state.inner.lock().unwrap();
-        let key = crate::approval_ops::tests::install_approver(&mut data, ApprovalGrade::G1);
-        data.packs.push(PolicyPack {
-            id: "local.contained".into(),
-            name: "Contained".into(),
-            description: String::new(),
-            version: "1".into(),
-            channel: "local".into(),
-            rules: vec![PolicyRule {
-                id: "local.c1".into(),
-                title: "Contained review".into(),
-                description: String::new(),
-                mode: Mode::Ask,
-                min_grade: ApprovalGrade::G0,
-                enabled: true,
-                locked: false,
-                matcher: RuleMatch {
-                    action_classes: vec![ActionClass::FileRead],
-                    target_prefixes: vec!["/work/".into()],
-                    target_contains: vec![],
-                    agents: vec![],
-                },
-                hits: 0,
-                would_ask_hits: 0,
-                would_block_hits: 0,
-                reason_template: String::new(),
-                cedar: None,
-            }],
-            key_id: None,
-            signature: None,
-        });
-        let req = DecideRequestFrame {
-            session_id: "sess-c".into(),
-            target: "/work/c.txt".into(),
-            control_point: WireControlPoint::Hook as i32,
-            action_class: WireActionClass::FileRead as i32,
-            ..Default::default()
-        };
-        let frame = DecideVerdictFrame {
-            rule_id: "local.c1".into(),
-            receipt_id: "rcp-c".into(),
-            ..Default::default()
-        };
-        let requirement = || ApprovalRequirement {
-            min_grade: Some(ApprovalGrade::G0),
-            policy_context: Some("d".repeat(64)),
-            ..Default::default()
-        };
-        let approve = |data: &mut DaemonData, id: &str| {
-            let proof = prove(data, id, &standard, &req.target, &key, now);
-            let index = data
-                .approvals
-                .iter()
-                .position(|e| e.approval.request.id == id)
-                .unwrap();
-            answer(
-                data,
-                index,
-                ApprovalAnswer::ApproveOnce,
-                Some(proof),
-                &standard,
-                now,
-            )
-            .unwrap();
-        };
-        let state_of = |data: &DaemonData, id: &str| {
-            data.approvals
-                .iter()
-                .find(|e| e.approval.request.id == id)
-                .map(|e| e.approval.request.state.clone())
-                .unwrap()
-        };
-
-        let standard_apr = queue(&mut data, &req, &frame, &standard, requirement(), now).unwrap();
-        let standard_id = standard_apr.request.id;
-        assert_eq!(data.approvals.first().unwrap().owner, standard.to_stored());
-
-        // A contained retry of the same action queues its own request and leaves the
-        // standard owner's pending request waiting.
-        let contained_apr = queue(&mut data, &req, &frame, &contained, requirement(), now).unwrap();
-        let contained_id = contained_apr.request.id;
-        assert_ne!(contained_id, standard_id);
-        assert!(pending(&state_of(&data, &standard_id)));
-        let waiting_for = |data: &DaemonData, caller: &CallerPrincipal| -> Vec<String> {
-            data.approvals
-                .iter()
-                .filter(|e| may_act_for(e, caller) && pending(&e.approval.request.state))
-                .map(|e| e.approval.request.id.clone())
-                .collect()
-        };
-        assert_eq!(waiting_for(&data, &contained), vec![contained_id.clone()]);
-        assert_eq!(waiting_for(&data, &standard).len(), 2);
-
-        // A standard retry reuses its own request, never the contained one.
-        let repeated = queue(&mut data, &req, &frame, &standard, requirement(), now).unwrap();
-        assert_eq!(repeated.request.id, standard_id);
-        assert!(pending(&state_of(&data, &contained_id)));
-
-        approve(&mut data, &standard_id);
-        assert!(matches_grant(
-            &data,
-            &standard_id,
-            &req,
-            &standard,
-            DecisionOrigin::Interactive
-        ));
-        assert!(!matches_grant(
-            &data,
-            &standard_id,
-            &req,
-            &contained,
-            DecisionOrigin::Interactive
-        ));
-        assert!(grant_visible(&data, &standard_id, &standard));
-        assert!(!grant_visible(&data, &standard_id, &contained));
-        assert!(
-            eligible_grants(&data, &req, &contained, now, DecisionOrigin::Interactive).is_empty()
-        );
-        assert_eq!(
-            eligible_grants(&data, &req, &standard, now, DecisionOrigin::Interactive),
-            vec![standard_id.clone()]
-        );
-
-        // A contained owner's approval stays usable by that contained caller and by its account.
-        approve(&mut data, &contained_id);
-        assert!(matches_grant(
-            &data,
-            &contained_id,
-            &req,
-            &contained,
-            DecisionOrigin::Interactive
-        ));
-        assert!(grant_visible(&data, &contained_id, &contained));
-        assert_eq!(
-            eligible_grants(&data, &req, &contained, now, DecisionOrigin::Interactive),
-            vec![contained_id.clone()]
-        );
-        assert!(matches_grant(
-            &data,
-            &contained_id,
-            &req,
-            &standard,
-            DecisionOrigin::Interactive
-        ));
-        drop(data);
         drop(state);
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::domain_sha256_hex;
 use grdr_model::{APPROVAL_STREAK_LIMIT, ApprovalState, Grant, LocalClickApproval};
-use grdr_store_local::{StoredApprovalStreak, StoredLocalApproval};
+use grdr_store_local::{
+    StoredApprovalStreak, StoredContainment, StoredLocalApproval, StoredPrincipal,
+};
 use jiff::Timestamp;
 
 use crate::grant_ops::MAX_ACTIVE_GRANTS;
@@ -63,16 +65,61 @@ pub(crate) fn streak_active(entry: &StoredApprovalStreak, now: Timestamp) -> boo
         && now.as_second().saturating_sub(entry.updated_at_unix_s) < streak_ttl_s()
 }
 
-fn session_key(uid: Option<u32>, sid: Option<&str>, session_id: &str) -> String {
-    let identity = format!("{uid:?}\0{}\0{session_id}", sid.unwrap_or_default());
-    domain_sha256_hex("grdr.local.approval.session.v1", identity.as_bytes())
+/// The streak and capacity key of one owner's session. Containment is part of the owner, so a
+/// contained caller's requests never count against, evict or freeze its account's standard ones.
+fn session_key(
+    owner: &StoredPrincipal,
+    containment: StoredContainment,
+    session_id: &str,
+) -> String {
+    let containment = match containment {
+        StoredContainment::Standard => "standard",
+        StoredContainment::Contained => "contained",
+    };
+    let identity = format!(
+        "{:?}\0{}\0{containment}\0{session_id}",
+        owner.uid,
+        owner.windows_sid.as_deref().unwrap_or_default()
+    );
+    domain_sha256_hex("grdr.local.approval.session.v2", identity.as_bytes())
 }
 
 pub(crate) fn approval_session(entry: &StoredLocalApproval) -> String {
     session_key(
-        entry.owner.uid,
-        entry.owner.windows_sid.as_deref(),
+        &entry.owner,
+        entry.owner.containment,
         &entry.approval.request.session_id,
+    )
+}
+
+/// Whether this owner's session is frozen: by its own streak and, for a contained owner, also by
+/// the standard streak of its account, so containment never lifts a freeze. Never the reverse.
+fn session_frozen(
+    streaks: &BTreeMap<String, StoredApprovalStreak>,
+    owner: &StoredPrincipal,
+    session_id: &str,
+    now: Timestamp,
+) -> bool {
+    let active = |containment| {
+        streaks
+            .get(&session_key(owner, containment, session_id))
+            .is_some_and(|entry| streak_active(entry, now))
+    };
+    active(owner.containment)
+        || (owner.containment == StoredContainment::Contained
+            && active(StoredContainment::Standard))
+}
+
+pub(crate) fn entry_frozen(
+    streaks: &BTreeMap<String, StoredApprovalStreak>,
+    entry: &StoredLocalApproval,
+    now: Timestamp,
+) -> bool {
+    session_frozen(
+        streaks,
+        &entry.owner,
+        &entry.approval.request.session_id,
+        now,
     )
 }
 
@@ -82,10 +129,7 @@ pub(crate) fn frozen(
     session_id: &str,
     now: Timestamp,
 ) -> bool {
-    let key = session_key(caller.uid, caller.windows_sid.as_deref(), session_id);
-    data.approval_streaks
-        .get(&key)
-        .is_some_and(|entry| streak_active(entry, now))
+    session_frozen(&data.approval_streaks, &caller.to_stored(), session_id, now)
 }
 
 pub(crate) fn reserve_session(
@@ -233,13 +277,12 @@ pub(crate) fn evict_for_capacity(
             continue;
         }
         let mut session_counts: BTreeMap<String, usize> = BTreeMap::new();
-        let mut owner_counts: BTreeMap<(Option<u32>, Option<&str>), usize> = BTreeMap::new();
+        let mut owner_counts: BTreeMap<&StoredPrincipal, usize> = BTreeMap::new();
         for entry in approvals.iter() {
             if matches!(entry.approval.request.state, ApprovalState::Pending { .. }) {
                 let sess_slot = session_counts.entry(approval_session(entry)).or_insert(0);
                 *sess_slot = sess_slot.saturating_add(1);
-                let owner = (entry.owner.uid, entry.owner.windows_sid.as_deref());
-                let owner_slot = owner_counts.entry(owner).or_insert(0);
+                let owner_slot = owner_counts.entry(&entry.owner).or_insert(0);
                 *owner_slot = owner_slot.saturating_add(1);
             }
         }
@@ -254,10 +297,7 @@ pub(crate) fn evict_for_capacity(
                     .get(&approval_session(entry))
                     .copied()
                     .unwrap_or(0);
-                let owner_count = owner_counts
-                    .get(&(entry.owner.uid, entry.owner.windows_sid.as_deref()))
-                    .copied()
-                    .unwrap_or(0);
+                let owner_count = owner_counts.get(&entry.owner).copied().unwrap_or(0);
                 (
                     session_count,
                     owner_count,
@@ -344,9 +384,7 @@ fn commit_approvals(
 ) -> Result<(), String> {
     for entry in &mut approvals {
         if matches!(entry.approval.request.state, ApprovalState::Pending { .. })
-            && streaks
-                .get(&approval_session(entry))
-                .is_some_and(|record| streak_active(record, now))
+            && entry_frozen(&streaks, entry, now)
         {
             entry.approval.click_approval = LocalClickApproval::SessionFrozen;
         }

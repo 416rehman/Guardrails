@@ -116,11 +116,10 @@ pub struct PersistedDaemonSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StoredLocalApproval {
     pub approval: grdr_model::LocalApproval,
-    /// Who queued the request. Flattened, so the account fields sit beside `approval`, and an
-    /// entry without `containment` loads as Standard: the owner no contained caller may act for.
-    #[serde(flatten)]
+    /// Who queued the request, account and containment.
     pub owner: StoredPrincipal,
     pub policy_context: Option<String>,
     pub target_fingerprint: String,
@@ -683,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn local_approval_owner_keeps_containment_and_defaults_to_standard() {
+    fn local_approval_owner_keeps_containment_refuses_stray_keys_and_defaults_to_standard() {
         let now = Timestamp::from_second(1_700_000_000).unwrap();
         let entry = StoredLocalApproval {
             approval: grdr_model::LocalApproval {
@@ -717,11 +716,19 @@ mod tests {
             target_fingerprint: "fp".into(),
         };
         let mut json = serde_json::to_value(&entry).unwrap();
-        assert_eq!(json["containment"], "contained");
-        assert_eq!(json["uid"], 7);
+        assert_eq!(json["owner"]["containment"], "contained");
+        assert_eq!(json["owner"]["uid"], 7);
         let decoded: StoredLocalApproval = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(decoded, entry);
-        json.as_object_mut().unwrap().remove("containment");
+
+        let mut stray = json.clone();
+        stray["uid"] = 7.into();
+        assert!(serde_json::from_value::<StoredLocalApproval>(stray).is_err());
+        let mut stray_owner = json.clone();
+        stray_owner["owner"]["session"] = "x".into();
+        assert!(serde_json::from_value::<StoredLocalApproval>(stray_owner).is_err());
+
+        json["owner"].as_object_mut().unwrap().remove("containment");
         let decoded: StoredLocalApproval = serde_json::from_value(json).unwrap();
         assert_eq!(decoded.owner.containment, StoredContainment::Standard);
     }
