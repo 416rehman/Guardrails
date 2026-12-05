@@ -7,7 +7,8 @@
 //! callout (hard block clearing `FWPS_RIGHT_ACTION_WRITE`).
 
 use core::ffi::c_void;
-use core::ptr::null_mut;
+use core::mem::MaybeUninit;
+use core::ptr::{NonNull, null_mut};
 
 use grdr_windows_wire::driver_engine::HookDecision;
 use grdr_windows_wire::driver_wire::{
@@ -326,16 +327,21 @@ unsafe fn resolve_file_path(
 ) -> usize {
     // SAFETY: Releases FltFileNameInformation on success; falls back to FileObject.FileName.
     unsafe {
-        let mut name_info: *mut FltFileNameInformation = null_mut();
+        let mut name_info_raw = MaybeUninit::<*mut FltFileNameInformation>::uninit();
         let status = FltGetFileNameInformation(
             data,
             FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT,
-            &mut name_info,
+            name_info_raw.as_mut_ptr(),
         );
-        if nt_success(status) && !name_info.is_null() {
-            let _ = FltParseFileNameInformation(name_info);
-            let len = copy_unicode_string(&mut (*name_info).name, out);
-            FltReleaseFileNameInformation(name_info);
+        let name_info = if nt_success(status) {
+            NonNull::new(name_info_raw.assume_init())
+        } else {
+            None
+        };
+        if let Some(mut name_info) = name_info {
+            let _ = FltParseFileNameInformation(name_info.as_ptr());
+            let len = copy_unicode_string(&mut name_info.as_mut().name, out);
+            FltReleaseFileNameInformation(name_info.as_ptr());
             return len;
         }
         if !flt_objects.is_null() && !(*flt_objects).file_object.is_null() {

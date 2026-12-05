@@ -6,8 +6,8 @@
 //! rundown-protected `FltSendMessage` with deadline validation, and daemon control message
 //! dispatch (`TRACKED_PID_SYNC`, `FLOOR_TABLE_SYNC`, `FLOOR_VERDICT`).
 
-use core::mem::size_of;
-use core::ptr::null_mut;
+use core::mem::{MaybeUninit, size_of};
+use core::ptr::{NonNull, null_mut};
 
 use grdr_windows_wire::driver_engine::DaemonReplyOutcome;
 use grdr_windows_wire::driver_wire::{
@@ -225,15 +225,20 @@ unsafe fn caller_is_local_system() -> bool {
         if token.is_null() {
             return false;
         }
-        let mut token_user_raw: PVOID = null_mut();
-        let status = SeQueryInformationToken(token, TOKEN_USER_CLASS, &mut token_user_raw);
-        let is_system = if nt_success(status) && !token_user_raw.is_null() {
-            let user = &*(token_user_raw.cast::<TokenUserMinimal>());
-            let eq = RtlEqualSid(user.sid, (*SeExports).se_local_system_sid) != 0;
-            ExFreePool(token_user_raw);
-            eq
+        let mut token_user_raw = MaybeUninit::<PVOID>::uninit();
+        let status = SeQueryInformationToken(token, TOKEN_USER_CLASS, token_user_raw.as_mut_ptr());
+        let token_user = if nt_success(status) {
+            NonNull::new(token_user_raw.assume_init().cast::<TokenUserMinimal>())
         } else {
-            false
+            None
+        };
+        let is_system = match token_user {
+            Some(user) => {
+                let eq = RtlEqualSid(user.as_ref().sid, (*SeExports).se_local_system_sid) != 0;
+                ExFreePool(user.as_ptr().cast());
+                eq
+            }
+            None => false,
         };
         PsDereferencePrimaryToken(token);
         is_system
