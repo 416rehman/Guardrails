@@ -77,6 +77,10 @@ impl TestFiles {
         Self(dir)
     }
 
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
     pub(crate) fn write(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
         let path = self.0.join(name);
         let mut file = open_nofollow_file(&path, OpenNofollowAccess::TruncateCreate, 0o600)

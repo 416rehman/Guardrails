@@ -75,10 +75,12 @@ impl UplinkLauncher {
         cli_pins: &[TrustedKeyInfo],
     ) -> Result<(), String> {
         let paths = launch_paths(state).ok_or("daemon state lock poisoned")?;
-        let link = with_published_pins(
+        let (link, pins) = with_published_pins(
             &paths.state_dir,
             resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?,
+            &self.overrides.spki_pins,
         );
+        record_server_pins(state, pins);
         let has_cli_anchor = cli_pins
             .iter()
             .any(|key| key.allows(KeyPurpose::CheckinReply));
@@ -118,13 +120,15 @@ impl UplinkLauncher {
         let Some(paths) = launch_paths(state) else {
             return;
         };
-        match resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)
-            .map(|link| with_published_pins(&paths.state_dir, link))
-        {
-            Ok(link) if self.applied.as_ref() != Some(&link) => {
-                self.apply(state, &paths, link, &[])
+        match resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides) {
+            Ok(link) => {
+                let (link, pins) =
+                    with_published_pins(&paths.state_dir, link, &self.overrides.spki_pins);
+                record_server_pins(state, pins);
+                if self.applied.as_ref() != Some(&link) {
+                    self.apply(state, &paths, link, &[]);
+                }
             }
-            Ok(_) => {}
             Err(err) => publish_degraded(state, err),
         }
     }
@@ -137,7 +141,6 @@ impl UplinkLauncher {
         cli_pins: &[TrustedKeyInfo],
     ) {
         retire_uplink(state);
-        record_server_pins(state, &link);
         if let Some(recovery_reason) = state
             .inner
             .lock()
@@ -334,18 +337,12 @@ fn publish_degraded(state: &DaemonState, reason: String) {
     );
 }
 
-/// The pins the uplink about to start enforces, reported in the next check-in.
-fn record_server_pins(state: &DaemonState, link: &FleetLink) {
-    let pins = match link {
-        FleetLink::Enrolled(fleet) => ServerPinState {
-            server_url: Some(fleet.server_url.clone()),
-            enforced: fleet.trust.spki_pins.clone(),
-            published: None,
-        },
-        FleetLink::NotEnrolled | FleetLink::Refused(_) => ServerPinState::default(),
-    };
+/// Keeps what the next check-in reports about the pins the uplink enforces, and any pins a
+/// verified reply published that are not written yet.
+fn record_server_pins(state: &DaemonState, pins: ServerPinState) {
     if let Ok(mut guard) = state.inner.lock() {
-        guard.server_pins = pins;
+        let published = guard.server_pins.published.take();
+        guard.server_pins = ServerPinState { published, ..pins };
     }
 }
 
@@ -625,20 +622,43 @@ mod tests {
         let mut uplink = launcher(Some("grdr-uplink-missing"));
         uplink.start(&daemon.state, &[]).expect("start");
         let next = "b".repeat(64);
+        let report = |daemon: &TestDaemon| {
+            crate::uplink::build_checkin_request(&daemon.state.inner.lock().expect("lock"))
+                .server_tls
+                .expect("report")
+        };
+        assert!(report(&daemon).pinning);
+        assert!(report(&daemon).accepted_pins.is_empty());
+        let basis = daemon
+            .state
+            .inner
+            .lock()
+            .expect("lock")
+            .server_pins
+            .basis
+            .clone()
+            .expect("the device pins");
+
+        crate::server_pins::store_published_pins(&state_dir(&daemon), &basis, &[PIN.to_owned()])
+            .expect("store pins");
+        uplink.follow_record(&daemon.state);
+        assert_eq!(
+            report(&daemon).accepted_pins,
+            [PIN.to_owned()],
+            "the report follows a reply even when the uplink keeps running"
+        );
 
         crate::server_pins::store_published_pins(
             &state_dir(&daemon),
-            SERVER,
-            vec![PIN.to_owned(), next.clone()],
+            &basis,
+            &[PIN.to_owned(), next.clone()],
         )
         .expect("store pins");
         uplink.follow_record(&daemon.state);
         let spec = daemon.uplink_spec().expect("uplink restarted");
         assert_eq!(spki_pins_of(&spec), vec![PIN.to_owned(), next.clone()]);
-        let request =
-            crate::uplink::build_checkin_request(&daemon.state.inner.lock().expect("lock"));
         assert_eq!(
-            request.tls_pins,
+            report(&daemon).accepted_pins,
             vec![PIN.to_owned(), next],
             "the next check-in confirms the new key"
         );

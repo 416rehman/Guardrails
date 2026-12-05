@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::DeviceCheckinRequest as ModelCheckinReq;
 use grdr_model::proto_conv::{
     capped_collect, proto_to_agent, proto_to_artifact, proto_to_install_profile, proto_to_key,
     proto_to_mcp, proto_to_refusal, proto_to_spki_pins,
 };
+use grdr_model::{DeviceCheckinRequest as ModelCheckinReq, ServerTlsReport};
 use grdr_proto::api::inventory::DeviceCheckinRequest;
 use grdr_schema::limits::LimitsConfig;
 
@@ -67,13 +67,22 @@ pub(crate) fn decode_checkin_request(
                 "Provide an RFC 3339 refused_at timestamp.",
             )
         })?;
-    let tls_pins = proto_to_spki_pins(req.tls_pins).map_err(|msg| {
-        bad_checkin_field(
-            "INVALID_TLS_PIN",
-            msg,
-            "Report SHA-256 hex pins within the server_tls_pins limit.",
-        )
-    })?;
+    let server_tls = req
+        .server_tls
+        .map(|report| {
+            proto_to_spki_pins(report.accepted_pins).map(|accepted_pins| ServerTlsReport {
+                pinning: report.pinning,
+                accepted_pins,
+            })
+        })
+        .transpose()
+        .map_err(|msg| {
+            bad_checkin_field(
+                "INVALID_TLS_PIN",
+                msg,
+                "Report SHA-256 hex pins within the server_tls_pins limit.",
+            )
+        })?;
     Ok(ModelCheckinReq {
         device_id: req.device_id,
         hostname: req.hostname,
@@ -89,7 +98,7 @@ pub(crate) fn decode_checkin_request(
         user_display: req.user_display,
         device_public_key,
         last_refusal,
-        tls_pins,
+        server_tls,
     })
 }
 

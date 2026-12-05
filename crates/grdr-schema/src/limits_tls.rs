@@ -16,6 +16,8 @@ pub(crate) const TLS_KEYS: &[&str] = &[
     "max_pending_handshakes",
     "max_pending_handshakes_per_ip",
     "rotation_min_ack_percent",
+    "rotation_check_interval_ms",
+    "rotation_report_refresh_ms",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +28,8 @@ pub struct ServerTlsLimits {
     pub max_pending_handshakes: usize,
     pub max_pending_handshakes_per_ip: usize,
     pub rotation_min_ack_percent: u64,
+    pub rotation_check_interval_ms: u64,
+    pub rotation_report_refresh_ms: u64,
 }
 
 pub(crate) fn parse_tls(sections: &SectionMap<'_>) -> Result<ServerTlsLimits, LimitsError> {
@@ -40,6 +44,8 @@ pub(crate) fn parse_tls(sections: &SectionMap<'_>) -> Result<ServerTlsLimits, Li
             "max_pending_handshakes_per_ip",
         )?,
         rotation_min_ack_percent: req_u64(sections, TLS_SECTION, "rotation_min_ack_percent")?,
+        rotation_check_interval_ms: req_u64(sections, TLS_SECTION, "rotation_check_interval_ms")?,
+        rotation_report_refresh_ms: req_u64(sections, TLS_SECTION, "rotation_report_refresh_ms")?,
     })
 }
 
@@ -71,6 +77,18 @@ pub(crate) fn validate_tls(tls: &ServerTlsLimits) -> Result<(), LimitsError> {
             tls.rotation_min_ack_percent,
             1,
             100,
+        ),
+        (
+            "rotation_check_interval_ms",
+            tls.rotation_check_interval_ms,
+            250,
+            3_600_000,
+        ),
+        (
+            "rotation_report_refresh_ms",
+            tls.rotation_report_refresh_ms,
+            60_000,
+            86_400_000,
         ),
     ] {
         if !(min..=max).contains(&value) {

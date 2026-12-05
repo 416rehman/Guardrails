@@ -20,13 +20,15 @@ rpo: 0m
 
 ### Server certificate key (pinned devices)
 
-4. Replace the device listener's `tls.cert_file` and `tls.key_file` with a certificate that has the new key. The server keeps serving the old certificate and publishes both key hashes in check-in replies.
-5. Watch `GetServerCertificateRotation` on the Operator listener until `confirmedDevices` reaches `requiredDevices`; the server then serves the new certificate within one reload interval. Keep the server running meanwhile: a restart serves the files on disk at once.
-6. When the old key is compromised, or devices stay offline, call `ApproveServerCertificateSwitch` with the waiting `nextPin` to switch now. Devices that had not confirmed recover by enrolling again (`grdr join`), or in the user profile with `grdr-daemon --spki-pin <new hash>`.
+4. Write the certificate with the new key to the files `tls.next_cert_file` and `tls.next_key_file` name, on every replica. Leave `tls.cert_file` and `tls.key_file` as they are. Every replica keeps serving the current certificate and publishes both key hashes in check-in replies, also after a restart.
+5. Watch `GetServerCertificateRotation` on the Operator listener until `confirmedDevices` reaches `requiredDevices`. `unconfirmedDevices` lists the devices still waited for and when each last reported; a device that never reported (`unreportedDevices`) is waited for too. Every replica then serves the staged certificate within one `rotation_check_interval_ms` and one TLS reload interval.
+6. When devices stay offline, call `ApproveServerCertificateSwitch` with the staged `nextPin` and a step-up verified Operator credential to switch now. The approval is audited before it takes effect.
+7. Once the staged certificate is served, copy it over `tls.cert_file` and `tls.key_file` and remove the staged files. Removing the staged files before the switch cancels it, and staging the same key again waits for the devices again.
+8. On compromise of the old key, switch with step 6. Each device that receives a signed check-in reply after the switch stops accepting the old key for good. A device that has not reached the server since still accepts it, so also revoke the old certificate at its CA and distribute the CRL through `uplink.crl_files`. Devices that missed the switch recover by enrolling again with a record that pins the new key, or in the user profile with `grdr-daemon --spki-pin <new hash>`.
 
 ## Verification
 
-- After a server certificate switch, `GetServerCertificateRotation` reports the new `servingPin` and no `nextPin`, and the Operator audit log holds `operator.server_certificate.switch_approved` for an approved switch.
+- After a server certificate switch, `GetServerCertificateRotation` reports the new `servingPin` and no `nextPin` on every replica, and the audit log holds `operator.server_certificate.switch_approved` for an approved switch.
 - Confirm `grdr audit verify --json` and bundle signature verification succeed under the rotated public key and fail closed against revoked signatures (`GRDR-SAAS-0005`).
 
 ## Rollback

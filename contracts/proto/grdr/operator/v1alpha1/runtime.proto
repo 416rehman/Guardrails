@@ -314,16 +314,37 @@ message ServerCertificateRotation {
   uint64 required_devices = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // True when an Operator approved serving the waiting certificate before every confirmation arrived.
   bool switch_approved = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Active devices that have not reported which keys they accept; the server waits for them too.
+  uint64 unreported_devices = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// A device the server still waits for before it serves the waiting certificate.
+message UnconfirmedDevice {
+  // Device identifier.
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // When the device last reported the keys it accepts (RFC 3339); empty when it never reported.
+  string reported_at = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
 // Request for the server certificate rotation progress.
-message GetServerCertificateRotationRequest {}
+message GetServerCertificateRotationRequest {
+  // Optional page size for the unconfirmed devices.
+  uint32 page_size = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bound page cursor token.
+  string page_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
 
 // Server certificate rotation progress.
 message GetServerCertificateRotationResponse {
   // Current progress.
   ServerCertificateRotation rotation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Devices the server still waits for, oldest report first.
+  repeated UnconfirmedDevice unconfirmed_devices = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Cursor pagination metadata.
+  grdr.common.v1alpha1.PageInfo page_info = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

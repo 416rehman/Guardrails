@@ -134,21 +134,21 @@ pub fn apply_checkin_reply(
 /// Keeps the server certificate pins of the reply for the next uplink start, which follows the
 /// change on the next supervision tick.
 fn store_published_server_pins(state: &DaemonState) {
-    let (state_dir, server_url, published) = {
+    let (state_dir, basis, published) = {
         let Ok(mut guard) = state.inner.lock() else {
             return;
         };
         let published = guard.server_pins.published.take();
         (
             guard.state_dir.clone(),
-            guard.server_pins.server_url.clone(),
+            guard.server_pins.basis.clone(),
             published,
         )
     };
-    let (Some(server_url), Some(pins)) = (server_url, published) else {
+    let (Some(basis), Some(pins)) = (basis, published) else {
         return;
     };
-    if let Err(err) = crate::server_pins::store_published_pins(&state_dir, &server_url, pins) {
+    if let Err(err) = crate::server_pins::store_published_pins(&state_dir, &basis, &pins) {
         tracing::warn!(error = %err, "could not keep the server certificate pins of the reply");
     }
 }
@@ -197,7 +197,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
                 .public_info_for(&KeyPurpose::DEVICE_REPORTED),
         ),
         last_refusal: data.last_refusal.clone(),
-        tls_pins: data.server_pins.enforced.clone(),
+        server_tls: data.server_pins.report.clone(),
     }
 }
 
@@ -954,7 +954,17 @@ mod tests {
         let chain = Chain::new(now);
         let (state, base) = pinned_state("server-pins", &chain);
         let server = "https://fleet.example.test";
-        state.inner.lock().expect("lock").server_pins.server_url = Some(server.to_owned());
+        let link =
+            crate::enrolment_record::FleetLink::Enrolled(crate::enrolment_record::EnrolledLink {
+                server_url: server.to_owned(),
+                trust: grdr_model::enrolment::FleetTrust {
+                    spki_pins: vec!["a".repeat(64)],
+                    ..Default::default()
+                },
+            });
+        let state_dir = state.inner.lock().expect("lock").state_dir.clone();
+        let (_, pin_state) = crate::server_pins::with_published_pins(&state_dir, link.clone(), &[]);
+        state.inner.lock().expect("lock").server_pins = pin_state;
         let pins = vec!["a".repeat(64), "b".repeat(64)];
         let mut reply = full_reply(&state, &chain, now);
         reply.tls_pins = pins.clone();
@@ -964,7 +974,6 @@ mod tests {
             apply_checkin_reply(&state, server, &bytes, "AAAA", &chain.cert_b64).is_err(),
             "a reply with a bad signature is refused"
         );
-        let state_dir = state.inner.lock().expect("lock").state_dir.clone();
         assert!(
             !state_dir
                 .join(crate::server_pins::SERVER_PINS_FILE)
@@ -973,15 +982,7 @@ mod tests {
 
         apply_checkin_reply(&state, server, &bytes, &chain.sign(&bytes), &chain.cert_b64)
             .expect("signed reply accepted");
-        let link =
-            crate::enrolment_record::FleetLink::Enrolled(crate::enrolment_record::EnrolledLink {
-                server_url: server.to_owned(),
-                trust: grdr_model::enrolment::FleetTrust {
-                    spki_pins: vec!["a".repeat(64)],
-                    ..Default::default()
-                },
-            });
-        match crate::server_pins::with_published_pins(&state_dir, link) {
+        match crate::server_pins::with_published_pins(&state_dir, link, &[]).0 {
             crate::enrolment_record::FleetLink::Enrolled(fleet) => {
                 assert_eq!(fleet.trust.spki_pins, pins);
             }

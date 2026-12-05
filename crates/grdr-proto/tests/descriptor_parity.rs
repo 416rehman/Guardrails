@@ -920,6 +920,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             operator_rpc::ServerCertificateRotation::KNOWN_TAGS,
         ),
         (
+            "grdr.operator.v1alpha1.UnconfirmedDevice",
+            operator_rpc::UnconfirmedDevice::KNOWN_TAGS,
+        ),
+        (
             "grdr.operator.v1alpha1.GetServerCertificateRotationRequest",
             operator_rpc::GetServerCertificateRotationRequest::KNOWN_TAGS,
         ),

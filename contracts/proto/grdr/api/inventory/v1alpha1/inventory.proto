@@ -170,8 +170,17 @@ message DeviceCheckinRequest {
   optional grdr.common.v1alpha1.TrustedKeyInfo device_public_key = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Last check-in reply the device refused, sent until a later reply is accepted.
   optional grdr.common.v1alpha1.CheckinRefusal last_refusal = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // SHA-256 hashes (hex) of the server certificate public keys the endpoint accepts.
-  repeated string tls_pins = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Whether the endpoint pins the server certificate, and which published keys it accepts.
+  optional ServerTlsReport server_tls = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// The server certificate keys an endpoint accepts, reported in every check-in.
+message ServerTlsReport {
+  // True when the endpoint accepts only pinned server certificate keys.
+  bool pinning = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // The keys the server published (SHA-256 hex of each public key) that the endpoint accepts.
+  repeated string accepted_pins = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
 }
 
 // The old device key authorizes its successor, which also proves possession.
@@ -215,7 +224,7 @@ message DeviceCheckinResponse {
   string server_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Trusted Ed25519 public keys for local signature verification.
   repeated grdr.common.v1alpha1.TrustedKeyInfo trusted_keys = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // SHA-256 hashes (hex) of the public keys of the serving and the next server certificate.
+  // SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.
   repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }

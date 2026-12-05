@@ -202,9 +202,19 @@ pub struct DeviceCheckinRequest {
     #[prost(message, optional, tag = "14")]
     #[serde(alias = "last_refusal")]
     pub last_refusal: Option<CheckinRefusal>,
-    #[prost(string, repeated, tag = "15")]
-    #[serde(alias = "tls_pins")]
-    pub tls_pins: Vec<String>,
+    #[prost(message, optional, tag = "15")]
+    #[serde(alias = "server_tls")]
+    pub server_tls: Option<ServerTlsReport>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServerTlsReport {
+    #[prost(bool, tag = "1")]
+    pub pinning: bool,
+    #[prost(string, repeated, tag = "2")]
+    #[serde(alias = "accepted_pins")]
+    pub accepted_pins: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -227,7 +227,7 @@ impl Device {
             user_display: None,
             device_public_key: None,
             last_refusal,
-            tls_pins: Vec::new(),
+            server_tls: None,
         })
         .expect("request json");
         let headers = self.endpoint.headers(CHECKIN_PATH, &body);

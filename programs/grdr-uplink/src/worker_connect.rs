@@ -505,7 +505,7 @@ mod tests {
             user_display: None,
             device_public_key: None,
             last_refusal: None,
-            tls_pins: Vec::new(),
+            server_tls: None,
         })
         .expect("req json");
 

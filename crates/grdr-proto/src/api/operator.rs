@@ -372,16 +372,44 @@ pub struct ServerCertificateRotation {
     #[prost(bool, tag = "6")]
     #[serde(alias = "switch_approved")]
     pub switch_approved: bool,
+    #[prost(uint64, tag = "7")]
+    #[serde(alias = "unreported_devices")]
+    pub unreported_devices: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-pub struct GetServerCertificateRotationRequest {}
+#[serde(rename_all = "camelCase", default)]
+pub struct UnconfirmedDevice {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "reported_at")]
+    pub reported_at: String,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetServerCertificateRotationRequest {
+    #[prost(uint32, tag = "1")]
+    #[serde(alias = "page_size")]
+    pub page_size: u32,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "page_token")]
+    pub page_token: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct GetServerCertificateRotationResponse {
     #[prost(message, optional, tag = "1")]
     pub rotation: Option<ServerCertificateRotation>,
+    #[prost(message, repeated, tag = "2")]
+    #[serde(alias = "unconfirmed_devices")]
+    pub unconfirmed_devices: Vec<UnconfirmedDevice>,
+    #[prost(message, optional, tag = "3")]
+    #[serde(alias = "page_info")]
+    pub page_info: Option<crate::common::PageInfo>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

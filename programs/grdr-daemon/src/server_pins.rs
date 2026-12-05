@@ -2,15 +2,23 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Server certificate pins the fleet server published in a verified check-in reply: its serving
-//! key and, during a rotation, the next one. They only extend a device that already pins its
-//! server; they never turn pinning on, so a server behind a TLS-terminating proxy cannot lock its
+//! Server certificate pins the fleet server published in verified check-in replies: its serving
+//! key and, while one is staged, the next one. They only apply to a device that already pins its
+//! server and never turn pinning on, so a server behind a TLS-terminating proxy cannot lock its
 //! devices out with the pins of its own certificate.
+//!
+//! A pin of the enrolment record that the server once published is the server's own key. Once a
+//! signed reply no longer publishes it, the server has switched away from it, and the device stops
+//! accepting it, so a key withdrawn after a compromise is refused. Record pins the server never
+//! published, such as a proxy's, are kept. The stored state is bound to the enrolment, so a device
+//! enrolled again starts from its new record.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use grdr_model::ServerTlsReport;
+use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, canonical_spki_pin};
 use grdr_store_local::fs_hardening::reject_traversal;
 use grdr_wire::limits::embedded_limits;
 
@@ -19,58 +27,130 @@ use crate::enrolment_record::{EnrolledLink, FleetLink, read_trusted_file};
 
 pub(crate) const SERVER_PINS_FILE: &str = "server-tls-pins.json";
 
-/// The pins of the newest verified reply from `server_url`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What the device learned from its server's verified replies, for one enrolment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct PublishedPins {
-    server_url: String,
-    pins: Vec<String>,
+    binding: String,
+    serving: String,
+    next: Option<String>,
+    /// Record pins the server has published: its own keys.
+    own: Vec<String>,
+}
+
+/// The enrolment the published pins apply to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinBasis {
+    binding: String,
+    record_pins: Vec<String>,
 }
 
 /// What the daemon knows about server certificate pins between the uplink and check-ins.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerPinState {
-    /// The server the running uplink talks to.
-    pub server_url: Option<String>,
-    /// The pins the running uplink enforces; each check-in reports them.
-    pub enforced: Vec<String>,
+    /// Set while the device pins its server.
+    pub basis: Option<PinBasis>,
+    /// What the next check-in reports.
+    pub report: Option<ServerTlsReport>,
     /// Pins from a verified reply that are not yet written for the next uplink start.
     pub published: Option<Vec<String>>,
 }
 
-/// Adds the pins the link's server published to a link that pins already.
-pub(crate) fn with_published_pins(state_dir: &Path, link: FleetLink) -> FleetLink {
+/// The pins the uplink enforces for `link`, and what check-ins report about them. `keep` lists
+/// local pin overrides, which a reply never withdraws.
+pub(crate) fn with_published_pins(
+    state_dir: &Path,
+    link: FleetLink,
+    keep: &[String],
+) -> (FleetLink, ServerPinState) {
     let FleetLink::Enrolled(mut fleet) = link else {
-        return link;
+        return (link, ServerPinState::default());
     };
     if fleet.trust.spki_pins.is_empty() {
-        return FleetLink::Enrolled(fleet);
+        let report = ServerTlsReport::default();
+        return (
+            FleetLink::Enrolled(fleet),
+            ServerPinState {
+                report: Some(report),
+                ..ServerPinState::default()
+            },
+        );
     }
-    match read_published(state_dir) {
-        Ok(Some(published)) if published.server_url == fleet.server_url => {
-            extend_pins(&mut fleet, published.pins);
+    let keep: Vec<String> = keep
+        .iter()
+        .filter_map(|pin| canonical_spki_pin(pin))
+        .collect();
+    let basis = PinBasis::of(state_dir, &fleet, &keep);
+    let published = match read_published(state_dir) {
+        Ok(Some(published)) if published.binding == basis.binding => Some(published),
+        Ok(Some(_)) => {
+            discard_published(state_dir);
+            None
         }
-        Ok(_) => {}
-        Err(err) => tracing::warn!(error = %err, "ignoring the stored server certificate pins"),
-    }
-    FleetLink::Enrolled(fleet)
+        Ok(None) => None,
+        Err(err) => {
+            tracing::warn!(error = %err, "ignoring the stored server certificate pins");
+            None
+        }
+    };
+    let accepted = published.as_ref().map_or_else(Vec::new, |published| {
+        apply(&mut fleet, published, &keep);
+        published.publishes()
+    });
+    let report = ServerTlsReport {
+        pinning: true,
+        accepted_pins: accepted,
+    };
+    (
+        FleetLink::Enrolled(fleet),
+        ServerPinState {
+            basis: Some(basis),
+            report: Some(report),
+            published: None,
+        },
+    )
 }
 
-/// Writes the pins a verified reply from `server_url` published. Returns whether they changed.
+/// Merges the pins a verified reply published into what the device knows. Returns whether the
+/// stored state changed. A reply that publishes no pins changes nothing.
 pub(crate) fn store_published_pins(
     state_dir: &Path,
-    server_url: &str,
-    pins: Vec<String>,
+    basis: &PinBasis,
+    pins: &[String],
 ) -> Result<bool, String> {
-    let next = PublishedPins {
-        server_url: server_url.to_owned(),
-        pins,
+    let Some(serving) = pins.first().cloned() else {
+        return Ok(false);
     };
-    if read_published(state_dir).ok().flatten().as_ref() == Some(&next) {
+    let previous = read_published(state_dir)
+        .ok()
+        .flatten()
+        .filter(|previous| previous.binding == basis.binding);
+    let next = match pins.get(1) {
+        Some(next) => Some(next.clone()),
+        None => previous
+            .as_ref()
+            .filter(|previous| previous.serving == serving)
+            .and_then(|previous| previous.next.clone()),
+    };
+    let mut own = previous
+        .as_ref()
+        .map_or_else(Vec::new, |previous| previous.own.clone());
+    for pin in &basis.record_pins {
+        if pins.contains(pin) && !own.contains(pin) {
+            own.push(pin.clone());
+        }
+    }
+    let updated = PublishedPins {
+        binding: basis.binding.clone(),
+        serving,
+        next,
+        own,
+    };
+    if previous.as_ref() == Some(&updated) {
         return Ok(false);
     }
     reject_traversal(state_dir)?;
     ensure_dir_secure(state_dir, false)?;
-    let bytes = serde_json::to_vec(&next).map_err(|e| format!("encode server pins: {e}"))?;
+    let bytes = serde_json::to_vec(&updated).map_err(|e| format!("encode server pins: {e}"))?;
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &state_dir.join(SERVER_PINS_FILE),
         &bytes,
@@ -78,21 +158,53 @@ pub(crate) fn store_published_pins(
     Ok(true)
 }
 
-fn read_published(state_dir: &Path) -> Result<Option<PublishedPins>, String> {
-    let max_bytes = embedded_limits()
-        .map_err(|e| format!("limits unavailable: {e}"))?
-        .enrolment_record_max_bytes;
-    let Some(raw) = read_trusted_file(&state_dir.join(SERVER_PINS_FILE), max_bytes)? else {
-        return Ok(None);
-    };
-    let mut published: PublishedPins =
-        serde_json::from_str(&raw).map_err(|e| format!("server pins file is invalid: {e}"))?;
-    published.pins = grdr_model::proto_conv::proto_to_spki_pins(published.pins)?;
-    Ok(Some(published))
+impl PinBasis {
+    /// Binds the state to the server, the enrolment time and the record's pins, so enrolling
+    /// again, or a record with other pins, starts afresh. Local overrides do not count.
+    fn of(state_dir: &Path, fleet: &EnrolledLink, keep: &[String]) -> Self {
+        let mut record_pins: Vec<String> = fleet
+            .trust
+            .spki_pins
+            .iter()
+            .filter_map(|pin| canonical_spki_pin(pin))
+            .filter(|pin| !keep.contains(pin))
+            .collect();
+        record_pins.sort();
+        record_pins.dedup();
+        let enrolled_at = enrolled_at(state_dir).unwrap_or_default();
+        let binding = grdr_crypto::sha256_hex(
+            format!(
+                "{}\n{enrolled_at}\n{}",
+                fleet.server_url,
+                record_pins.join(",")
+            )
+            .as_bytes(),
+        );
+        Self {
+            binding,
+            record_pins,
+        }
+    }
 }
 
-fn extend_pins(fleet: &mut EnrolledLink, pins: Vec<String>) {
-    for pin in pins {
+impl PublishedPins {
+    fn publishes(&self) -> Vec<String> {
+        std::iter::once(self.serving.clone())
+            .chain(self.next.clone())
+            .collect()
+    }
+}
+
+/// Enforces the record's pins without the server keys it withdrew, plus the published ones.
+fn apply(fleet: &mut EnrolledLink, published: &PublishedPins, keep: &[String]) {
+    let current = published.publishes();
+    let withdrawn = |pin: &String| {
+        canonical_spki_pin(pin).is_some_and(|pin| {
+            published.own.contains(&pin) && !current.contains(&pin) && !keep.contains(&pin)
+        })
+    };
+    fleet.trust.spki_pins.retain(|pin| !withdrawn(pin));
+    for pin in current {
         if !fleet
             .trust
             .spki_pins
@@ -104,85 +216,42 @@ fn extend_pins(fleet: &mut EnrolledLink, pins: Vec<String>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::dir_guard::private_ephemeral_base_dir;
-    use grdr_model::enrolment::FleetTrust;
-
-    const SERVER: &str = "https://fleet.guardrails.test";
-
-    fn state_dir(label: &str) -> std::path::PathBuf {
-        let dir = private_ephemeral_base_dir().join(format!(
-            "grdr-server-pins-{label}-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        ensure_dir_secure(&dir, false).expect("state dir");
-        dir
-    }
-
-    fn link(pins: &[&str]) -> FleetLink {
-        FleetLink::Enrolled(EnrolledLink {
-            server_url: SERVER.to_owned(),
-            trust: FleetTrust {
-                spki_pins: pins.iter().map(|p| (*p).to_owned()).collect(),
-                ..FleetTrust::default()
-            },
-        })
-    }
-
-    fn pins_of(link: &FleetLink) -> Vec<String> {
-        match link {
-            FleetLink::Enrolled(fleet) => fleet.trust.spki_pins.clone(),
-            _ => Vec::new(),
-        }
-    }
-
-    #[test]
-    fn published_pins_extend_a_pinning_link_of_the_same_server_only() {
-        let dir = state_dir("extend");
-        let (current, next) = ("a".repeat(64), "b".repeat(64));
-        assert!(
-            store_published_pins(&dir, SERVER, vec![current.clone(), next.clone()]).expect("store")
-        );
-        assert!(
-            !store_published_pins(&dir, SERVER, vec![current.clone(), next.clone()])
-                .expect("store again"),
-            "unchanged pins are not rewritten"
-        );
-
-        let extended = with_published_pins(&dir, link(&[&current]));
-        assert_eq!(pins_of(&extended), vec![current.clone(), next.clone()]);
-
-        let unpinned = with_published_pins(&dir, link(&[]));
-        assert!(
-            pins_of(&unpinned).is_empty(),
-            "a reply never turns pinning on"
-        );
-
-        store_published_pins(&dir, "https://other.guardrails.test", vec![next.clone()])
-            .expect("store other server");
-        assert_eq!(
-            pins_of(&with_published_pins(&dir, link(&[&current]))),
-            vec![current],
-            "pins of another server are not applied"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_tampered_pins_file_is_ignored() {
-        let dir = state_dir("tampered");
-        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
-            &dir.join(SERVER_PINS_FILE),
-            format!(r#"{{"server_url":"{SERVER}","pins":["not-a-pin"]}}"#).as_bytes(),
-        )
-        .expect("write");
-        let current = "a".repeat(64);
-        assert_eq!(
-            pins_of(&with_published_pins(&dir, link(&[&current]))),
-            vec![current]
-        );
-        let _ = std::fs::remove_dir_all(dir);
+fn enrolled_at(state_dir: &Path) -> Option<String> {
+    let max_bytes = embedded_limits().ok()?.enrolment_record_max_bytes;
+    let raw = read_trusted_file(&state_dir.join(ENROLMENT_RECORD_FILE), max_bytes).ok()??;
+    match serde_json::from_str::<DeviceLifecycleState>(&raw).ok()? {
+        DeviceLifecycleState::Enrolled { joined_at, .. } => Some(joined_at.to_string()),
+        DeviceLifecycleState::Standalone { .. } => None,
     }
 }
+
+fn read_published(state_dir: &Path) -> Result<Option<PublishedPins>, String> {
+    let max_bytes = embedded_limits()
+        .map_err(|e| format!("limits unavailable: {e}"))?
+        .enrolment_record_max_bytes;
+    let Some(raw) = read_trusted_file(&state_dir.join(SERVER_PINS_FILE), max_bytes)? else {
+        return Ok(None);
+    };
+    let published: PublishedPins =
+        serde_json::from_str(&raw).map_err(|e| format!("server pins file is invalid: {e}"))?;
+    let valid = |pin: &String| canonical_spki_pin(pin).as_ref() == Some(pin);
+    if !valid(&published.serving)
+        || !published.next.iter().all(valid)
+        || !published.own.iter().all(valid)
+    {
+        return Err("server pins file holds an invalid pin".to_owned());
+    }
+    Ok(Some(published))
+}
+
+fn discard_published(state_dir: &Path) {
+    match std::fs::remove_file(state_dir.join(SERVER_PINS_FILE)) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => tracing::warn!(error = %err, "could not remove stale server certificate pins"),
+    }
+}
+
+#[cfg(test)]
+#[path = "server_pins_tests.rs"]
+mod tests;
