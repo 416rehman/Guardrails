@@ -4,7 +4,7 @@
 
 ## Codex CLI specifics
 - Follow the `<10 min` fast-ship workflow in `AGENTS.md` using `scripts/dev/`:
-  - `node scripts/dev/worktree.mjs create --issue <n> --branch <branch>` (keeps worktrees on fast NVMe storage when `GRDR_WT_ROOT` or `F:` is available).
+  - `node scripts/dev/worktree.mjs create --issue <n> --branch <branch>` (keeps worktrees on fast NVMe storage under `GRDR_WT_ROOT`, `GRDR_BUILD_ROOT`, `GRDR_SHIP_STATE_DIR` and `KACHE_CACHE_DIR`, all on `E:`).
   - `node scripts/dev/build-pool.mjs verify --cwd <wt>` (changed-file `rustfmt`, pooled `CARGO_TARGET_DIR` + `kache`, touched-crate `-p` clippy/test).
   - `node scripts/dev/ship.mjs` to validate, commit, merge `origin/latest-main`, push, open/update the PR, and enqueue for `node scripts/dev/merge-queue.mjs`.
   - `node scripts/dev/batch-audit.mjs run-codex` to run single-pass parallel wave audits across `trust-core-security`, `architecture-review`, and `ui-visual-sweep` buckets asynchronously.
