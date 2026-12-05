@@ -13,4 +13,5 @@
   - Standard feature implementation, bug fixes, `architecture-review`, and `ui-visual-sweep` wave buckets: `-c model_reasoning_effort="medium"`
   - `trust-core-security` wave audits and foundational Phase 1 / Phase 2 independent reviews: `-c model_reasoning_effort="high"`
 - **Bottom-up foundations & realm separation:** Do not start upper-layer features while Layer 0/1 foundations remain unmerged; verify Operator BIOS (`opr_` / `Grdr::Operator`) vs Customer Console Admin (`org_` / `acc_` / `Grdr::Console`) isolation with negative tests.
+- Codex runs without the skill-gate hook, so read the skills named in AGENTS.md "Required skills" (`.claude/skills/<name>/SKILL.md`) yourself before designing or editing product, interface or user-facing text; `.claude/hooks/skill-gates.json` lists which paths need which skill.
 - Always pass `--ephemeral -c features.hooks=false -c notify=[]` plus disabled unused GUI/3D MCP servers in automated Codex lanes, and never touch `.git/` internals.

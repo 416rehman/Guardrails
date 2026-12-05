@@ -253,18 +253,14 @@ fn view(app: &DesktopApp, cx: &mut Cx<DesktopApp>) -> El {
             );
         stage = stage.child(wave_backdrop);
     }
-    let content = if is_home || compact {
-        col()
-            .key("page-scroll")
-            .w_full()
-            .h_full()
-            .scroll(rune::ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(content)
-    } else {
-        content.h_full()
-    };
+    let content = col()
+        .key("page-scroll")
+        .w_full()
+        .h_full()
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(content);
 
     rune_kit::root(
         row()

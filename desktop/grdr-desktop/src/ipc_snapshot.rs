@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::{DecisionReceipt, Verdict};
-use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
     AgentScanState, InstallProfile, LiveAgentInput, LiveConditionInput, LiveReceiptInput,
@@ -75,9 +74,6 @@ pub(crate) fn query_live_snapshot(
             serde_json::from_slice(&reply.payload).map_err(|e| format!("decode approvals: {e}"))?;
         (receipts, approvals)
     };
-    let receipt_kill_active = raw_receipts.last().is_some_and(|r| {
-        r.rule_id.as_deref().and_then(special_action_class) == Some(SpecialActionClass::KillSwitch)
-    });
     let (rules, grants) = parse_status_payload(&status.payload, install_profile);
     let locale = detect_locale();
     let receipts: Vec<LiveReceiptInput> = raw_receipts
@@ -152,7 +148,7 @@ pub(crate) fn query_live_snapshot(
         organization_name: health
             .uplink_alive
             .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
-        kill_switch_active: receipt_kill_active,
+        kill_switch_active: health.kill_switch_active,
         daemon_degraded_reason: degraded_reason,
         stale_bundle: None,
         spool_backlog: health.spool_bytes,

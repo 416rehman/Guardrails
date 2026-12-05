@@ -102,7 +102,8 @@ pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             .focusable(true)
             .cursor(Cursor::Pointer)
             .focus_ring(2.0, 2.0, t.c.accent)
-            .on_press(move |s: &mut DesktopApp| {
+            .on_press_tx(move |s: &mut DesktopApp, tx: &mut rune::Tx| {
+                tx.copy(full.clone());
                 s.dispatch(Intent::CopyText { text: full.clone() });
             })
             .child(text(COPY_FULL_TEXT).font(t.caption).color(t.c.accent)),
