@@ -9,7 +9,7 @@ use std::path::Path;
 use grdr_compat::{
     CompatMatrix, NegotiationOutcome, NegotiationRequest, SemVer, negotiate_compatibility,
 };
-use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_crypto::SigningKeypair;
 use grdr_os_clock::Clock;
 use grdr_update::{
     CohortGateVerdict, CohortTelemetrySnapshot, DsseEnvelope, DualSignedPayload,
@@ -29,8 +29,9 @@ use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir, path_exists_nofollow, read_bounded_bytes,
 };
 use crate::limits::limits;
+use crate::signed_state::verify_seal;
 
-const AGENT_CFG_JOURNAL_FILE: &str = "agent-config.journal.json";
+pub(crate) const AGENT_CFG_JOURNAL_FILE: &str = "agent-config.journal.json";
 const AGENT_CFG_JOURNAL_DOMAIN: &str = "grdr.updater.agentcfg.v1";
 
 /// Recorded failed/reverted agent-config generation + digest preventing infinite crash-revert loops.
@@ -423,25 +424,22 @@ fn load_verified_agent_config_journal(
         serde_json::from_slice(&raw).map_err(|e| UpdaterError::TufVerification {
             detail: format!("corrupt agent-config journal JSON: {e}"),
         })?;
-    if signed.signer_key_id != signer.key_id() {
-        return Err(UpdaterError::TufVerification {
-            detail: "agent-config journal signer key_id mismatch".into(),
-        });
-    }
-    let payload =
-        serde_json::to_vec(&signed.journal).map_err(|e| UpdaterError::TufVerification {
-            detail: format!("failed to canonicalize agent-config journal: {e}"),
-        })?;
-    verify_bytes(
-        &signer.public_key_b64(),
+    verify_seal(
+        AGENT_CFG_JOURNAL_FILE,
         AGENT_CFG_JOURNAL_DOMAIN,
-        &payload,
+        &signed.journal,
+        &signed.signer_key_id,
         &signed.signature,
-    )
-    .map_err(|_| UpdaterError::TufVerification {
-        detail: "agent-config journal signature verification failed".into(),
-    })?;
+        signer,
+    )?;
     Ok(signed.journal)
+}
+
+pub(crate) fn verify_agent_config_journal_file(
+    path: &Path,
+    signer: &SigningKeypair,
+) -> Result<(), UpdaterError> {
+    load_verified_agent_config_journal(path, signer).map(drop)
 }
 
 fn persist_agent_config_journal(

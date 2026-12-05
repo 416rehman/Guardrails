@@ -3,7 +3,7 @@ name: eval-review
 description: "Unified clean-context reviewer covering correctness, acceptance criteria, architecture/structure, and docs in a single pass. Replaces split eval-diff, eval-docs, eval-acceptance, and eval-architecture runs."
 model: inherit
 effort: medium
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, LSP, Bash
 disallowedTools: Edit, Write, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

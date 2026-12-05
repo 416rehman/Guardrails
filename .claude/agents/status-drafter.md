@@ -3,7 +3,7 @@ name: status-drafter
 description: "Drafts status posts and customer incident emails for the hosted service and publishes Sev3 and maintenance posts through status-repository pull requests. Never publishes a Sev1 or Sev2 post without the lead's approval."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill
 disallowedTools: NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

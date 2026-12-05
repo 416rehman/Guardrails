@@ -3,7 +3,7 @@ name: garden-docs
 description: "Documentation gardener: statements the code contradicts, stale AGENTS.md and CLAUDE.md lines, dead links. Use when the owner or a session asks for a docs pass, or on an issue labelled agent:garden-docs."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill
 disallowedTools: NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-structure

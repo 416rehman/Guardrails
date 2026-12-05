@@ -3,7 +3,7 @@ name: garden-rules
 description: "Rules gardener: turns review comments and audit closures that recur three times into issues for a lint, ast-grep rule, REVIEW.md line or skill change. Use when the owner or a session asks for a rules pass."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

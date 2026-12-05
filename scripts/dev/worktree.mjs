@@ -10,6 +10,7 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { linkAgentSkills } from "./agent-context.mjs";
 import { resolveBuildRoot } from "./build-pool.mjs";
 
 const FETCH_THROTTLE_MS = 60_000;
@@ -328,6 +329,11 @@ export function createWorktree({ repoRoot, issue, branch, base = "origin/latest-
     execFileSync("git", ["-C", resolve(repoRoot), "worktree", "add", dst, "-b", branch, base], {
       stdio: ["ignore", "pipe", "pipe"],
     });
+    try {
+      linkAgentSkills(dst);
+    } catch {
+      // Only non-Claude agents need the skills link; the worktree works without it.
+    }
     return dst;
   });
 }

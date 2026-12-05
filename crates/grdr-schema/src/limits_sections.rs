@@ -65,6 +65,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "connect_timeout_ms",
             "read_timeout_ms",
             "command_hold_max_ms",
+            "child_queue_max",
+            "child_hang_factor",
+            "child_credit_skip_max",
         ],
     ),
     (

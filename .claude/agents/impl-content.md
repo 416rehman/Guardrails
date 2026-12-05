@@ -3,7 +3,7 @@ name: impl-content
 description: "Implements exactly one work item, a GitHub issue, in the content repository: Sigma rules, Cedar packs, agent manifests and mappings. Use from grdr-work-issue with an issue number."
 model: claude-sonnet-5-5
 effort: high
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill, WebFetch, WebSearch
 disallowedTools: Agent, PowerShell
 skills:
   - grdr-start-item

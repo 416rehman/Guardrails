@@ -3,7 +3,7 @@ name: garden-deslop
 description: "De-slopping gardener: narration comments, near-copies, one-implementation traits and speculative fallbacks. Use when the owner or a session asks for a de-slop pass on a scope, or on an issue labelled agent:garden-deslop."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill
 disallowedTools: NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-structure

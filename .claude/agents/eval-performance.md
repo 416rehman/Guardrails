@@ -3,7 +3,7 @@ name: eval-performance
 description: "Measures latency, footprint and storage targets. Use on hook, fast-path, engine, proxy and storage changes."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

@@ -3,7 +3,7 @@ name: lead-agent-kit
 description: "Plans the agent kit squad and implements its gate-configuration items. Use to decompose team 01 to 06 into work items, to resolve a blocked report for AGENTS.md, CLAUDE.md, .claude/ (agents, skills, settings, risk tiers, owners), .github/ and docs/team, and to implement an issue whose write set is that configuration."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill, WebFetch, WebSearch
 disallowedTools: NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

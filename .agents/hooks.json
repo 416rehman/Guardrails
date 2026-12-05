@@ -38,5 +38,18 @@
         ]
       }
     ]
+  },
+  "grdr-context-suggest": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../.claude/hooks/context-suggest.mjs --dialect antigravity",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
   }
 }

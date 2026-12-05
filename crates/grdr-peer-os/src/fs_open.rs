@@ -23,6 +23,9 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenNofollowAccess {
     ReadOnly,
+    /// A read-only handle to a program about to be started. On Windows it shares read access
+    /// only, so nobody can write, rename or delete the file while the handle stays open.
+    ExecuteImage,
     ReadWriteCreate,
     TruncateCreate,
     AppendCreate,
@@ -40,7 +43,10 @@ pub fn open_nofollow_file(
                 path.display()
             )));
         }
-    } else if access == OpenNofollowAccess::ReadOnly {
+    } else if matches!(
+        access,
+        OpenNofollowAccess::ReadOnly | OpenNofollowAccess::ExecuteImage
+    ) {
         return Err(PeerError::PathUnsafe(format!(
             "cannot stat file {}: {}",
             path.display(),
@@ -50,7 +56,7 @@ pub fn open_nofollow_file(
 
     let mut opts = OpenOptions::new();
     match access {
-        OpenNofollowAccess::ReadOnly => {
+        OpenNofollowAccess::ReadOnly | OpenNofollowAccess::ExecuteImage => {
             opts.read(true);
         }
         OpenNofollowAccess::ReadWriteCreate => {
@@ -73,8 +79,12 @@ pub fn open_nofollow_file(
         const GENERIC_WRITE: u32 = 0x4000_0000;
         const FILE_APPEND_DATA: u32 = 0x0004;
         const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_SHARE_READ: u32 = 0x0001;
         match access {
             OpenNofollowAccess::ReadOnly => {}
+            OpenNofollowAccess::ExecuteImage => {
+                opts.share_mode(FILE_SHARE_READ);
+            }
             OpenNofollowAccess::ReadWriteCreate => {
                 opts.access_mode(GENERIC_READ | GENERIC_WRITE | READ_CONTROL | WRITE_DAC);
             }

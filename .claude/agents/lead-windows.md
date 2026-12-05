@@ -3,7 +3,7 @@ name: lead-windows
 description: "Plans the Windows endpoint squad. Use to decompose design 08 into work items, to write a missing spec into an issue, and to answer a blocked report for grdr-sensor-windows, platform/windows/ and grdr-driver-windows. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

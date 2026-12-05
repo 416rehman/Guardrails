@@ -10,13 +10,13 @@ import { test } from "node:test";
 
 import {
   acquireSlot,
-  buildRustVerifyBatches,
   buildSlotEnv,
   classifyCommandKind,
   normalizeSubprocessStatus,
   releaseSlot,
   resolveBuildRoot,
 } from "./build-pool.mjs";
+import { buildRustVerifyBatches } from "./verify-plan.mjs";
 
 test("resolveBuildRoot prefers GRDR_BUILD_ROOT and never points at D:", () => {
   const custom = mkdtempSync(join(tmpdir(), "grdr-broot-"));

@@ -1,5 +1,8 @@
 ---
 name: grdr-add-integration
+paths:
+  - "crates/grdr-integrations/**"
+  - "crates/grdr-export/**"
 description: Add an export sink, ingest dialect or response target. Use for any item naming an external product.
 license: Apache-2.0
 metadata:

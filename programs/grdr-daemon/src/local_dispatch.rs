@@ -303,8 +303,7 @@ fn handle_local_status(
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     if privileged_caller
-        && let Ok(mut guard) = state.updater_child.lock()
-        && let Some(updater) = guard.child.as_mut()
+        && let Some(updater) = crate::child_loop::live_link(&state.updater_child)
         && let Err(err) = updater.send_updater_command(UpdaterCommandFrame {
             command_id: req.request_id.clone(),
             action: "query_slots".to_string(),

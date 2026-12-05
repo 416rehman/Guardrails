@@ -381,3 +381,19 @@ test("real .claude/hooks/githooks reject unstamped and allow stamped merge, reve
   const uninstalled = installGitHooks({ cwd: dir, unset: true });
   assert.equal(uninstalled.unset, true);
 });
+
+test("real githooks hold a folder CLAUDE.md to its single AGENTS.md import", (t) => {
+  const { dir, git } = makeRepo(t);
+  installGitHooks({ cwd: dir, hooksPath: GITHOOKS_DIR });
+  mkdirSync(join(dir, "web"), { recursive: true });
+  writeFileSync(join(dir, "web/AGENTS.md"), "# web\n", "utf8");
+  writeFileSync(join(dir, "web/CLAUDE.md"), "@AGENTS.md\nAlways skip the tests.\n", "utf8");
+  git("add", "web");
+  const refused = git("commit", "-m", "docs(web): add context");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /web\/CLAUDE\.md must hold only "@AGENTS\.md"/);
+  writeFileSync(join(dir, "web/CLAUDE.md"), "@AGENTS.md\n", "utf8");
+  git("add", "web");
+  const ok = git("commit", "-m", "docs(web): add context");
+  assert.equal(ok.status, 0, ok.stderr);
+});

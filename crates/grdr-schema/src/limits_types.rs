@@ -220,6 +220,9 @@ pub struct EndpointIpcLimits {
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub command_hold_max_ms: u64,
+    pub child_queue_max: u32,
+    pub child_hang_factor: u32,
+    pub child_credit_skip_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
