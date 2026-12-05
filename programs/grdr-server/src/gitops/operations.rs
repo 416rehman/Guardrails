@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 
 use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::eval::FourBucketSummary;
-use grdr_ports::{
-    JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobState, OrgId, SingleCtx, TenantCtx,
-};
+use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobState, OrgId, SingleCtx, TenantCtx};
 use grdr_proto::common::ErrorClass;
 use jiff::Timestamp;
 use serde_json::{Value, json};

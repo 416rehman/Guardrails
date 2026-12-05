@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (598 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (605 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -177,6 +177,7 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
+| `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DEC-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DESK-0001` | `grdr-desktop` | `desktop/grdr-desktop/src/ipc_client.rs` |
@@ -513,6 +514,9 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
 | `GRDR-STORE-0004` | `grdr-server-config` | `crates/grdr-server-config/src/state_layout.rs` |
+| `GRDR-STORE-0005` | `grdr-server` | `programs/grdr-server/src/store/persistence_lease.rs` |
+| `GRDR-STORE-0006` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
+| `GRDR-STORE-0007` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |
@@ -621,3 +625,6 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-WIRE-0037` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0038` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0039` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
+| `GRDR-WIRE-0040` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
+| `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
+| `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |

@@ -34,7 +34,7 @@ mod win_impl {
     use crate::win_token::{
         LocalAllocGuard, ScopedWinHandle, psid_to_string, read_token_impersonation_level,
         read_token_integrity_rid, read_token_is_app_container, read_token_is_elevated_admin,
-        read_token_user_sid,
+        read_token_session_id, read_token_user_sid,
     };
 
     const SYSTEM_INTEGRITY_RID: u32 = 0x4000;
@@ -119,6 +119,7 @@ mod win_impl {
                 peer_sid,
                 integrity_rid,
                 is_app_container,
+                logon_session: None,
                 thread_token_open_as_self: false,
                 peer_started_at_100ns: Some(started_100ns),
                 server_pid_from_pipe: None,
@@ -164,7 +165,7 @@ mod win_impl {
         let read_res = read_impersonated_thread_token();
         // Always surface explicit RevertToSelf failure ahead of any token inspection failure.
         guard.revert()?;
-        let (imp_level, thread_sid, thread_il, thread_ac) = read_res?;
+        let (imp_level, thread_sid, thread_il, thread_ac, session_id) = read_res?;
         if imp_level < SecurityIdentification {
             return Err(PeerError::Unverifiable(
                 "pipe impersonation level below SecurityIdentification".to_string(),
@@ -182,6 +183,7 @@ mod win_impl {
             peer_sid: thread_sid,
             integrity_rid: thread_il,
             is_app_container: thread_ac,
+            logon_session: Some(session_id),
             thread_token_open_as_self: true,
             peer_started_at_100ns: Some(started_100ns),
             server_pid_from_pipe: None,
@@ -197,7 +199,7 @@ mod win_impl {
         unsafe_code,
         reason = "Win32 OpenThreadToken(OpenAsSelf=TRUE) while pipe impersonation guard is active"
     )]
-    fn read_impersonated_thread_token() -> Result<(i32, String, u32, bool), PeerError> {
+    fn read_impersonated_thread_token() -> Result<(i32, String, u32, bool, u32), PeerError> {
         let mut thread_tok: HANDLE = null_mut();
         let tok_ok;
         // SAFETY: `OpenAsSelf = 1 (TRUE)` validates against daemon self context while impersonating.
@@ -215,7 +217,8 @@ mod win_impl {
         let thread_sid = read_token_user_sid(thread_tok)?;
         let thread_il = read_token_integrity_rid(thread_tok)?;
         let thread_ac = read_token_is_app_container(thread_tok)?;
-        Ok((imp_level, thread_sid, thread_il, thread_ac))
+        let session_id = read_token_session_id(thread_tok)?;
+        Ok((imp_level, thread_sid, thread_il, thread_ac, session_id))
     }
 
     fn pair_scm_service_pids(
@@ -332,6 +335,7 @@ mod win_impl {
                 peer_sid: pipe_owner_sid.clone(),
                 integrity_rid,
                 is_app_container: false,
+                logon_session: None,
                 thread_token_open_as_self: false,
                 peer_started_at_100ns: None,
                 server_pid_from_pipe: Some(server_pid),
@@ -353,6 +357,7 @@ mod win_impl {
             peer_sid: proc_sid,
             integrity_rid,
             is_app_container,
+            logon_session: None,
             thread_token_open_as_self: false,
             peer_started_at_100ns: Some(started_100ns),
             server_pid_from_pipe: Some(server_pid),

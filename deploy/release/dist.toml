@@ -6,11 +6,13 @@ channel_default = "broad"
 phone_home = false
 
 [endpoints]
+# Only origins that serve today: docs use the GitHub Pages site until the brand's docs host resolves,
+# and an empty origin means the distribution runs no such service.
 release_origin = "https://github.com/416rehman/Guardrails/releases/download"
 tuf_metadata_origin = "https://416rehman.github.io/Guardrails/tuf"
 mirror_cdn_origin = "https://cdn.jsdelivr.net/gh/416rehman/Guardrails@tuf"
-docs_origin = "https://docs.guardrailshq.com"
-status_origin = "https://status.guardrailshq.com"
+docs_origin = "https://416rehman.github.io/Guardrails"
+status_origin = ""
 enrol_origin = ""
 telemetry_origin = ""
 

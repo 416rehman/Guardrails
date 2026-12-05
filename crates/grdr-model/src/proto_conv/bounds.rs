@@ -76,3 +76,19 @@ where
     let limits = model_repeated_item_limits()?;
     capped_collect(items, select(limits), field, convert)
 }
+
+/// Server certificate pins from a message: bounded by `server_tls_pins`, each a valid SHA-256 hex
+/// hash, returned in lowercase without duplicates and in the order given.
+pub fn proto_to_spki_pins(pins: Vec<String>) -> Result<Vec<String>, String> {
+    check_embedded_list_len(pins.len(), |l| l.server_tls_pins, "tls_pins")?;
+    let mut out: Vec<String> = Vec::with_capacity(pins.len());
+    for raw in &pins {
+        let pin = crate::enrolment::canonical_spki_pin(raw).ok_or_else(|| {
+            format!("{CODE_INVALID_INPUT}: `tls_pins` entries must be 64 hex characters")
+        })?;
+        if !out.contains(&pin) {
+            out.push(pin);
+        }
+    }
+    Ok(out)
+}

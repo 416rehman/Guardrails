@@ -319,6 +319,8 @@ fn write_installation(
         tls: RenderTlsBoot {
             cert_file: Some(console_tls.cert_file),
             key_file: Some(console_tls.key_file),
+            next_cert_file: None,
+            next_key_file: None,
             operator_cert_file: Some(operator_tls.cert_file),
             operator_key_file: Some(operator_tls.key_file),
             ca_file,

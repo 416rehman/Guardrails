@@ -50,7 +50,6 @@ ensure_server_role_account
 
 ensure_dir "/Library/Application Support/grdr" 0750 "root:wheel"
 ensure_dir "/Library/Application Support/grdr/run" 0755 "root:wheel"
-ensure_dir "/private/var/run/guardrails" 0755 "root:wheel"
 ensure_dir "/Library/Logs/grdr" 0755 "root:wheel"
 ensure_dir "/var/lib/grdr-server" 0750 "_grdr-server:_grdr-server"
 ensure_dir "/Library/Logs/grdr/server" 0750 "_grdr-server:_grdr-server"

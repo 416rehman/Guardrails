@@ -80,10 +80,12 @@ pub struct KeysCeremonyArgs {
     pub kind: Option<CeremonyKindCli>,
     #[arg(long, default_value = "ceremony-01")]
     pub ceremony_id: String,
-    /// Custodian role, for example `release-signer`, `rebuilder`, `release-ops` or `custodian-1`.
+    /// Custodian role: a project root key such as `release-signer-root` or `rebuilder-binaries`
+    /// (`grdr_update::PROJECT_ROOT_KEYS`), or any name such as `custodian-1` for a deployment root.
     #[arg(long)]
     pub role: Option<String>,
-    /// Where this custodian runs (a protected CI environment or a named machine), recorded in the transcript.
+    /// Where this custodian runs (a protected CI environment or a named machine), recorded in the
+    /// transcript; `sign` refuses a role that contributed from elsewhere.
     #[arg(long)]
     pub environment: Option<String>,
     /// Private key directory on this machine (`contribute` and `sign`).
@@ -100,7 +102,8 @@ pub struct KeysCeremonyArgs {
     pub draft: Option<PathBuf>,
     #[arg(long, default_value_t = 2)]
     pub threshold: u32,
-    /// Root lifetime in days; defaults to `airgap.default_root_expires_days`.
+    /// Root lifetime in days; defaults to `airgap.default_root_expires_days`. `sign` refuses a draft
+    /// whose lifetime, ceremony id or threshold differs from its own terms.
     #[arg(long)]
     pub expires_days: Option<i64>,
     /// Output file (`contribute`, `draft`, `sign`).
@@ -231,20 +234,7 @@ fn run_draft(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError>
         .iter()
         .map(|p| read_json(p, limits.max_ceremony_json_bytes))
         .collect::<Result<_, _>>()?;
-    let now = Timestamp::now();
-    let expires = root_expiry(args, now)?;
-    let draft = match kind {
-        CeremonyKindCli::Project => {
-            draft_project_root(&args.ceremony_id, &contributions, expires, now)?
-        }
-        CeremonyKindCli::Deployment => draft_deployment_root(
-            &args.ceremony_id,
-            &contributions,
-            args.threshold,
-            expires,
-            now,
-        )?,
-    };
+    let draft = draft_from_terms(args, kind, &contributions, Timestamp::now())?;
     write_json_pretty(out, &draft)?;
     Ok(CeremonyOutcome {
         phase,
@@ -254,18 +244,52 @@ fn run_draft(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError>
     })
 }
 
+/// The root draft these ceremony terms (id, kind, threshold, expiry) make from `contributions`
+/// at `created_at`. `draft` builds it; `sign` rebuilds it and signs only an identical draft.
+fn draft_from_terms(
+    args: &KeysCeremonyArgs,
+    kind: CeremonyKindCli,
+    contributions: &[CeremonyContribution],
+    created_at: Timestamp,
+) -> Result<RootDraft, AirgapCliError> {
+    let expires = root_expiry(args, created_at)?;
+    Ok(match kind {
+        CeremonyKindCli::Project => {
+            draft_project_root(&args.ceremony_id, contributions, expires, created_at)?
+        }
+        CeremonyKindCli::Deployment => draft_deployment_root(
+            &args.ceremony_id,
+            contributions,
+            args.threshold,
+            expires,
+            created_at,
+        )?,
+    })
+}
+
 fn run_sign(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> {
     let phase = CeremonyPhase::Sign;
     let draft_path = KeysCeremonyArgs::required(&args.draft, "--draft", phase)?;
     let role = KeysCeremonyArgs::required(&args.role, "--role", phase)?;
     validate_safe_path_segment(role, "role")?;
+    let environment = KeysCeremonyArgs::required(&args.environment, "--environment", phase)?;
     let key_dir = KeysCeremonyArgs::required(&args.key_dir, "--key-dir", phase)?;
     let out = KeysCeremonyArgs::required(&args.out, "--out", phase)?;
     refuse_shared_key_directory(key_dir, &format!("{role}.key"))?;
     let draft: RootDraft = read_json(draft_path, airgap_limits()?.max_ceremony_json_bytes)?;
+    let kind = match draft.root.root_kind {
+        TufRootKind::Project => CeremonyKindCli::Project,
+        TufRootKind::Deployment => CeremonyKindCli::Deployment,
+    };
+    if args.kind.is_some_and(|k| k != kind) {
+        return Err(AirgapCliError::InvalidInput(
+            "the draft is a different root kind than --kind".into(),
+        ));
+    }
+    let expected = draft_from_terms(args, kind, &draft.contributions, draft.created_at)?;
     let keypair =
         crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&key_file(key_dir, role))?;
-    let signature = sign_draft(&draft, &keypair)?;
+    let signature = sign_draft(&draft, &expected, role, environment, &keypair)?;
     write_json_pretty(out, &signature)?;
     Ok(CeremonyOutcome {
         phase,

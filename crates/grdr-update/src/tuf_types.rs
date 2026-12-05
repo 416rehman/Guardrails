@@ -311,7 +311,8 @@ pub fn verify_root_self(
     verify_role_signatures(&root.signed, TufRole::Root, root)
 }
 
-pub(crate) fn verify_role_signatures<T: Serialize>(
+/// Verifies that `meta` carries `role`'s threshold of valid signatures from the keys `root` names.
+pub fn verify_role_signatures<T: Serialize>(
     root: &RootMetadata,
     role: TufRole,
     meta: &SignedMetadata<T>,

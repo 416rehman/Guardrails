@@ -452,6 +452,7 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
         ));
     }
     validate_windows_sensor(&ep.windows_sensor)?;
+    crate::limits_local_identity::validate_local_identity(&ep.local_identity)?;
     ensure_le(
         "endpoint.linux_sensor.trampoline_slots_enforce",
         u64::from(ep.linux_sensor.trampoline_slots_enforce),

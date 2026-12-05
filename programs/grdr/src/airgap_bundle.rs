@@ -13,8 +13,11 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::airgap_bundle_online::{
+    airgap_targets, load_online_signers, merge_targets_signatures,
+};
 use crate::airgap::airgap_bundle_sign::{
-    BuildSigning, assemble_manifest_dsse, load_ops_signer, load_pinned_project_root,
+    BuildSigning, assemble_manifest_dsse, load_pinned_project_root,
 };
 use crate::airgap::airgap_bundle_tuf::build_signed_tuf_chain;
 pub use crate::airgap::airgap_bundle_tuf::root_fingerprint;
@@ -103,6 +106,7 @@ pub struct AirgapBuildSummary {
 pub struct StagedManifest {
     pub manifest_path: String,
     pub manifest_sha256: String,
+    pub targets_path: String,
     pub created_at: Timestamp,
 }
 
@@ -124,16 +128,23 @@ impl AirgapBuildOutcome {
     }
 }
 
+/// Writes the manifest and the `targets` metadata the custodians sign.
 fn stage_manifest(
     base: &AirgapBuildRequest<'_>,
     manifest_bytes: &[u8],
     manifest_sha256: String,
+    targets: &grdr_update::TargetsMetadata,
 ) -> Result<AirgapBuildOutcome, AirgapCliError> {
     let path = PathBuf::from(format!("{}.manifest.json", base.out.display()));
     atomic_write_bytes(&path, manifest_bytes, false).map_err(|e| io_err(&path, &e.to_string()))?;
+    let targets_path = PathBuf::from(format!("{}.targets.json", base.out.display()));
+    let targets_bytes = serde_json::to_vec_pretty(targets).map_err(bad_input)?;
+    atomic_write_bytes(&targets_path, &targets_bytes, false)
+        .map_err(|e| io_err(&targets_path, &e.to_string()))?;
     Ok(AirgapBuildOutcome::Staged(StagedManifest {
         manifest_path: path.display().to_string(),
         manifest_sha256,
+        targets_path: targets_path.display().to_string(),
         created_at: base.created_at,
     }))
 }
@@ -276,8 +287,9 @@ pub fn build_full_airgap_tar(
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(bad_input)?;
     let manifest_sha = canonical_sha256(&manifest_bytes);
+    let targets = airgap_targets(base.version, base.tuf_version, &manifest_bytes, expires)?;
     let BuildSigning::Assemble(assemble) = base.signing else {
-        return stage_manifest(base, &manifest_bytes, manifest_sha);
+        return stage_manifest(base, &manifest_bytes, manifest_sha, &targets);
     };
     let project = load_pinned_project_root(
         assemble.project_root,
@@ -291,15 +303,11 @@ pub fn build_full_airgap_tar(
         created_at,
     )?;
     let dsse_bytes = serde_json::to_vec_pretty(&dsse).map_err(bad_input)?;
-    let ops_signer = load_ops_signer(assemble.ops_key, &project.root.signed)?;
-    let (ts_json, snap_json, targets_json) = build_signed_tuf_chain(
-        &ops_signer,
-        base.version,
-        base.tuf_version,
-        &manifest_sha,
-        &manifest_bytes,
-        expires,
-    )?;
+    let signed_targets =
+        merge_targets_signatures(&targets, assemble.targets_signatures, &project.root.signed)?;
+    let online = load_online_signers(assemble.tuf_keys, &project.root.signed)?;
+    let (ts_json, snap_json, targets_json) =
+        build_signed_tuf_chain(&signed_targets, &online, expires)?;
     let root_fp = project.fingerprint;
     let root_json = project.root_json;
     let payload_type = grdr_update::airgap_manifest_payload_type()?;

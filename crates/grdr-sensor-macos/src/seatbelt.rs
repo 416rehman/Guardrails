@@ -392,7 +392,7 @@ mod tests {
             workspace_root: "/tmp/project".into(),
             state_dirs: vec![".claude".into(), ".codex".into()],
             protected_paths: vec!["/Users/dev/.ssh".into()],
-            decide_socket_path: "/Library/Application Support/grdr/run/decide.sock".into(),
+            decide_socket_path: "/var/test/socks/decide.sock".into(),
             proxy_port: 41234,
             deny_elevation_binaries: true,
         };
@@ -465,7 +465,7 @@ mod tests {
             workspace_root: "/Users/dev/repo".into(),
             state_dirs: vec![],
             protected_paths: vec![],
-            decide_socket_path: "/Library/Application Support/grdr/run/decide.sock".into(),
+            decide_socket_path: "/var/test/socks/decide.sock".into(),
             proxy_port: 49999,
             deny_elevation_binaries: true,
         };

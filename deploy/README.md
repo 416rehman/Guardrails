@@ -11,7 +11,7 @@ Operators who install the server or the endpoint software, and release engineers
 | Folder | What it holds |
 | --- | --- |
 | [`docker`](docker/) | Container build files for the server, the Kubernetes node sensor and an optional PKCS#11 helper |
-| [`compose`](compose/) | Docker Compose files: a single-node `embedded` server and a two-replica `ha` evaluation set |
+| [`compose`](compose/) | Docker Compose files: a single-node `embedded` server and an `ha` evaluation set with one server replica |
 | [`helm`](helm/) | Helm charts for the server and for the node sensor |
 | [`terraform`](terraform/) | Terraform modules that prepare the database, storage, keys and identity on AWS, Azure and Google Cloud, and install the server chart |
 | [`packaging`](packaging/) | Installer inputs: Debian and RPM packages, systemd units, macOS installer and launchd files, and the Windows installer and group policy templates |

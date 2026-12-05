@@ -129,6 +129,8 @@ pub(crate) struct KeysKeys {
 pub(crate) struct TlsKeys {
     pub(crate) cert_file: Option<PathBuf>,
     pub(crate) key_file: Option<PathBuf>,
+    pub(crate) next_cert_file: Option<PathBuf>,
+    pub(crate) next_key_file: Option<PathBuf>,
     pub(crate) operator_cert_file: Option<PathBuf>,
     pub(crate) operator_key_file: Option<PathBuf>,
     pub(crate) ca_file: Option<PathBuf>,
@@ -205,6 +207,8 @@ pub enum ServerTlsConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsConfig {
     pub server: ServerTlsConfig,
+    /// The Console certificate staged to replace `server` once pinned devices accept its key.
+    pub next_server: ServerTlsConfig,
     pub operator: ServerTlsConfig,
     pub ca_file: Option<PathBuf>,
     pub operator_client_ca_file: Option<PathBuf>,
@@ -370,6 +374,16 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "tls.key_file",
         env: "GRDR_TLS_KEY_FILE",
         apply: |f, v| set_path(&mut f.tls.key_file, v),
+    },
+    BootKey {
+        key: "tls.next_cert_file",
+        env: "GRDR_TLS_NEXT_CERT_FILE",
+        apply: |f, v| set_path(&mut f.tls.next_cert_file, v),
+    },
+    BootKey {
+        key: "tls.next_key_file",
+        env: "GRDR_TLS_NEXT_KEY_FILE",
+        apply: |f, v| set_path(&mut f.tls.next_key_file, v),
     },
     BootKey {
         key: "tls.operator_cert_file",
