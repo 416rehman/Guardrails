@@ -241,14 +241,20 @@ mod tests {
         ] {
             assert_eq!(scrub_p8_text(kept), kept);
         }
-        for secret in [
+        for (case, secret) in [
             "sk-proj-AbCdEfGhIjKlMnOpQrSt",
             "--with=ghp_0123456789abcdefghij",
             concat!("AKIA", "ABCDEFGHIJKLMNOP"),
             "xoxb-1234567890-abcdefghij",
             "token=x",
-        ] {
-            assert_eq!(scrub_p8_text(secret), "<redacted-secret>", "{secret}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                scrub_p8_text(secret) == "<redacted-secret>",
+                "secret case {case} was not redacted"
+            );
         }
     }
 }

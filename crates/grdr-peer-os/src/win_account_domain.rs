@@ -7,7 +7,8 @@
 //! under any other authority is not an administrator here.
 
 use std::ffi::c_void;
-use std::ptr::null_mut;
+use std::mem::MaybeUninit;
+use std::ptr::NonNull;
 
 use windows_sys::Win32::Security::Authentication::Identity::{
     LSA_HANDLE, LSA_OBJECT_ATTRIBUTES, LsaClose, LsaFreeMemory, LsaOpenPolicy,
@@ -32,7 +33,7 @@ impl Drop for PolicyHandle {
     }
 }
 
-struct LsaBuffer(*mut c_void);
+struct LsaBuffer(NonNull<c_void>);
 
 impl Drop for LsaBuffer {
     #[allow(
@@ -40,10 +41,8 @@ impl Drop for LsaBuffer {
         reason = "LsaFreeMemory on a buffer LsaQueryInformationPolicy returned"
     )]
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` was allocated by LSA and is freed exactly once here.
-            let _ = unsafe { LsaFreeMemory(self.0) };
-        }
+        // SAFETY: `self.0` was allocated by LSA and is freed exactly once here.
+        let _ = unsafe { LsaFreeMemory(self.0.as_ptr()) };
     }
 }
 
@@ -51,13 +50,15 @@ impl Drop for LsaBuffer {
 pub fn administrator_account_sids() -> Result<Vec<String>, PeerError> {
     let policy = open_local_policy()?;
     let mut sids = Vec::with_capacity(2);
-    let account = query_policy(&policy, PolicyAccountDomainInformation)?;
-    if let Some(domain) = domain_sid(&account, |info: &POLICY_ACCOUNT_DOMAIN_INFO| info.DomainSid)?
+    if let Some(account) = query_policy(&policy, PolicyAccountDomainInformation)?
+        && let Some(domain) =
+            domain_sid(&account, |info: &POLICY_ACCOUNT_DOMAIN_INFO| info.DomainSid)?
     {
         sids.push(administrator_of(&domain));
     }
-    let primary = query_policy(&policy, PolicyPrimaryDomainInformation)?;
-    if let Some(domain) = domain_sid(&primary, |info: &POLICY_PRIMARY_DOMAIN_INFO| info.Sid)? {
+    if let Some(primary) = query_policy(&policy, PolicyPrimaryDomainInformation)?
+        && let Some(domain) = domain_sid(&primary, |info: &POLICY_PRIMARY_DOMAIN_INFO| info.Sid)?
+    {
         sids.push(administrator_of(&domain));
     }
     if sids.is_empty() {
@@ -103,17 +104,17 @@ fn open_local_policy() -> Result<PolicyHandle, PeerError> {
 fn query_policy(
     policy: &PolicyHandle,
     class: POLICY_INFORMATION_CLASS,
-) -> Result<LsaBuffer, PeerError> {
-    let mut buffer: *mut c_void = null_mut();
+) -> Result<Option<LsaBuffer>, PeerError> {
+    let mut buffer = MaybeUninit::<*mut c_void>::uninit();
     // SAFETY: `policy.0` is live and LSA writes one buffer pointer that `LsaBuffer` frees.
-    let status = unsafe { LsaQueryInformationPolicy(policy.0, class, &mut buffer) };
-    let buffer = LsaBuffer(buffer);
+    let status = unsafe { LsaQueryInformationPolicy(policy.0, class, buffer.as_mut_ptr()) };
     if status != 0 {
         return Err(PeerError::Unverifiable(format!(
             "LsaQueryInformationPolicy({class}) failed with NTSTATUS {status:#x}"
         )));
     }
-    Ok(buffer)
+    // SAFETY: a successful call wrote the buffer pointer.
+    Ok(NonNull::new(unsafe { buffer.assume_init() }).map(LsaBuffer))
 }
 
 #[allow(
@@ -124,11 +125,8 @@ fn domain_sid<T>(
     buffer: &LsaBuffer,
     sid_of: impl Fn(&T) -> PSID,
 ) -> Result<Option<String>, PeerError> {
-    if buffer.0.is_null() {
-        return Ok(None);
-    }
     // SAFETY: the caller pairs `T` with the information class LSA filled this buffer for.
-    let info = unsafe { &*buffer.0.cast::<T>() };
+    let info = unsafe { buffer.0.cast::<T>().as_ref() };
     let sid = sid_of(info);
     if sid.is_null() {
         return Ok(None);

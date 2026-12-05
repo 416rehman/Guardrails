@@ -173,15 +173,21 @@ fn spine_records_are_redacted_before_they_reach_the_spool() {
             .expect("spine lane");
         let stored =
             String::from_utf8(spine.last().expect("spine record").payload.clone()).expect("utf8");
-        for secret in [
+        for (case, secret) in [
             "hunter2secret",
             "abc123def",
             "letmein",
             "/home/alice",
             "sk-proj-",
             "s3cr3tvalue",
-        ] {
-            assert!(!stored.contains(secret), "{secret} leaked: {stored}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                !stored.contains(secret),
+                "secret case {case} leaked into the Spine record"
+            );
         }
         assert!(stored.contains("<redacted-secret>"), "{stored}");
         assert!(stored.contains("safe-arg"), "{stored}");
