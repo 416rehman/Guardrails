@@ -446,6 +446,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
             boot_file_max_bytes: req_u64(sections, o, "boot_file_max_bytes")?,
+            bootstrap_ttl_s: req_u64(sections, o, "bootstrap_ttl_s")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
@@ -548,6 +549,20 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "server.operator.boot_file_max_bytes"
+            ));
+        }
+    }
+
+    #[test]
+    fn bootstrap_ttl_s_must_stay_within_bounds() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        assert_eq!(cfg.server.operator.bootstrap_ttl_s, 86_400);
+        for bad in [0, 59, 604_801, u64::MAX] {
+            cfg.server.operator.bootstrap_ttl_s = bad;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.bootstrap_ttl_s"
             ));
         }
     }

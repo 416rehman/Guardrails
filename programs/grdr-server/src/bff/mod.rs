@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 mod bootstrap;
+mod bootstrap_delivery;
 pub(crate) mod config;
 mod oidc;
 pub(crate) mod operator_policy;
@@ -10,6 +11,8 @@ mod passkeys;
 mod pending;
 mod saml;
 mod session;
+#[cfg(test)]
+mod soft_passkey;
 #[cfg(test)]
 mod tests;
 
@@ -79,13 +82,14 @@ pub(crate) struct Bff {
     rate_limit: TenantRateLimiter,
     oidc: Option<Arc<oidc::Rp>>,
     saml: Option<Arc<saml::Service>>,
-    bootstrap_enabled: bool,
+    bootstrap: Option<bootstrap::Delivery>,
     configured_origin: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
     Invalid,
+    BootstrapExpired,
     Forbidden,
     Unavailable,
 }
@@ -167,7 +171,7 @@ impl Bff {
             cookie_name,
             oidc: None,
             saml: None,
-            bootstrap_enabled: false,
+            bootstrap: None,
             configured_origin: true,
         })
     }
@@ -200,15 +204,11 @@ impl Bff {
     }
 
     pub(crate) fn has_sign_in(&self) -> bool {
-        self.oidc.is_some() || self.saml.is_some() || self.bootstrap_enabled
+        self.oidc.is_some() || self.saml.is_some() || self.bootstrap.is_some()
     }
 
-    pub(crate) fn bootstrap_token(&self) -> Result<Option<zeroize::Zeroizing<String>>, Error> {
-        if self.bootstrap_enabled {
-            bootstrap::initialize(self)
-        } else {
-            Ok(None)
-        }
+    pub(crate) fn bootstrap_notice(&self) -> Result<Option<bootstrap::Notice>, Error> {
+        bootstrap::initialize(self)
     }
 
     pub(crate) async fn auth(
@@ -284,7 +284,7 @@ impl Bff {
                         && account.id == crate::console_launch::LAUNCH_PRINCIPAL_ID
                 }
                 SignIn::OperatorBootstrap => {
-                    self.bootstrap_enabled && bootstrap::is_bootstrap_account(account)
+                    self.bootstrap.is_some() && bootstrap::is_bootstrap_account(account)
                 }
                 SignIn::Oidc(binding) => {
                     self.oidc.as_ref().and_then(|rp| rp.account(binding)) == Some(account)
@@ -322,6 +322,11 @@ impl IntoResponse for Error {
                 StatusCode::UNAUTHORIZED,
                 grdr_model::error::CODE_UNAUTHORIZED,
                 "Sign-in required.",
+            ),
+            Self::BootstrapExpired => (
+                StatusCode::UNAUTHORIZED,
+                bootstrap::CODE_BOOTSTRAP_TOKEN,
+                "The bootstrap token has expired. Restart the server to issue a new one.",
             ),
             Self::Forbidden => (
                 StatusCode::FORBIDDEN,

@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, StatusCode};
+use grdr_crypto::{
+    KeyFileScope, MAX_KEY_FILE_BYTES, read_verified_key_bytes, write_private_key_bytes,
+};
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+use crate::auth::{AuthPlane, ServerSecurityConfig};
+use crate::bff::bootstrap_delivery::TOKEN_FILE;
+use crate::bff::soft_passkey::SoftPasskey;
+use crate::routes;
+use crate::store::{AppState, StorageBackend};
+
+use super::*;
+
+const OPERATOR: &str = "operator.example.test";
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("grdr-bootstrap-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn token_file(&self) -> PathBuf {
+        self.0.join(TOKEN_FILE)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn operator(delivery: Delivery) -> (AppState, Arc<Bff>) {
+    let app = AppState::init(StorageBackend::Memory, false).unwrap();
+    let bff = replica(&app, delivery);
+    (app, bff)
+}
+
+/// Another server over the same store, as a second replica would be.
+fn replica(app: &AppState, delivery: Delivery) -> Arc<Bff> {
+    let mut bff = Bff::new(
+        app.clone(),
+        AuthPlane::Operator,
+        format!("https://{OPERATOR}").parse().unwrap(),
+    )
+    .unwrap();
+    bff.bootstrap = Some(delivery);
+    Arc::new(bff)
+}
+
+fn replica_file(dir: &TempDir, host: &str) -> Delivery {
+    Delivery::ReplicaFile {
+        path: dir.token_file(),
+        host: host.into(),
+    }
+}
+
+fn operator_router(app: AppState, bff: &Arc<Bff>) -> Router {
+    routes::build_operator_router_with_security(
+        app,
+        None,
+        ServerSecurityConfig {
+            bff: Some(bff.clone()),
+            ..Default::default()
+        },
+    )
+}
+
+fn terminal_token(bff: &Bff) -> Zeroizing<String> {
+    match bff.bootstrap_notice().unwrap() {
+        Some(Notice::Terminal { token, .. }) => token,
+        _ => panic!("expected a newly printed token"),
+    }
+}
+
+fn file_token(path: &Path) -> String {
+    let bytes = read_verified_key_bytes(path, MAX_KEY_FILE_BYTES, KeyFileScope::User)
+        .unwrap()
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn write_token(path: &Path, token: &str) {
+    write_private_key_bytes(path, token.as_bytes(), KeyFileScope::User, true).unwrap();
+}
+
+fn shows_file(bff: &Bff) -> bool {
+    matches!(bff.bootstrap_notice().unwrap(), Some(Notice::File { .. }))
+}
+
+fn names_replica(bff: &Bff) -> String {
+    match bff.bootstrap_notice().unwrap() {
+        Some(Notice::Replica { host, .. }) => host,
+        _ => panic!("a replica without the token names the one that holds it"),
+    }
+}
+
+fn expire(bff: &Bff) {
+    let record = bff.kv.get::<Bootstrap>(bff.realm, SLOT).unwrap().unwrap();
+    let Bootstrap::Available { digest, holder, .. } = record.value else {
+        panic!("the bootstrap slot is still open");
+    };
+    let expired = Bootstrap::Available {
+        digest,
+        expires_at: Timestamp::now().as_second(),
+        holder,
+    };
+    bff.kv
+        .put(bff.realm, SLOT, Expect::Version(record.version), &expired)
+        .unwrap();
+}
+
+async fn post(router: &Router, path: &str, cookie: &str, body: Value) -> Response {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(header::HOST, OPERATOR)
+        .header(header::ORIGIN, format!("https://{OPERATOR}"))
+        .header(super::super::FETCH_SITE, "same-origin")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap()
+}
+
+async fn start(router: &Router, token: &str) -> Response {
+    post(
+        router,
+        "/auth/operator/bootstrap/start",
+        "",
+        json!({ "token": token }),
+    )
+    .await
+}
+
+fn flow_cookie(response: &Response) -> String {
+    response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn refusal_code(response: Response) -> String {
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    body["code"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn an_expired_bootstrap_token_cannot_begin_enrolment() {
+    let (app, bff) = operator(Delivery::Terminal);
+    let token = terminal_token(&bff);
+    let router = operator_router(app, &bff);
+    expire(&bff);
+
+    let response = start(&router, token.as_str()).await;
+    assert_eq!(refusal_code(response).await, CODE_BOOTSTRAP_TOKEN);
+
+    let wrong = sha256_hex(b"not the issued token");
+    let response = start(&router, &wrong).await;
+    assert_eq!(
+        refusal_code(response).await,
+        grdr_model::error::CODE_UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn an_enrolment_begun_before_expiry_cannot_finish_after_it() {
+    let (app, bff) = operator(Delivery::Terminal);
+    let token = terminal_token(&bff);
+    let router = operator_router(app, &bff);
+    let response = start(&router, token.as_str()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = flow_cookie(&response);
+    let challenge: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+    expire(&bff);
+
+    let credential = json!({
+        "id": "AAAA",
+        "rawId": "AAAA",
+        "type": "public-key",
+        "response": { "attestationObject": "AAAA", "clientDataJSON": "AAAA" },
+        "extensions": {},
+    });
+    let response = post(
+        &router,
+        "/auth/operator/bootstrap/finish",
+        &cookie,
+        json!({ "id": challenge["id"], "credential": credential }),
+    )
+    .await;
+    assert_eq!(refusal_code(response).await, CODE_BOOTSTRAP_TOKEN);
+    assert!(matches!(
+        bff.kv
+            .get::<Bootstrap>(bff.realm, SLOT)
+            .unwrap()
+            .unwrap()
+            .value,
+        Bootstrap::Available { .. }
+    ));
+}
+
+#[tokio::test]
+async fn startup_replaces_an_expired_bootstrap_token() {
+    let (app, bff) = operator(Delivery::Terminal);
+    let first = terminal_token(&bff);
+    assert!(bff.bootstrap_notice().unwrap().is_none());
+    expire(&bff);
+    let second = terminal_token(&bff);
+    assert_ne!(first.as_str(), second.as_str());
+
+    let router = operator_router(app, &bff);
+    let response = start(&router, first.as_str()).await;
+    assert_eq!(
+        refusal_code(response).await,
+        grdr_model::error::CODE_UNAUTHORIZED
+    );
+    assert_eq!(
+        start(&router, second.as_str()).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_state_directory_keeps_the_token_in_an_owner_only_file() {
+    let dir = TempDir::new();
+    let path = dir.token_file();
+    let (app, bff) = operator(Delivery::LocalFile(path.clone()));
+
+    let Some(Notice::File { path: shown, .. }) = bff.bootstrap_notice().unwrap() else {
+        panic!("a state directory keeps the token out of the terminal");
+    };
+    assert_eq!(shown, path);
+    let first = file_token(&path);
+
+    let Some(Notice::File { path: shown, .. }) = bff.bootstrap_notice().unwrap() else {
+        panic!("a restart points at the pending token again");
+    };
+    assert_eq!(shown, path);
+    assert_eq!(file_token(&path), first);
+
+    expire(&bff);
+    assert!(shows_file(&bff));
+    let second = file_token(&path);
+    assert_ne!(first, second);
+
+    let router = operator_router(app, &bff);
+    let response = start(&router, &first).await;
+    assert_eq!(
+        refusal_code(response).await,
+        grdr_model::error::CODE_UNAUTHORIZED
+    );
+    assert_eq!(start(&router, &second).await.status(), StatusCode::OK);
+}
+
+#[test]
+fn a_lost_or_replaced_token_file_is_reissued_on_a_single_server() {
+    let dir = TempDir::new();
+    let path = dir.token_file();
+    let (_app, bff) = operator(Delivery::LocalFile(path.clone()));
+    assert!(shows_file(&bff));
+    let first = file_token(&path);
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(shows_file(&bff));
+    let second = file_token(&path);
+    assert_ne!(first, second);
+
+    write_token(&path, &first);
+    assert!(shows_file(&bff));
+    let third = file_token(&path);
+    assert_ne!(third, first);
+    assert_ne!(third, second);
+}
+
+#[test]
+fn replicas_name_the_one_holding_the_token_instead_of_a_stale_file() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    write_token(&dir_b.token_file(), "an-earlier-token");
+
+    assert!(shows_file(&pod_a));
+    let first = file_token(&dir_a.token_file());
+    assert_eq!(names_replica(&pod_b), "pod-a");
+    assert!(!dir_b.token_file().exists());
+    assert_eq!(file_token(&dir_a.token_file()), first);
+
+    std::fs::remove_file(dir_a.token_file()).unwrap();
+    assert_eq!(names_replica(&pod_b), "pod-a");
+    assert!(shows_file(&pod_a));
+    assert_ne!(file_token(&dir_a.token_file()), first);
+
+    expire(&pod_a);
+    assert!(shows_file(&pod_b));
+    assert_eq!(names_replica(&pod_a), "pod-b");
+    assert!(!dir_a.token_file().exists());
+}
+
+#[tokio::test]
+async fn registration_and_restart_remove_the_token_file() {
+    let dir = TempDir::new();
+    let path = dir.token_file();
+    let (app, bff) = operator(Delivery::LocalFile(path.clone()));
+    assert!(shows_file(&bff));
+    let router = operator_router(app, &bff);
+
+    let response = start(&router, &file_token(&path)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = flow_cookie(&response);
+    let challenge: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+    let credential = SoftPasskey::generate().registration_json(
+        challenge["options"]["publicKey"]["challenge"]
+            .as_str()
+            .unwrap(),
+        OPERATOR,
+        &format!("https://{OPERATOR}"),
+    );
+    let response = post(
+        &router,
+        "/auth/operator/bootstrap/finish",
+        &cookie,
+        json!({ "id": challenge["id"], "credential": credential }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(!path.exists());
+
+    write_token(&path, "a-leftover-token");
+    assert!(bff.bootstrap_notice().unwrap().is_none());
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_token_that_cannot_be_written_is_never_left_valid() {
+    let dir = TempDir::new();
+    let blocker = dir.0.join("not-a-directory");
+    std::fs::write(&blocker, b"").unwrap();
+    let (_app, bff) = operator(Delivery::LocalFile(blocker.join(TOKEN_FILE)));
+    assert_eq!(bff.bootstrap_notice().err(), Some(Error::Unavailable));
+    let record = bff.kv.get::<Bootstrap>(bff.realm, SLOT).unwrap().unwrap();
+    let Bootstrap::Available { expires_at, .. } = record.value else {
+        panic!("the bootstrap slot is still open");
+    };
+    assert!(expired(expires_at));
+}
+
+#[test]
+fn only_a_loopback_listener_without_a_state_directory_prints_the_token() {
+    let public: SocketAddr = "0.0.0.0:44444".parse().unwrap();
+    let loopback: SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let state = PathBuf::from("grdr-state");
+    let host = || Some(String::from("grdr-server-0"));
+
+    assert!(matches!(
+        Delivery::for_listener(&StorageBackend::Memory, public, host()),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        Delivery::for_listener(&StorageBackend::Memory, loopback, host()),
+        Ok(Delivery::Terminal)
+    ));
+    let disk = StorageBackend::Disk(state.clone());
+    let shared = StorageBackend::Ha {
+        postgres_dsn: Zeroizing::new(String::new()),
+        object_store_dir: PathBuf::from("grdr-blobs"),
+        state_dir: state.clone(),
+    };
+    for listen in [public, loopback] {
+        assert!(matches!(
+            Delivery::for_listener(&disk, listen, None),
+            Ok(Delivery::LocalFile(path)) if path == state.join(TOKEN_FILE)
+        ));
+        assert!(matches!(
+            Delivery::for_listener(&shared, listen, host()),
+            Ok(Delivery::ReplicaFile { path, host })
+                if path == state.join(TOKEN_FILE) && host == "grdr-server-0"
+        ));
+        assert!(matches!(
+            Delivery::for_listener(&shared, listen, None),
+            Err(Error::Invalid)
+        ));
+    }
+}

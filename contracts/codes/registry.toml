@@ -61,6 +61,7 @@ GRDR-AUDIT-0010 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.
 GRDR-AUTH-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/console_launch.rs" }
 GRDR-AUTH-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/main.rs" }
 GRDR-AUTH-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/step_up.rs" }
+GRDR-AUTH-0004 = { owner = "grdr-server", file = "programs/grdr-server/src/bff/bootstrap.rs" }
 GRDR-AUTH-0403 = { owner = "grdr-server", file = "programs/grdr-server/src/rpc/mod.rs" }
 GRDR-BLOB-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-BLOB-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }

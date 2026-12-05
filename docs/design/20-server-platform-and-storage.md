@@ -463,7 +463,7 @@ Admission limits, the device `Schedule` and the cell's adaptive concurrency stay
 
 #### 16.2 The `operator` target
 
-`operator` is a tier 1 target (section 1) with its own listener and origin. `server.operator.listen` defaults to `127.0.0.1:44444` in `embedded`; in `ha` and `distributed` the plane is served under its own hostname through its own Ingress (24), with an optional IP allow-list and mutual TLS. It shares no cookie, session or account with the console and API. Operator accounts are a separate realm (21): passkeys, or the operator's own IdP through OIDC or SAML. On first start the server prints a bootstrap token once; it can only register the first operator passkey. Authorisation is the Cedar namespace `Grdr::Operator`. The API is `grdr.operator.v1alpha1`, separate from `grdr.api` (23), and the screens are 27's.
+`operator` is a tier 1 target (section 1) with its own listener and origin. `server.operator.listen` defaults to `127.0.0.1:44444` in `embedded`; in `ha` and `distributed` the plane is served under its own hostname through its own Ingress (24), with an optional IP allow-list and mutual TLS. It shares no cookie, session or account with the console and API. Operator accounts are a separate realm (21): passkeys, or the operator's own IdP through OIDC or SAML. On first start the server issues an expiring bootstrap token into an owner-only file in its state directory (24 section 6); it can only register the first operator passkey. Authorisation is the Cedar namespace `Grdr::Operator`. The API is `grdr.operator.v1alpha1`, separate from `grdr.api` (23), and the screens are 27's.
 
 The plane provides:
 - runtime settings with diff, validation, staged apply and rollback (section 16.1);

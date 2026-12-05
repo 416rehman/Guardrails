@@ -330,6 +330,12 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         1,
         4_194_304,
     )?;
+    ensure_range(
+        "server.operator.bootstrap_ttl_s",
+        s.operator.bootstrap_ttl_s,
+        60,
+        604_800,
+    )?;
     Ok(())
 }
 
