@@ -445,40 +445,12 @@ msg = '''
 {{{$count} pending}}
 '''
 
-["desktop.kit.assurance_al0"]
-rust_variant = "DesktopKitAssuranceAl0"
-desc = "Desktop kit text: assurance al0"
-max = 16
-risk = "normal"
-msg = "Observed"
-
-["desktop.kit.assurance_al1"]
-rust_variant = "DesktopKitAssuranceAl1"
-desc = "Desktop kit text: assurance al1"
-max = 16
-risk = "normal"
-msg = "App hook"
-
-["desktop.kit.assurance_al2"]
-rust_variant = "DesktopKitAssuranceAl2"
-desc = "Desktop kit text: assurance al2"
+["desktop.kit.assurance_unknown"]
+rust_variant = "DesktopKitAssuranceUnknown"
+desc = "Desktop kit text: assurance level the contract does not declare"
 max = 24
 risk = "normal"
-msg = "Tool proxy"
-
-["desktop.kit.assurance_al3"]
-rust_variant = "DesktopKitAssuranceAl3"
-desc = "Desktop kit text: assurance al3"
-max = 24
-risk = "normal"
-msg = "Sandboxed"
-
-["desktop.kit.assurance_al4"]
-rust_variant = "DesktopKitAssuranceAl4"
-desc = "Desktop kit text: assurance al4"
-max = 16
-risk = "normal"
-msg = "Enforced"
+msg = "Unknown"
 
 ["desktop.kit.copy_full_text"]
 rust_variant = "DesktopKitCopyFullText"
