@@ -69,8 +69,10 @@ test("the CLI fails closed on bad input", () => {
 test("Gemini CLI registers the gate before and after its tools", () => {
   const hooks = JSON.parse(readFileSync(join(REPO_ROOT, ".gemini/settings.json"), "utf8")).hooks;
   const registered = (event) => (hooks[event] ?? []).filter((g) => (g.hooks ?? []).some((h) => String(h.command).includes("gemini-tool-gate.mjs")));
-  const before = registered("BeforeTool").map((g) => new RegExp(`^(?:${g.matcher})$`));
+  // Matchers come from the repository's own .gemini/settings.json.
+  const matcher = (g) => new RegExp(`^(?:${g.matcher})$`); // nosemgrep
+  const before = registered("BeforeTool").map(matcher);
   for (const tool of ["run_shell_command", "write_file", "replace"]) assert.ok(before.some((re) => re.test(tool)), tool);
-  const after = registered("AfterTool").map((g) => new RegExp(`^(?:${g.matcher})$`));
+  const after = registered("AfterTool").map(matcher);
   for (const tool of ["read_file", "activate_skill"]) assert.ok(after.some((re) => re.test(tool)), tool);
 });
