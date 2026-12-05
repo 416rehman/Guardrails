@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use grdr_compat::{CompatMatrix, ProtocolCapability, SemVer};
-use grdr_crypto::SigningKeypair;
 use grdr_model::api::TrustedKeyInfo;
 use grdr_os_clock::Clock;
 use grdr_update::{
@@ -19,6 +18,7 @@ use grdr_update::{
 
 use crate::dsse_guard::verify_dsse_envelope_strict;
 use crate::error::UpdaterError;
+use crate::journal_signer::JournalSigner;
 use crate::p7_delta::{
     SignedPackCompatHeader, enforce_p7_json_purity, max_bytes_for_pack, validate_safe_target_path,
 };
@@ -77,7 +77,7 @@ pub enum WorkerVerifierOpen {
 
 pub(crate) struct VerifierPersistence {
     pub(crate) state_root: PathBuf,
-    pub(crate) signer: SigningKeypair,
+    pub(crate) signer: JournalSigner,
     pub(crate) state: TufJournalState,
 }
 
@@ -109,7 +109,7 @@ impl DualRootVerifier {
     /// Construct and persist TUF root + monotonic metadata version watermarks under `state_root`.
     pub fn open_or_init(
         state_root: &Path,
-        signer: &SigningKeypair,
+        signer: &JournalSigner,
         project_root: SignedMetadata<RootMetadata>,
         deployment_root: Option<SignedMetadata<RootMetadata>>,
         clock: &dyn Clock,

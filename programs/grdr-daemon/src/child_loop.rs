@@ -366,7 +366,7 @@ pub(crate) fn build_updater_args(
     deployment_id: Option<&str>,
     install_profile: InstallProfile,
 ) -> Result<Vec<String>, DaemonError> {
-    let updater_root = state_dir.join("updater-slots");
+    let updater_root = state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF);
     let mut args = vec![
         "daemon-worker".to_string(),
         "--state-root".to_string(),

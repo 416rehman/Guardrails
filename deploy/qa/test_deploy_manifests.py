@@ -284,6 +284,36 @@ class DeployManifestTests(unittest.TestCase):
                 pre_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertIn("|| true", pre_txt)
 
+    def test_uninstall_removes_the_updater_journal_key(self) -> None:
+        remove = "grdr-updater remove-journal-key --install-profile protected || true"
+        for pkg in ("deb", "rpm"):
+            pre_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/preremove.sh").read_text("utf-8")
+            stop = pre_txt.index("systemctl disable --now grdr-daemon.service")
+            self.assertGreater(pre_txt.find(remove), stop, f"{pkg} removes the key after the stop")
+
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
+        action = wxs_tree.find(".//w:CustomAction[@Id='GrdrRemoveJournalKey']", ns)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.attrib["FileRef"], "GrdrUpdaterExe")
+        self.assertEqual(action.attrib["ExeCommand"], "remove-journal-key --install-profile protected")
+        self.assertEqual(action.attrib["Impersonate"], "no")
+        custom = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrRemoveJournalKey']", ns)
+        self.assertEqual(custom.attrib["After"], "StopServices")
+        self.assertIn('REMOVE~="ALL"', custom.attrib["Condition"])
+        self.assertIn("NOT UPGRADINGPRODUCTCODE", custom.attrib["Condition"])
+
+    def test_each_macos_program_signs_into_its_own_keychain_access_group(self) -> None:
+        entitlements = ROOT / "deploy/packaging/macos-pkg/entitlements"
+        groups = {}
+        for name in ("grdr.entitlements.plist", "grdr-updater.entitlements.plist"):
+            plist = plistlib.loads((entitlements / name).read_bytes())
+            declared = plist["keychain-access-groups"]
+            self.assertEqual(len(declared), 1, name)
+            self.assertTrue(declared[0].startswith("__APPLE_TEAM_ID__."), name)
+            groups[name] = declared[0]
+        self.assertNotEqual(groups["grdr.entitlements.plist"], groups["grdr-updater.entitlements.plist"])
+
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (
             ROOT / "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig"

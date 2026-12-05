@@ -194,6 +194,22 @@
       </Component>
     </ComponentGroup>
 
+    <!-- On uninstall, after the services stop and before the files go, delete the updater's
+         journal key: a TPM key outlives the files otherwise. A failure is logged, never fatal. -->
+    <CustomAction
+      Id="GrdrRemoveJournalKey"
+      FileRef="GrdrUpdaterExe"
+      ExeCommand="remove-journal-key --install-profile protected"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom
+        Action="GrdrRemoveJournalKey"
+        After="StopServices"
+        Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
     <Feature Id="Core" Title="Core Sensor and Daemon" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="CoreComponents" />
     </Feature>

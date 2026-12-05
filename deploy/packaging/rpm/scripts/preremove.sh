@@ -11,4 +11,7 @@ elif [ "${1:-0}" -eq 0 ]; then
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl disable --now grdr-daemon.service grdr-decide.socket grdr-local.socket || true
   fi
+  if [ -x /usr/bin/grdr-updater ]; then
+    /usr/bin/grdr-updater remove-journal-key --install-profile protected || true
+  fi
 fi

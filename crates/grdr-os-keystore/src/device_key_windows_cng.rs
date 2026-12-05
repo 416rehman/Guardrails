@@ -100,21 +100,28 @@ pub(crate) fn open_existing_pcp_key(
     label: &str,
     scope: KeyFileScope,
 ) -> Result<NCryptGuard, DeviceKeyError> {
+    find_existing_pcp_key(prov, label, scope)?.ok_or_else(|| DeviceKeyError::StoreFailed {
+        detail: "CNG TPM key does not exist for signing; initialize custody first".into(),
+    })
+}
+
+/// Open the persisted key if it exists, checking its export policy and DACL; never creates it.
+pub(crate) fn find_existing_pcp_key(
+    prov: &NCryptGuard,
+    label: &str,
+    scope: KeyFileScope,
+) -> Result<Option<NCryptGuard>, DeviceKeyError> {
     let key_name = persisted_key_name(label, scope)?;
     let key_w = encode_wide_nul(&key_name)?;
     let flags = key_flags(scope);
     let key = match open_pcp_key_handle(prov, &key_w, flags) {
         Ok(k) => k,
-        Err(NTE_BAD_KEYSET | NTE_NOT_FOUND) => {
-            return Err(DeviceKeyError::StoreFailed {
-                detail: "CNG TPM key does not exist for signing; initialize custody first".into(),
-            });
-        }
+        Err(NTE_BAD_KEYSET | NTE_NOT_FOUND) => return Ok(None),
         Err(hr) => return Err(map_hresult(hr, scope, "NCryptOpenKey")),
     };
     verify_non_exportable(&key, true)?;
     verify_protected_cng_dacl(prov, &key, scope)?;
-    Ok(key)
+    Ok(Some(key))
 }
 
 pub(crate) fn delete_pcp_key(label: &str, scope: KeyFileScope) -> Result<(), DeviceKeyError> {

@@ -9,9 +9,9 @@
 
 use std::path::PathBuf;
 
-use grdr_crypto::SigningKeypair;
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_os_keystore::device_keystore::KeyCustodyTier;
 use grdr_update::{
     DsseEnvelope, FreshnessStatement, PackKind, RootMetadata, SignedMetadata, SnapshotMetadata,
     TargetsMetadata, TimestampMetadata, TufRootKind, UpdateSlot,
@@ -25,10 +25,12 @@ use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::ensure_safe_dir;
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, boot_mono_ms};
-use crate::journal_key::{JournalKeyCreation, load_journal_signer};
+use crate::journal_key::{JournalKeyCreation, JournalKeyStore, load_journal_signer};
+use crate::journal_signer::JournalSigner;
 use crate::p7_delta::enforce_p7_json_purity;
 use crate::signed_state::{SLOT_JOURNAL_FILE, present_journals, slot_binary_exists};
 use crate::slots::{SlotActivationManager, UpdateAuthority};
+use crate::state_lock::StateLock;
 use crate::tuf_journal::TUF_JOURNAL_FILE;
 use crate::verify::{DualRootVerifier, StagedUpdateBundle, WorkerVerifierOpen};
 
@@ -44,6 +46,8 @@ pub struct UpdaterWorkerConfig {
     pub project_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_id: Option<String>,
+    /// The hardware store for the journal key; `None` keeps it in the owner-only key file.
+    pub journal_key_store: Option<JournalKeyStore>,
 }
 
 enum WorkerVerifierState {
@@ -57,8 +61,9 @@ enum WorkerVerifierState {
 
 /// Stateful worker managing verified slot transitions, handover markers, and persistent TUF roots.
 pub struct UpdaterWorkerState {
+    _state_lock: StateLock,
     state_root: PathBuf,
-    journal_signer: SigningKeypair,
+    journal_signer: JournalSigner,
     slots: SlotActivationManager,
     handover: HandoverCoordinator,
     verifier: WorkerVerifierState,
@@ -72,6 +77,7 @@ impl Default for UpdaterWorkerConfig {
             project_root: None,
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         }
     }
 }
@@ -94,11 +100,19 @@ impl UpdaterWorkerState {
         clock: &dyn Clock,
     ) -> Result<Self, UpdaterError> {
         ensure_safe_dir(&state_root)?;
+        let state_lock = StateLock::acquire(&state_root)?;
         let signer = load_journal_signer(
             config.install_profile,
             &state_root,
             JournalKeyCreation::FirstStart,
+            config.journal_key_store.as_ref(),
         )?;
+        let custody = signer.custody_tier();
+        tracing::info!(
+            custody_tier = custody.as_str(),
+            key_protection = custody.status_protection_label(),
+            "journal key custody"
+        );
         let journals = present_journals(&state_root)?;
         let has_journal = |file: &str| journals.iter().any(|journal| journal.file == file);
         let slots = if has_journal(SLOT_JOURNAL_FILE) {
@@ -151,6 +165,7 @@ impl UpdaterWorkerState {
         };
         let handover = HandoverCoordinator::new(&state_root);
         Ok(Self {
+            _state_lock: state_lock,
             state_root,
             journal_signer: signer,
             slots,
@@ -166,6 +181,12 @@ impl UpdaterWorkerState {
                 None
             }
         }
+    }
+
+    /// How the journal key that seals this worker's state is held.
+    #[must_use]
+    pub fn journal_key_custody(&self) -> KeyCustodyTier {
+        self.journal_signer.custody_tier()
     }
 
     #[must_use]
@@ -214,10 +235,14 @@ impl UpdaterWorkerState {
             }),
         };
 
-        match res {
+        let mut event = match res {
             Ok(ev) => ev,
             Err(err) => self.error_event(&cmd.command_id, &err),
-        }
+        };
+        self.journal_key_custody()
+            .as_str()
+            .clone_into(&mut event.journal_key_custody);
+        event
     }
 
     fn query_slots_event(
@@ -228,6 +253,7 @@ impl UpdaterWorkerState {
         let active = self.slots.active_slot();
         let handover_active = self.handover.peek_active(clock)?.is_some();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: command_id.to_string(),
             active_slot: slot_label(active.slot).to_string(),
             active_version: active.version.clone(),
@@ -251,6 +277,7 @@ impl UpdaterWorkerState {
         let expires_mono_ms = dir.prepare(&self.state_root, &self.slots, &self.handover, clock)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_string(),
             active_version: active.version.clone(),
@@ -277,6 +304,7 @@ impl UpdaterWorkerState {
         self.slots.confirm_stable_commit(now_s, now_mono_ms)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_string(),
             active_version: active.version.clone(),
@@ -305,6 +333,7 @@ impl UpdaterWorkerState {
                 .record_startup_crash("daemon-crash-report", now_s, now_mono_ms)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_string(),
             active_version: active.version.clone(),
@@ -372,6 +401,7 @@ impl UpdaterWorkerState {
         }
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_string(),
             active_version: active.version.clone(),
@@ -457,6 +487,7 @@ impl UpdaterWorkerState {
             now_mono_ms,
         )?;
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(snap.slot).to_string(),
             active_version: snap.version,
@@ -475,6 +506,7 @@ impl UpdaterWorkerState {
         enforce_p7_json_purity("policy_core", &cmd.payload)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_string(),
             active_version: active.version.clone(),
@@ -490,6 +522,7 @@ impl UpdaterWorkerState {
         let active = self.slots.active_slot();
         let _ = &self.state_root;
         UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: command_id.to_string(),
             active_slot: slot_label(active.slot).to_string(),
             active_version: active.version.clone(),

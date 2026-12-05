@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (599 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (603 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -284,8 +284,8 @@ Generated automatically from `contracts/codes/registry.toml` (599 registered cod
 | `GRDR-ID-0018` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0019` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0020` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
-| `GRDR-ID-0021` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
-| `GRDR-ID-0022` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0021` | `grdr-os-keystore` | `crates/grdr-os-keystore/src/device_keystore.rs` |
+| `GRDR-ID-0022` | `grdr-os-keystore` | `crates/grdr-os-keystore/src/device_keystore.rs` |
 | `GRDR-INFER-0001` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0002` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0003` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
@@ -403,6 +403,8 @@ Generated automatically from `contracts/codes/registry.toml` (599 registered cod
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -556,6 +558,8 @@ Generated automatically from `contracts/codes/registry.toml` (599 registered cod
 | `GRDR-UPDATER-0014` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0015` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0016` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0017` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0018` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPLINK-0001` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0002` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0003` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |

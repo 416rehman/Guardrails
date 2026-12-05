@@ -5,12 +5,12 @@
 
 use std::path::Path;
 
-use grdr_crypto::SigningKeypair;
 use grdr_os_clock::Clock;
 use grdr_update::{RootMetadata, SignedMetadata, TufRootKind, UpdateError, UpdateTrust};
 
 use crate::error::UpdaterError;
 use crate::fs_safe::path_exists_nofollow;
+use crate::journal_signer::JournalSigner;
 use crate::tuf_journal::{
     collect_chain_resets, load_or_init_tuf_state_with_id, persist_rotated_tuf_journal,
 };
@@ -20,7 +20,7 @@ impl DualRootVerifier {
     /// Open persisted journal state or initialize it from bootstrap `--project-root-json` seed.
     pub fn open_or_init_bound(
         state_root: &Path,
-        signer: &SigningKeypair,
+        signer: &JournalSigner,
         project_root: Option<SignedMetadata<RootMetadata>>,
         deployment_root: Option<SignedMetadata<RootMetadata>>,
         deployment_id: Option<&str>,
@@ -69,7 +69,7 @@ impl DualRootVerifier {
     /// persisted `Project` root expired offline.
     pub fn open_or_await_recovery(
         state_root: &Path,
-        signer: &SigningKeypair,
+        signer: &JournalSigner,
         project_root: Option<SignedMetadata<RootMetadata>>,
         deployment_root: Option<SignedMetadata<RootMetadata>>,
         deployment_id: Option<&str>,
@@ -118,7 +118,7 @@ impl DualRootVerifier {
     /// Recover from a persisted expired `Project` root using a signed successor chain.
     pub fn recover_expired_project_root(
         state_root: &Path,
-        signer: &SigningKeypair,
+        signer: &JournalSigner,
         chain: &[SignedMetadata<RootMetadata>],
         deployment_root: Option<SignedMetadata<RootMetadata>>,
         deployment_id: Option<&str>,

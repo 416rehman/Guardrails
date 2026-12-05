@@ -6,7 +6,7 @@
 
 //! Privileged Guardrails ADR update verifier and A/B slot activator (`grdr-updater`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -21,9 +21,14 @@ use grdr_updater::fs_safe::{ensure_safe_dir, path_exists_nofollow, read_bounded_
 use grdr_updater::handover::{
     DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, run_updater_self_test,
 };
-use grdr_updater::journal_key::{JournalKeyCreation, load_journal_signer};
+use grdr_updater::journal_key::{
+    JournalKeyCreation, JournalKeyRemoval, JournalKeyStore, JournalKeyStoreProbe,
+    load_journal_signer, platform_journal_key_store, remove_journal_key,
+};
 use grdr_updater::slots::{SlotActivationManager, UpdateAuthority};
 use grdr_updater::worker::{UpdaterWorkerConfig, run_stdio_daemon_worker_with_config};
+use grdr_wire::data_dirs::updater_state_root;
+use grdr_wire::peer_auth::Profile;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -67,6 +72,15 @@ enum UpdaterCommand {
     FipsSelfTest {
         #[arg(long, default_value_t = false)]
         required: bool,
+    },
+    /// Uninstall: remove the journal key, from the hardware store too, and the state it sealed.
+    RemoveJournalKey {
+        /// The updater state folder; defaults to the install profile's own.
+        #[arg(long)]
+        state_root: Option<PathBuf>,
+        /// Install profile (`user` or `protected`); decides where the journal key lives.
+        #[arg(long)]
+        install_profile: InstallProfile,
     },
     /// Run supervised inherited-IPC worker loop attached to `grdr-daemon`.
     DaemonWorker {
@@ -145,6 +159,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     install_profile,
                     &state_root,
                     JournalKeyCreation::ExistingOnly,
+                    journal_key_store(&state_root).as_ref(),
                 )
                 .map_err(|e| e.to_string())?;
                 let mgr =
@@ -250,9 +265,50 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     project_root,
                     deployment_root,
                     deployment_id,
+                    journal_key_store: journal_key_store(&state_root),
                 },
             )
         }
+        UpdaterCommand::RemoveJournalKey {
+            state_root,
+            install_profile,
+        } => {
+            let state_root =
+                state_root.unwrap_or_else(|| updater_state_root(wire_profile(install_profile)));
+            ensure_safe_dir(&state_root).map_err(|e| e.to_string())?;
+            let probe = platform_journal_key_store(&state_root);
+            match remove_journal_key(install_profile, &state_root, &probe)
+                .map_err(|e| e.to_string())?
+            {
+                JournalKeyRemoval::Complete => {
+                    tracing::info!("removed the journal key and the updater state it sealed");
+                }
+                JournalKeyRemoval::StoreNotChecked { reason } => tracing::warn!(
+                    %reason,
+                    "removed the updater state and the key file, but the hardware key store did                      not answer; a journal key it holds is left behind"
+                ),
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The host's hardware store for the journal key, or `None` to keep it in the key file.
+fn journal_key_store(state_root: &Path) -> Option<JournalKeyStore> {
+    match platform_journal_key_store(state_root) {
+        JournalKeyStoreProbe::Ready(store) => Some(store),
+        JournalKeyStoreProbe::NotOnThisHost => None,
+        JournalKeyStoreProbe::NotAnswering { reason } => {
+            tracing::info!(%reason, "no hardware store for the journal key; using the key file");
+            None
+        }
+    }
+}
+
+const fn wire_profile(profile: InstallProfile) -> Profile {
+    match profile {
+        InstallProfile::User => Profile::User,
+        InstallProfile::Protected => Profile::Protected,
     }
 }
 

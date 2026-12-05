@@ -269,6 +269,21 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
 
     drop(chan);
     drop(child);
+    // Uninstall: deletes the journal key, from the host's TPM too, once the worker has stopped.
+    let removed = Command::new(exe)
+        .args([
+            "remove-journal-key",
+            "--install-profile",
+            "user",
+            "--state-root",
+        ])
+        .arg(&root)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !removed.success() || root.join("slots.journal.json").exists() {
+        return Err("remove-journal-key must delete the journals and the key".into());
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -356,6 +371,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &clock,
     )?;
@@ -579,6 +595,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &clock,
     )?;
@@ -1054,6 +1071,7 @@ fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
             project_root: Some(v1),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &clock,
     )
@@ -1162,6 +1180,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
                 project_root: Some(v1_short.clone()),
                 deployment_root: None,
                 deployment_id: None,
+                journal_key_store: None,
             },
             &c0,
         )
@@ -1176,6 +1195,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &c_later,
     )
@@ -1275,6 +1295,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &c_later,
     )
@@ -1291,6 +1312,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
                 project_root: Some(v1_short),
                 deployment_root: None,
                 deployment_id: None,
+                journal_key_store: None,
             },
             &c_later,
         )

@@ -4000,122 +4000,158 @@ owner = "security"
 verification = ["cargo test -p grdr-crypto"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "LocalFreeGuard::drop"
 lines = "37-46"
 invariant = "Frees non-null Win32 security descriptor pointer returned by ConvertStringSecurityDescriptorToSecurityDescriptorW once and nulls pointer."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "NCryptGuard::drop"
 lines = "50-62"
 invariant = "Frees live NCrypt provider or key handle via NCryptFreeObject once and clears handle to zero."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows.rs"
 symbol = "sign"
-lines = "98-138"
+lines = "99-139"
 invariant = "Calls NCryptSignHash on an open validated P-256 TPM key handle with fixed 32-byte digest and 64-byte signature stack buffers."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "open_platform_provider"
 lines = "65-81"
 invariant = "Opens Microsoft Platform Crypto Provider via static wide constant and wraps non-zero handle in NCryptGuard."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "open_pcp_key_handle"
 lines = "83-96"
 invariant = "Opens persisted CNG key using NUL-terminated UTF-16 name against an open NCrypt provider handle."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "delete_pcp_key"
-lines = "120-141"
+lines = "127-148"
 invariant = "Deletes persisted TPM key using NCryptDeleteKey on live validated handle and zeros guard on success."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "supports_cng_security_descr"
-lines = "143-178"
+lines = "150-185"
 invariant = "Reads 4-byte NCRYPT_SECURITY_DESCR_SUPPORT_PROPERTY into stack buffer on an open NCrypt provider handle (NCRYPT_PROV_HANDLE)."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "verify_protected_cng_dacl"
-lines = "180-258"
+lines = "187-265"
 invariant = "Two-call NCryptGetProperty readback bounded by MAX_CNG_SD_BYTES and validated via grdr_crypto::verify_win32_security_descriptor."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "apply_protected_key_dacl"
-lines = "260-320"
+lines = "267-327"
 invariant = "Parses Protected SDDL descriptor, frees via LocalFreeGuard, checks GetSecurityDescriptorLength >= 20, and applies DACL via NCryptSetProperty."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows_cng.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows_cng.rs"
 symbol = "open_or_create_pcp_key"
-lines = "322-402"
+lines = "329-409"
 invariant = "Creates persisted non-exportable CNG P-256 key using NUL-terminated UTF-16 name on an open provider handle, sets ExportPolicy=0, and finalizes key."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows.rs"
 symbol = "verify_non_exportable"
-lines = "180-202"
+lines = "198-220"
 invariant = "Reads 4-byte NCRYPT_EXPORT_POLICY_PROPERTY into a fixed stack buffer from an open NCrypt key handle and fails closed on non-exportable violation or unexpected errors."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_windows.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_windows.rs"
 symbol = "export_sec1_public_key"
-lines = "238-336"
+lines = "256-354"
 invariant = "Performs two-call NCryptExportKey length query with exact size validation before reading unaligned BCRYPT_ECCKEY_BLOB header from heap buffer."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
 [[entry]]
-crate = "grdr-identity"
-file = "crates/grdr-identity/src/device_key_macos.rs"
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_macos.rs"
 symbol = "read_seckey_token_id"
-lines = "247-267"
+lines = "284-304"
 invariant = "Reads Apple kSecAttrTokenID attribute from SecKey CFDictionary and validates CFGetTypeID == CFString::type_id() before wrapping via wrap_under_get_rule."
 owner = "identity"
-verification = ["cargo test -p grdr-identity"]
+verification = ["cargo test -p grdr-os-keystore"]
 
+
+[[entry]]
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_macos_access.rs"
+symbol = "<top-level>"
+lines = "23-35"
+invariant = "Extern C declarations match Security.framework SecTaskCreateFromSelf(CFAllocatorRef) -> SecTaskRef and SecTaskCopyValueForEntitlement(SecTaskRef, CFStringRef, CFErrorRef *) -> CFTypeRef."
+owner = "identity"
+verification = ["cargo test -p grdr-os-keystore"]
+
+[[entry]]
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_macos_access.rs"
+symbol = "with_access_group"
+lines = "56-63"
+invariant = "Reads the immutable Security.framework kSecAttrAccessGroup CFString constant; the dictionary retains it through CFType callbacks."
+owner = "identity"
+verification = ["cargo test -p grdr-os-keystore"]
+
+[[entry]]
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_macos_access.rs"
+symbol = "copy_own_entitlement"
+lines = "65-88"
+invariant = "Wraps each non-null Create-rule result of SecTaskCreateFromSelf and SecTaskCopyValueForEntitlement exactly once under the create rule; passes a null error out-pointer, which the API allows."
+owner = "identity"
+verification = ["cargo test -p grdr-os-keystore"]
+
+[[entry]]
+crate = "grdr-os-keystore"
+file = "crates/grdr-os-keystore/src/device_key_macos_access.rs"
+symbol = "cf_string_value"
+lines = "90-103"
+invariant = "Checks a non-null CFArray element with CFGetTypeID == CFString::type_id() before wrapping it under the get rule."
+owner = "identity"
+verification = ["cargo test -p grdr-os-keystore"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/macos_proc.rs"

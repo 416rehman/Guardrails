@@ -78,6 +78,14 @@ pub enum UpdaterError {
         "[GRDR-UPDATER-0016] pre-GA updater state is not signed by its own journal key; reset the updater state to continue: {detail}"
     )]
     LegacyStateUnverified { detail: String },
+
+    #[error(
+        "[GRDR-UPDATER-0017] the hardware key store holding the journal key did not answer; the updater tries again on its next start: {detail}"
+    )]
+    JournalKeyStoreUnavailable { detail: String },
+
+    #[error("[GRDR-UPDATER-0018] another updater is using this state folder: {detail}")]
+    StateInUse { detail: String },
 }
 
 impl UpdaterError {
@@ -101,6 +109,8 @@ impl UpdaterError {
             Self::JournalKeyCustody { .. } => "GRDR-UPDATER-0014",
             Self::JournalUntrusted { .. } => "GRDR-UPDATER-0015",
             Self::LegacyStateUnverified { .. } => "GRDR-UPDATER-0016",
+            Self::JournalKeyStoreUnavailable { .. } => "GRDR-UPDATER-0017",
+            Self::StateInUse { .. } => "GRDR-UPDATER-0018",
         }
     }
 }
