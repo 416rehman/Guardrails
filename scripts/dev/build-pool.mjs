@@ -19,7 +19,6 @@ const STALE_LOCK_MS = 5000;
 
 export function resolveBuildRoot(env = process.env) {
   if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
-  if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-build";
   return resolve(homedir(), ".cache", "guardrails-build");
 }
 

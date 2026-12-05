@@ -15,6 +15,9 @@ import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
+const EXTENSION_ROOT = "platform/browser-ext/";
+const EXTENSION_SOURCE = /^platform\/browser-ext\/(?:(?:src|scripts|mdm|tests)\/.+\.(?:ts|mjs)|wasm-core\/src\/.+\.rs)$/;
+
 const UI_DECISION_TAG_ALLOWLIST = new Map([
   ["GRDR-DEC-ALLOW", new Set(["programs/grdr-server/src/store/surfaces_why.rs"])],
   ["GRDR-DEC-DEFER", new Set(["programs/grdr-server/src/store/surfaces_why.rs"])],
@@ -208,6 +211,14 @@ export function validateErrorCodes(sourceEntries, registryCfg) {
       }
     }
   }
+
+  const contentByFile = new Map(sourceEntries.map((entry) => [entry.file, entry.content]));
+  for (const [code, meta] of Object.entries(registryCodes)) {
+    const content = contentByFile.get(meta.file);
+    if (typeof meta.file === "string" && meta.file.startsWith(EXTENSION_ROOT) && !content?.includes(code)) {
+      errors.push(`ARCH-017: registered code ${code} is no longer emitted by ${meta.file}; retire it from registry.toml`);
+    }
+  }
   return errors;
 }
 
@@ -291,11 +302,30 @@ function runNegativeSelfTests(archCfg, registryCfg) {
   assert.ok(brokenCodes.some((e) => e.includes("GRDR-DEC-STEPUP")), "self-test must reject non-numeric GRDR-DEC-STEPUP");
   assert.ok(brokenCodes.some((e) => e.includes("GRDR-FAKE-9999")), "self-test must reject unregistered error code");
 
+  const brokenExt = validateErrorCodes(
+    [{ file: "platform/browser-ext/src/rogue.ts", pkg: "browser-ext", content: 'throw new Error("GRDR-EXT-9998 rogue");' }],
+    {
+      codes: {
+        "GRDR-EXT-9997": { owner: "browser-ext", file: "platform/browser-ext/src/rogue.ts" },
+      },
+    },
+  );
+  assert.ok(brokenExt.some((e) => e.includes("unregistered code GRDR-EXT-9998")), "self-test must reject unregistered extension code");
+  assert.ok(brokenExt.some((e) => e.includes("GRDR-EXT-9997") && e.includes("no longer emitted")), "self-test must reject retired extension code");
+
   const brokenPlans = validatePlansConfig({
     plans: { pro: { enable_sso: true, audit_retention_days: 30 } },
   });
   assert.ok(brokenPlans.some((e) => e.includes("P11-PLANS-0003")), "self-test must reject plan feature toggle");
   assert.ok(brokenPlans.some((e) => e.includes("P11-PLANS-0005")), "self-test must reject audit truncation");
+}
+
+function loadExtensionSources() {
+  const files = execFileSync("git", ["ls-files", "platform/browser-ext/"], { cwd: ROOT, encoding: "utf8" })
+    .trim()
+    .split(/[\r\n]+/)
+    .filter((f) => EXTENSION_SOURCE.test(f) && !f.endsWith(".d.ts"));
+  return files.map((file) => ({ file, pkg: "browser-ext", content: readFileSync(resolve(ROOT, file), "utf8") }));
 }
 
 function loadRepoSources() {
@@ -324,7 +354,7 @@ function main() {
 
   runNegativeSelfTests(archCfg, registryCfg);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (11 assertions)");
+    console.log("check-architecture self-tests: OK (13 assertions)");
     return;
   }
 
@@ -349,7 +379,7 @@ function main() {
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
     ...validatePlansConfig(plansCfg),
-    ...validateErrorCodes(sources, registryCfg),
+    ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
   ];
 
