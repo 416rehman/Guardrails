@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (596 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (599 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -60,6 +60,9 @@ Generated automatically from `contracts/codes/registry.toml` (596 registered cod
 | `GRDR-API-0011` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0012` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0015` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0020` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0021` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0022` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0099` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |

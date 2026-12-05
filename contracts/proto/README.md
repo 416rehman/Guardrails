@@ -8,9 +8,9 @@ Integrators who call the server's API, and contributors who change a message.
 
 ## What is here
 
-36 `.proto` files under `grdr/`, one folder per package (all at version `v1alpha1` except `bootstrap`, which is `v1`):
+37 `.proto` files under `grdr/`, one folder per package (all at version `v1alpha1` except `bootstrap`, which is `v1`):
 
-- `api/`: the services the server offers, one package each: `overview`, `inventory`, `verdict`, `policy`, `activity` (sessions), `tenancy` (users), `response`, `surfaces` and `operator`.
+- `api/`: the services the server offers, one package each: `overview`, `inventory`, `verdict`, `policy`, `activity` (sessions), `tenancy` (users), `response`, `surfaces`, `operations` (long-running work) and `operator`.
 - `common/`: shared enums, identifiers, resources and options (including how a field is classified and redacted).
 - Messages for the pieces of the product: `decide`, `decision`, `event`, `entity`, `finding`, `fleet`, `identity`, `ingest`, `inventory`, `assurance`, `export`, `feed`, `provider`, `local`, `embed` and `bootstrap`.
 - `buf.yaml` and `buf.gen.yaml`: the settings for the `buf` tool. Generation produces an OpenAPI description through `protoc-gen-connect-openapi`.

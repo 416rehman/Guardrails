@@ -16,8 +16,8 @@ use grdr_proto::canonical::{
     identity, ingest, inventory, local, operator, provider,
 };
 use grdr_proto::common::{
-    ALL_METHODS, AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo,
-    RateClass, RevisionMeta, SURFACES_AND_OPERATOR_METHODS,
+    AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo, RateClass,
+    RevisionMeta, all_methods,
 };
 use grdr_proto::descriptor::{
     DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
@@ -131,10 +131,7 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
         resolve_method_option_tags(&set)?;
 
     let mut rust_methods = BTreeMap::new();
-    for entry in ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-    {
+    for entry in all_methods() {
         let prev = rust_methods.insert((entry.service, entry.method), entry);
         ensure(
             prev.is_none(),
