@@ -23,9 +23,9 @@ use crate::approval_ops::{
     MAX_APPROVAL_BYTES, approval_action_digest as action_digest, device_max_grade,
 };
 use crate::approval_streaks::{
-    approval_session, evict_for_capacity, record_outcome, refresh_expired,
+    entry_frozen, evict_for_capacity, record_outcome, refresh_expired,
     refresh_expired_with_persist, reserve_session, save_approvals, stage_approvals_in_memory,
-    streak_active, valid_queue_identity,
+    valid_queue_identity,
 };
 use crate::decision::ApprovalRequirement;
 use crate::grant_ops::{insert_queued_grant, policy_rules};
@@ -39,8 +39,9 @@ const APPROVAL_STORE_ERROR: &str = "GRDR-DAEM-0002";
 const APPROVAL_TEXT_MAX_BYTES: usize = 256;
 const APPROVAL_IDENTITY_MAX_BYTES: usize = 256;
 
-pub(crate) fn same_owner(entry: &StoredLocalApproval, caller: &CallerPrincipal) -> bool {
-    caller.is_account(entry.uid, entry.windows_sid.as_deref())
+/// Whether `caller` may see, answer or spend the approval: the owner predicate of every Grant.
+fn may_act_for(entry: &StoredLocalApproval, caller: &CallerPrincipal) -> bool {
+    caller.may_use_grants_of_stored(&entry.owner)
 }
 
 fn grant_note(entry: &StoredLocalApproval) -> Option<String> {
@@ -51,13 +52,13 @@ fn grant_note(entry: &StoredLocalApproval) -> Option<String> {
 pub(crate) fn grant_visible(data: &DaemonData, id: &str, caller: &CallerPrincipal) -> bool {
     if id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
         return data.approvals.iter().any(|entry| {
-            same_owner(entry, caller)
-                && matches!(&entry.approval.request.state, ApprovalState::Approved { grant_id, .. } if grant_id == id)
+            matches!(&entry.approval.request.state, ApprovalState::Approved { grant_id, .. } if grant_id == id)
+                && may_act_for(entry, caller)
         });
     }
     data.local_grant_owners
         .get(id)
-        .is_none_or(|owner| caller.same_account(owner))
+        .is_none_or(|owner| caller.may_use_grants_of(owner))
 }
 
 pub(crate) fn matches_grant(
@@ -73,7 +74,7 @@ pub(crate) fn matches_grant(
     origin == DecisionOrigin::Interactive && data.approvals.iter().any(|entry| {
         let approval = &entry.approval;
         matches!(&approval.request.state, ApprovalState::Approved { grant_id: id, .. } if id == grant_id)
-            && same_owner(entry, caller)
+            && may_act_for(entry, caller)
             && approval.request.session_id == req.session_id
             && approval.action_digest == action_digest(req)
             && data.grants.iter().any(|grant| {
@@ -163,11 +164,11 @@ pub(crate) fn queue(
     let mut approvals = data.approvals.clone();
     if let Some(existing) = approvals.iter_mut().find(|entry| {
         let approval = &entry.approval;
-        same_owner(entry, caller)
-            && pending(&approval.request.state)
+        pending(&approval.request.state)
+            && approval.action_digest == action_digest
             && approval.request.session_id == req.session_id
             && approval.request.rule_id == rule_id
-            && approval.action_digest == action_digest
+            && caller.is_stored_owner(&entry.owner)
     }) {
         if existing.policy_context == requirement.policy_context {
             let grade = existing.approval.request.required_grade.max(required_grade);
@@ -238,8 +239,7 @@ pub(crate) fn queue(
     };
     let entry = StoredLocalApproval {
         approval: approval.clone(),
-        uid: caller.uid,
-        windows_sid: caller.windows_sid.clone(),
+        owner: caller.to_stored(),
         policy_context: requirement.policy_context,
         target_fingerprint: receipt_target_fingerprint(target),
     };
@@ -302,11 +302,7 @@ fn answer(
     let click_approval = entry.approval.click_approval;
     let entry_for_grant = entry.clone();
     let mut streaks = data.approval_streaks.clone();
-    if decision == ApprovalAnswer::ApproveOnce
-        && streaks
-            .get(&approval_session(entry))
-            .is_some_and(|record| streak_active(record, now))
-    {
+    if decision == ApprovalAnswer::ApproveOnce && entry_frozen(&streaks, entry, now) {
         return Err("This session is frozen after denied or unanswered approvals.".to_owned());
     }
     let request = &mut entry.approval.request;
@@ -411,7 +407,9 @@ pub(crate) fn dispatch(
             let waiting: Vec<_> = data
                 .approvals
                 .iter()
-                .filter(|entry| same_owner(entry, caller) && pending(&entry.approval.request.state))
+                .filter(|entry| {
+                    pending(&entry.approval.request.state) && may_act_for(entry, caller)
+                })
                 .map(|entry| visible_approval(&data, entry))
                 .collect();
             return serde_json::to_vec(&waiting).map_err(|e| e.to_string());
@@ -460,7 +458,7 @@ pub(crate) fn dispatch(
             .approvals
             .iter()
             .enumerate()
-            .find(|(_, entry)| entry.approval.request.id == id && same_owner(entry, caller))
+            .find(|(_, entry)| entry.approval.request.id == id && may_act_for(entry, caller))
             .ok_or("Approval request not found.")?;
         if kind == LocalCommandKind::PrepareQueuedApproval {
             let entry = entry.clone();
@@ -487,7 +485,7 @@ pub(crate) fn dispatch(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use grdr_crypto::approver_test_keys::TestApproverKey;
     use grdr_fastpath::{FastActionClass, FastVerdict};
@@ -499,7 +497,7 @@ mod tests {
         DecideVerdictFrame, EngineResultFrame, WireControlPoint, WireVerdict,
     };
 
-    fn queue(
+    pub(crate) fn queue(
         data: &mut DaemonData,
         req: &DecideRequestFrame,
         frame: &DecideVerdictFrame,
@@ -520,7 +518,7 @@ mod tests {
         )
     }
 
-    fn eligible_grants(
+    pub(crate) fn eligible_grants(
         data: &DaemonData,
         req: &DecideRequestFrame,
         caller: &CallerPrincipal,
@@ -530,7 +528,7 @@ mod tests {
         crate::grant_ops::eligible_grant_ids(data, req, origin, Some(caller), now)
     }
 
-    fn prove(
+    pub(crate) fn prove(
         data: &mut DaemonData,
         id: &str,
         caller: &CallerPrincipal,
