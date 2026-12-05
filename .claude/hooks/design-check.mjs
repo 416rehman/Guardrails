@@ -33,7 +33,6 @@ const ASTRYX_OR_UISDK_IMPORT_RE = /['"]@(?:astryxdesign|ui-sdk)\//;
 const RAW_SVG_RE = /<svg\b|<path\s+[^>]*\bd\s*=/i;
 const RAW_HTML_CONTROL_RE = /<(?:select|input|textarea|dialog)\b/;
 const CUSTOMER_JARGON_RE = /\b(?:AL[0-4]\s*[/–-]\s*AL[0-4]|G1\/G2|D-50|grdr-approve)\b/;
-const GENERATED_HEADER_RE = /^\s*\/\/\s*@generated\b/;
 const QUOTED_LITERAL_RE = /"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`([^`\\]|\\.)*`/g;
 const JSX_INLINE_TEXT_RE = />([^<>{}]*)</g;
 const SEMICOLON_PROSE_RE = /[A-Za-z0-9];\s+[A-Za-z]/;
@@ -42,6 +41,15 @@ const SEMICOLON_DATA_ALLOW_RE =
 const ENTITY_JSX_PATH_RE = /^(?:web\/apps\/console\/|web\/packages\/kit\/).+\.[jt]sx$/;
 const ENTITY_EXPR_RE = /\b(?:device_name|deviceHostname|agent_name|session_id|rule_id|[A-Za-z_]\w*\.hostname)\b/;
 const JSX_CHILD_ENTITY_INLINE_RE = />[^{<\n]*\{[^}\n]*\b(?:device_name|deviceHostname|agent_name|session_id|rule_id|[A-Za-z_]\w*\.hostname)\b[^}\n]*\}[^{<\n]*</;
+
+function hasGeneratedHeader(content) {
+  for (const line of content.split("\n")) {
+    const text = line.trim();
+    if (!text.startsWith("//")) return false;
+    if (text.slice(2).trimStart().startsWith("@generated")) return true;
+  }
+  return false;
+}
 
 function hasPlaintextEntityJsx(relPath, content) {
   if (!ENTITY_JSX_PATH_RE.test(relPath) || relPath.endsWith("/EntityLink.tsx")) {
@@ -124,7 +132,7 @@ export function checkDesignContent(relPath, content) {
       `design-check (${relPath}): hand-authored .svg files are forbidden; use official icon libraries or source PNG assets.`,
     );
   }
-  if (!GENERATED_HEADER_RE.test(content) && RAW_SVG_RE.test(content)) {
+  if (!hasGeneratedHeader(content) && RAW_SVG_RE.test(content)) {
     findings.push(
       ["design-check (", relPath, "): hand-drawn <svg>/<path d=> markup is forbidden; use official icon packages, uploaded brand assets, or registered chart/graph libraries (@grdr/ui)."].join(""),
     );
