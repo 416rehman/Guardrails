@@ -357,3 +357,55 @@ fn first_start_interrupted_after_key_creation_reuses_the_key() {
     let token = grdr_crypto::seal_token(&created, "test.seal.v1", b"aad", b"same key").unwrap();
     assert!(grdr_crypto::open_token(&reloaded, "test.seal.v1", b"aad", &token).is_ok());
 }
+
+#[test]
+fn sealed_state_whose_sealing_key_was_deleted_reports_an_unreadable_key() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    dirs.remove_sealing_key();
+
+    let state = dirs.start();
+    assert_recovery(&state, StoreError::Key(String::new()).code());
+    assert_planted_trust_absent(&state);
+}
+
+#[test]
+fn first_start_that_cannot_check_its_files_fails_instead_of_entering_safe_recovery() {
+    let dirs = Dirs::create();
+    crate::dir_guard::ensure_dir_secure(&dirs.data, false).unwrap();
+    let blocked = dirs.data.join(SNAPSHOT_DIR_NAME);
+    std::fs::write(&blocked, b"not a directory").unwrap();
+
+    let err = dirs.try_start().err().expect("start fails");
+    assert!(err.contains("nothing was saved"), "{err}");
+    assert!(!dirs.data.join(RECORDER_FILE).exists());
+
+    std::fs::remove_file(&blocked).unwrap();
+    let retried = dirs.start();
+    assert!(!retried.inner.lock().unwrap().lifecycle.is_recovery());
+}
+
+#[test]
+fn a_file_that_cannot_be_checked_beside_evidence_is_still_saved_state() {
+    let dirs = Dirs::create();
+    drop(dirs.start());
+    std::fs::remove_dir_all(dirs.data.join(SNAPSHOT_DIR_NAME)).unwrap();
+    std::fs::write(dirs.data.join(SNAPSHOT_DIR_NAME), b"not a directory").unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let signing_key = grdr_crypto::read_existing_keypair_with_scope(
+        &dirs.data.join(DAEMON_SIGNING_KEY_FILE),
+        KeyFileScope::User,
+    )
+    .unwrap()
+    .unwrap();
+
+    let err = open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &signing_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap_err();
+    assert!(matches!(err, SnapshotOpenError::SavedState(_)), "{err}");
+}

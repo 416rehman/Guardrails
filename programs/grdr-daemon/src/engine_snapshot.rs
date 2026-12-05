@@ -39,7 +39,7 @@ const ENGINE_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 const ENGINE_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 const ENGINE_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
 const MAX_SNAPSHOT_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_HWM_FILE_BYTES: u64 = 16 * 1024;
+pub(crate) const MAX_HWM_FILE_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SnapshotRestoreWire {

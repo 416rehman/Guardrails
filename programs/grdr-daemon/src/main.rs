@@ -161,7 +161,8 @@ struct Args {
     spki_pin: Vec<String>,
     #[arg(long)]
     self_test: bool,
-    /// Move the saved daemon state aside and seal an empty one; run with the service stopped.
+    /// Ask the daemon to move its saved state aside and seal an empty one at its next start; run
+    /// with the service stopped.
     #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
     reset_state: bool,
 }
@@ -213,12 +214,12 @@ fn run_self_test(args: &Args) -> Result<(), DaemonError> {
 
 fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
     let (install_profile, profile) = profiles(args.profile);
-    let (data_dir, state_dir) = resolve_dirs(args, profile)?;
+    let (data_dir, _) = resolve_dirs(args, profile)?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
-    let backup_dir = state_reset::reset_daemon_state(&data_dir, &state_dir, key_scope)
-        .map_err(DaemonError::InitFailed)?;
+    let backup_dir =
+        state_reset::request_state_reset(&data_dir, key_scope).map_err(DaemonError::InitFailed)?;
     println!(
-        "Reset the daemon state. The previous files are in {}. Start the daemon service again.",
+        "Start the daemon service to reset its state. It moves the previous files into {} and starts healthy.",
         backup_dir.display()
     );
     Ok(())

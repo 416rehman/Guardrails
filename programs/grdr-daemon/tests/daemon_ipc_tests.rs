@@ -732,9 +732,10 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
                 .and_then(serde_json::Value::as_str),
             Some("GRDR-DAEM-0012")
         );
+        // The planted file reads as sealed state, but this device never made a sealing key.
         assert!(
             health.degraded_reason.contains("GRDR-DAEM-0012")
-                && health.degraded_reason.contains("GRDR-LSTORE-0017"),
+                && health.degraded_reason.contains("GRDR-LSTORE-0003"),
             "unexpected recovery reason: {}",
             health.degraded_reason
         );

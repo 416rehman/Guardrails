@@ -34,8 +34,9 @@ const RESET_HINT: &str = "to discard the saved state and start over, stop the da
 /// Why the sealed daemon state could not be opened.
 #[derive(Debug)]
 pub(crate) enum SnapshotOpenError {
-    /// The first start could not create its sealing key or seal its first snapshot. Nothing was
-    /// saved, so the start fails and is retried instead of entering safe recovery.
+    /// Nothing shows the daemon has saved state here, and the start could not check its files,
+    /// create its sealing key or seal its first snapshot. Nothing was saved, so the start fails
+    /// and is retried instead of entering safe recovery.
     FirstStart(StoreError),
     /// Saved state exists, or was deleted, and cannot be verified.
     SavedState(StoreError),
@@ -67,14 +68,26 @@ pub(crate) fn open_daemon_snapshot_store(
 ) -> Result<LocalStore, SnapshotOpenError> {
     use SnapshotOpenError::{FirstStart, SavedState};
     let snapshot_path = data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME);
-    let persisted = persisted_snapshot_state(&snapshot_path, &data_dir.join(SNAPSHOT_HWM_FILE))
-        .map_err(SavedState)?;
-    if persisted == PersistedSnapshotState::Missing
-        && let Some(evidence) = prior_run_evidence(data_dir, state_dir).map_err(SavedState)?
-    {
-        return Err(SavedState(StoreError::Rollback(format!(
-            "sealed snapshot and its high-water mark are missing on a device that has run before ({evidence} remains)"
-        ))));
+    let persisted =
+        match persisted_snapshot_state(&snapshot_path, &data_dir.join(SNAPSHOT_HWM_FILE)) {
+            Ok(persisted) => persisted,
+            Err(err) => {
+                return Err(match prior_run_evidence(data_dir, state_dir) {
+                    Ok(Some(_)) => SavedState(err),
+                    _ => FirstStart(err),
+                });
+            }
+        };
+    if persisted == PersistedSnapshotState::Missing {
+        match prior_run_evidence(data_dir, state_dir) {
+            Ok(None) => {}
+            Ok(Some(evidence)) => {
+                return Err(SavedState(StoreError::Rollback(format!(
+                    "sealed snapshot and its high-water mark are missing on a device that has run before ({evidence} remains)"
+                ))));
+            }
+            Err(err) => return Err(FirstStart(err)),
+        }
     }
     let first_start = persisted == PersistedSnapshotState::Missing && !read_only;
     let classify = |err| {
@@ -87,7 +100,7 @@ pub(crate) fn open_daemon_snapshot_store(
     let sealing_key =
         resolve_sealing_key(data_dir, signing_key, key_scope, first_start).map_err(classify)?;
     if persisted == PersistedSnapshotState::Sealed && sealing_key.is_none() {
-        return Err(SavedState(StoreError::SealInvalid(
+        return Err(SavedState(StoreError::Key(
             "snapshot sealing key missing for existing sealed snapshot".to_owned(),
         )));
     }
@@ -112,7 +125,8 @@ pub(crate) fn seal_fresh_daemon_state(
 }
 
 /// Names the first file still on disk that the daemon writes only after its first sealed snapshot
-/// (a first start that cannot seal fails before writing any of them).
+/// (a first start that cannot seal fails before writing any of them). A file that cannot be
+/// checked is an error only when none of the others is found.
 fn prior_run_evidence(
     data_dir: &Path,
     state_dir: &Path,
@@ -129,19 +143,20 @@ fn prior_run_evidence(
         ),
         (state_dir.join(AUDIT_CHECKPOINT_FILE), AUDIT_CHECKPOINT_FILE),
     ];
+    let mut unchecked = None;
     for (path, label) in candidates {
         match std::fs::symlink_metadata(&path) {
             Ok(_) => return Ok(Some(label)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                return Err(StoreError::Io {
+                unchecked.get_or_insert(StoreError::Io {
                     path: label.to_owned(),
                     detail: err.to_string(),
                 });
             }
         }
     }
-    Ok(None)
+    unchecked.map_or(Ok(None), Err)
 }
 
 pub(crate) fn resolve_sealing_key(
@@ -229,7 +244,7 @@ pub(crate) fn load_daemon_snapshot_or_recover(
             }
         },
         Err(SnapshotOpenError::FirstStart(err)) => Err(format!(
-            "GRDR-DAEM-0001: seal the first daemon state: {}; nothing was saved, so the next start tries again",
+            "GRDR-DAEM-0001: start without saved state: {}; nothing was saved, so the next start tries again",
             scrub_p8_text(&err.to_string())
         )),
         Err(SnapshotOpenError::SavedState(err)) => {

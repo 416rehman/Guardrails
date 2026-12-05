@@ -160,9 +160,9 @@ fn load_existing_persistent_os_key(
                 custody: SealingKeyCustody::OsKeystore(SecretStoreKind::MacOsKeychain),
             })),
             Ok(None) => Ok(None),
-            // A Keychain that cannot be read may still hold the key, so only a fallback file in
-            // use makes the error harmless; creating a second key would split custody.
-            Err(_) if fallback_exists => Ok(None),
+            // An unreadable Keychain (a root daemon may have no default keychain) is harmless
+            // when the key file is in use or no sealed state is kept; otherwise it may hold the key.
+            Err(_) if fallback_exists || req.create_if_missing => Ok(None),
             Err(err) => Err(err),
         }
     }

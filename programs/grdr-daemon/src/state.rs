@@ -137,6 +137,12 @@ impl DaemonState {
             None => open_platform_device_key_store(&data_dir, "daemon-device", key_scope),
         }
         .map_err(|e| format!("resolve device keystore: {e}"))?;
+        crate::state_reset::run_requested_state_reset(
+            &data_dir,
+            &state_dir,
+            &signing_key,
+            key_scope,
+        );
         let (local_store, snap, recovery) =
             crate::snapshot_custody::load_daemon_snapshot_or_recover(
                 &data_dir,
