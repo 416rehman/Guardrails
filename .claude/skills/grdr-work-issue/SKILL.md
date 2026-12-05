@@ -27,8 +27,9 @@ Run `node scripts/dev/risk-lane.mjs --cwd <wt>` or read `.claude/risk-tiers.toml
 
 ## 2. Create fast isolated worktree & implement
 - `node scripts/dev/worktree.mjs create --issue <n> --branch <branch>`
+- Map first: run the read-only mapping pass on each subsystem the issue touches (`grdr-map-subsystem`; Claude Code: the `subsystem-mapper` agent), then edit with the map in context.
 - Implement every feasible acceptance criterion cleanly (Rust-only native code, no `unwrap`/`expect`/`panic!` in non-test Rust, files `<500` lines, `GRDR-*` error codes, data-driven config, D-62 compliant text, `ui-architect` + real desktop/mobile PNG captures for UI changes).
-- Run `node scripts/dev/build-pool.mjs verify --cwd <wt>` (fast changed-file `rustfmt`, touched-crate `-p` clippy/test, conditional `cargo deny` / `web/` typecheck+test / hooks+dev tests / `check-architecture.mjs`).
+- Run `node scripts/dev/build-pool.mjs verify --cwd <wt>` (fast changed-file `rustfmt`, touched-crate `-p` clippy/test, conditional `cargo deny` / `check-architecture.mjs`, and the touched areas of `scripts/dev/verify-areas.json`; `--plan` lists them).
 
 ## 3. Ship in ~15 seconds & let the queue merge
 - Prepare `<body_file>` containing `Closes #<n>`, `Issue: #<n> <title>`, `Docs: <design doc + D-/P- ids>`, `[release_note]`, `## Summary`, `## Axiomatic design`, verification summary, and `## Deferred` (if any).

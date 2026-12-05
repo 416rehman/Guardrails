@@ -15,7 +15,8 @@ Work item `#<n>` and branch `issue/<n>-<slug>` are given in your prompt. Never c
 1. Ensure you are in your dedicated worktree on `issue/<n>-<slug>` (`git status`, `git log --oneline -3`).
 2. Read the issue: `gh issue view <n> --json title,body,labels,comments`.
 3. Read **only** the write-set files, directly related crate `AGENTS.md` / callers, and the specific `docs/design/NN` sections or `D-XX` entries cited in the issue's Spec. Do not load unrelated design docs or unused skills.
-4. Load skills only as needed for your files (`cleanup` before commit; `ui-architect` only for UI paths).
+4. Before editing a subsystem you have not mapped in this session, run the read-only mapping pass (`grdr-map-subsystem`; Claude Code: the `subsystem-mapper` agent) and edit with its map in context.
+5. Load skills only as needed for your files (`cleanup` before commit; `ui-architect` only for UI paths).
 
 ## 2. Boundary & rules
 - Stay strictly inside the issue's Write set (report `blocked` or file a follow-up issue if an out-of-scope change is required).
