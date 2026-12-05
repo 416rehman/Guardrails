@@ -1,4 +1,4 @@
-{{- if and .Values.podDisruptionBudget.enabled (ne .Values.profile "embedded") }}
+{{- if and .Values.podDisruptionBudget.enabled (ne .Values.profile "embedded") (or (gt (int .Values.replicaCount) 1) .Values.autoscaling.enabled) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

@@ -11,7 +11,7 @@ use grdr_ports::{
     TenantCtx,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
-use grdr_server_config::state_layout::IMPORT_LEASE;
+use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -155,6 +155,21 @@ pub(super) fn connect(
         relational,
         bus,
     })
+}
+
+/// Refuses a database a cluster server is writing: its event-store lease is held.
+pub(super) fn refuse_running_cluster(dst: &dyn JobPort) -> Result<(), CodedError> {
+    match dst
+        .inspect_lease(EVENT_STORE_LEASE, Timestamp::now().as_millisecond())?
+        .state
+    {
+        LeaseState::Held { holder, .. } => Err(CodedError::new(
+            CODE_MIGRATE_TARGET_UNREADY,
+            format!("A cluster server (`{holder}`) is running against this database."),
+            "Stop every cluster server that uses this database, then retry the migration.",
+        )),
+        LeaseState::Vacant | LeaseState::Expired { .. } => Ok(()),
+    }
 }
 
 /// Takes the import lease for this source, or keeps it when an earlier run of the same

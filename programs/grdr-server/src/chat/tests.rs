@@ -429,6 +429,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
                 user_display: None,
                 device_public_key: Some(trusted_device_key),
                 last_refusal: None,
+                server_tls: None,
             },
             Timestamp::now(),
         )

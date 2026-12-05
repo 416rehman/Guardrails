@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ProfileKind;
 
-pub const CODE_BACKEND_TLS: &str = "GRDR-STORE-0005";
+pub const CODE_BACKEND_TLS: &str = "GRDR-STORE-0008";
 
 /// Whether a profile may reach PostgreSQL, NATS and S3 without verified TLS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

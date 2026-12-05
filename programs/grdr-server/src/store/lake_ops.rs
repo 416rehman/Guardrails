@@ -11,14 +11,11 @@ use grdr_lake::LakeStore;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource};
 use grdr_ports::{
-    BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, JobPort, LakeBatch, LakeObservable,
-    LakeRecord, LeaseAcquireOutcome, LeaseState, RetentionClass, SingleCtx,
+    BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, LakeBatch, LakeObservable,
+    LakeRecord, RetentionClass, SingleCtx,
 };
 
-use super::{
-    EVENTS_STREAM, EmbeddedStorage, LEASE_TTL_MS, STORE_CONSUMER_GROUP, STORE_HOLDER_NAME,
-    STORE_LEASE_NAME,
-};
+use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
 
 impl EmbeddedStorage {
     pub(crate) fn append_and_commit_event(
@@ -67,38 +64,15 @@ impl EmbeddedStorage {
                 payload,
             })
             .collect();
-        let mut fence = self.bus_fence.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Embedded bus fence mutex poisoned.",
-                "Restart server.",
-            )
-        })?;
-        if matches!(
-            self.jobs.inspect_lease(STORE_LEASE_NAME, now_ms)?.state,
-            LeaseState::Vacant | LeaseState::Expired { .. }
-        ) && let LeaseAcquireOutcome::Acquired(rec) =
-            self.jobs
-                .acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS)?
-            && let LeaseState::Held { fence: renewed, .. } = rec.state
-        {
-            self.bus.subscribe(
-                STORE_CONSUMER_GROUP,
-                EVENTS_STREAM,
-                0,
-                STORE_HOLDER_NAME,
-                renewed,
-                now_ms.saturating_add(LEASE_TTL_MS),
-            )?;
-            *fence = renewed;
-        }
+        let writer = self.lease.lock()?;
+        let fence = super::WriterLease::fence(&writer)?;
         let range = self
             .bus
             .append(&self.org_ctx, EVENTS_STREAM, 0, &messages, now_ms)?;
         append_events_to_lake(
             &self.lake,
             &self.org_ctx,
-            *fence,
+            fence,
             range,
             &messages,
             archive,
@@ -110,7 +84,7 @@ impl EmbeddedStorage {
             0,
             range.last_offset,
             None,
-            *fence,
+            fence,
         )?;
         Ok(())
     }

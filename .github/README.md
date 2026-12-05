@@ -34,6 +34,7 @@ Contributors, to see what runs on their pull request, and maintainers.
 | `install-smoke` | Build, install and uninstall on Linux, macOS and Windows runners |
 | `lab` | Manually started end-to-end runs on real machines |
 | `release-please` | Release pull requests, tags and signed releases |
+| `root-ceremony` | The project update root ceremony, run in the `release-signer` and `rebuilder` environments (`deploy/release/README.md`) |
 
 ## Use it
 

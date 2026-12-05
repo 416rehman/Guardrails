@@ -105,6 +105,9 @@ impl DaemonState {
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             if origin == DecisionOrigin::Interactive {
                 crate::approval_streaks::refresh_expired(&mut guard, now)?;
+                if let Some(caller) = caller {
+                    crate::session_owners::claim_session(&mut guard, &req.session_id, caller, now);
+                }
             }
             let ks = kill_switch_block_reason(
                 &guard.kill_switch,
@@ -228,7 +231,7 @@ pub(crate) fn commit_outcome_and_queue(
     if origin == DecisionOrigin::Interactive
         && let Some(requirement) = approval_requirement
     {
-        let scrubbed_reason = crate::dir_guard::scrub_p8_text(&out.reason);
+        let scrubbed_reason = crate::p8_scrub::scrub_p8_text(&out.reason);
         match crate::approvals::queue(
             guard,
             req,
@@ -364,6 +367,7 @@ mod tests {
         let caller = CallerPrincipal {
             uid: Some(501),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = now_wall_checked().unwrap();
         let req = DecideRequestFrame {

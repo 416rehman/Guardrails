@@ -107,11 +107,15 @@ mod surfaces_respond_webauthn;
 mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
+pub(crate) mod tls_pins;
 #[cfg(test)]
 mod transport_parity_tests;
 pub(crate) mod users;
 
+pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
 pub(crate) use surfaces_operator::OperatorView;
+#[cfg(test)]
+pub(crate) use {kv::DurableKv, persistence::LeaseConfig};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -138,7 +142,6 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-use persistence::EmbeddedStorage;
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
@@ -178,6 +181,7 @@ pub struct AppState {
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
+    pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
 }
 
 impl AppState {
@@ -329,6 +333,7 @@ impl AppState {
         Ok(Self {
             limits: Arc::new(limits),
             kv,
+            tls_rotation: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

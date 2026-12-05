@@ -33,6 +33,7 @@ enum Section {
     PlatformBus,
     PlatformNats,
     PlatformObjectStores,
+    PlatformReplicaSafe,
     Profile(ProfileSection),
     Agents,
     DeviceKeys,
@@ -46,6 +47,7 @@ enum AuxKind {
     Str,
     U32,
     StrArray,
+    Bool,
 }
 
 #[derive(Default)]
@@ -129,6 +131,7 @@ impl Section {
             Self::PlatformBus => "platform.bus",
             Self::PlatformNats => "platform.nats",
             Self::PlatformObjectStores => "platform.object_stores",
+            Self::PlatformReplicaSafe => "platform.replica_safe",
             Self::Profile(profile) => profile.tag(),
             Self::Agents => "agents",
             Self::DeviceKeys => "device_keys",
@@ -263,6 +266,7 @@ fn parse_section_header(
         "platform.bus" => Section::PlatformBus,
         "platform.nats" => Section::PlatformNats,
         "platform.object_stores" => Section::PlatformObjectStores,
+        "platform.replica_safe" => Section::PlatformReplicaSafe,
         "agents" => Section::Agents,
         "device_keys" => Section::DeviceKeys,
         "compatibility_matrix" => Section::CompatMatrix,
@@ -328,9 +332,11 @@ fn apply_kv(
             }
             _ => validate_aux_key(section, key, val, line_no)?,
         },
-        Section::OsLinux | Section::OsWindows | Section::OsMacos | Section::Agents => {
-            validate_aux_key(section, key, val, line_no)?
-        }
+        Section::OsLinux
+        | Section::OsWindows
+        | Section::OsMacos
+        | Section::PlatformReplicaSafe
+        | Section::Agents => validate_aux_key(section, key, val, line_no)?,
         Section::Profile(profile) => match key {
             "require_verified_tls" => {
                 b.profile_tls
@@ -420,6 +426,7 @@ fn validate_aux_key(
         | (Section::PlatformK8s, "server_pod_security_standard")
         | (Section::PlatformDb, "sqlite_embedded_via" | "cnpg_reference_version")
         | (Section::PlatformBus, "embedded" | "ha") => AuxKind::Str,
+        (Section::PlatformReplicaSafe, "embedded" | "ha" | "distributed") => AuxKind::Bool,
         _ => return Err(unknown_key_err(section, key, line_no)),
     };
     match kind {
@@ -431,6 +438,9 @@ fn validate_aux_key(
         }
         AuxKind::StrArray => {
             let _ = parse_str_array(val, line_no)?;
+        }
+        AuxKind::Bool => {
+            let _ = parse_bool(val, line_no)?;
         }
     }
     Ok(())

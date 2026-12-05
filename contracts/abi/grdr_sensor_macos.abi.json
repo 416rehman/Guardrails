@@ -1,0 +1,260 @@
+{
+  "schema": "grdr.abi.v1alpha1",
+  "crate": "grdr-sensor-macos",
+  "pointer_width_bits": 64,
+  "constants": [
+    { "name": "GRDR_MACOS_ABI_VERSION", "value": 2 },
+    { "name": "GRDR_MAC_ES_FLAG_IMMUTABLE_CDHASH", "value": 1 }
+  ],
+  "enums": [
+    { "name": "GrdrMacFfiStatus", "repr": "i32", "variants": [{ "name": "GRDR_MAC_FFI_OK", "value": 0 }, { "name": "GRDR_MAC_FFI_ERR_NULL_PTR", "value": -1 }, { "name": "GRDR_MAC_FFI_ERR_INVALID_ARG", "value": -2 }, { "name": "GRDR_MAC_FFI_ERR_INVALID_UTF8", "value": -3 }, { "name": "GRDR_MAC_FFI_ERR_BUFFER_TOO_SMALL", "value": -4 }, { "name": "GRDR_MAC_FFI_ERR_LOCK_POISONED", "value": -5 }, { "name": "GRDR_MAC_FFI_ERR_PANIC", "value": -6 }, { "name": "GRDR_MAC_FFI_ERR_INTERNAL", "value": -7 }] },
+    { "name": "GrdrMacVerdictCode", "repr": "u8", "variants": [{ "name": "GRDR_MAC_VERDICT_ALLOW", "value": 0 }, { "name": "GRDR_MAC_VERDICT_ALLOW_OPAQUE", "value": 1 }, { "name": "GRDR_MAC_VERDICT_STEP_UP", "value": 2 }, { "name": "GRDR_MAC_VERDICT_DENY", "value": 3 }] },
+    { "name": "GrdrMacEsEventKind", "repr": "u8", "variants": [{ "name": "GRDR_MAC_ES_REGISTER_ROOT", "value": 1 }, { "name": "GRDR_MAC_ES_NOTIFY_FORK", "value": 2 }, { "name": "GRDR_MAC_ES_AUTH_EXEC", "value": 3 }, { "name": "GRDR_MAC_ES_NOTIFY_EXEC", "value": 4 }, { "name": "GRDR_MAC_ES_NOTIFY_EXIT", "value": 5 }, { "name": "GRDR_MAC_ES_AUTH_OPEN", "value": 6 }, { "name": "GRDR_MAC_ES_AUTH_UNLINK", "value": 7 }, { "name": "GRDR_MAC_ES_AUTH_RENAME", "value": 8 }, { "name": "GRDR_MAC_ES_AUTH_SIGNAL", "value": 9 }, { "name": "GRDR_MAC_ES_AUTH_GET_TASK", "value": 10 }, { "name": "GRDR_MAC_ES_AUTH_PROC_SUSPEND_RESUME", "value": 11 }, { "name": "GRDR_MAC_ES_NOTIFY_UIPC_CONNECT", "value": 12 }, { "name": "GRDR_MAC_ES_NOTIFY_XPC_CONNECT", "value": 13 }, { "name": "GRDR_MAC_ES_NOTIFY_SUDO", "value": 14 }, { "name": "GRDR_MAC_ES_NOTIFY_SU", "value": 15 }, { "name": "GRDR_MAC_ES_NOTIFY_AUTH_PETITION", "value": 16 }, { "name": "GRDR_MAC_ES_NOTIFY_AUTH_JUDGEMENT", "value": 17 }, { "name": "GRDR_MAC_ES_NOTIFY_TCC_MODIFY", "value": 18 }, { "name": "GRDR_MAC_ES_NOTIFY_BTM_LAUNCH_ITEM_ADD", "value": 19 }, { "name": "GRDR_MAC_ES_AUTH_CREATE", "value": 20 }, { "name": "GRDR_MAC_ES_AUTH_TRUNCATE", "value": 21 }, { "name": "GRDR_MAC_ES_AUTH_LINK", "value": 22 }, { "name": "GRDR_MAC_ES_AUTH_CLONE", "value": 23 }, { "name": "GRDR_MAC_ES_AUTH_UIPC_CONNECT", "value": 24 }, { "name": "GRDR_MAC_ES_NOTIFY_CREATE", "value": 25 }, { "name": "GRDR_MAC_ES_NOTIFY_RENAME", "value": 26 }, { "name": "GRDR_MAC_ES_NOTIFY_UNLINK", "value": 27 }, { "name": "GRDR_MAC_ES_NOTIFY_BOOTSTRAP_LOOKUP", "value": 28 }] },
+    { "name": "GrdrMacEsConcernCode", "repr": "u8", "variants": [{ "name": "GRDR_MAC_ES_CONCERN_RECORDER", "value": 0 }, { "name": "GRDR_MAC_ES_CONCERN_EXEC_AUTHORIZER", "value": 1 }, { "name": "GRDR_MAC_ES_CONCERN_PROTECTED_PATH_GUARD", "value": 2 }, { "name": "GRDR_MAC_ES_CONCERN_SELF_PROTECTION", "value": 3 }] },
+    { "name": "GrdrMacTlsSniStatusCode", "repr": "u8", "variants": [{ "name": "GRDR_MAC_TLS_SNI_FOUND", "value": 0 }, { "name": "GRDR_MAC_TLS_SNI_NEED_MORE_BYTES", "value": 1 }, { "name": "GRDR_MAC_TLS_SNI_NOT_TLS", "value": 2 }, { "name": "GRDR_MAC_TLS_SNI_NO_SNI", "value": 3 }, { "name": "GRDR_MAC_TLS_SNI_MALFORMED", "value": 4 }] }
+  ],
+  "opaque_types": ["GrdrMacEsFollower"],
+  "structs": [
+    {
+      "name": "GrdrMacProcessKeyC", "size": 8, "align": 4,
+      "fields": [
+      { "name": "pid", "c_type": "uint32_t", "offset": 0, "size": 4 },
+      { "name": "pidversion", "c_type": "uint32_t", "offset": 4, "size": 4 }
+      ]
+    },
+    {
+      "name": "GrdrMacAuditTokenC", "size": 32, "align": 8,
+      "fields": [
+      { "name": "key", "c_type": "GrdrMacProcessKeyC", "offset": 0, "size": 8 },
+      { "name": "uid", "c_type": "uint32_t", "offset": 8, "size": 4 },
+      { "name": "reserved", "c_type": "uint32_t", "offset": 12, "size": 4 },
+      { "name": "team_id_ptr", "c_type": "const uint8_t*", "offset": 16, "size": 8 },
+      { "name": "team_id_len", "c_type": "size_t", "offset": 24, "size": 8 }
+      ]
+    },
+    {
+      "name": "GrdrMacBrandInfoC", "size": 916, "align": 4,
+      "fields": [
+      { "name": "abi_version", "c_type": "uint32_t", "offset": 0, "size": 4 },
+      { "name": "bundle_id_len", "c_type": "uint16_t", "offset": 4, "size": 2 },
+      { "name": "own_prefix_len", "c_type": "uint16_t", "offset": 6, "size": 2 },
+      { "name": "netext_bundle_id_len", "c_type": "uint16_t", "offset": 8, "size": 2 },
+      { "name": "esext_bundle_id_len", "c_type": "uint16_t", "offset": 10, "size": 2 },
+      { "name": "product_name_len", "c_type": "uint16_t", "offset": 12, "size": 2 },
+      { "name": "daemon_label_len", "c_type": "uint16_t", "offset": 14, "size": 2 },
+      { "name": "app_group_id_len", "c_type": "uint16_t", "offset": 16, "size": 2 },
+      { "name": "reserved_align", "c_type": "uint16_t", "offset": 18, "size": 2 },
+      { "name": "bundle_id", "c_type": "uint8_t [128]", "offset": 20, "size": 128 },
+      { "name": "own_prefix", "c_type": "uint8_t [128]", "offset": 148, "size": 128 },
+      { "name": "netext_bundle_id", "c_type": "uint8_t [128]", "offset": 276, "size": 128 },
+      { "name": "esext_bundle_id", "c_type": "uint8_t [128]", "offset": 404, "size": 128 },
+      { "name": "product_name", "c_type": "uint8_t [128]", "offset": 532, "size": 128 },
+      { "name": "daemon_label", "c_type": "uint8_t [128]", "offset": 660, "size": 128 },
+      { "name": "app_group_id", "c_type": "uint8_t [128]", "offset": 788, "size": 128 }
+      ]
+    },
+    {
+      "name": "GrdrMacTokenLookupOutC", "size": 204, "align": 4,
+      "fields": [
+      { "name": "governed", "c_type": "uint8_t", "offset": 0, "size": 1 },
+      { "name": "reserved", "c_type": "uint8_t [3]", "offset": 1, "size": 3 },
+      { "name": "root_pid", "c_type": "uint32_t", "offset": 4, "size": 4 },
+      { "name": "session_id_len", "c_type": "uint16_t", "offset": 8, "size": 2 },
+      { "name": "agent_name_len", "c_type": "uint16_t", "offset": 10, "size": 2 },
+      { "name": "session_id", "c_type": "uint8_t [128]", "offset": 12, "size": 128 },
+      { "name": "agent_name", "c_type": "uint8_t [64]", "offset": 140, "size": 64 }
+      ]
+    },
+    {
+      "name": "GrdrMacEsEventC", "size": 176, "align": 8,
+      "fields": [
+      { "name": "kind_code", "c_type": "uint8_t", "offset": 0, "size": 1 },
+      { "name": "concern_code", "c_type": "uint8_t", "offset": 1, "size": 1 },
+      { "name": "default_deny", "c_type": "uint8_t", "offset": 2, "size": 1 },
+      { "name": "reserved0", "c_type": "uint8_t", "offset": 3, "size": 1 },
+      { "name": "access_flags", "c_type": "uint32_t", "offset": 4, "size": 4 },
+      { "name": "event_flags", "c_type": "uint32_t", "offset": 8, "size": 4 },
+      { "name": "reserved1", "c_type": "uint32_t", "offset": 12, "size": 4 },
+      { "name": "seq_num", "c_type": "uint64_t", "offset": 16, "size": 8 },
+      { "name": "timestamp_ns", "c_type": "int64_t", "offset": 24, "size": 8 },
+      { "name": "elapsed_ms", "c_type": "uint64_t", "offset": 32, "size": 8 },
+      { "name": "kernel_deadline_ms", "c_type": "uint64_t", "offset": 40, "size": 8 },
+      { "name": "actor", "c_type": "GrdrMacAuditTokenC", "offset": 48, "size": 32 },
+      { "name": "target", "c_type": "GrdrMacAuditTokenC", "offset": 80, "size": 32 },
+      { "name": "path_ptr", "c_type": "const uint8_t*", "offset": 112, "size": 8 },
+      { "name": "path_len", "c_type": "size_t", "offset": 120, "size": 8 },
+      { "name": "secondary_path_ptr", "c_type": "const uint8_t*", "offset": 128, "size": 8 },
+      { "name": "secondary_path_len", "c_type": "size_t", "offset": 136, "size": 8 },
+      { "name": "session_id_ptr", "c_type": "const uint8_t*", "offset": 144, "size": 8 },
+      { "name": "session_id_len", "c_type": "size_t", "offset": 152, "size": 8 },
+      { "name": "agent_name_ptr", "c_type": "const uint8_t*", "offset": 160, "size": 8 },
+      { "name": "agent_name_len", "c_type": "size_t", "offset": 168, "size": 8 }
+      ]
+    },
+    {
+      "name": "GrdrMacEsVerdictC", "size": 288, "align": 8,
+      "fields": [
+      { "name": "verdict_code", "c_type": "uint8_t", "offset": 0, "size": 1 },
+      { "name": "should_cache", "c_type": "uint8_t", "offset": 1, "size": 1 },
+      { "name": "tamper_alert", "c_type": "uint8_t", "offset": 2, "size": 1 },
+      { "name": "governed_member", "c_type": "uint8_t", "offset": 3, "size": 1 },
+      { "name": "action_class_code", "c_type": "uint8_t", "offset": 4, "size": 1 },
+      { "name": "synthesized_denied_exec", "c_type": "uint8_t", "offset": 5, "size": 1 },
+      { "name": "reserved", "c_type": "uint8_t [2]", "offset": 6, "size": 2 },
+      { "name": "member_count", "c_type": "size_t", "offset": 8, "size": 8 },
+      { "name": "unmuted_pid", "c_type": "uint32_t", "offset": 16, "size": 4 },
+      { "name": "unmuted_pidversion", "c_type": "uint32_t", "offset": 20, "size": 4 },
+      { "name": "session_id_len", "c_type": "uint16_t", "offset": 24, "size": 2 },
+      { "name": "matched_rule_id_len", "c_type": "uint16_t", "offset": 26, "size": 2 },
+      { "name": "session_id", "c_type": "uint8_t [128]", "offset": 28, "size": 128 },
+      { "name": "matched_rule_id", "c_type": "uint8_t [128]", "offset": 156, "size": 128 }
+      ]
+    },
+    {
+      "name": "GrdrMacFloorRuleC", "size": 72, "align": 8,
+      "fields": [
+      { "name": "rule_id_ptr", "c_type": "const uint8_t*", "offset": 0, "size": 8 },
+      { "name": "rule_id_len", "c_type": "size_t", "offset": 8, "size": 8 },
+      { "name": "action_mask", "c_type": "uint32_t", "offset": 16, "size": 4 },
+      { "name": "verdict_code", "c_type": "uint8_t", "offset": 20, "size": 1 },
+      { "name": "reserved", "c_type": "uint8_t [3]", "offset": 21, "size": 3 },
+      { "name": "prefix_ptr", "c_type": "const uint8_t*", "offset": 24, "size": 8 },
+      { "name": "prefix_len", "c_type": "size_t", "offset": 32, "size": 8 },
+      { "name": "contains_ptr", "c_type": "const uint8_t*", "offset": 40, "size": 8 },
+      { "name": "contains_len", "c_type": "size_t", "offset": 48, "size": 8 },
+      { "name": "agent_ptr", "c_type": "const uint8_t*", "offset": 56, "size": 8 },
+      { "name": "agent_len", "c_type": "size_t", "offset": 64, "size": 8 }
+      ]
+    },
+    {
+      "name": "GrdrMacNeFlowC", "size": 72, "align": 8,
+      "fields": [
+      { "name": "flow_id", "c_type": "uint64_t", "offset": 0, "size": 8 },
+      { "name": "pid", "c_type": "uint32_t", "offset": 8, "size": 4 },
+      { "name": "pidversion", "c_type": "uint32_t", "offset": 12, "size": 4 },
+      { "name": "governed_process", "c_type": "uint8_t", "offset": 16, "size": 1 },
+      { "name": "transport_code", "c_type": "uint8_t", "offset": 17, "size": 1 },
+      { "name": "remote_port", "c_type": "uint16_t", "offset": 18, "size": 2 },
+      { "name": "default_deny", "c_type": "uint8_t", "offset": 20, "size": 1 },
+      { "name": "reserved", "c_type": "uint8_t [3]", "offset": 21, "size": 3 },
+      { "name": "agent_name_ptr", "c_type": "const uint8_t*", "offset": 24, "size": 8 },
+      { "name": "agent_name_len", "c_type": "size_t", "offset": 32, "size": 8 },
+      { "name": "host_name_ptr", "c_type": "const uint8_t*", "offset": 40, "size": 8 },
+      { "name": "host_name_len", "c_type": "size_t", "offset": 48, "size": 8 },
+      { "name": "tls_sni_ptr", "c_type": "const uint8_t*", "offset": 56, "size": 8 },
+      { "name": "tls_sni_len", "c_type": "size_t", "offset": 64, "size": 8 }
+      ]
+    },
+    {
+      "name": "GrdrMacNeVerdictC", "size": 132, "align": 2,
+      "fields": [
+      { "name": "verdict_code", "c_type": "uint8_t", "offset": 0, "size": 1 },
+      { "name": "reserved", "c_type": "uint8_t", "offset": 1, "size": 1 },
+      { "name": "rule_id_len", "c_type": "uint16_t", "offset": 2, "size": 2 },
+      { "name": "rule_id", "c_type": "uint8_t [128]", "offset": 4, "size": 128 }
+      ]
+    },
+    {
+      "name": "GrdrMacTlsSniOutC", "size": 260, "align": 2,
+      "fields": [
+      { "name": "status_code", "c_type": "uint8_t", "offset": 0, "size": 1 },
+      { "name": "reserved", "c_type": "uint8_t", "offset": 1, "size": 1 },
+      { "name": "sni_len", "c_type": "uint16_t", "offset": 2, "size": 2 },
+      { "name": "sni", "c_type": "uint8_t [256]", "offset": 4, "size": 256 }
+      ]
+    },
+    {
+      "name": "GrdrMacDnsParseOutC", "size": 408, "align": 4,
+      "fields": [
+      { "name": "tx_id", "c_type": "uint16_t", "offset": 0, "size": 2 },
+      { "name": "is_response", "c_type": "uint8_t", "offset": 2, "size": 1 },
+      { "name": "rcode", "c_type": "uint8_t", "offset": 3, "size": 1 },
+      { "name": "qtype", "c_type": "uint16_t", "offset": 4, "size": 2 },
+      { "name": "ip_count", "c_type": "uint8_t", "offset": 6, "size": 1 },
+      { "name": "reserved", "c_type": "uint8_t", "offset": 7, "size": 1 },
+      { "name": "min_ttl_secs", "c_type": "uint32_t", "offset": 8, "size": 4 },
+      { "name": "qname_len", "c_type": "uint16_t", "offset": 12, "size": 2 },
+      { "name": "ip_families", "c_type": "uint8_t [8]", "offset": 14, "size": 8 },
+      { "name": "qname", "c_type": "uint8_t [256]", "offset": 22, "size": 256 },
+      { "name": "ips", "c_type": "uint8_t [8][16]", "offset": 278, "size": 128 }
+      ]
+    },
+    {
+      "name": "GrdrMacCapabilitiesC", "size": 10, "align": 1,
+      "fields": [
+      { "name": "process_probe_available", "c_type": "uint8_t", "offset": 0, "size": 1 },
+      { "name": "developer_program_held", "c_type": "uint8_t", "offset": 1, "size": 1 },
+      { "name": "signing_status_code", "c_type": "uint8_t", "offset": 2, "size": 1 },
+      { "name": "content_filter_rung", "c_type": "uint8_t", "offset": 3, "size": 1 },
+      { "name": "dns_proxy_rung", "c_type": "uint8_t", "offset": 4, "size": 1 },
+      { "name": "transparent_proxy_rung", "c_type": "uint8_t", "offset": 5, "size": 1 },
+      { "name": "es_status_code", "c_type": "uint8_t", "offset": 6, "size": 1 },
+      { "name": "own_extension_count", "c_type": "uint8_t", "offset": 7, "size": 1 },
+      { "name": "foreign_extension_count", "c_type": "uint8_t", "offset": 8, "size": 1 },
+      { "name": "vpn_proxy_count", "c_type": "uint8_t", "offset": 9, "size": 1 }
+      ]
+    },
+    {
+      "name": "GrdrMacStrSliceC", "size": 16, "align": 8,
+      "fields": [
+      { "name": "ptr", "c_type": "const uint8_t*", "offset": 0, "size": 8 },
+      { "name": "len", "c_type": "size_t", "offset": 8, "size": 8 }
+      ]
+    },
+    {
+      "name": "GrdrMacSeatbeltRequestC", "size": 104, "align": 8,
+      "fields": [
+      { "name": "agent_ptr", "c_type": "const uint8_t*", "offset": 0, "size": 8 },
+      { "name": "agent_len", "c_type": "size_t", "offset": 8, "size": 8 },
+      { "name": "session_id_ptr", "c_type": "const uint8_t*", "offset": 16, "size": 8 },
+      { "name": "session_id_len", "c_type": "size_t", "offset": 24, "size": 8 },
+      { "name": "workspace_ptr", "c_type": "const uint8_t*", "offset": 32, "size": 8 },
+      { "name": "workspace_len", "c_type": "size_t", "offset": 40, "size": 8 },
+      { "name": "decide_socket_ptr", "c_type": "const uint8_t*", "offset": 48, "size": 8 },
+      { "name": "decide_socket_len", "c_type": "size_t", "offset": 56, "size": 8 },
+      { "name": "state_dirs_ptr", "c_type": "const GrdrMacStrSliceC*", "offset": 64, "size": 8 },
+      { "name": "state_dirs_len", "c_type": "size_t", "offset": 72, "size": 8 },
+      { "name": "protected_paths_ptr", "c_type": "const GrdrMacStrSliceC*", "offset": 80, "size": 8 },
+      { "name": "protected_paths_len", "c_type": "size_t", "offset": 88, "size": 8 },
+      { "name": "proxy_port", "c_type": "uint16_t", "offset": 96, "size": 2 },
+      { "name": "agent_has_own_seatbelt", "c_type": "uint8_t", "offset": 98, "size": 1 },
+      { "name": "deny_elevation_binaries", "c_type": "uint8_t", "offset": 99, "size": 1 }
+      ]
+    },
+    {
+      "name": "GrdrMacSeatbeltPlanC", "size": 32, "align": 8,
+      "fields": [
+      { "name": "containment_code", "c_type": "uint8_t", "offset": 0, "size": 1 },
+      { "name": "visibility_is_claimed", "c_type": "uint8_t", "offset": 1, "size": 1 },
+      { "name": "on_failure_closed", "c_type": "uint8_t", "offset": 2, "size": 1 },
+      { "name": "has_profile", "c_type": "uint8_t", "offset": 3, "size": 1 },
+      { "name": "reserved", "c_type": "uint32_t", "offset": 4, "size": 4 },
+      { "name": "profile_len", "c_type": "size_t", "offset": 8, "size": 8 },
+      { "name": "profile_buf", "c_type": "uint8_t*", "offset": 16, "size": 8 },
+      { "name": "profile_buf_cap", "c_type": "size_t", "offset": 24, "size": 8 }
+      ]
+    }
+  ],
+  "functions": [
+    { "name": "grdr_macos_abi_version", "returns": "uint32_t", "params": [] },
+    { "name": "grdr_macos_get_brand_info", "returns": "int32_t", "params": [{ "name": "out_info", "c_type": "GrdrMacBrandInfoC*" }] },
+    { "name": "grdr_macos_follower_new", "returns": "GrdrMacEsFollower*", "params": [] },
+    { "name": "grdr_macos_follower_free", "returns": "void", "params": [{ "name": "ptr", "c_type": "GrdrMacEsFollower*" }] },
+    { "name": "grdr_macos_follower_mute_team", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "GrdrMacEsFollower*" }, { "name": "team_id_ptr", "c_type": "const uint8_t*" }, { "name": "team_id_len", "c_type": "size_t" }] },
+    { "name": "grdr_macos_follower_register_self_pid", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "GrdrMacEsFollower*" }, { "name": "pid", "c_type": "uint32_t" }] },
+    { "name": "grdr_macos_follower_add_protected_path", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "GrdrMacEsFollower*" }, { "name": "path_ptr", "c_type": "const uint8_t*" }, { "name": "path_len", "c_type": "size_t" }] },
+    { "name": "grdr_macos_follower_add_self_path", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "GrdrMacEsFollower*" }, { "name": "path_ptr", "c_type": "const uint8_t*" }, { "name": "path_len", "c_type": "size_t" }] },
+    { "name": "grdr_macos_follower_lookup_token", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "const GrdrMacEsFollower*" }, { "name": "pid", "c_type": "uint32_t" }, { "name": "pidversion", "c_type": "uint32_t" }, { "name": "out_info", "c_type": "GrdrMacTokenLookupOutC*" }] },
+    { "name": "grdr_macos_eval_es_event_c", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "GrdrMacEsFollower*" }, { "name": "event", "c_type": "const GrdrMacEsEventC*" }, { "name": "floor_rules", "c_type": "const GrdrMacFloorRuleC*" }, { "name": "floor_len", "c_type": "size_t" }, { "name": "out_verdict", "c_type": "GrdrMacEsVerdictC*" }] },
+    { "name": "grdr_macos_eval_es_event_bin_c", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "GrdrMacEsFollower*" }, { "name": "event", "c_type": "const GrdrMacEsEventC*" }, { "name": "floor_bin_ptr", "c_type": "const uint8_t*" }, { "name": "floor_bin_len", "c_type": "size_t" }, { "name": "out_verdict", "c_type": "GrdrMacEsVerdictC*" }] },
+    { "name": "grdr_macos_probe_capabilities_c", "returns": "int32_t", "params": [{ "name": "out_caps", "c_type": "GrdrMacCapabilitiesC*" }] },
+    { "name": "grdr_macos_probe_capabilities_with_follower_c", "returns": "int32_t", "params": [{ "name": "follower", "c_type": "const GrdrMacEsFollower*" }, { "name": "out_caps", "c_type": "GrdrMacCapabilitiesC*" }] },
+    { "name": "grdr_macos_self_signing_info_c", "returns": "int32_t", "params": [{ "name": "out_team_ptr", "c_type": "uint8_t*" }, { "name": "team_cap", "c_type": "size_t" }, { "name": "out_team_len", "c_type": "size_t*" }, { "name": "out_es_entitled", "c_type": "uint8_t*" }] },
+    { "name": "grdr_macos_eval_ne_flow_c", "returns": "int32_t", "params": [{ "name": "flow", "c_type": "const GrdrMacNeFlowC*" }, { "name": "floor_rules", "c_type": "const GrdrMacFloorRuleC*" }, { "name": "floor_len", "c_type": "size_t" }, { "name": "out_verdict", "c_type": "GrdrMacNeVerdictC*" }] },
+    { "name": "grdr_macos_eval_ne_flow_bin_c", "returns": "int32_t", "params": [{ "name": "flow", "c_type": "const GrdrMacNeFlowC*" }, { "name": "floor_bin_ptr", "c_type": "const uint8_t*" }, { "name": "floor_bin_len", "c_type": "size_t" }, { "name": "out_verdict", "c_type": "GrdrMacNeVerdictC*" }] },
+    { "name": "grdr_macos_peek_tls_sni_c", "returns": "int32_t", "params": [{ "name": "bytes_ptr", "c_type": "const uint8_t*" }, { "name": "bytes_len", "c_type": "size_t" }, { "name": "out_sni", "c_type": "GrdrMacTlsSniOutC*" }] },
+    { "name": "grdr_macos_parse_dns_packet_c", "returns": "int32_t", "params": [{ "name": "pkt_ptr", "c_type": "const uint8_t*" }, { "name": "pkt_len", "c_type": "size_t" }, { "name": "out_dns", "c_type": "GrdrMacDnsParseOutC*" }] },
+    { "name": "grdr_macos_match_model_host_c", "returns": "int32_t", "params": [{ "name": "host_ptr", "c_type": "const uint8_t*" }, { "name": "host_len", "c_type": "size_t" }, { "name": "out_matched", "c_type": "uint8_t*" }] },
+    { "name": "grdr_macos_plan_seatbelt_c", "returns": "int32_t", "params": [{ "name": "req", "c_type": "const GrdrMacSeatbeltRequestC*" }, { "name": "out_plan", "c_type": "GrdrMacSeatbeltPlanC*" }] }
+  ]
+}

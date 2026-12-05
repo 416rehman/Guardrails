@@ -11,8 +11,8 @@ use jiff::Timestamp;
 
 use crate::approval_ops::available_step_up;
 use crate::decision::{ApprovalRequirement, DecisionFreeze};
-use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::verify_matching_active_grant;
+use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
 use crate::types::DecisionOrigin;
 
