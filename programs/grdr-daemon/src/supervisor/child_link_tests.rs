@@ -507,6 +507,59 @@ fn an_unanswered_heartbeat_reports_the_child_unresponsive() {
 }
 
 #[test]
+fn a_request_queued_behind_a_failed_heartbeat_reports_the_cause() {
+    let budget = budget(Duration::from_millis(200));
+    let (channel, engine) = connect_fake_engine(EngineBehaviour::Frozen, budget.frame_io);
+    let link = ChildLink::start(ChildRole::Engine, channel, budget).expect("link");
+
+    assert!(link.queue_heartbeat(heartbeat(1)));
+    std::thread::sleep(Duration::from_millis(50));
+    let err = link
+        .send_control_request("snapshot_export", Vec::new())
+        .expect_err("frozen engine");
+    let text = err.to_string();
+    assert!(text.starts_with("GRDR-DAEM-0014"), "{text}");
+    assert!(text.contains(CHILD_UNRESPONSIVE), "{text}");
+    let _ = engine.release.try_send(());
+    engine.thread.join().expect("engine thread");
+}
+
+#[test]
+fn an_exited_child_is_reported_with_its_exit_status() {
+    let (base, _state) = test_state("exited");
+    let budget = budget(Duration::from_millis(200));
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        budget.frame_io,
+    );
+    let mut child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Engine, &base),
+        idle_child_process(),
+        channel,
+        budget,
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    child.child.kill().expect("kill");
+    let status = child.child.wait().expect("wait");
+
+    assert!(!child.heartbeat_tick(1, 0, 1, jiff::Timestamp::now()));
+    let expected = format!("engine-exited:{status}");
+    assert_eq!(child.unhealthy_reason.as_deref(), Some(expected.as_str()));
+    let err = link
+        .send_control_request("snapshot_export", Vec::new())
+        .expect_err("exited child");
+    assert!(err.to_string().contains(&expected), "{err}");
+    drop(child);
+    drop(link);
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn requests_beyond_the_pending_bound_are_refused_as_overload() {
     let budget = LinkBudget {
         frame_io: Duration::from_secs(5),
@@ -545,7 +598,7 @@ fn requests_beyond_the_pending_bound_are_refused_as_overload() {
         "a full queue must still take a heartbeat"
     );
 
-    link.close();
+    link.close(LinkFault::Closed);
     let _ = engine.release.try_send(());
     engine.thread.join().expect("engine thread");
     for caller in callers {

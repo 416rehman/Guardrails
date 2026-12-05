@@ -167,6 +167,55 @@ fn run_engine_ipc_smoke() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    // A decision stamped with another policy epoch is answered unevaluated, and the engine stays up.
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        80,
+        WirePayload::EngineForward(EngineForwardFrame {
+            request_id: "req-stale".to_string(),
+            attempt_id: "att-stale".to_string(),
+            agent: "claude-code".to_string(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::Exec as i32,
+            session_id: "sess-stale".to_string(),
+            target: "git status".to_string(),
+            summary: "Bash".to_string(),
+            command_line: "git status".to_string(),
+            received_mono_ms: 200,
+            epoch: 2,
+            tool_name: "Bash".to_string(),
+            device_id: "dev-engine-1".to_string(),
+            eligible_grant_ids: Vec::new(),
+        }),
+    ))?;
+    let Some(WirePayload::EngineResult(stale)) = recv_non_credit(&mut chan)?.payload else {
+        return Err("expected EngineResult reply to a stale decision".into());
+    };
+    if stale.epoch != 1
+        || stale.attempt_id != "att-stale"
+        || stale.verdict != WireVerdict::Unspecified as i32
+        || !stale.authored_records.is_empty()
+    {
+        return Err(format!("expected an unevaluated stale result, got {stale:?}").into());
+    }
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        81,
+        WirePayload::Heartbeat(HeartbeatFrame {
+            seq: 2,
+            monotonic_ms: 20,
+            rss_bytes: 0,
+            queue_depth: 0,
+            epoch: 1,
+        }),
+    ))?;
+    if !matches!(
+        recv_non_credit(&mut chan)?.payload,
+        Some(WirePayload::Heartbeat(_))
+    ) {
+        return Err("engine must keep answering after a stale decision".into());
+    }
+
     drop(chan);
     let status = child.wait()?;
     if !status.success() {
