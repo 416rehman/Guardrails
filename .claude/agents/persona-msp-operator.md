@@ -3,7 +3,7 @@ name: persona-msp-operator
 description: "Persona council seat 4, the MSP operator. Use to review provider views and the tenancy seams before they exist."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

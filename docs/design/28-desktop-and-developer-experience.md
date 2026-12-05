@@ -1,6 +1,6 @@
 # 28. Desktop apps in Rune and the developer experience
 
-_Status: draft 5 against spine version 4 as amended on 2026-11-11 (principles P14 to P17, decisions D-69 to D-71), rulings R-03, R-11, R-21, R-33, the owner's answers (`_review/02-owner-answers.md`: no schedule, zero budget) and the owner instructions in `_review/04-owner-kit-instructions.md` (no human gates). Date: 2026-11-11. Owning squad: Interfaces (`desktop/`, the CLI shell, `grdr-approve` screens). Specifies D-43, the developer half of D-44, the desktop parts of D-48 and D-31, and the desktop part of D-69. Read with: `00-decisions.md`; 02 (SR-03, 04, 07, 18 to 23, 36, 49); 03 (layers, processes); 07 (verdict interface, `reason` fields, `doctor hooks`); 11 (`grdr.local.v1alpha1`, health codes, doctor, local listeners); 12 (modes, grants, `@message` and `@steer`); 18 (approval flow, grades, prompt anatomy, prompt budget); 22 (enrolment); 23 (CLI grammar, `--json` and exit codes); 24 (build, signing, packaging); 27 (web console, the interface system, the token source); 34 (references, the language-token workflow)._
+_Status: draft 5 against spine version 4 as amended on 2026-11-11 (principles P14 to P17, decisions D-69 to D-71), rulings R-03, R-11, R-21, R-33, the owner's answers (`_review/02-owner-answers.md`: no schedule, zero budget) and the owner instructions in `_review/04-owner-kit-instructions.md` (no human gates). Draft 6 applies the console structure, Activity workspace and action registry of 27 sections 3, 14 and 15 (issues #768 to #770) to the desktop: generated routes, the Settings template, My activity on the shared Lens, and the palette (sections 3 and 5). Date: 2026-12-05. Owning squad: Interfaces (`desktop/`, the CLI shell, `grdr-approve` screens). Specifies D-43, the developer half of D-44, the desktop parts of D-48 and D-31, and the desktop part of D-69. Read with: `00-decisions.md`; 02 (SR-03, 04, 07, 18 to 23, 36, 49); 03 (layers, processes); 07 (verdict interface, `reason` fields, `doctor hooks`); 11 (`grdr.local.v1alpha1`, health codes, doctor, local listeners); 12 (modes, grants, `@message` and `@steer`); 18 (approval flow, grades, prompt anatomy, prompt budget); 22 (enrolment); 23 (CLI grammar, `--json` and exit codes); 24 (build, signing, packaging); 27 (web console, the interface system, the token source); 34 (references, the language-token workflow)._
 
 ## Summary
 
@@ -91,15 +91,17 @@ The adapter result is cached per display configuration for 24 hours so the decis
 
 `grdr-ui-model` is a layer 3 crate with `privilege = "untrusted"`. It depends only on layers 0 to 2 and never on `rune`, `wgpu`, `winit` or any I/O runtime. Archlint rule ARCH-016 `rune-leaf` (03's register, R-21) enforces that `rune` and `wgpu` appear only in the closure of `grdr-desktop`, and that `grdr-tray` and `grdr-approve` link neither.
 
-Contents: one struct per screen (`FirstRunVm`, `HomeVm`, `ActivityVm`, `SessionVm`, `RulesVm`, `PrivacyVm`, `SettingsVm`), each carrying one `ViewState` of `grdr.ui.v1alpha1` (27 section 4); `TrayVm` for the tray menu and `NotificationVm` for toasts; `Preferences` (theme, render tier, `ui.locale`, `ui.time_zone`, UTC display, "Show technical detail"), shared with the local console; `enum Intent`; `fn reduce(&mut AppVm, Intent) -> Vec<Effect>`; `Effect` (a `grdr.local` request, open a route, launch `grdr-approve` for a request id, copy text); a paging store that holds at most 500 mounted rows per list and pages in 200-row slices (Rune #203 copies every key on a row-count change); language-token references (`MessageRef`: an id and typed arguments) in place of formatted strings, so Rune and the terminal format through `grdr-messages` and the web through `@grdr/i18n`, each in its own locale (section 13). Lifecycles are explicit enums with one transition function, per 03's convention; we copy the `rune::machine` pattern and import nothing from it.
+Contents: one struct per screen (`FirstRunVm`, `HomeVm`, `ActivityVm`, `SessionVm`, `RulesVm`, `PrivacyVm`, `SettingsVm`), each carrying one `ViewState` of `grdr.ui.v1alpha1` (27 section 4); the generated `RouteId` and `ActionId` enums and the entity, action and shortcut tables from 27 section 3.7 and 15.6, which replace a hand-written `Screen` enum, so navigation is `Intent::Navigate(RouteId)` with sub-pages as explicit enum values (for example `Settings(SettingsPage)`) and `TrayVm` reads the same rows; `lens.rs` (`Lens`, `Focus`, `LensPatch`, canonicalisation and URL encoding, 27 section 14.10), shared with the server and the browser; `TrayVm` for the tray menu and `NotificationVm` for toasts; `Preferences` (theme, render tier, `ui.locale`, `ui.time_zone`, UTC display, "Show technical detail"), shared with the local console; `enum Intent`; `fn reduce(&mut AppVm, Intent) -> Vec<Effect>`; `Effect` (a `grdr.local` request, open a route, launch `grdr-approve` for a request id, copy text, `OpenWebConsole { route, lens }` for routes the desktop does not have); a paging store that holds at most 500 mounted rows per list and pages in 200-row slices (Rune #203 copies every key on a row-count change); language-token references (`MessageRef`: an id and typed arguments) in place of formatted strings, so Rune and the terminal format through `grdr-messages` and the web through `@grdr/i18n`, each in its own locale (section 13). Lifecycles are explicit enums with one transition function, per 03's convention; we copy the `rune::machine` pattern and import nothing from it.
 
 Three renderers consume it:
 
-- **Rune** (`grdr-desktop`): `fn view(&Vm, &mut Cx) -> El`, composed only from `grdr-desktop/src/kit/`, which implements each registered pattern a desktop screen uses, on rune-kit's typed `Kit` filled by the token outputs (section 15); screen code never calls a Rune or rune-kit element constructor (UX2). Handlers only dispatch `Intent`s. `SessionVm` carries 23's timeline page messages unchanged, so My activity and 27 section 4.9 render the same `SessionTimeline` pattern from the same rows. An IPC thread holds the `Waker`; `poll` drains the channel and returns true only when a visible view-model changed.
+- **Rune** (`grdr-desktop`): `fn view(&Vm, &mut Cx) -> El`, composed only from `grdr-desktop/src/kit/`, which implements each registered pattern a desktop screen uses, on rune-kit's typed `Kit` filled by the token outputs (section 15); screen code never calls a Rune or rune-kit element constructor (UX2). Handlers only dispatch `Intent`s. `SessionVm` carries 23's timeline page messages unchanged, so My activity and 27 section 4.9 render the same `SessionTrace` pattern from the same rows. An IPC thread holds the `Waker`; `poll` drains the channel and returns true only when a visible view-model changed.
 - **Web**: `grdr console serve` links the crate and serves each view-model as JSON (`grdr.ui.v1alpha1`, generated JSON Schema) at `/vm/<route>` with server-sent events for changes, behind the one-time launch token. 27 renders those routes with `@grdr/kit`. Intents arrive as `POST /vm/intent` and pass through the same `reduce`.
 - **Terminal** (`grdr`'s `term` module): `grdr status`, `grdr why`, `grdr privacy show` and `grdr doctor` render `HomeVm`, the block card, `PrivacyVm` and the Health section as text.
 
 One crate means the three renderers cannot disagree about what a screen says, and a parity test (section "Test and evaluation") holds them to it.
+
+**Palette.** `PaletteVm` holds 27 section 15's state union (`closed`, `root`, `scoped`, `subject`, `param`, `handoff`, `running`, `done`, `failed`) with the intents `OpenPalette`, `PaletteQuery(String)`, `PaletteMove(i32)`, `PaletteAccept` and `PalettePop`; the reducer ranks with the Rust ranker over the generated tables and passes the shared `ranking-fixtures.json`. It offers `area = "console"` rows that target the desktop's screens or need only the daemon, and maps effects onto what exists: `navigate` to `Intent::Navigate(RouteId)` or `OpenWebConsole { route }`; `client` to `ToggleTheme`, `ToggleTechnicalDetail` and the like; `rpc` and `flow` to the existing effects (`ProposeWidening`, `LaunchApprove`, `TogglePauseProtection`). Objects come from the daemon's local `Search`. A spike comes first: Rune's text input, IME and AccessKit combobox and listbox roles on Windows, macOS and Linux; if any is missing, the desktop ships the keyboard shortcuts and the `?` sheet only until Rune supports them, because six screens do not justify a palette with weaker accessibility (DX-29). The tray stays a short fixed menu, not a palette.
 
 ### 4. Interface rules applied to every screen
 
@@ -118,9 +120,9 @@ Every screen renders one `ViewState` of 27 section 4 through the desktop kit; `u
 - Two tiles, each a sentence with a number, a comparison and one action (D-44): Blind spots ("Guardrails could not look at 1 agent today, 1 more than yesterday: Codex hooks are shadowed. Fix") and Prompt health ("Agents asked you 4 times today, 2 fewer than yesterday. Review rules"). Prompt figures are the person's own and shown only to them (D-51). *Applying: Meaningful Highlights.*
 - Commands applied to this device (freeze, end session, kill) with issuer role, reason and expiry (18).
 
-**My activity.** What my agents did.
-- Session list grouped by day, clickable timeline call rows under the selected session with filter chips Blocked, Asked, Watch, and zero redundant header text repeating the agent name already highlighted.
-- Session detail: 18's timeline (phases collapsed, verdicts, provenance claimed or observed, gaps as "could not look"), with a table view of the session graph.
+**My activity.** What my agents did: 27 section 14 at device scope, meso and micro only, on the Queue template.
+- A compact Verdict histogram over the range (7 days by default) and the session list grouped by day, both reading `ActivityVm`'s `lens` (the same `Lens` as the web, with `SetLens(LensPatch)`, `FocusSession`, `FocusEvent` and `ZoomOut` intents and `QueryEvents` and `QueryAggregate` effects over the 500-row paging store); quick filters Blocked, Asked and Watch are Lens terms; no header text repeats the agent name already shown.
+- Session detail with tabs Activity and Why: the session trace (phases collapsed, verdicts, provenance claimed or observed, gaps as "could not look"), with a table view of the session graph, and an event sheet whose sections come from `inspector.toml`, as the web inspector's do; its actions are rows of the action registry.
 - **Why**, the `BlockCard` pattern shared with 27 section 4.10 and `grdr why`, titled by verdict from the presentation registry ("Why this was blocked", "Why this needs approval", "Why this was changed", "Why this was delayed"): who blocked (section 11), what (plain words, literal call one click away), rule name and pack, the rule's `@message`, what the agent was told, and one primary action chosen by the rule's mode (12 section 4):
   - Ask: names the approver in the presentation registry's words ("You", "Your team's sponsor", "An administrator", "Two approvers"); for self, "Review" opens `grdr-approve`; for anyone else the card shows the request state and the route timer (18);
   - Block, non-final, enrolled: "Request exception", which opens `grdr-approve` with the rule, the pattern and the session task summary pre-filled; the summary leaves the device only if the requester keeps it (18 section 11);
@@ -128,7 +130,7 @@ Every screen renders one `ViewState` of 27 section 4 through the desktop kit; `u
   - Block, final (`@final`): "Change mode", a widening proposal;
   - another component blocked: no exception button; a link explains where that component's setting lives.
   *Applying: Prioritize Intent (one next step, never a dead end); Ethical Friction on the widening routes.*
-- Over 30 days of history or a free-text search: "Open in console".
+- Over 30 days of history, fleet macro views or a free-text search: "Open in console", which passes the Lens so the web lands on the same view.
 
 **Rules (Simple only; 12).** Mode and lists, nothing else.
 - Three presets: **Recommended** (selected by default: Essentials as shipped, every other pack in Watch, D-53), **Stricter** (destructive, secrets and egress packs at Ask), **Watch only** (lowers Essentials, so it is a widening proposal; the confirmation states what stops: "Guardrails will stop blocking writes to your agents' settings"). *Applying: Smart Defaults; Loss Aversion on the widening path.*
@@ -138,13 +140,13 @@ Every screen renders one `ViewState` of 27 section 4 through the desktop kit; `u
 - "Add pack from git" pins a digest in the user layer (12 section 10); adding a forbid-only pack narrows.
 - "Edit as code" opens the pack directory, or the web console's Code view (read-only here; the Advanced builder and editable Code belong to 27, section 4.13 and WEB-22).
 
-**Privacy.** What is collected and who can read it; two clicks from the tray (R9).
+**Privacy.** What is collected and who can read it; two clicks from the tray (R9). Its pages are Collected, Where it goes, Who looked and Exclusions.
 - Capture level and, per data class, a live sample of this person's own most recent record (rendered inert).
 - Where it goes: standalone "Nowhere. Only anonymous update checks to <the configured update sources> leave this device", naming each entry of `updates.sources` (or "Nothing leaves this device" when updates are off), followed by the `grdr egress` list; enrolled: the organisation, the roles that can read metadata and content, retention per class (D-51 defaults).
 - Who looked: content views, evidence pulls and re-identifications of this person (`audit.access`, 18 section 7), with purpose and incident reference.
 - Exclusions in force (paths, repositories). The screen cannot be removed by any layer, brand manifest or provider profile (SR-49). *Applying: Safety Principle (the monitored person can always check).*
 
-**Settings.**
+**Settings.** The Settings template of 27 section 3.5, as macOS System Settings lays it out: a grouped sub-navigation and one panel per page, each page its own `SettingsVm` slice, instead of one scroll.
 - Profile: Protected or User, with "Switch" (User to Protected needs one elevation; Protected to User is widening).
 - Approvals: available grades on this device and authenticator enrolment, pre-selecting the platform authenticator the probe found (18). In the User profile this shows "G0 only", the classes of the person's own local policy where the time lock stands in for G1, and the rule classes that therefore block instead of asking (SR-07, D-31).
 - Notifications: quiet hours, snooze, which toasts appear.
@@ -340,6 +342,7 @@ Conversions: rem to logical px at a 16 px root; colours to 8-digit sRGB hex. The
 | Health codes added | `desktop-budget-exceeded`, `tray-absent`, `render-tier-web`, `font-missing` (scoped to a script); and the finding `launcher-bypassed`, a coverage gap raised at agent start when the agent's mode is wrap-agent and the launcher is not in its ancestry (DX-26, D-21) | 11's registry; 07 section 9 for `launcher-bypassed` |
 | Deep-link scheme | Section 14 | 24 registers it |
 | Token emitter outputs | Section 15 | 27 owns the source |
+| Generated interface registries | `RouteId`, `ActionId`, the entity, action and shortcut tables and `lens.rs` in `grdr-ui-model`, from `interface/routes.toml`, `entities.toml`, `actions.toml` and `shortcuts.toml`; `ranking-fixtures.json` | 27 sections 3.7, 14.10 and 15 own the sources |
 | Archlint ARCH-016 `rune-leaf` (R-21) | `rune` and `wgpu` only under `grdr-desktop` | 03 |
 | `desktop/rune.lock.toml`, `desktop/rune-patches/` | Pin and patch queue | 24 (release inputs), D-63 gate |
 
@@ -377,6 +380,8 @@ Conversions: rem to logical px at a 16 px root; colours to 8-digit sRGB hex. The
 | Render-tier fallback | Forced WARP, lavapipe, RDP | Console open within 2 s, no Rune window created |
 | Renderer parity | Same view-model golden rendered by the Rune headless runtime, the web route and `term` | Same accessible names and roles per element id; the same words per field in the terminal |
 | View-models | Unit tests of `reduce` | Expected effects per intent |
+| Navigation parity | The generated route tree for local routes, from the web generator and from `grdr-ui-model` | The same tree, ids and titles |
+| Palette ranking | 27's `ranking-fixtures.json` in `cargo test` | The same ordered ids as Vitest |
 | Accessibility | AccessKit goldens; keyboard-only scripted flows; Guidepup journeys driving NVDA on hosted Windows runners and VoiceOver on hosted macOS runners (U09); a person's Narrator or Orca pass adds evidence when someone is available and never gates | Accessibility Insights, Accessibility Inspector, Accerciser findings: zero AA failures |
 | Localisation | Every screen in `en-XA`, `ja-XC`, `ar-XB` and each shipped locale, headless and on the web route; the U11 parity corpus | No truncation flags; no shipped-locale token without a current translation; placeholders isolated in `ar-XB`; parity differences only those in `parity-allow.toml` |
 | Agent steering | Model-driven efficacy scenarios: denial with our message against a bare deny, run on the owner's Claude subscription within a usage cap per run (D-47) | Pivot-after-denial detection rate and identical-retry rate (D-45 harness) |
@@ -437,6 +442,11 @@ Conversions: rem to logical px at a 16 px root; colours to 8-digit sRGB hex. The
 **E13 Brands and text direction**
 - DX-22 Provider branding profile on desktop. *Requires:* the provider tier (D-35). Seam: locked mode and status tokens. *Accept:* a profile that changes a mode or status token, vocabulary or the Privacy route is rejected.
 - DX-23 Right-to-left in the Rune app. *Requires:* Rune #244 closed upstream (external precondition). Seam: the generated locale direction table; until then the Web tier serves right-to-left locales (section 2). *Accept:* every screen passes a mirrored-layout golden in `ar-XB` and `ar`; the Web-tier rule for right-to-left locales is removed.
+
+**E14 Console structure on the desktop (27 sections 3, 14 and 15)**
+- DX-27 Generated `RouteId` in place of `Screen`; Settings on the Settings template; Privacy's pages. *Requires:* WEB-80. *Accept:* the navigation parity test passes; every Settings page is its own `SettingsVm` slice; the tray reads the route rows.
+- DX-28 My activity on the shared Lens: compact histogram, Lens-driven list, session trace and event sheet from `inspector.toml`. *Requires:* WEB-101, WEB-105. *Accept:* "Open in console" lands on the same view; headless goldens per state.
+- DX-29 Palette: the Rune text input, IME and AccessKit spike, then `PaletteVm` and the desktop kit pattern. *Requires:* WEB-81. *Accept:* the spike's result recorded; the shared ranking fixtures pass in Rust; headless goldens per state, or shortcuts and the `?` sheet only if the spike fails.
 
 ## Risks, open questions and spikes
 

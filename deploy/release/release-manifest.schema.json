@@ -178,7 +178,9 @@
               "airgap-bundle",
               "sbom",
               "provenance",
-              "checksums"
+              "checksums",
+              "kernel-object",
+              "kernel-object-manifest"
             ]
           },
           "os": { "type": "string", "enum": ["linux", "macos", "windows", "any"] },

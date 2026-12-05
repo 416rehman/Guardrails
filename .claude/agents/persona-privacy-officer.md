@@ -3,7 +3,7 @@ name: persona-privacy-officer
 description: "Persona council seat 6, the privacy officer and works council. Use to review schemas and data classes, capture levels, retention and the disclosure screen."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

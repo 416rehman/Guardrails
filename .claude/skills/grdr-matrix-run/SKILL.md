@@ -1,5 +1,15 @@
 ---
 name: grdr-matrix-run
+paths:
+  - "bpf/**"
+  - "platform/**"
+  - "crates/grdr-sensor-*/**"
+  - "crates/grdr-os-*/**"
+  - "crates/grdr-peer-os/**"
+  - "crates/grdr-ipc-os/**"
+  - "crates/grdr-windows-wire/**"
+  - "programs/grdr-wsl-*/**"
+  - "deploy/qa/**"
 description: Test on an operating system, architecture or kernel you are not running on. Use for any change under OS adapter crates, `bpf/` or `platform/`.
 license: Apache-2.0
 metadata:

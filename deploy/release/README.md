@@ -12,6 +12,10 @@ Release engineers, and operators who want to know where Guardrails fetches updat
 - `dist.toml`: the distribution registry. It lists the release download address, the update metadata and mirror addresses, the container, Helm, crate, apt, RPM, winget and Homebrew locations, the update trust mode (`tuf`) and the update authorities (`self`, `managed` or `image`). It sets `phone_home = false`.
 - `release-manifest.schema.json`: the JSON schema of the signed release manifest that lists a release's files, digests and compatibility.
 
+## Kernel objects
+
+Each release carries the Linux kernel object for x86_64 and aarch64: `grdr-kernel-object-<version>-<arch>.o`, its `.sha256` digest, and the signed manifest (`.manifest.json`, `.manifest.sig`) the node sensor checks before it loads the object. The release job signs the manifest with the key in the `kernel-object-signing` environment secret `KERNEL_OBJECT_SIGNING_SEED`; the matching public key is the `grdr-kernel-object-manifest` entry of the daemon's trusted-key store. The manifest sequence is the commit time, so it only rises.
+
 ## Use it
 
 Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema and the files that refer to it, run `node scripts/verify-deploy-artifacts.mjs`.

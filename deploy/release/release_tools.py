@@ -619,8 +619,12 @@ def collect_release_artefacts(
             kind = "sbom"
         elif name.endswith(".tgz"):
             kind = "helm-chart"
-        elif name.endswith(".bins.sha256"):
+        elif name.endswith(".bins.sha256") or name.endswith(".o.sha256"):
             kind = "checksums"
+        elif name.endswith(".o"):
+            kind = "kernel-object"
+        elif name.endswith(".o.manifest.json") or name.endswith(".o.manifest.sig"):
+            kind = "kernel-object-manifest"
         else:
             continue
 
