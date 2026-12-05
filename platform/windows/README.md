@@ -1,30 +1,32 @@
 # Windows Native Components (`platform/windows/`)
 
-This directory holds the one Windows component that is not yet Rust: the optional kernel driver.
+All Windows native components in this repository are written in Rust (D-72).
 
-- `grdr-driver/`: Optional WDK kernel-mode minifilter, WFP connect-redirect callout, and `PsSetCreateProcessNotifyRoutineEx2` process callback (`GRDRWM01` wire header matching `driver_seam.rs`, 50 ms bounded floor-table deadline, SYSTEM-only `FltCreateCommunicationPort`, 2-bugcheck boot-loop disable guard). Its Rust port is tracked in #194.
-
-The user-mode native components are Rust crates in the workspace:
-
-| Component | Crate | Output |
+| Component | Crate / Path | Output |
 |---|---|---|
+| Optional kernel filter driver (W2 tier) | `platform/windows/grdr-driver` | `grdr_driver.sys` + rendered `grdr_driver.inf` (`windows-drivers-rs`, `--features wdk`) |
 | WSL2 plugin loaded by `wslservice` | `programs/grdr-wsl-plugin` | `grdr_wsl.dll` (exports `WSLPluginAPIV1_EntryPoint`) |
-| WSL2 guest enrollment helper | `programs/grdr-wsl-guest` | static Linux binary, built for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` |
+| WSL2 guest enrollment helper | `programs/grdr-wsl-guest` | static Linux binary (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) |
 | Opt-in AMSI provider | `programs/grdr-amsi` | `grdr_amsi.dll` (exports the COM and `regsvr32` entry points) |
-| Wire formats shared by the three above and the host sensor | `crates/grdr-windows-wire` | library |
+| Shared `no_std` wire formats and state machines | `crates/grdr-windows-wire` | library shared across host sensor, native helpers and kernel driver |
 
-Names, pipe names, the daemon service and the vsock port come from `contracts/interface/brand/brand.toml`; bounds come from `[endpoint.windows_sensor]` in `contracts/limits.toml`.
+Names, pipe names, the daemon service, driver altitude and vsock port come from `contracts/interface/brand/brand.toml`; bounds come from `[endpoint.windows_sensor]` in `contracts/limits.toml`.
 
-## External Blockers (`[EXT]`)
+## External Preconditions (`[EXT]`)
 
-- `[EXT]` **WDK + EV Code Signing & WHCP Submission (`grdr-driver`):** Compiling and loading `grdr-driver.sys` on production Windows requires Microsoft Enterprise WDK (`wdk-km`), an EV Authenticode hardware/cloud HSM signing certificate, a Microsoft-allocated FSFilter Activity Monitor altitude (`360000..389999`), and Hardware Lab Kit (`HLK`) + Driver Verifier 72h certification via Microsoft Partner Center (`WHCP`) before HVCI/Secure Boot systems will load the driver.
-- `[EXT]` **Authenticode EV Signing (`grdr_wsl.dll`, `grdr_amsi.dll`):** Unsigned DLLs load in test-mode/dev builds only; Windows App Control / Smart App Control / WDAC policies require organization Authenticode signing before fleet deployment.
+- `[EXT]` **WDK + EV Code Signing and WHCP Certification (`grdr-driver`):** Linking and loading `grdr_driver.sys` on production Windows requires Microsoft Enterprise WDK (`%WDKContentRoot%`), an EV Authenticode certificate, a Microsoft-allocated FSFilter Activity Monitor altitude (`360000..=389999`), and Hardware Lab Kit (`HLK`) + Driver Verifier 72 h certification via Microsoft Partner Center (`WHCP`) for HVCI / Secure Boot systems (`pre-win-driver`).
+- `[EXT]` **Authenticode EV Signing (`grdr_wsl.dll`, `grdr_amsi.dll`):** Unsigned DLLs load in dev / test-mode environments only; Windows App Control / Smart App Control / WDAC policies require organization Authenticode signing before fleet deployment.
 
 ## Build
 
 ```powershell
 cargo build --release -p grdr-wsl-plugin -p grdr-amsi
 cargo build --release -p grdr-wsl-guest --target x86_64-unknown-linux-musl
+cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml
 ```
 
-Build `grdr-driver.sys` inside an Enterprise WDK / VS + WDK environment (`cmake -S platform/windows -B build -DGRDR_BUILD_KMDF_DRIVER=ON` with `%WDKContentRoot%` configured).
+Inside an Enterprise WDK environment (`%WDKContentRoot%` configured):
+
+```powershell
+cargo build --release --manifest-path platform/windows/grdr-driver/Cargo.toml --features wdk
+```
