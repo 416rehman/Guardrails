@@ -3,7 +3,10 @@
 
 use std::net::SocketAddr;
 
+use zeroize::Zeroizing;
+
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::store::{AppState, StorageBackend};
 
 use super::{SignIn, check_credentials, has_credential};
 
@@ -100,4 +103,26 @@ fn an_operator_listener_off_loopback_needs_a_credential_or_a_sign_in() {
         );
         assert_eq!(result.is_ok(), allowed);
     }
+}
+
+#[test]
+fn a_shared_server_reads_its_outbox_key_before_any_port_opens() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-outbox-key-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
+    state.backend = StorageBackend::Ha {
+        postgres_dsn: Zeroizing::new(String::new()),
+        object_store_dir: dir.clone(),
+        state_dir: dir.clone(),
+    };
+    let key_file = dir.join("outbox.key");
+    state.outbox_key_file = Some(key_file.clone());
+    let missing = state.outbox_inputs(false).err().unwrap();
+    assert!(missing.message.contains("key file"), "{}", missing.message);
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&key_file, &[7; 32]).unwrap();
+    assert!(state.outbox_inputs(false).unwrap().is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

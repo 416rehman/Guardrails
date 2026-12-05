@@ -398,6 +398,7 @@ async fn main() -> ExitCode {
         Ok(origin) => origin,
         Err(code) => return code,
     };
+    let origin_follows_listen = public_origin == format!("http://{}", planned.console.addr());
     let federation =
         match federation::load_limits(args.federation_limits_file.as_deref()).and_then(|limits| {
             federation::FederationState::try_new(state.clone(), public_origin, limits)
@@ -430,18 +431,13 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    // A port-0 listen learns its port once bound; the host checks already passed for its IP.
+    // A port-0 listen learns its port once bound. Only the port moves, so nothing refuses here.
     if console_address != planned.console.addr() {
-        if local_launch
-            && browser
-                .attach_local_console(&state, profile, console_address)
-                .is_err()
-        {
-            return invalid_browser_sign_in();
-        }
-        match startup::console_origin(&browser, &boot, console_address) {
-            Ok(origin) => federation.set_issuer(origin).await,
-            Err(code) => return code,
+        browser.move_local_console(console_address.port());
+        if origin_follows_listen {
+            federation
+                .set_issuer(format!("http://{console_address}"))
+                .await;
         }
     }
     if let Err(code) =

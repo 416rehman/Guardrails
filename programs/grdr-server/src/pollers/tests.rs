@@ -128,7 +128,12 @@ async fn compliance_source_records_activity_and_resumes_after_a_restart() {
     );
     let now = Timestamp::now();
 
-    let mut poller = Poller::new(&state, vec![spec.clone()]).expect("poller");
+    let mut poller = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec.clone()],
+    )
+    .expect("poller");
     let reports = poller.run_due(now).await;
     assert_eq!(reports.len(), 1);
     let summary = reports[0].result.as_ref().expect("poll");
@@ -154,7 +159,12 @@ async fn compliance_source_records_activity_and_resumes_after_a_restart() {
     let not_due = poller.run_due(later(now, 30)).await;
     assert!(not_due.is_empty(), "the source runs on its interval");
 
-    let mut restarted = Poller::new(&state, vec![spec]).expect("poller");
+    let mut restarted = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec],
+    )
+    .expect("poller");
     let reports = restarted.run_due(later(now, 120)).await;
     assert_eq!(reports[0].result.as_ref().expect("poll").records_added, 0);
     assert_eq!(
@@ -177,7 +187,12 @@ async fn a_missing_credential_is_a_failure_not_an_empty_poll() {
         PollerKind::AnthropicCompliance,
         format!("http://{addr}/v1/compliance/activities"),
     );
-    let mut poller = Poller::new(&state, vec![spec]).expect("poller");
+    let mut poller = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec],
+    )
+    .expect("poller");
     let reports = poller.run_due(Timestamp::now()).await;
     let err = reports[0].result.as_ref().expect_err("unprovisioned");
     assert!(err.message.contains("not provisioned"), "{}", err.message);
@@ -208,7 +223,12 @@ async fn repeated_failures_open_the_circuit_until_the_cooldown_ends() {
     let threshold = i64::from(tuning().expect("tuning").outbox.breaker_failure_threshold);
     let cooldown = i64::try_from(tuning().expect("tuning").outbox.breaker_open_cooldown_secs)
         .expect("cooldown");
-    let mut poller = Poller::new(&state, vec![spec]).expect("poller");
+    let mut poller = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec],
+    )
+    .expect("poller");
     let start = Timestamp::now();
     for round in 0..threshold {
         let reports = poller.run_due(later(start, round * 60)).await;
@@ -248,7 +268,12 @@ async fn registry_source_audits_only_new_server_versions() {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
     allow_loopback(&state).await;
     let spec = source(PollerKind::McpRegistry, format!("http://{addr}"));
-    let mut poller = Poller::new(&state, vec![spec]).expect("poller");
+    let mut poller = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec],
+    )
+    .expect("poller");
     let now = Timestamp::now();
 
     assert!(poller.run_due(now).await[0].result.is_ok());
@@ -330,7 +355,12 @@ async fn polled_activity_never_uses_grants_or_joins_endpoint_sessions_and_raises
         PollerKind::AnthropicCompliance,
         format!("http://{addr}/v1/compliance/activities"),
     );
-    let mut poller = Poller::new(&state, vec![spec]).expect("poller");
+    let mut poller = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec],
+    )
+    .expect("poller");
     let reports = poller.run_due(Timestamp::now()).await;
     assert_eq!(reports[0].result.as_ref().expect("poll").records_added, 1);
 
@@ -372,7 +402,12 @@ async fn a_crash_between_recording_and_saving_the_cursor_adds_nothing_twice() {
         format!("http://{addr}/v1/compliance/activities"),
     );
     let now = Timestamp::now();
-    let mut poller = Poller::new(&state, vec![spec.clone()]).expect("poller");
+    let mut poller = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec.clone()],
+    )
+    .expect("poller");
     assert_eq!(
         poller.run_due(now).await[0]
             .result
@@ -393,7 +428,12 @@ async fn a_crash_between_recording_and_saving_the_cursor_adds_nothing_twice() {
             r#"{"cursor":"compliance","after_id":null}"#,
         )
         .expect("rewind");
-    let mut restarted = Poller::new(&state, vec![spec]).expect("poller");
+    let mut restarted = Poller::new(
+        &state,
+        OutboxWorker::for_app_state(&state).expect("worker"),
+        vec![spec],
+    )
+    .expect("poller");
     let again = restarted.run_due(later(now, 120)).await;
     assert_eq!(again[0].result.as_ref().expect("poll").records_added, 0);
     let guard = state.inner.read().await;

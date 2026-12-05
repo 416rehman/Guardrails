@@ -22,7 +22,7 @@ use crate::bff::config::{Listeners, console_public_url};
 use crate::chat::{ChatCallbackSpec, declared_callbacks};
 use crate::pollers::PollerSourceSpec;
 use crate::store::AppState;
-use crate::store::outbox::bootstrap::DeclaredOutbox;
+use crate::store::outbox::bootstrap::OutboxInputs;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
 use crate::vpa::{VpaInstanceSpec, declared_instances};
@@ -325,17 +325,12 @@ pub(crate) async fn provision_outbox_secret_from_stdin(state: &AppState, target:
 }
 
 /// Refuses a start whose one-time Console launch link could not be redeemed: the Console
-/// realm must be plain HTTP on the Console listen address. Runs before any port opens; a
-/// port-0 listen passes, as its local realm is rebuilt for the bound port.
+/// realm must be plain HTTP on the Console listen address. Runs before any port opens.
 pub(crate) fn check_console_launch(
     browser: &Listeners,
     console_address: SocketAddr,
 ) -> Result<(), ExitCode> {
-    if browser
-        .console
-        .as_deref()
-        .is_some_and(|bff| crate::console_launch::launch_reaches(bff.origin(), console_address))
-    {
+    if browser.console_takes_launch(console_address) {
         return Ok(());
     }
     error!(
@@ -362,7 +357,7 @@ pub(crate) fn set_console_url(
 /// The operator's integration files, read and checked before any port opens, so a malformed
 /// file refuses the start without listening.
 pub(crate) struct Integrations {
-    outbox: DeclaredOutbox,
+    outbox: Option<OutboxInputs>,
     vpa_hooks: Vec<VpaInstanceSpec>,
     chat_callbacks: Vec<ChatCallbackSpec>,
     poller_sources: Vec<PollerSourceSpec>,
@@ -377,17 +372,17 @@ fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
 }
 
 pub(crate) fn read_integrations(state: &AppState) -> Result<Integrations, ExitCode> {
+    let poller_sources = state
+        .declared_poller_sources()
+        .map_err(failed("Invalid poller sources file"))?;
     Ok(Integrations {
         outbox: state
-            .declared_outbox_delivery()
-            .map_err(failed("Failed starting outbox delivery worker"))?,
-        vpa_hooks: declared_instances()
-            .map_err(failed("Failed loading the vendor hook instances"))?,
+            .outbox_inputs(!poller_sources.is_empty())
+            .map_err(failed("Invalid outbox delivery settings"))?,
+        vpa_hooks: declared_instances().map_err(failed("Invalid vendor hook instances file"))?,
         chat_callbacks: declared_callbacks()
-            .map_err(failed("Failed loading the chat callback instances"))?,
-        poller_sources: state
-            .declared_poller_sources()
-            .map_err(failed("Failed starting the pollers"))?,
+            .map_err(failed("Invalid chat callback instances file"))?,
+        poller_sources,
     })
 }
 
@@ -408,7 +403,7 @@ pub(crate) async fn start_runtime_services(
         .start_event_feed()
         .await
         .map_err(failed("Failed starting the event feed"))?;
-    state
+    let worker = state
         .start_outbox_delivery(integrations.outbox)
         .await
         .map_err(failed("Failed starting outbox delivery worker"))?;
@@ -424,7 +419,7 @@ pub(crate) async fn start_runtime_services(
         .map_err(failed("Failed loading the chat callback instances"))?;
     info!(count, "Chat callback instances loaded");
     let count = state
-        .start_pollers(integrations.poller_sources)
+        .start_pollers(worker, integrations.poller_sources)
         .map_err(failed("Failed starting the pollers"))?;
     info!(count, "Poller sources started");
     Ok(())

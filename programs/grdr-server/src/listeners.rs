@@ -116,16 +116,16 @@ async fn resolve_one(key: &'static str, addr: &str) -> Result<ListenAddress, Bin
         addr: addr.to_owned(),
         error,
     };
-    let first = tokio::net::lookup_host(addr)
-        .await
-        .map_err(failure)?
-        .next()
-        .ok_or_else(|| {
-            failure(io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                "the listen address resolved to no address",
-            ))
-        })?;
+    let mut resolved = tokio::net::lookup_host(addr).await.map_err(failure)?;
+    let first = resolved.next().ok_or_else(|| {
+        failure(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "the listen address resolved to no address",
+        ))
+    })?;
+    if resolved.next().is_some() {
+        tracing::info!(key, name = addr, address = %first, "Listen name resolved to several addresses; checking and binding the first");
+    }
     Ok(ListenAddress {
         text: addr.to_owned(),
         addr: first,

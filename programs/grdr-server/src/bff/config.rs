@@ -180,6 +180,25 @@ impl Listeners {
             Some(realm.build(state, AuthPlane::Console, profile, console_address, false)?);
         Ok(())
     }
+
+    /// Moves the embedded launch realm to the port its port-0 listen bound. Only the port
+    /// changes, so every check the realm passed before bind still holds and nothing can refuse.
+    pub(crate) fn move_local_console(&mut self, port: u16) {
+        if let Some(bff) = self.console.as_mut()
+            && !bff.configured_origin
+        {
+            *bff = Arc::new(bff.on_port(port));
+        }
+    }
+
+    /// Whether a one-time launch link opens the Console realm on `console_address`: the
+    /// embedded launch realm follows the listen, a configured one must be plain HTTP on it.
+    pub(crate) fn console_takes_launch(&self, console_address: SocketAddr) -> bool {
+        self.console.as_deref().is_some_and(|bff| {
+            !bff.configured_origin
+                || crate::console_launch::launch_reaches(bff.origin(), console_address)
+        })
+    }
 }
 
 impl Realm {
@@ -201,7 +220,9 @@ impl Realm {
         listen: SocketAddr,
         configured_origin: bool,
     ) -> Result<Arc<Bff>, Error> {
+        // A configured origin is never checked again once bound, so it must name a real port.
         if !valid_origin(&self.origin, profile, listen)
+            || (configured_origin && self.origin.port() == Some(0))
             || (self.bootstrap && plane != AuthPlane::Operator)
             || (plane == AuthPlane::Operator && self.origin.domain().is_none())
         {

@@ -48,7 +48,11 @@ pub struct Poller {
 }
 
 impl Poller {
-    pub fn new(state: &AppState, sources: Vec<PollerSourceSpec>) -> Result<Self, CodedError> {
+    pub fn new(
+        state: &AppState,
+        worker: Arc<OutboxWorker>,
+        sources: Vec<PollerSourceSpec>,
+    ) -> Result<Self, CodedError> {
         let tuning = tuning()?;
         let sources = sources
             .into_iter()
@@ -56,7 +60,7 @@ impl Poller {
             .collect::<Result<Vec<_>, CodedError>>()?;
         Ok(Self {
             state: state.clone(),
-            worker: OutboxWorker::for_app_state(state)?,
+            worker,
             sources,
             schedules: BTreeMap::new(),
             budgets: BTreeMap::new(),
@@ -179,11 +183,16 @@ impl AppState {
         Ok(sources)
     }
 
-    /// Starts reading the sources the operator declared.
-    pub fn start_pollers(&self, sources: Vec<PollerSourceSpec>) -> Result<usize, CodedError> {
+    /// Starts reading the sources the operator declared, through the worker built at start.
+    pub fn start_pollers(
+        &self,
+        worker: Option<Arc<OutboxWorker>>,
+        sources: Vec<PollerSourceSpec>,
+    ) -> Result<usize, CodedError> {
         let count = sources.len();
         if count > 0 {
-            Poller::new(self, sources)?.spawn();
+            let worker = worker.map_or_else(|| OutboxWorker::for_app_state(self), Ok)?;
+            Poller::new(self, worker, sources)?.spawn();
         }
         Ok(count)
     }

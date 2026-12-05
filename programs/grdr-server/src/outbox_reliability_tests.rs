@@ -184,7 +184,7 @@ async fn memory_outbox_requires_acknowledgement_to_start() {
         .with_writer(move || capture.clone())
         .finish();
     state
-        .start_outbox_delivery(Default::default())
+        .start_outbox_delivery(state.outbox_inputs(false).unwrap())
         .with_subscriber(subscriber)
         .await
         .unwrap();
@@ -194,7 +194,7 @@ async fn memory_outbox_requires_acknowledgement_to_start() {
     assert!(log.contains("--ephemeral-outbox"));
     state.ephemeral_outbox = true;
     state
-        .start_outbox_delivery(Default::default())
+        .start_outbox_delivery(state.outbox_inputs(false).unwrap())
         .await
         .unwrap();
     assert!(worker.loop_started.load(Ordering::SeqCst));

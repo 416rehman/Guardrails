@@ -55,6 +55,9 @@ fn server_command() -> Command {
         "GRDR_VPA_INSTANCES_FILE",
         "GRDR_CHAT_CALLBACKS_FILE",
         "GRDR_POLLER_SOURCES_FILE",
+        "GRDR_OPENBAO_URL",
+        "GRDR_OPENBAO_TOKEN",
+        "GRDR_OPENBAO_KV_MOUNT",
     ] {
         command.env_remove(key);
     }
@@ -198,24 +201,58 @@ async fn console_link(
 
 #[tokio::test]
 async fn a_port_zero_start_issues_and_links_on_the_bound_port() {
-    let mut child = server("127.0.0.1:0", "127.0.0.1:0").spawn().unwrap();
+    let mut child = server("127.0.0.1:0", "127.0.0.1:0")
+        .env("RUST_LOG", "grdr_server=info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut logs = BufReader::new(child.stdout.take().unwrap()).lines();
     let (link, _lines) = console_link(&mut child).await.unwrap();
-    assert!(link.port().is_some_and(|port| port != 0));
-    let discovery = reqwest::Client::builder()
+    let bound = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Ok(Some(line)) = logs.next_line().await {
+            if line.contains("listeners ready") {
+                return line
+                    .split_whitespace()
+                    .find_map(|field| field.strip_prefix("bind="))
+                    .map(str::to_owned);
+            }
+        }
+        None
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!bound.ends_with(":0"), "bound={bound}");
+    assert_eq!(
+        format!("{}:{}", link.host_str().unwrap(), link.port().unwrap()),
+        bound
+    );
+    let origin = link.origin().ascii_serialization();
+    let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap()
-        .get(link.join("/.well-known/openid-configuration").unwrap())
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
         .unwrap();
-    assert_eq!(discovery["issuer"], link.origin().ascii_serialization());
+    let fetch = |path: &str| {
+        let request = http.get(link.join(path).unwrap());
+        async move {
+            request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let discovery = fetch("/.well-known/openid-configuration").await;
+    assert_eq!(discovery["issuer"], origin);
+    let resource = fetch("/.well-known/oauth-protected-resource").await;
+    assert_eq!(resource["authorization_servers"][0], origin);
+    assert_eq!(resource["resource"], format!("{origin}/mcp"));
     child.kill().await.unwrap();
 }
 
@@ -418,45 +455,68 @@ async fn integration_files_and_the_management_listen_are_checked_before_binding(
     grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
     let malformed = dir.join("malformed.json");
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&malformed, b"not json").unwrap();
+    let registry_source = dir.join("sources.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &registry_source,
+        br#"[{"organisation_id":"org-default","source_id":"registry","kind":"mcp_registry",
+            "endpoint_url":"https://registry.example.invalid","interval_secs":300}]"#,
+    )
+    .unwrap();
+    let malformed = malformed.to_str().unwrap();
+    let registry_source = registry_source.to_str().unwrap();
     let held_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let held_listen = held_listener.local_addr().unwrap().to_string();
-    let cases = [
+    let outbox = "Invalid outbox delivery settings";
+    /// The environment, the arguments and the refusal a start logs.
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
+    let cases: [Case; 7] = [
         (
-            Some("GRDR_OUTBOX_DESTINATIONS_FILE"),
-            vec!["--ephemeral-outbox"],
-            "Failed starting outbox delivery worker",
+            &[("GRDR_OUTBOX_DESTINATIONS_FILE", malformed)],
+            &["--ephemeral-outbox"],
+            outbox,
+        ),
+        // Delivery is disabled, but the pollers deliver through the same worker.
+        (
+            &[
+                ("GRDR_OUTBOX_DESTINATIONS_FILE", malformed),
+                ("GRDR_POLLER_SOURCES_FILE", registry_source),
+            ],
+            &[],
+            outbox,
         ),
         (
-            Some("GRDR_VPA_INSTANCES_FILE"),
-            vec![],
-            "Failed loading the vendor hook instances",
+            &[("GRDR_OPENBAO_URL", "https://openbao.example.invalid")],
+            &["--ephemeral-outbox"],
+            "GRDR_OPENBAO_TOKEN is not",
         ),
         (
-            Some("GRDR_CHAT_CALLBACKS_FILE"),
-            vec![],
-            "Failed loading the chat callback instances",
+            &[("GRDR_VPA_INSTANCES_FILE", malformed)],
+            &[],
+            "Invalid vendor hook instances file",
         ),
         (
-            Some("GRDR_POLLER_SOURCES_FILE"),
-            vec![],
-            "Failed starting the pollers",
+            &[("GRDR_CHAT_CALLBACKS_FILE", malformed)],
+            &[],
+            "Invalid chat callback instances file",
         ),
         (
-            None,
-            vec!["--management-bind", "not-a-host.invalid:9000"],
+            &[("GRDR_POLLER_SOURCES_FILE", malformed)],
+            &[],
+            "Invalid poller sources file",
+        ),
+        (
+            &[],
+            &["--management-bind", "not-a-host.invalid:9000"],
             "Failed resolving a listen address",
         ),
     ];
-    for (file_env, args, expected) in &cases {
-        let mut command = server(&held_listen, "127.0.0.1:0");
-        if let Some(key) = file_env {
-            command.env(key, &malformed);
-        }
+    for (envs, args, expected) in &cases {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
-            command
+            server(&held_listen, "127.0.0.1:0")
+                .envs(envs.iter().copied())
                 .env("RUST_LOG", "error")
-                .args(args)
+                .args(*args)
                 .stdout(Stdio::piped())
                 .output(),
         )

@@ -212,7 +212,7 @@ impl ConsoleLaunch {
 }
 
 /// Whether a launch link on `origin` reaches the Console listening on `address`: plain HTTP
-/// to `localhost` or the listen's own loopback IP, on its port.
+/// to `localhost` or the listen's own loopback IP, on its port. Port 0 is never reachable.
 pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
     let local_host = match origin.host() {
         Some(url::Host::Domain("localhost")) => true,
@@ -223,7 +223,9 @@ pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
     address.ip().is_loopback()
         && local_host
         && origin.scheme() == "http"
-        && origin.port_or_known_default() == Some(address.port())
+        && origin
+            .port_or_known_default()
+            .is_some_and(|port| port != 0 && port == address.port())
 }
 
 fn new_token() -> Option<Zeroizing<String>> {
