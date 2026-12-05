@@ -178,9 +178,10 @@ async fn a_retried_conditional_change_replays_its_first_response() {
     let (_state, app) = app();
     let read = call(&app, ALPHA_TOK, PRIVACY_GET, json!({}), &[]).await;
     let etag = read.body["revision"]["etag"].as_str().unwrap().to_owned();
+    let key = uuid::Uuid::new_v4().to_string();
     let headers = [
         (header::IF_MATCH.as_str(), etag.as_str()),
-        ("idempotency-key", "0b8f6a3e-7a43-4d7e-9a43-5a4c3b2a1f10"),
+        ("idempotency-key", key.as_str()),
     ];
     let body = json!({"userRiskScoring": false});
     let first = call(&app, ALPHA_TOK, PRIVACY_UPDATE, body.clone(), &headers).await;

@@ -55,3 +55,12 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''-----BEGIN (?:RSA |OPENSSH |EC |PGP )?PRIVATE KEY(?: BLOCK)?-----''']
 paths = ['''^crates/grdr-export/patterns/secret-markers\.yaml$''']
+
+# A fixed UUID Idempotency-Key in the API contract tests' history: a random value, not a credential.
+[[allowlists]]
+description = "fixed UUID idempotency key in the API contract tests' history"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^0b8f6a3e-7a43-4d7e-9a43-5a4c3b2a1f10$''']
+paths = ['''^programs/grdr-server/src/rpc_contract_hardening_tests\.rs$''']
