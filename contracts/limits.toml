@@ -275,12 +275,17 @@ kek_cache_max_entries = 100000
 kek_maintenance_interval_s = 30
 kek_refresh_concurrency = 8
 # Per-process KMS client: token bucket (share of the account's regional quota) and worker threads.
+# A call that has not finished within connect plus request timeout, credential lookup included, fails.
+# kms_max_response_bytes bounds OpenBao and Cloud KMS replies; the AWS SDK reads AWS KMS replies itself.
 kms_calls_per_s = 100
 kms_burst = 200
 kms_client_threads = 2
 kms_connect_timeout_ms = 2000
 kms_request_timeout_ms = 5000
 kms_max_response_bytes = 65536
+# rotate_root waits this long, polling at this interval, for a cloud KMS to finish a new key version.
+kms_rotation_timeout_s = 300
+kms_rotation_poll_ms = 2000
 
 [server.operator]
 settings_apply_timeout_s = 30
