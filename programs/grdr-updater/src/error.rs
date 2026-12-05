@@ -67,6 +67,12 @@ pub enum UpdaterError {
 
     #[error("[GRDR-UPDATER-0013] local filesystem I/O error: {detail}")]
     Io { detail: String },
+
+    #[error("[GRDR-UPDATER-0014] slot journal key custody failed: {detail}")]
+    JournalKeyCustody { detail: String },
+
+    #[error("[GRDR-UPDATER-0015] slot journal does not verify; keeping the current slot: {detail}")]
+    JournalUntrusted { detail: String },
 }
 
 impl UpdaterError {
@@ -87,6 +93,8 @@ impl UpdaterError {
             Self::PathUnsafe { .. } => "GRDR-UPDATER-0011",
             Self::ClockFailed { .. } => "GRDR-UPDATER-0012",
             Self::Io { .. } => "GRDR-UPDATER-0013",
+            Self::JournalKeyCustody { .. } => "GRDR-UPDATER-0014",
+            Self::JournalUntrusted { .. } => "GRDR-UPDATER-0015",
         }
     }
 }

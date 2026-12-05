@@ -841,7 +841,7 @@ fn run_slots_and_handover_tests() -> TestResult {
                 1,
                 canonical_sha256(v1),
             ),
-            Err(UpdaterError::SlotTransitionInvalid { .. })
+            Err(UpdaterError::JournalUntrusted { .. })
         ),
         "reopening signed journal with wrong key must fail",
     )?;

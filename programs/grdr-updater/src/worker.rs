@@ -9,7 +9,8 @@
 
 use std::path::PathBuf;
 
-use grdr_crypto::{SigningKeypair, load_or_create_keypair};
+use grdr_crypto::SigningKeypair;
+use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_update::{
     DsseEnvelope, FreshnessStatement, PackKind, RootMetadata, SignedMetadata, SnapshotMetadata,
@@ -24,6 +25,7 @@ use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow};
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, boot_mono_ms};
+use crate::journal_key::{JournalKeyCreation, load_journal_signer};
 use crate::p7_delta::enforce_p7_json_purity;
 use crate::slots::{SlotActivationManager, UpdateAuthority};
 use crate::verify::{DualRootVerifier, StagedUpdateBundle, WorkerVerifierOpen};
@@ -36,6 +38,7 @@ const INITIAL_SLOT_A_IMAGE: &[u8] = b"grdr-initial-slot-a";
 #[derive(Clone, Debug)]
 pub struct UpdaterWorkerConfig {
     pub authority: UpdateAuthority,
+    pub install_profile: InstallProfile,
     pub project_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_id: Option<String>,
@@ -63,6 +66,7 @@ impl Default for UpdaterWorkerConfig {
     fn default() -> Self {
         Self {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: InstallProfile::User,
             project_root: None,
             deployment_root: None,
             deployment_id: None,
@@ -88,13 +92,15 @@ impl UpdaterWorkerState {
         clock: &dyn Clock,
     ) -> Result<Self, UpdaterError> {
         ensure_safe_dir(&state_root)?;
-        let signer = load_or_create_keypair(&state_root.join("slot-journal.key")).map_err(|e| {
-            UpdaterError::Io {
-                detail: format!("load updater slot journal key: {e}"),
-            }
-        })?;
-        let journal_path = state_root.join("slots.journal.json");
-        let slots = if path_exists_nofollow(&journal_path)? {
+        let journal_exists = path_exists_nofollow(&state_root.join("slots.journal.json"))?;
+        let tuf_journal_exists = path_exists_nofollow(&state_root.join("tuf-state.journal.json"))?;
+        let creation = if journal_exists || tuf_journal_exists {
+            JournalKeyCreation::ExistingJournal
+        } else {
+            JournalKeyCreation::Allowed
+        };
+        let signer = load_journal_signer(config.install_profile, &state_root, creation)?;
+        let slots = if journal_exists {
             SlotActivationManager::open_existing(
                 state_root.clone(),
                 config.authority,
@@ -116,7 +122,6 @@ impl UpdaterWorkerState {
                 INITIAL_SLOT_A_IMAGE,
             )?
         };
-        let tuf_journal_exists = path_exists_nofollow(&state_root.join("tuf-state.journal.json"))?;
         let verifier = if config.project_root.is_some() || tuf_journal_exists {
             match DualRootVerifier::open_or_await_recovery(
                 &state_root,

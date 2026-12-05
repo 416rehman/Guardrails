@@ -352,6 +352,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         pinned_dir,
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
@@ -574,6 +575,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         root.join("pinned"),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
@@ -1048,6 +1050,7 @@ fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
         dir.clone(),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: Some(v1),
             deployment_root: None,
             deployment_id: None,
@@ -1155,6 +1158,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             dir.clone(),
             UpdaterWorkerConfig {
                 authority: UpdateAuthority::SelfManaged,
+                install_profile: grdr_model::InstallProfile::User,
                 project_root: Some(v1_short.clone()),
                 deployment_root: None,
                 deployment_id: None,
@@ -1168,6 +1172,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
         dir.clone(),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
@@ -1266,6 +1271,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
         dir.clone(),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
@@ -1281,6 +1287,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             dir.clone(),
             UpdaterWorkerConfig {
                 authority: UpdateAuthority::SelfManaged,
+                install_profile: grdr_model::InstallProfile::User,
                 project_root: Some(v1_short),
                 deployment_root: None,
                 deployment_id: None,

@@ -14,6 +14,7 @@ mod dsse_guard;
 pub mod error;
 pub mod fs_safe;
 pub mod handover;
+pub mod journal_key;
 mod limits;
 pub mod p7_delta;
 mod slot_journal;

@@ -118,8 +118,8 @@ pub(crate) fn load_verified_journal(
             detail: format!("corrupt signed slot journal: {e}"),
         })?;
     if envelope.key_id != journal_signer.key_id() {
-        return Err(UpdaterError::SlotTransitionInvalid {
-            detail: "slot journal key_id does not match pinned journal signer".to_string(),
+        return Err(UpdaterError::JournalUntrusted {
+            detail: "slot journal key_id does not match the updater journal key".to_string(),
         });
     }
     let canonical = serde_json::to_vec(&envelope.journal).map_err(|e| UpdaterError::Io {
@@ -131,7 +131,7 @@ pub(crate) fn load_verified_journal(
         &canonical,
         &envelope.signature_b64,
     )
-    .map_err(|_| UpdaterError::SlotTransitionInvalid {
+    .map_err(|_| UpdaterError::JournalUntrusted {
         detail: "slot journal signature verification failed (tamper detected)".to_string(),
     })?;
     if envelope.journal.authority != authority {

@@ -374,14 +374,18 @@ pub(crate) fn build_updater_args(
     state_dir: &Path,
     data_dir: &Path,
     deployment_id: Option<&str>,
+    is_protected: bool,
 ) -> Result<Vec<String>, DaemonError> {
     let updater_root = state_dir.join("updater-slots");
+    let install_profile = if is_protected { "protected" } else { "user" };
     let mut args = vec![
         "daemon-worker".to_string(),
         "--state-root".to_string(),
         updater_root.display().to_string(),
         "--authority".to_string(),
         "self".to_string(),
+        "--install-profile".to_string(),
+        install_profile.to_string(),
     ];
     let proj_root = data_dir.join("project-root.json");
     if proj_root.is_file() {
@@ -417,7 +421,7 @@ pub(crate) fn build_updater_spec(
         role: ChildRole::Updater,
         uplink_origin: None,
         bin_path: updater_bin.to_path_buf(),
-        extra_args: build_updater_args(state_dir, data_dir, deployment_id)?,
+        extra_args: build_updater_args(state_dir, data_dir, deployment_id, is_protected)?,
         work_dir: state_dir.to_path_buf(),
         ladder_path: data_dir.join("updater-ladder.bin"),
         protected_profile: is_protected,
@@ -488,7 +492,15 @@ mod tests {
         std::fs::write(data_dir.join("project-root.json"), b"{}").unwrap();
         std::fs::write(data_dir.join("deployment-root.json"), b"{}").unwrap();
 
-        let args = build_updater_args(&state_dir, &data_dir, Some("dep-prod-1")).unwrap();
+        let args = build_updater_args(&state_dir, &data_dir, Some("dep-prod-1"), false).unwrap();
+        assert!(args.windows(2).any(|w| w == ["--install-profile", "user"]));
+        let protected_args =
+            build_updater_args(&state_dir, &data_dir, Some("dep-prod-1"), true).unwrap();
+        assert!(
+            protected_args
+                .windows(2)
+                .any(|w| w == ["--install-profile", "protected"])
+        );
         assert!(args.windows(2).any(|w| w
             == [
                 "--project-root-json",
@@ -505,7 +517,7 @@ mod tests {
         );
         for bad in ["", "   ", " dep-1", "dep 1", "dep\t1"] {
             assert!(
-                build_updater_args(&state_dir, &data_dir, Some(bad)).is_err(),
+                build_updater_args(&state_dir, &data_dir, Some(bad), false).is_err(),
                 "invalid deployment_id `{bad}` must fail closed instead of being ignored"
             );
         }
