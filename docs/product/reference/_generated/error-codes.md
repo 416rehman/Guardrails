@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (598 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (603 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -262,6 +262,8 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -403,6 +405,8 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -472,6 +476,7 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |

@@ -270,6 +270,19 @@ fn leading_exec_token(raw: &str) -> &str {
     trimmed.split_whitespace().next().unwrap_or("")
 }
 
+/// Whether a hook entry's command value runs `hook_command`: the same program, not a URL.
+pub(crate) fn runs_hook_command(val: &Value, hook_command: &str) -> bool {
+    let expected_bin = command_basename_normalized(hook_command);
+    let text = match val {
+        Value::String(text) => Some(text.as_str()),
+        Value::Array(items) => items.first().and_then(Value::as_str),
+        _ => None,
+    };
+    !expected_bin.is_empty()
+        && text
+            .is_some_and(|t| !t.contains("://") && command_basename_normalized(t) == expected_bin)
+}
+
 fn command_basename_normalized(raw: &str) -> String {
     let base = command_basename(raw).to_ascii_lowercase();
     base.strip_suffix(".exe").unwrap_or(&base).to_owned()

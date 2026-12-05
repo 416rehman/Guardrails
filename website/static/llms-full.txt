@@ -1257,7 +1257,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:ac1f8d942516a163d38d706246fcfe78df86d418641d44dfe30cd63ae2785526 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:f56265dd70c962c117161098fe8a93e4c2dedb75474f3717aa97d344d3a4033d -->
 ---
 id: ref-error-codes
 type: reference
@@ -1279,7 +1279,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (598 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (603 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1522,6 +1522,8 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -1663,6 +1665,8 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -1732,6 +1736,7 @@ Generated automatically from `contracts/codes/registry.toml` (598 registered cod
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |

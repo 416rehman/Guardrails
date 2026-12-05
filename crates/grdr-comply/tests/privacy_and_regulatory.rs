@@ -1217,3 +1217,24 @@ dependencies = ["ring 0.17.14", "md5"]
 fn unreachable_key() -> SigningKeypair {
     SigningKeypair::from_seed([0x11; 32])
 }
+
+#[test]
+fn deployment_retention_default_needs_no_organisation_and_uses_catalogue_legal_bases() {
+    let cat = default_retention_catalogue().unwrap();
+    let policy = grdr_comply::resolve_deployment_retention_default(
+        &[RetentionPreset::Default],
+        PrivacyCeilingProfile::Standard,
+    )
+    .unwrap();
+    assert_eq!(policy.organisation, grdr_comply::DEPLOYMENT_RETENTION_SCOPE);
+    let spec = &cat.presets[&RetentionPreset::Default];
+    assert_eq!(policy.legal_basis, vec![spec.legal_basis.clone()]);
+    assert_eq!(policy.audit_days, spec.audit_days);
+
+    let narrowed = grdr_comply::resolve_deployment_retention_default(
+        &[RetentionPreset::Default],
+        PrivacyCeilingProfile::WorksCouncil,
+    )
+    .unwrap();
+    assert!(narrowed.activity_days <= policy.activity_days);
+}

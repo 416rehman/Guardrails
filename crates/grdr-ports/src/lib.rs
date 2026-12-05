@@ -16,6 +16,7 @@ pub mod fs;
 pub mod hunt_sql;
 pub mod jobs;
 pub mod keys;
+pub mod operator_namespaces;
 pub mod outbox;
 pub mod relational;
 pub mod schema_migration;
@@ -73,7 +74,7 @@ pub use jobs::{
 };
 pub use keys::{
     CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
-    KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret,
+    KeyError, KeyFailure, KeyPort, RootBinding, SecretBytes, WrappedRootSecret,
 };
 pub use outbox::{
     InvalidOutboxRow, OUTBOX_DEAD_LETTER_TABLE, OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE,
@@ -81,8 +82,9 @@ pub use outbox::{
     OutboxSnapshot, dead_letter_destination,
 };
 pub use relational::{
-    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, PolicyRepo,
-    RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord, UserRepo,
+    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, OperatorKvRepo,
+    PolicyRepo, RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord,
+    UserRepo,
 };
 pub use schema_migration::{
     CODE_MIGRATION_CATALOGUE, CODE_MIGRATION_DIVERGED, CODE_MIGRATION_LOCK_TIMEOUT,
@@ -91,8 +93,9 @@ pub use schema_migration::{
     SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema, validate_catalogue,
 };
 pub use schema_steps::{
-    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL, STEP_CORE_TABLES,
-    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
+    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL,
+    SQLITE_OPERATOR_KV_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
+    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
 };
 pub use seal::{HpkeSuite, SealKeyBroker, SealRecipient, SealedField};
 pub use tenant::{

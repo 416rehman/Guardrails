@@ -42,7 +42,7 @@ pub use report::{DeliverySigningReport, MigrationReport};
 use source::SourceInventory;
 use stage::StagedPair;
 pub use state::ParityRecord;
-use target::{MarkerState, Targets};
+use target::{ImportLease, MarkerState, Targets};
 
 pub const CODE_MIGRATE_BUCKET_NOT_EMPTY: &str = "GRDR-MIGRATE-0001";
 pub const CODE_MIGRATE_INVALID_TARGET: &str = "GRDR-MIGRATE-0002";
@@ -241,7 +241,7 @@ fn write_targets(
     let fingerprint = plan.inventory.fingerprint.as_str();
     let source_dir = opts.from_data_dir.display().to_string();
     let lease = target::take_import_lease(t.leases.as_ref(), fingerprint)?;
-    let admitted = admit(plan, opts, t, orgs).and_then(|()| delivery_signer(t));
+    let admitted = admit(plan, opts, t, orgs, &lease).and_then(|()| delivery_signer(t));
     let signer = match admitted {
         Ok(signer) => signer,
         Err(err) => {
@@ -326,16 +326,22 @@ fn delivery_signer(t: &Targets) -> Result<Option<OutboxDeliverySigner>, CodedErr
     })
 }
 
-/// Refuses an organisation or bus partition the target already holds, unless it belongs to
-/// an earlier run of this very migration and `--resume` was passed.
+/// Refuses an organisation, operator realm or bus partition the target already holds, unless
+/// it belongs to an earlier run of this very migration and `--resume` was passed.
 fn admit(
     plan: &Plan,
     opts: &MigrateOptions<'_>,
     t: &Targets,
     orgs: &[SingleCtx],
+    lease: &ImportLease,
 ) -> Result<(), CodedError> {
     target::refuse_running_cluster(t.leases.as_ref())?;
     let rel_path = plan.source(RELATIONAL_FILE)?;
+    // A cluster server cannot start while an import lease is held, so operator rows under a
+    // lease this run inherited were written by its own earlier attempt.
+    if !(opts.resume && !lease.fresh) {
+        copy::ensure_target_operator_empty(&t.relational, rel_path)?;
+    }
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
         target::admit_org(
@@ -369,6 +375,7 @@ fn copy_everything(
     for org in orgs {
         copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
     }
+    copy::copy_operator(&src_rel, dst_rel, rel_path, &mut ledger)?;
     let mut verification = ledger.records(dst_rel.is_some());
     let objects = staged.map(|s| s.objects.staging.as_path());
     let state = staged.map(|s| s.state.staging.as_path());
