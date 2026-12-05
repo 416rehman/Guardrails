@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Generated from the .in template by `cargo run -p grdr-wire --example render_socket_units -- --write`; edit the template. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -24,14 +25,14 @@
     <key>decide</key>
     <dict>
       <key>SockPathName</key>
-      <string>/private/var/run/guardrails/decide.sock</string>
+      <string>/Library/Application Support/grdr/run/decide.sock</string>
       <key>SockPathMode</key>
       <integer>438</integer>
     </dict>
     <key>local</key>
     <dict>
       <key>SockPathName</key>
-      <string>/private/var/run/guardrails/local.sock</string>
+      <string>/Library/Application Support/grdr/run/local.sock</string>
       <key>SockPathMode</key>
       <integer>432</integer>
     </dict>
