@@ -8,27 +8,34 @@
 //! containment each OS can attach to a process the caller starts itself, and a
 //! [`ContainedLaunch`] the caller keeps for as long as the process runs.
 //!
-//! - Linux: `PR_SET_NO_NEW_PRIVS`, the Landlock ruleset (workspace launches), and the seccomp
-//!   denylist, installed in the child just before exec.
+//! - Linux: `PR_SET_NO_NEW_PRIVS`, every capability dropped, the Landlock ruleset (workspace
+//!   launches), and the seccomp denylist, installed in the child just before exec.
 //! - macOS: the Seatbelt profile, entered by the system helper before it execs the program.
-//! - Windows: a job object (kill on close, no breakaway, UI restrictions and the spec's limits)
-//!   the process joins as soon as it starts.
+//! - Windows: an anonymous job object (kill on close, no breakaway, UI restrictions and the
+//!   spec's limits). The process starts suspended and runs only once it is in the job.
+//!
+//! The report names every field of the spec the launch could not enforce, so a worker is never
+//! reported contained beyond what the OS applied.
 
-use std::process::Command;
+use std::process::{Child, Command};
 
 use grdr_model::AssuranceLevel;
 
 use crate::env_policy::build_filtered_env;
 use crate::policy::{EnforcedMechanism, OsContainmentSpec};
+use crate::spawn_os::{PlatformKeep, contain_for_platform};
 use crate::{ContainmentMode, SandboxError, SandboxReport};
+
+/// The health condition (docs/design/11 section 2) a worker launch with a missing element sets; its
+/// detail is the report's partial reason.
+pub const ENGINE_SANDBOX_PARTIAL: &str = "engine-sandbox-partial";
 
 /// What a contained worker launch enforces, and the OS objects that must outlive the process.
 #[derive(Debug)]
 pub struct ContainedLaunch {
     pub sandbox_report: SandboxReport,
     pub enforced_mechanisms: Vec<EnforcedMechanism>,
-    #[cfg(windows)]
-    job: Option<grdr_sensor_windows::WinJobObjectHandle>,
+    keep: PlatformKeep,
 }
 
 /// A worker command with containment attached, and the launch record that goes with it.
@@ -38,30 +45,26 @@ pub struct ContainedCommand {
     pub launch: ContainedLaunch,
 }
 
-/// What the platform step enforced and what it could not.
-struct PlatformOutcome {
-    command: Command,
-    mechanisms: Vec<EnforcedMechanism>,
-    missing: Vec<String>,
-    #[cfg(windows)]
-    job: Option<grdr_sensor_windows::WinJobObjectHandle>,
-}
-
 impl ContainedLaunch {
-    /// Finishes containment of the started process `pid`, which the caller still holds. On
-    /// Windows the process joins the job object; the caller stops the process when this fails.
-    pub fn attach(&self, pid: u32) -> Result<(), SandboxError> {
+    /// Finishes containment of the started `child`, which the caller still holds. On Windows the
+    /// suspended process joins the job object by its handle, then runs. The caller stops the
+    /// process when this fails.
+    pub fn attach(&self, child: &Child) -> Result<(), SandboxError> {
         #[cfg(windows)]
         {
-            if let Some(job) = &self.job {
-                job.assign_process(pid)
+            use std::os::windows::io::AsRawHandle;
+
+            if let Some(job) = &self.keep.job {
+                job.assign_process_handle(child.as_raw_handle())
+                    .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
+                grdr_sensor_windows::resume_suspended_process(child.id())
                     .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
             }
             Ok(())
         }
         #[cfg(not(windows))]
         {
-            let _ = pid;
+            let _ = (child, &self.keep);
             Ok(())
         }
     }
@@ -107,8 +110,7 @@ pub fn prepare_contained_spawn(
                 partial_reason,
             },
             enforced_mechanisms: mechanisms,
-            #[cfg(windows)]
-            job: outcome.job,
+            keep: outcome.keep,
         },
     })
 }
@@ -122,11 +124,12 @@ fn summarize(mode: ContainmentMode, missing: &[String]) -> (AssuranceLevel, Opti
         ContainmentMode::WorkspaceContained if missing.is_empty() => {
             (AssuranceLevel::Al3Contained, None)
         }
-        ContainmentMode::SanitizedEnv if missing.is_empty() => (
-            AssuranceLevel::Al2Guided,
-            Some("syscall containment without a filesystem ruleset".into()),
-        ),
-        ContainmentMode::SanitizedEnv | ContainmentMode::WorkspaceContained => {
+        ContainmentMode::SanitizedEnv => {
+            let mut reasons = vec!["syscall containment without a filesystem ruleset".to_string()];
+            reasons.extend(missing.iter().cloned());
+            (AssuranceLevel::Al2Guided, Some(reasons.join("; ")))
+        }
+        ContainmentMode::WorkspaceContained => {
             (AssuranceLevel::Al2Guided, Some(missing.join("; ")))
         }
     }
@@ -138,172 +141,6 @@ fn push_unique(mechanisms: &mut Vec<EnforcedMechanism>, mechanism: EnforcedMecha
     }
 }
 
-#[cfg(target_os = "linux")]
-fn contain_for_platform(
-    program: &str,
-    args: &[String],
-    spec: &OsContainmentSpec,
-    _env_pairs: &[(String, String)],
-) -> Result<PlatformOutcome, SandboxError> {
-    use crate::linux_landlock::{
-        LandlockCoverage, collect_landlock_c_paths, compute_landlock_coverage, probe_landlock_abi,
-    };
-    use crate::linux_seccomp::{SeccompTargetArch, build_seccomp_denylist_bpf};
-    use crate::linux_sys::install_linux_pre_exec;
-
-    let mut command = Command::new(program);
-    command.args(args);
-    let mut mechanisms = Vec::new();
-    let mut missing = Vec::new();
-    if spec.mode == ContainmentMode::ObserveOnly {
-        return Ok(PlatformOutcome {
-            command,
-            mechanisms,
-            missing,
-        });
-    }
-    mechanisms.push(EnforcedMechanism::NoNewPrivs);
-
-    let seccomp = if spec.seccomp_denied_syscalls.is_empty() {
-        missing.push("no seccomp denylist".into());
-        None
-    } else {
-        let arch = SeccompTargetArch::current().ok_or_else(|| {
-            SandboxError::ContainmentSetup("seccomp BPF unsupported on this CPU".into())
-        })?;
-        mechanisms.push(EnforcedMechanism::SeccompBpfFilter);
-        Some(build_seccomp_denylist_bpf(
-            &spec.seccomp_denied_syscalls,
-            arch,
-            spec.max_seccomp_rules,
-        )?)
-    };
-
-    let workspace = spec.mode == ContainmentMode::WorkspaceContained;
-    let abi = if workspace {
-        probe_landlock_abi()
-    } else {
-        None
-    };
-    if workspace && abi.is_none() {
-        missing.push("Landlock unavailable on this kernel".into());
-    }
-    let entries = match abi {
-        Some(_) => collect_landlock_c_paths(spec)?,
-        None => Vec::new(),
-    };
-    let coverage = compute_landlock_coverage(abi, spec.unshare_network, true);
-    if !entries.is_empty() {
-        mechanisms.push(EnforcedMechanism::LandlockRuleset);
-    }
-    let enforce_net = matches!(
-        coverage,
-        LandlockCoverage::FsAndNetPort | LandlockCoverage::FsNetAndAbi6Scope
-    );
-    if enforce_net {
-        mechanisms.push(EnforcedMechanism::LandlockNetPort);
-    } else if workspace && spec.unshare_network && abi.is_some() {
-        missing.push("TCP fence needs Landlock ABI 4".into());
-    }
-    let enforce_scope = abi.is_some_and(|v| v >= 6);
-    if enforce_scope && !entries.is_empty() {
-        mechanisms.push(EnforcedMechanism::LandlockUnixScope);
-    }
-    install_linux_pre_exec(
-        &mut command,
-        true,
-        abi,
-        entries,
-        Vec::new(),
-        enforce_net,
-        enforce_scope,
-        seccomp,
-        None,
-        None,
-    )?;
-    Ok(PlatformOutcome {
-        command,
-        mechanisms,
-        missing,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn contain_for_platform(
-    program: &str,
-    args: &[String],
-    spec: &OsContainmentSpec,
-    env_pairs: &[(String, String)],
-) -> Result<PlatformOutcome, SandboxError> {
-    let (command, mechanisms, _) =
-        crate::macos::build_macos_seatbelt_command(program, args, spec, env_pairs)?;
-    let mut missing = Vec::new();
-    if spec.mode != ContainmentMode::ObserveOnly
-        && !mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt)
-    {
-        missing.push("no Seatbelt profile for this worker".into());
-    }
-    Ok(PlatformOutcome {
-        command,
-        mechanisms,
-        missing,
-    })
-}
-
-#[cfg(windows)]
-fn contain_for_platform(
-    program: &str,
-    args: &[String],
-    spec: &OsContainmentSpec,
-    _env_pairs: &[(String, String)],
-) -> Result<PlatformOutcome, SandboxError> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use grdr_sensor_windows::{JobObjectPlan, WinJobObjectHandle};
-
-    static WORKER_JOB_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    let mut command = Command::new(program);
-    command.args(args);
-    if spec.mode == ContainmentMode::ObserveOnly {
-        return Ok(PlatformOutcome {
-            command,
-            mechanisms: Vec::new(),
-            missing: Vec::new(),
-            job: None,
-        });
-    }
-    let seq = WORKER_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
-    let job = WinJobObjectHandle::from_plan(&JobObjectPlan {
-        job_name: format!("grdr-worker-{}-{seq}", std::process::id()),
-        kill_on_close: true,
-        no_breakaway: true,
-        active_process_limit: (spec.active_process_limit > 0).then_some(spec.active_process_limit),
-        memory_limit_bytes: spec.memory_limit_bytes,
-    })
-    .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
-    job.apply_ui_restrictions()
-        .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
-    Ok(PlatformOutcome {
-        command,
-        mechanisms: vec![EnforcedMechanism::WindowsJobObject],
-        missing: vec!["worker runs without an AppContainer or low-integrity token".into()],
-        job: Some(job),
-    })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn contain_for_platform(
-    _program: &str,
-    _args: &[String],
-    _spec: &OsContainmentSpec,
-    _env_pairs: &[(String, String)],
-) -> Result<PlatformOutcome, SandboxError> {
-    Err(SandboxError::ContainmentSetup(
-        "OS sandbox containment unsupported on target operating system".into(),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,7 +148,7 @@ mod tests {
 
     #[test]
     fn an_empty_program_or_missing_workdir_is_refused() {
-        let spec = mcp_server_spec("sess", "agent").unwrap();
+        let spec = mcp_server_spec("sess", "agent", "npx", &[]).unwrap();
         assert!(matches!(
             prepare_contained_spawn(" ", &[], &spec, &[]),
             Err(SandboxError::EmptyProgram)
@@ -328,8 +165,36 @@ mod tests {
     }
 
     #[test]
+    fn every_unenforced_field_is_named_in_the_report() {
+        let missing = vec!["limits".to_string(), "network".to_string()];
+        let (level, reason) = summarize(ContainmentMode::WorkspaceContained, &missing);
+        assert_eq!(level, AssuranceLevel::Al2Guided);
+        assert_eq!(reason.as_deref(), Some("limits; network"));
+        let (level, reason) = summarize(ContainmentMode::WorkspaceContained, &[]);
+        assert_eq!((level, reason), (AssuranceLevel::Al3Contained, None));
+        let (_, reason) = summarize(ContainmentMode::SanitizedEnv, &missing);
+        assert!(reason.is_some_and(|r| r.contains("limits; network")));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn limits_a_spawned_worker_cannot_apply_lower_the_assurance() {
+        let mut spec = engine_worker_spec(std::env::temp_dir(), Vec::new()).unwrap();
+        spec.memory_limit_bytes = 1 << 30;
+        let contained = prepare_contained_spawn("/bin/sh", &[], &spec, &[]).unwrap();
+        let report = &contained.launch.sandbox_report;
+        assert_eq!(report.effective_assurance, AssuranceLevel::Al2Guided);
+        assert!(
+            report
+                .partial_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("memory and process limits"))
+        );
+    }
+
+    #[test]
     fn secrets_are_stripped_and_the_report_never_claims_more_than_it_enforced() {
-        let spec = mcp_server_spec("sess-2", "agent").unwrap();
+        let spec = mcp_server_spec("sess-2", "agent", "npx", &[]).unwrap();
         let env = vec![
             ("PATH".to_string(), "/usr/bin".to_string()),
             ("GITHUB_TOKEN".to_string(), "ghp_x".to_string()),
@@ -347,18 +212,51 @@ mod tests {
         assert!(!envs.iter().any(|k| k == "GITHUB_TOKEN"));
         assert!(envs.iter().any(|k| k == "GRDR_CONTAINED"));
         #[cfg(target_os = "linux")]
+        for mechanism in [
+            EnforcedMechanism::SeccompBpfFilter,
+            EnforcedMechanism::CapabilitiesDropped,
+        ] {
+            assert!(contained.launch.enforced_mechanisms.contains(&mechanism));
+        }
+        #[cfg(target_os = "macos")]
         assert!(
             contained
                 .launch
                 .enforced_mechanisms
-                .contains(&EnforcedMechanism::SeccompBpfFilter)
+                .contains(&EnforcedMechanism::MacOsSeatbelt)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_worker_runs_only_once_it_is_in_its_job() {
+        let spec = engine_worker_spec(std::env::temp_dir(), Vec::new()).unwrap();
+        let shell = std::env::var("ComSpec").unwrap();
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let mut contained =
+            prepare_contained_spawn(&shell, &["/c".into(), "exit 7".into()], &spec, &env).unwrap();
+        let report = &contained.launch.sandbox_report;
+        assert_eq!(report.effective_assurance, AssuranceLevel::Al2Guided);
+        assert!(
+            report
+                .partial_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("AppContainer"))
+        );
+        let mut child = contained.command.spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the worker waits suspended until it is in the job"
+        );
+        contained.launch.attach(&child).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(7));
     }
 
     /// Runs `sh -c script` as a contained engine worker in `data_dir` and returns its exit code.
     #[cfg(target_os = "linux")]
     fn run_engine_worker(data_dir: &std::path::Path, script: &str) -> i32 {
-        let spec = engine_worker_spec(data_dir.to_path_buf(), Vec::new()).unwrap();
+        let spec = engine_worker_spec(data_dir.to_path_buf(), vec!["/usr/bin".into()]).unwrap();
         let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
         let mut contained =
             prepare_contained_spawn("/bin/sh", &["-c".into(), script.into()], &spec, &env).unwrap();
@@ -374,6 +272,22 @@ mod tests {
         assert_eq!(
             run_engine_worker(&data, "exec grep -q '^Seccomp:.2' /proc/self/status"),
             0
+        );
+        assert_eq!(
+            run_engine_worker(
+                &data,
+                "exec grep -q '^CapEff:.0000000000000000' /proc/self/status"
+            ),
+            0,
+            "the worker holds no capability"
+        );
+        assert_eq!(
+            run_engine_worker(
+                &data,
+                "exec grep -q '^CapBnd:.0000000000000000' /proc/self/status"
+            ) == 0,
+            crate::linux_sys::current_euid() == 0,
+            "the bounding set is cleared where the launcher may change it"
         );
         assert_eq!(run_engine_worker(&data, "echo ok > ./written"), 0);
         if crate::linux_landlock::probe_landlock_abi().is_some() {

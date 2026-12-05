@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod account;
 pub mod assurance;
 pub mod brand;
 pub mod catalogue;
@@ -20,6 +21,7 @@ pub mod macos_probes;
 pub mod network_ext;
 pub mod seatbelt;
 mod seatbelt_rules;
+pub mod seatbelt_worker;
 pub mod tier1_source;
 pub mod tls_dns;
 pub mod transcript_tail;

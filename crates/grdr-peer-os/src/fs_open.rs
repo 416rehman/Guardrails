@@ -119,6 +119,17 @@ pub fn open_nofollow_file(
 }
 
 pub fn open_nofollow_dir(dir: &Path) -> Result<File, PeerError> {
+    open_dir_handle(dir, false)
+}
+
+/// Opens `dir` like [`open_nofollow_dir`] for checks of its identity, owner and mode only. On
+/// Linux the handle is `O_PATH`, which needs no read access to the folder, so a process under a
+/// Landlock ruleset can still check the ancestors of a file it may run.
+pub fn open_nofollow_dir_for_inspection(dir: &Path) -> Result<File, PeerError> {
+    open_dir_handle(dir, true)
+}
+
+fn open_dir_handle(dir: &Path, inspect_only: bool) -> Result<File, PeerError> {
     let pre = fs::symlink_metadata(dir)
         .map_err(|e| PeerError::PathUnsafe(format!("stat dir {} failed: {e}", dir.display())))?;
     if is_reparse_or_symlink(&pre) || !pre.is_dir() {
@@ -130,6 +141,13 @@ pub fn open_nofollow_dir(dir: &Path) -> Result<File, PeerError> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     apply_platform_open_flags(&mut opts, true, 0o700);
+    #[cfg(target_os = "linux")]
+    if inspect_only {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_DIRECTORY);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = inspect_only;
     let file = opts
         .open(dir)
         .map_err(|e| PeerError::PathUnsafe(format!("open dir {} failed: {e}", dir.display())))?;

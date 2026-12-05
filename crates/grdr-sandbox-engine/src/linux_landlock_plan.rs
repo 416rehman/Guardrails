@@ -47,7 +47,9 @@ const ETC_ESSENTIALS: &[&str] = &[
 ];
 /// The ruleset is built in the child just before exec, so `/proc/self` opens the contained
 /// process's own `/proc/<pid>` directory. Entries of other processes, their `environ` included,
-/// stay out of reach.
+/// stay out of reach. Running `/proc/self/exe` resolves to the program file, whose own folder
+/// rule decides. A process the contained one starts later has another pid, so its own entry is
+/// not reachable: a direct launch reports that, and a bwrap launch mounts a private `/proc`.
 const PROC_OWN_DIRS: &[&str] = &["/proc/self", "/proc/thread-self"];
 /// Host-wide `/proc` entries that hold no data of another process.
 const PROC_HOST_DIRS: &[&str] = &["/proc/sys"];
@@ -129,7 +131,7 @@ pub fn plan_landlock_rules(
 /// `/proc` symlinks are followed on purpose: `/proc/self` must resolve to the process's own entry.
 fn plan_proc_rules(rules: &mut Vec<PlannedLandlockRule>) {
     for dir in PROC_OWN_DIRS {
-        push_system_rule(rules, Path::new(dir), RO_ACCESS);
+        push_system_rule(rules, Path::new(dir), PROC_DIR_ACCESS);
     }
     for dir in PROC_HOST_DIRS {
         push_system_rule(rules, Path::new(dir), PROC_DIR_ACCESS);
@@ -226,6 +228,11 @@ mod tests {
             &rules,
             Path::new("/proc/self/fd"),
             LANDLOCK_ACCESS_FS_READ_DIR
+        ));
+        assert!(!grants(
+            &rules,
+            Path::new("/proc/self/exe"),
+            LANDLOCK_ACCESS_FS_EXECUTE
         ));
         assert!(grants(
             &rules,

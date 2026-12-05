@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::MacOsSensorError;
+use crate::account::{account_home_dir, checked_home};
 use crate::catalogue::HarnessCatalogue;
-use crate::seatbelt_rules;
+use crate::seatbelt_rules::{self, sbpl_string};
 
 const MAX_SESSION_ID_LEN: usize = 128;
 /// SBPL network filters accept only `*` or `localhost` as the host, never an IP literal.
@@ -28,6 +29,8 @@ pub enum MacOsContainmentMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeatbeltProfileSpec {
     pub session_id: String,
+    /// The catalogue id of the launched agent, whose own configuration the profile lets it read.
+    pub agent_kind: String,
     pub workspace_root: String,
     pub state_dirs: Vec<String>,
     pub protected_paths: Vec<String>,
@@ -63,13 +66,13 @@ pub fn scoped_session_tmp_dir(session_id: &str) -> Result<String, MacOsSensorErr
     let clean = sanitize_session_slug(session_id)?;
     let root = resolve_unix_tmp_base();
     let candidate = format!("{root}/grdr-sessions/{clean}/tmp");
-    let canon = validate_and_escape_sbpl_path("session_tmp_dir", &candidate)?;
+    let canon = validate_sbpl_path("session_tmp_dir", &candidate)?;
     reject_shared_tmp_root(&canon)?;
     Ok(canon)
 }
 
 pub fn ensure_scoped_session_tmp_dir(canon_tmp_dir: &str) -> Result<PathBuf, MacOsSensorError> {
-    let clean = validate_and_escape_sbpl_path("session_tmp_dir", canon_tmp_dir)?;
+    let clean = validate_sbpl_path("session_tmp_dir", canon_tmp_dir)?;
     reject_shared_tmp_root(&clean)?;
     let target = PathBuf::from(&clean);
     for anc in target.ancestors() {
@@ -125,44 +128,46 @@ pub fn ensure_scoped_session_tmp_dir(canon_tmp_dir: &str) -> Result<PathBuf, Mac
     Ok(target)
 }
 
+/// The profile of `spec` for the account the caller runs as, whose home folder comes from the user
+/// database; a profile is never generated without its home-folder rules.
 pub fn generate_sbpl_profile(spec: &SeatbeltProfileSpec) -> Result<String, MacOsSensorError> {
     let scoped_tmp = scoped_session_tmp_dir(&spec.session_id)?;
-    let env_home = std::env::var("HOME").ok();
-    generate_sbpl_profile_with_options(spec, &scoped_tmp, env_home.as_deref())
+    generate_sbpl_profile_with_options(spec, &scoped_tmp, &account_home_dir()?)
 }
 
 pub fn generate_sbpl_profile_with_tmp(
     spec: &SeatbeltProfileSpec,
     session_tmp_dir: &str,
 ) -> Result<String, MacOsSensorError> {
-    let env_home = std::env::var("HOME").ok();
-    generate_sbpl_profile_with_options(spec, session_tmp_dir, env_home.as_deref())
+    generate_sbpl_profile_with_options(spec, session_tmp_dir, &account_home_dir()?)
 }
 
+/// The profile reads the system, the runtime folders of the pack, the workspace, its writable
+/// folders and the launched agent's own configuration; the rest of `home_dir` stays unreadable.
 pub fn generate_sbpl_profile_with_options(
     spec: &SeatbeltProfileSpec,
     session_tmp_dir: &str,
-    home_dir: Option<&str>,
+    home_dir: &str,
 ) -> Result<String, MacOsSensorError> {
-    let workspace = validate_and_escape_sbpl_path("workspace_root", &spec.workspace_root)?;
-    let decide_sock =
-        validate_and_escape_sbpl_path("decide_socket_path", &spec.decide_socket_path)?;
-    let scoped_tmp = validate_and_escape_sbpl_path("session_tmp_dir", session_tmp_dir)?;
+    let workspace = validate_sbpl_path("workspace_root", &spec.workspace_root)?;
+    let decide_sock = sbpl_string(&validate_sbpl_path(
+        "decide_socket_path",
+        &spec.decide_socket_path,
+    )?);
+    let scoped_tmp = validate_sbpl_path("session_tmp_dir", session_tmp_dir)?;
     reject_shared_tmp_root(&scoped_tmp)?;
+    let home = validate_sbpl_path("HOME", checked_home(home_dir)?)?;
 
-    // A HOME that is not an absolute POSIX path grants nothing: the home stays unreadable.
-    let home = home_dir
-        .and_then(|raw| validate_and_escape_sbpl_path("HOME", raw).ok())
-        .filter(|home| home.as_str() != "/");
     let mut state_dirs = Vec::with_capacity(spec.state_dirs.len());
     for dir in &spec.state_dirs {
-        let resolved = resolve_state_dir_for_sbpl(dir, home_dir)?;
-        state_dirs.push(validate_and_escape_sbpl_path("state_dirs", &resolved)?);
+        let resolved = resolve_state_dir_for_sbpl(dir, Some(&home))?;
+        state_dirs.push(validate_sbpl_path("state_dirs", &resolved)?);
     }
     let mut protected = Vec::with_capacity(spec.protected_paths.len());
     for path in &spec.protected_paths {
-        protected.push(validate_and_escape_sbpl_path("protected_paths", path)?);
+        protected.push(validate_sbpl_path("protected_paths", path)?);
     }
+    let agent_files = agent_read_paths(&spec.agent_kind, &home);
 
     let mut lines = vec![
         "(version 1)".to_string(),
@@ -177,20 +182,25 @@ pub fn generate_sbpl_profile_with_options(
         .into_iter()
         .chain(state_dirs.iter().map(String::as_str))
         .collect();
-    lines.extend(seatbelt_rules::read_allow_rules(home.as_deref(), &writable));
+    let readable: Vec<&str> = writable
+        .iter()
+        .copied()
+        .chain(agent_files.iter().map(String::as_str))
+        .collect();
+    lines.extend(seatbelt_rules::read_allow_rules(&home, &readable));
     for dir in &writable {
-        lines.push(format!("(allow file-write* (subpath \"{dir}\"))"));
+        lines.push(format!(
+            "(allow file-write* (subpath \"{}\"))",
+            sbpl_string(dir)
+        ));
     }
     lines.push("(allow file-write-data (literal \"/dev/null\"))".into());
-    lines.extend(seatbelt_rules::hook_config_deny_rules(
+    lines.extend(seatbelt_rules::control_file_deny_rules(
         HarnessCatalogue::embedded(),
-        home.as_deref(),
+        &home,
         &workspace,
     )?);
-    lines.extend(seatbelt_rules::protected_deny_rules(
-        home.as_deref(),
-        &protected,
-    )?);
+    lines.extend(seatbelt_rules::protected_deny_rules(&home, &protected)?);
 
     if spec.deny_elevation_binaries {
         for bin in ["/usr/bin/sudo", "/usr/bin/su", "/bin/launchctl"] {
@@ -366,7 +376,7 @@ fn reject_shared_tmp_root(canon_path: &str) -> Result<(), MacOsSensorError> {
     Ok(())
 }
 
-fn validate_and_escape_sbpl_path(field: &str, raw: &str) -> Result<String, MacOsSensorError> {
+fn validate_sbpl_path(field: &str, raw: &str) -> Result<String, MacOsSensorError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !trimmed.starts_with('/') {
         return Err(MacOsSensorError::Seatbelt(format!(
@@ -387,14 +397,53 @@ fn validate_and_escape_sbpl_path(field: &str, raw: &str) -> Result<String, MacOs
             "{field} `{raw}` contains invalid `.`, `..`, or empty segments"
         )));
     }
-    let canon = canonicalize_macos_path(trimmed);
-    Ok(canon.replace('\\', "\\\\").replace('"', "\\\""))
+    Ok(canonicalize_macos_path(trimmed))
+}
+
+/// The home-folder files and folders of the launched agent: its state, configuration, MCP server
+/// definitions and transcripts, as the catalogue names them.
+fn agent_read_paths(agent_kind: &str, home: &str) -> Vec<String> {
+    let Some(entry) = HarnessCatalogue::embedded().find_by_kind(agent_kind) else {
+        return Vec::new();
+    };
+    entry
+        .state_dirs
+        .iter()
+        .chain(&entry.config_paths)
+        .chain(&entry.mcp_config_paths)
+        .chain(&entry.transcript_dirs)
+        .chain(&entry.hook_config_rel)
+        .map(|rel| rel.trim().trim_matches('/'))
+        .filter(|rel| {
+            !rel.is_empty()
+                && !rel.starts_with(['$', '~'])
+                && !rel
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        })
+        .map(|rel| format!("{home}/{rel}"))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalogue::{DelegationPolicy, HarnessEntry, NativeSandboxKind};
+
+    const HOME: &str = "/Users/dev";
+    const TMP: &str = "/Users/dev/.cache/grdr-sessions/sess-sb-mac/tmp";
+
+    fn spec() -> SeatbeltProfileSpec {
+        SeatbeltProfileSpec {
+            session_id: "sess-sb-mac".into(),
+            agent_kind: "claude-code".into(),
+            workspace_root: "/tmp/project".into(),
+            state_dirs: vec![".claude".into(), ".codex".into()],
+            protected_paths: vec!["/Users/dev/.ssh".into()],
+            decide_socket_path: "/var/test/socks/decide.sock".into(),
+            proxy_port: 41234,
+            deny_elevation_binaries: true,
+        }
+    }
 
     #[test]
     fn canonicalizes_tmp_var_resolves_relative_state_dirs_and_generates_sbpl() {
@@ -404,21 +453,7 @@ mod tests {
             "/private/var/run/docker.sock"
         );
 
-        let spec = SeatbeltProfileSpec {
-            session_id: "sess-sb-mac".into(),
-            workspace_root: "/tmp/project".into(),
-            state_dirs: vec![".claude".into(), ".codex".into()],
-            protected_paths: vec!["/Users/dev/.ssh".into()],
-            decide_socket_path: "/var/test/socks/decide.sock".into(),
-            proxy_port: 41234,
-            deny_elevation_binaries: true,
-        };
-        let sbpl = generate_sbpl_profile_with_options(
-            &spec,
-            "/Users/dev/.cache/grdr-sessions/sess-sb-mac/tmp",
-            Some("/Users/dev"),
-        )
-        .unwrap();
+        let sbpl = generate_sbpl_profile_with_options(&spec(), TMP, HOME).unwrap();
         assert!(sbpl.contains("/private/tmp/project"));
         assert!(sbpl.contains("(allow file-write* (subpath \"/Users/dev/.claude\"))"));
         assert!(sbpl.contains("(allow file-write* (subpath \"/Users/dev/.codex\"))"));
@@ -426,17 +461,20 @@ mod tests {
         assert!(sbpl.contains("(allow sysctl-read)"));
         assert!(sbpl.contains("(allow file-read-metadata)"));
         assert!(!sbpl.lines().any(|line| line.trim() == "(allow file-read*)"));
-        assert!(sbpl.contains("(allow file-read* (subpath \"/System\"))"));
-        assert!(sbpl.contains("(allow file-read* (subpath \"/Users/dev\"))"));
+        assert!(sbpl.contains("(allow file-read* (subpath \"/System/Library\"))"));
+        assert!(!sbpl.contains("(allow file-read* (subpath \"/System\"))"));
+        assert!(!sbpl.contains("(allow file-read* (subpath \"/Users/dev\"))"));
+        assert!(sbpl.contains("(allow file-read* (subpath \"/Users/dev/.claude.json\"))"));
+        assert!(sbpl.contains("(allow file-read* (subpath \"/Users/dev/.nvm\"))"));
         assert!(sbpl.contains("(allow file-read* (subpath \"/private/tmp/project\"))"));
         assert!(!sbpl.contains("(allow file-read* (subpath \"/\"))"));
-        let ssh = "^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/[.][sS][sS][hH]";
+        let ssh = "^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/\\.[sS][sS][hH]";
         assert!(sbpl.contains(&format!(
             "(deny file-read* file-write* (regex #\"{ssh}$\") (regex #\"{ssh}/\"))"
         )));
-        assert!(sbpl.contains("[.][aA][wW][sS]$"));
-        let hook = "^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/[.][cC][lL][aA][uU][dD][eE]/\
-                    [sS][eE][tT][tT][iI][nN][gG][sS][.][jJ][sS][oO][nN]$";
+        assert!(sbpl.contains("\\.[aA][wW][sS]$"));
+        let hook = "^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/\\.[cC][lL][aA][uU][dD][eE]/\
+                    [sS][eE][tT][tT][iI][nN][gG][sS]\\.[jJ][sS][oO][nN]$";
         let hook_at = sbpl
             .find(&format!("(deny file-write* (regex #\"{hook}\"))"))
             .expect("hook file deny");
@@ -451,9 +489,36 @@ mod tests {
         assert!(!sbpl.contains("127.0.0.1"));
         assert!(sbpl.contains("/usr/bin/sudo"));
 
+        let mut quoted_spec = spec();
+        quoted_spec.state_dirs = vec![r#"/Users/dev/dir "quoted"\sub"#.into()];
+        let quoted_sbpl = generate_sbpl_profile_with_options(&quoted_spec, TMP, HOME).unwrap();
+        assert!(quoted_sbpl.contains(r#"/Users/dev/dir \"quoted\"\\sub"#));
+    }
+
+    #[test]
+    fn paths_with_regex_and_unicode_characters_still_produce_a_profile() {
+        let mut odd = spec();
+        odd.workspace_root = "/Users/John\u{2019}s Mac/[app] {v2} $x^y".into();
+        let sbpl =
+            generate_sbpl_profile_with_options(&odd, TMP, "/Users/John\u{2019}s Mac").unwrap();
+        assert!(sbpl.contains("\\[[aA][pP][pP]\\]"), "{sbpl}");
+    }
+
+    #[test]
+    fn a_profile_needs_an_absolute_home_folder() {
+        for home in ["", "/", "relative"] {
+            assert!(generate_sbpl_profile_with_options(&spec(), TMP, home).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_plans_delegate_or_wrap_by_catalogue() {
+        use crate::catalogue::{DelegationPolicy, HarnessEntry, NativeSandboxKind};
+
         let abs_spec = SeatbeltProfileSpec {
             state_dirs: vec!["/Users/dev/.claude".into()],
-            ..spec.clone()
+            ..spec()
         };
         let plan = plan_macos_launch("claude-code", true, &abs_spec).unwrap();
         assert_eq!(plan.containment_mode, MacOsContainmentMode::Delegate);
@@ -479,6 +544,7 @@ mod tests {
             model_hosts: vec![],
             state_dirs: vec![],
             config_paths: vec![],
+            mcp_config_paths: vec![],
             admin_config_path_macos: None,
             transcript_dirs: vec![],
             hook_config_rel: None,
@@ -488,11 +554,6 @@ mod tests {
             plan_macos_launch_with_catalogue("ext-native", true, &abs_spec, &custom_catalogue)
                 .expect("custom catalogue plan");
         assert_eq!(custom_plan.containment_mode, MacOsContainmentMode::Delegate);
-
-        let mut quoted_spec = abs_spec;
-        quoted_spec.state_dirs = vec![r#"/Users/dev/dir "quoted"\sub"#.into()];
-        let quoted_sbpl = generate_sbpl_profile(&quoted_spec).unwrap();
-        assert!(quoted_sbpl.contains(r#"/Users/dev/dir \"quoted\"\\sub"#));
     }
 
     #[test]
@@ -502,35 +563,18 @@ mod tests {
             workspace_root: "/Users/dev/repo".into(),
             state_dirs: vec![],
             protected_paths: vec![],
-            decide_socket_path: "/var/test/socks/decide.sock".into(),
-            proxy_port: 49999,
-            deny_elevation_binaries: true,
+            ..spec()
         };
-
-        assert!(generate_sbpl_profile_with_tmp(&base, "/private/tmp").is_err());
-        assert!(generate_sbpl_profile_with_tmp(&base, "/tmp").is_err());
+        let tmp = "/Users/dev/.cache/grdr-sessions/sess-bad/tmp";
+        let generate =
+            |spec: &SeatbeltProfileSpec| generate_sbpl_profile_with_options(spec, tmp, HOME);
+        assert!(generate(&base).is_ok());
+        assert!(generate_sbpl_profile_with_options(&base, "/private/tmp", HOME).is_err());
+        assert!(generate_sbpl_profile_with_options(&base, "/tmp", HOME).is_err());
 
         let mut rel_bad = base.clone();
         rel_bad.state_dirs = vec!["../escape".into()];
-        assert!(
-            generate_sbpl_profile_with_options(
-                &rel_bad,
-                "/Users/dev/.cache/grdr-sessions/sess-bad/tmp",
-                Some("/Users/dev"),
-            )
-            .is_err()
-        );
-
-        let mut rel_no_home = base.clone();
-        rel_no_home.state_dirs = vec![".claude".into()];
-        assert!(
-            generate_sbpl_profile_with_options(
-                &rel_no_home,
-                "/Users/dev/.cache/grdr-sessions/sess-bad/tmp",
-                None,
-            )
-            .is_err()
-        );
+        assert!(generate(&rel_bad).is_err());
 
         let mut bad_sid = base.clone();
         bad_sid.session_id = "../escape".into();
@@ -539,28 +583,28 @@ mod tests {
         let mut nul_spec = base.clone();
         nul_spec.workspace_root = "/Users/dev/repo\0evil".into();
         assert!(matches!(
-            generate_sbpl_profile(&nul_spec),
+            generate(&nul_spec),
             Err(MacOsSensorError::Seatbelt(_))
         ));
 
         let mut newline_spec = base.clone();
         newline_spec.state_dirs = vec!["/Users/dev\n(allow network*)".into()];
         assert!(matches!(
-            generate_sbpl_profile(&newline_spec),
+            generate(&newline_spec),
             Err(MacOsSensorError::Seatbelt(_))
         ));
 
         let mut traversal_spec = base.clone();
         traversal_spec.protected_paths = vec!["/Users/dev/../etc".into()];
         assert!(matches!(
-            generate_sbpl_profile(&traversal_spec),
+            generate(&traversal_spec),
             Err(MacOsSensorError::Seatbelt(_))
         ));
 
         let mut empty_dir_spec = base;
         empty_dir_spec.state_dirs = vec!["".into()];
         assert!(matches!(
-            generate_sbpl_profile(&empty_dir_spec),
+            generate(&empty_dir_spec),
             Err(MacOsSensorError::Seatbelt(_))
         ));
     }

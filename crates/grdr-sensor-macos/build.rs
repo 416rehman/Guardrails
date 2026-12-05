@@ -21,6 +21,7 @@ struct RawAgent {
     model_hosts: Vec<String>,
     state_dirs: Vec<String>,
     config_paths: Vec<String>,
+    mcp_config_paths: Vec<String>,
     admin_config_path_macos: Option<String>,
     transcript_dirs: Vec<String>,
     hook_config_rel: Option<String>,
@@ -203,6 +204,9 @@ fn parse_catalogue_yaml(raw: &str) -> Result<Vec<RawAgent>, Box<dyn Error>> {
                         }
                         "state_dirs" => agent.state_dirs = parse_inline_yaml_list(v.trim())?,
                         "config_paths" => agent.config_paths = parse_inline_yaml_list(v.trim())?,
+                        "mcp_config_paths" => {
+                            agent.mcp_config_paths = parse_inline_yaml_list(v.trim())?;
+                        }
                         "net" => agent.model_hosts = parse_inline_yaml_list(v.trim())?,
                         _ => {}
                     }
@@ -303,6 +307,7 @@ fn render_catalogue_rs(agents: &[RawAgent]) -> String {
     out.push_str("    pub(crate) model_hosts: &'static [&'static str],\n");
     out.push_str("    pub(crate) state_dirs: &'static [&'static str],\n");
     out.push_str("    pub(crate) config_paths: &'static [&'static str],\n");
+    out.push_str("    pub(crate) mcp_config_paths: &'static [&'static str],\n");
     out.push_str("    pub(crate) admin_config_path_macos: Option<&'static str>,\n");
     out.push_str("    pub(crate) transcript_dirs: &'static [&'static str],\n");
     out.push_str("    pub(crate) hook_config_rel: Option<&'static str>,\n");
@@ -348,6 +353,11 @@ fn render_catalogue_rs(agents: &[RawAgent]) -> String {
             out,
             "        config_paths: {},",
             render_str_slice(&a.config_paths)
+        );
+        let _ = writeln!(
+            out,
+            "        mcp_config_paths: {},",
+            render_str_slice(&a.mcp_config_paths)
         );
         match &a.admin_config_path_macos {
             Some(p) => {

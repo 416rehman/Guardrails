@@ -15,7 +15,7 @@ use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_os_service::ladder::{CrashLoopLadder, HealthTransitionEvent};
 use grdr_os_service::rss::child_process_rss_bytes;
 use grdr_os_service::supervision::{ChildHeartbeatMonitor, ChildLifecycle};
-use grdr_sandbox_engine::spawn::ContainedLaunch;
+use grdr_sandbox_engine::spawn::{ContainedLaunch, ENGINE_SANDBOX_PARTIAL};
 use grdr_wire::frame::{IPC_WIRE_VERSION, embedded_max_frame_bytes};
 use grdr_wire::messages::{ChannelProfileKind, EndpointServiceKind, HeartbeatFrame, HelloFrame};
 use grdr_wire::peer_auth::{
@@ -65,6 +65,8 @@ pub struct RestartSpec {
     pub work_dir: PathBuf,
     pub ladder_path: PathBuf,
     pub protected_profile: bool,
+    /// Programs the child starts itself; a contained child may run them from their folders.
+    pub helper_bins: Vec<PathBuf>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
 }
 
@@ -185,7 +187,7 @@ impl SupervisedChild {
             .map_err(|err| SupervisorError::ChildError(format!("{}: {err}", spec.role.name())))?;
         drop(binary);
         if let Some(launch) = &containment
-            && let Err(err) = launch.attach(child.id())
+            && let Err(err) = launch.attach(&child)
         {
             let _ = child.kill();
             let _ = child.wait();
@@ -226,7 +228,8 @@ impl SupervisedChild {
         let mut supervised = Self::from_channel(spec, child, channel, budget, now)?;
         supervised.sandbox_partial_reason = containment
             .as_ref()
-            .and_then(|launch| launch.sandbox_report.partial_reason.clone());
+            .and_then(|launch| launch.sandbox_report.partial_reason.as_deref())
+            .map(|reason| format!("{ENGINE_SANDBOX_PARTIAL}: {reason}"));
         supervised.containment = containment;
         Ok(supervised)
     }

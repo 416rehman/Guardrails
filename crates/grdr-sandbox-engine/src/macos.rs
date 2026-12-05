@@ -5,7 +5,8 @@
 
 //! The macOS launcher. A Seatbelt profile is applied by the system helper `/usr/bin/sandbox-exec`,
 //! a single-threaded program that enters the profile and then execs the target, so no Seatbelt
-//! call runs in a forked child of a multithreaded caller such as a Tokio runtime.
+//! call runs in a forked child of a multithreaded caller such as a Tokio runtime. The profile
+//! reaches the helper as a private file (`-f`), never on the command line.
 
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::DirBuilderExt;
@@ -20,6 +21,7 @@ use grdr_model::AssuranceLevel;
 use crate::SandboxReport;
 #[cfg(target_os = "macos")]
 use crate::env_policy::build_filtered_env;
+use crate::macos_profile_file::SeatbeltProfileFile;
 use crate::policy::{EnforcedMechanism, OsContainmentSpec, SandboxExecutionReport};
 use crate::{ContainmentMode, SandboxError};
 
@@ -52,7 +54,70 @@ pub enum MacOsSandboxBackend {
     EnvWorkdirOnly,
 }
 
+/// A macOS launch command, and the profile file that must outlive the process it starts.
+#[derive(Debug)]
+pub struct SeatbeltCommand {
+    pub command: Command,
+    pub mechanisms: Vec<EnforcedMechanism>,
+    pub warnings: Vec<String>,
+    pub profile_file: Option<SeatbeltProfileFile>,
+}
+
+/// Checks the profile of a workspace launch: `deny default`, and no broad write grant.
 pub fn validate_sbpl_profile(sbpl: &str) -> Result<(), SandboxError> {
+    let forms = parse_sbpl_forms(sbpl)?;
+    if forms.first().map(String::as_str) != Some("version 1")
+        || !forms.iter().any(|form| form == "deny default")
+    {
+        return Err(SandboxError::InvalidPolicy(
+            "Seatbelt SBPL profile must declare top-level `(version 1)` and `(deny default)`"
+                .into(),
+        ));
+    }
+    if forms.iter().any(|form| form == "allow default") {
+        return Err(SandboxError::InvalidPolicy(
+            "Seatbelt SBPL profile cannot declare top-level `(allow default)`".into(),
+        ));
+    }
+    for form in &forms {
+        if contains_forbidden_broad_write(form) {
+            return Err(SandboxError::InvalidPolicy(
+                "Seatbelt SBPL profile cannot grant broad or unscoped file-write* rules".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks the profile of a launch that keeps its file and network access: `(allow default)`
+/// followed only by denials.
+pub fn validate_deny_only_sbpl_profile(sbpl: &str) -> Result<(), SandboxError> {
+    let forms = parse_sbpl_forms(sbpl)?;
+    let mut rest = forms.iter().map(String::as_str);
+    if rest.next() != Some("version 1")
+        || rest.next() != Some("allow default")
+        || rest.any(|form| !form.starts_with("deny "))
+    {
+        return Err(SandboxError::InvalidPolicy(
+            "a deny-only Seatbelt profile is `(version 1)`, `(allow default)`, then denials only"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `sbpl` denies all network operations and grants none back.
+pub fn sbpl_denies_network(sbpl: &str) -> bool {
+    parse_sbpl_forms(sbpl).is_ok_and(|forms| {
+        forms.iter().any(|form| form == "deny network*")
+            && !forms
+                .iter()
+                .any(|form| form.starts_with("allow network") || form == "allow default")
+    })
+}
+
+/// The top-level forms of `sbpl`, comments dropped and whitespace collapsed.
+fn parse_sbpl_forms(sbpl: &str) -> Result<Vec<String>, SandboxError> {
     let trimmed = sbpl.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| b == 0) {
         return Err(SandboxError::InvalidPolicy(
@@ -128,31 +193,13 @@ pub fn validate_sbpl_profile(sbpl: &str) -> Result<(), SandboxError> {
             "Seatbelt SBPL profile has unbalanced strings or parentheses".into(),
         ));
     }
-    if forms.first().map(String::as_str) != Some("version 1")
-        || !forms.iter().any(|form| form == "deny default")
-    {
-        return Err(SandboxError::InvalidPolicy(
-            "Seatbelt SBPL profile must declare top-level `(version 1)` and `(deny default)`"
-                .into(),
-        ));
-    }
-    if forms.iter().any(|form| form == "allow default") {
-        return Err(SandboxError::InvalidPolicy(
-            "Seatbelt SBPL profile cannot declare top-level `(allow default)`".into(),
-        ));
-    }
-    for form in &forms {
-        if contains_forbidden_broad_write(form) {
-            return Err(SandboxError::InvalidPolicy(
-                "Seatbelt SBPL profile cannot grant broad or unscoped file-write* rules".into(),
-            ));
-        }
-    }
-    Ok(())
+    Ok(forms)
 }
 
+/// A workspace launch needs a `deny default` profile; a sanitized-environment launch takes a
+/// deny-only one.
 pub fn select_macos_sandbox_backend(spec: &OsContainmentSpec) -> MacOsSandboxBackend {
-    if spec.mode == ContainmentMode::WorkspaceContained && spec.macos_seatbelt_sbpl.is_some() {
+    if spec.mode != ContainmentMode::ObserveOnly && spec.macos_seatbelt_sbpl.is_some() {
         MacOsSandboxBackend::SeatbeltExecHelper
     } else {
         MacOsSandboxBackend::EnvWorkdirOnly
@@ -164,18 +211,28 @@ pub fn build_macos_seatbelt_command(
     args: &[String],
     spec: &OsContainmentSpec,
     env_pairs: &[(String, String)],
-) -> Result<(Command, Vec<EnforcedMechanism>, Vec<String>), SandboxError> {
+) -> Result<SeatbeltCommand, SandboxError> {
     if program.trim().is_empty() || program.contains('\0') {
         return Err(SandboxError::EmptyProgram);
     }
     let mut mechanisms = vec![EnforcedMechanism::EnvSanitized];
     let mut warnings = Vec::new();
-    let mut cmd = match spec.macos_seatbelt_sbpl.as_deref() {
-        Some(sbpl) if spec.mode == ContainmentMode::WorkspaceContained => {
-            validate_sbpl_profile(sbpl)?;
+    let mut profile_file = None;
+    let mut cmd = match (
+        select_macos_sandbox_backend(spec),
+        spec.macos_seatbelt_sbpl.as_deref(),
+    ) {
+        (MacOsSandboxBackend::SeatbeltExecHelper, Some(sbpl)) => {
+            if spec.mode == ContainmentMode::WorkspaceContained {
+                validate_sbpl_profile(sbpl)?;
+            } else {
+                validate_deny_only_sbpl_profile(sbpl)?;
+            }
+            let file = SeatbeltProfileFile::write(sbpl)?;
             mechanisms.push(EnforcedMechanism::MacOsSeatbelt);
             let mut helper = Command::new(SEATBELT_EXEC_HELPER);
-            helper.arg("-p").arg(sbpl).arg("--").arg(program);
+            helper.arg("-f").arg(file.path()).arg("--").arg(program);
+            profile_file = Some(file);
             helper
         }
         _ => {
@@ -197,7 +254,12 @@ pub fn build_macos_seatbelt_command(
     for (k, v) in env_pairs {
         cmd.env(k, v);
     }
-    Ok((cmd, mechanisms, warnings))
+    Ok(SeatbeltCommand {
+        command: cmd,
+        mechanisms,
+        warnings,
+        profile_file,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -211,18 +273,24 @@ pub fn execute_macos(
     if spec.mode == ContainmentMode::WorkspaceContained && spec.macos_seatbelt_sbpl.is_some() {
         ensure_scoped_tmpdir_from_env(&env_pairs)?;
     }
-    let (mut cmd, enforced_mechanisms, warnings) =
-        build_macos_seatbelt_command(program, args, spec, &env_pairs)?;
+    let SeatbeltCommand {
+        command: mut cmd,
+        mechanisms: enforced_mechanisms,
+        warnings,
+        profile_file,
+    } = build_macos_seatbelt_command(program, args, spec, &env_pairs)?;
     let status = cmd
         .status()
         .map_err(|err| SandboxError::ProcessLaunch(err.to_string()))?;
+    drop(profile_file);
     let exit_code = status.code().unwrap_or(1);
-    let effective_assurance = if enforced_mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt) {
-        AssuranceLevel::Al3Contained
-    } else if spec.mode == ContainmentMode::ObserveOnly {
-        AssuranceLevel::Al1Observed
-    } else {
-        AssuranceLevel::Al2Guided
+    let seatbelt = enforced_mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt);
+    let effective_assurance = match spec.mode {
+        ContainmentMode::WorkspaceContained if seatbelt => AssuranceLevel::Al3Contained,
+        ContainmentMode::ObserveOnly => AssuranceLevel::Al1Observed,
+        ContainmentMode::WorkspaceContained | ContainmentMode::SanitizedEnv => {
+            AssuranceLevel::Al2Guided
+        }
     };
     let workdir = spec.workdir.as_ref().map(|d| d.display().to_string());
     Ok(SandboxExecutionReport {
@@ -233,10 +301,10 @@ pub fn execute_macos(
             effective_assurance,
             stripped_env_vars,
             workdir,
-            partial_reason: if effective_assurance >= AssuranceLevel::Al3Contained {
-                None
-            } else {
-                Some("macOS launch without active Seatbelt profile".into())
+            partial_reason: match (effective_assurance, seatbelt) {
+                (AssuranceLevel::Al3Contained, _) => None,
+                (_, true) => Some("deny-only Seatbelt profile without a filesystem ruleset".into()),
+                (_, false) => Some("macOS launch without active Seatbelt profile".into()),
             },
         },
         enforced_mechanisms,
@@ -509,32 +577,67 @@ mod tests {
             MacOsSandboxBackend::SeatbeltExecHelper
         );
         let env = vec![("PATH".into(), "/usr/bin:/bin".into())];
-        let (cmd, mechanisms, warnings) =
-            build_macos_seatbelt_command("/bin/echo", &["ok".into()], &spec, &env)
-                .expect("command builds cleanly");
-        assert!(mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
-        assert!(warnings.is_empty());
-        assert_eq!(cmd.get_program(), SEATBELT_EXEC_HELPER);
-        let argv: Vec<String> = cmd
+        let built = build_macos_seatbelt_command("/bin/echo", &["ok".into()], &spec, &env)
+            .expect("command builds cleanly");
+        assert!(built.mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
+        assert!(built.warnings.is_empty());
+        assert_eq!(built.command.get_program(), SEATBELT_EXEC_HELPER);
+        let argv: Vec<String> = built
+            .command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
+        let file = built.profile_file.as_ref().expect("profile file");
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), valid);
         assert_eq!(
             argv,
             vec![
-                "-p".to_string(),
-                valid.to_string(),
+                "-f".to_string(),
+                file.path().display().to_string(),
                 "--".into(),
                 "/bin/echo".into(),
                 "ok".into()
             ]
         );
+        assert!(!argv.iter().any(|arg| arg.contains("deny default")));
 
         let mut observe = workspace_spec(valid);
         observe.mode = ContainmentMode::ObserveOnly;
-        let (plain, mechanisms, _) =
-            build_macos_seatbelt_command("/bin/echo", &[], &observe, &env).unwrap();
-        assert_eq!(plain.get_program(), "/bin/echo");
-        assert!(!mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
+        let plain = build_macos_seatbelt_command("/bin/echo", &[], &observe, &env).unwrap();
+        assert_eq!(plain.command.get_program(), "/bin/echo");
+        assert!(!plain.mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
+        assert!(plain.profile_file.is_none());
+    }
+
+    #[test]
+    fn a_sanitized_launch_takes_a_deny_only_profile_and_network_denial_is_read_from_it() {
+        let deny_only = "(version 1)\n(allow default)\n(deny file-read* file-write* (regex #\"^/Users/dev/\\.ssh/\"))";
+        assert!(validate_deny_only_sbpl_profile(deny_only).is_ok());
+        for bad in [
+            "(version 1)\n(deny default)",
+            "(version 1)\n(allow default)\n(allow file-write* (subpath \"/\"))",
+            "(allow default)\n(version 1)",
+        ] {
+            assert!(validate_deny_only_sbpl_profile(bad).is_err(), "{bad}");
+        }
+        let mut spec = workspace_spec(deny_only);
+        spec.mode = ContainmentMode::SanitizedEnv;
+        assert_eq!(
+            select_macos_sandbox_backend(&spec),
+            MacOsSandboxBackend::SeatbeltExecHelper
+        );
+        let built = build_macos_seatbelt_command("/bin/echo", &[], &spec, &[]).unwrap();
+        assert!(built.mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
+        spec.mode = ContainmentMode::WorkspaceContained;
+        assert!(build_macos_seatbelt_command("/bin/echo", &[], &spec, &[]).is_err());
+
+        assert!(sbpl_denies_network(
+            "(version 1)\n(deny default)\n(deny network*)"
+        ));
+        assert!(!sbpl_denies_network("(version 1)\n(deny default)"));
+        assert!(!sbpl_denies_network(
+            "(version 1)\n(deny default)\n(deny network*)\n(allow network-outbound (remote unix-socket))"
+        ));
+        assert!(!sbpl_denies_network(deny_only));
     }
 }

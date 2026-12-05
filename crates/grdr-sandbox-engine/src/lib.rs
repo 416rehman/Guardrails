@@ -14,14 +14,17 @@ pub mod linux_notify;
 pub mod linux_seccomp;
 pub mod linux_sys;
 pub mod macos;
+pub mod macos_profile_file;
 pub mod policy;
 pub mod seccomp_catalogue;
 pub mod seccomp_sockets;
 pub mod spawn;
+mod spawn_os;
 pub mod windows;
 #[cfg(windows)]
 mod windows_sys_rt;
 pub mod worker;
+pub mod worker_profiles;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -172,10 +175,10 @@ pub fn prepare_contained_command_with_policy(
         ),
         ContainmentMode::SanitizedEnv | ContainmentMode::WorkspaceContained => (
             AssuranceLevel::Al2Guided,
-            Some(
-                "engine-sandbox-partial: user-mode env/workdir isolation without kernel namespace"
-                    .into(),
-            ),
+            Some(format!(
+                "{}: user-mode env/workdir isolation without kernel namespace",
+                spawn::ENGINE_SANDBOX_PARTIAL
+            )),
         ),
     };
 

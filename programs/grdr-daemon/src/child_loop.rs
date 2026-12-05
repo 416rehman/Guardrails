@@ -4,7 +4,7 @@
 
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -90,12 +90,7 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
             .map_err(SupervisorError::ChildError)?
             .to_string_lossy()
             .into_owned();
-        let install_dirs = spec
-            .bin_path
-            .parent()
-            .map(Path::to_path_buf)
-            .into_iter()
-            .collect();
+        let install_dirs = install_dirs(spec);
         let sandbox = engine_worker_spec(spec.work_dir.clone(), install_dirs)
             .map_err(|err| SupervisorError::ChildError(format!("engine sandbox spec: {err}")))?;
         let mut contained =
@@ -121,6 +116,19 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
         containment: None,
         binary,
     })
+}
+
+/// The folders of the child's binary and of every helper it starts, each once.
+fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for bin in std::iter::once(&spec.bin_path).chain(&spec.helper_bins) {
+        if let Some(dir) = bin.parent()
+            && !dirs.iter().any(|known| known == dir)
+        {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    dirs
 }
 
 pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_seq: u64) {
@@ -427,6 +435,7 @@ pub(crate) fn build_updater_spec(
         work_dir: state_dir.to_path_buf(),
         ladder_path: data_dir.join("updater-ladder.bin"),
         protected_profile: is_protected,
+        helper_bins: Vec::new(),
     })
 }
 

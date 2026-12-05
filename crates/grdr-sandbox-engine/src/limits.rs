@@ -19,6 +19,13 @@ pub(crate) fn sandbox(pick: impl FnOnce(&EndpointSandboxLimits) -> u32) -> u32 {
         .map_or(0, |limits| pick(&limits.endpoint.sandbox))
 }
 
+/// How long the macOS Seatbelt helper may take to exec the contained program.
+pub fn helper_exec_wait() -> std::time::Duration {
+    std::time::Duration::from_millis(EMBEDDED.as_ref().map_or(0, |limits| {
+        u64::from(limits.endpoint.sandbox.helper_exec_wait_ms)
+    }))
+}
+
 pub(crate) fn seccomp_denied_rules_max() -> usize {
     EMBEDDED
         .as_ref()
@@ -42,5 +49,6 @@ mod tests {
         assert!(sandbox(|limits| limits.bridge_io_timeout_s) > 0);
         assert!(sandbox(|limits| limits.bridge_connections_max) > 0);
         assert!(catalogue_file_max_bytes() > 0);
+        assert!(!helper_exec_wait().is_zero());
     }
 }

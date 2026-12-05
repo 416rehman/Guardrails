@@ -70,14 +70,20 @@ impl Drop for LocalSidGuard {
 
 impl WinJobHandle {
     pub(crate) fn from_plan(plan: &JobObjectPlan) -> Result<Self, WindowsSensorError> {
-        let wide_name = encode_utf16_nul(&plan.job_name)?;
+        // An empty name creates an anonymous job no other process can open by name.
+        let wide_name = if plan.job_name.is_empty() {
+            None
+        } else {
+            Some(encode_utf16_nul(&plan.job_name)?)
+        };
+        let name_ptr = wide_name.as_ref().map_or(null(), |name| name.as_ptr());
         #[allow(
             unsafe_code,
             reason = "Create Win32 Job Object and check GetLastError for duplicate job name."
         )]
-        // SAFETY: wide_name is NUL-terminated UTF-16 matching CreateJobObjectW contract.
+        // SAFETY: name_ptr is null or points to NUL-terminated UTF-16 that outlives the call.
         let (raw_job, last_err) = unsafe {
-            let h = CreateJobObjectW(null(), wide_name.as_ptr());
+            let h = CreateJobObjectW(null(), name_ptr);
             (h, GetLastError())
         };
         if raw_job.is_null() {
@@ -89,7 +95,7 @@ impl WinJobHandle {
         #[allow(unsafe_code, reason = "Wrap Job Object HANDLE in RAII OwnedHandle.")]
         // SAFETY: raw_job was verified non-null immediately above.
         let owned = unsafe { OwnedHandle::from_raw_handle(raw_job as RawHandle) };
-        if last_err == ERROR_ALREADY_EXISTS {
+        if wide_name.is_some() && last_err == ERROR_ALREADY_EXISTS {
             return Err(WindowsSensorError::Containment(format!(
                 "Job Object `{}` already exists; refusing to alias",
                 plan.job_name

@@ -14,7 +14,6 @@ use grdr_mcp::decision::{DEFAULT_DECIDE_TIMEOUT_MS, IpcDaemonDecisionSource};
 use grdr_mcp::http_upstream::HttpUpstreamConfig;
 use grdr_mcp::ssrf::SsrfPolicy;
 use grdr_mcp::transport::{McpBrokerService, build_http_router, mediate_stdio_lines};
-use grdr_sandbox_engine::SandboxError;
 use grdr_sandbox_engine::spawn::prepare_contained_spawn;
 use grdr_sandbox_engine::worker::mcp_server_spec;
 use grdr_wire::peer_auth::Profile;
@@ -104,29 +103,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let args: Vec<String> = command.iter().skip(1).cloned().collect();
             let env_pairs: Vec<(String, String)> = std::env::vars().collect();
-            let spec = mcp_server_spec(&service.session_id, &service.agent_name)?;
-            let contained = prepare_contained_spawn(program, &args, &spec, &env_pairs)?;
-            let mut cmd = tokio::process::Command::from(contained.command);
-            cmd.stdin(Stdio::piped())
+            let spec = mcp_server_spec(&service.session_id, &service.agent_name, program, &args)?;
+            let mut contained = prepare_contained_spawn(program, &args, &spec, &env_pairs)?;
+            contained
+                .command
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit());
-            let mut child = cmd.spawn()?;
-            let attached = child
-                .id()
-                .ok_or_else(|| SandboxError::ProcessLaunch("wrapped MCP child exited".into()))
-                .and_then(|pid| contained.launch.attach(pid));
-            if let Err(err) = attached {
-                let _ = child.kill().await;
+            // A std child, so the launch can attach to its process handle before it runs.
+            let mut child = contained.command.spawn()?;
+            if let Err(err) = contained.launch.attach(&child) {
+                let _ = child.kill();
+                let _ = child.wait();
                 return Err(err.into());
             }
-            let child_stdin = child
+            let pipes = child
                 .stdin
                 .take()
-                .ok_or("GRDR-MCP-0007: child stdin pipe unavailable")?;
-            let child_stdout = child
-                .stdout
-                .take()
-                .ok_or("GRDR-MCP-0007: child stdout pipe unavailable")?;
+                .zip(child.stdout.take())
+                .ok_or("GRDR-MCP-0007: child stdio pipes unavailable")
+                .and_then(|(stdin, stdout)| {
+                    tokio::process::ChildStdin::from_std(stdin)
+                        .and_then(|stdin| {
+                            tokio::process::ChildStdout::from_std(stdout).map(|out| (stdin, out))
+                        })
+                        .map_err(|_| "GRDR-MCP-0007: child stdio pipes unavailable")
+                });
+            let (child_stdin, child_stdout) = match pipes {
+                Ok(pipes) => pipes,
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(err.into());
+                }
+            };
 
             let client_in = BufReader::new(tokio::io::stdin());
             let child_out = BufReader::new(child_stdout);
@@ -138,7 +148,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 child_out,
             )
             .await?;
-            if let Err(err) = child.wait().await {
+            let waited = tokio::task::spawn_blocking(move || {
+                let status = child.wait();
+                drop(contained.launch);
+                status
+            })
+            .await;
+            if let Err(err) = waited
+                .map_err(std::io::Error::other)
+                .and_then(|status| status)
+            {
                 tracing::warn!(error = %err, "wrapped MCP child wait failed");
             }
             Ok(())

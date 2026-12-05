@@ -25,6 +25,8 @@ pub enum SeccompAction {
     Enosys,
     Notify,
     Argument,
+    /// Fails only the calls that carry a `CLONE_NEW*` flag.
+    NamespaceFlags,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +95,7 @@ impl EntryDraft {
                     "enosys" => SeccompAction::Enosys,
                     "notify" => SeccompAction::Notify,
                     "argument" => SeccompAction::Argument,
+                    "namespace_flags" => SeccompAction::NamespaceFlags,
                     other => return Err(invalid(format!("unknown action `{other}`"))),
                 });
             }
@@ -196,7 +199,15 @@ mod tests {
         assert_eq!(clone3.action, SeccompAction::Enosys);
         assert_eq!(clone3.number(SeccompTargetArch::X86_64), Some(435));
         assert!(catalogue.default_denied().any(|name| name == "ptrace"));
-        assert_eq!(catalogue.default_denied().count(), 27);
+        assert_eq!(catalogue.default_denied().count(), 26);
+        assert!(
+            !catalogue
+                .default_denied()
+                .any(|name| name == "memfd_create")
+        );
+        let clone = catalogue.lookup("clone").expect("clone");
+        assert_eq!(clone.action, SeccompAction::NamespaceFlags);
+        assert!(!clone.default_denied);
         assert!(catalogue.default_denied().any(|name| name == "pidfd_getfd"));
         let sendto = catalogue.lookup("sendto").expect("sendto");
         assert_eq!(sendto.action, SeccompAction::Argument);
