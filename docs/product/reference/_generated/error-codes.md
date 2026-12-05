@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (586 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (598 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -326,6 +326,10 @@ Generated automatically from `contracts/codes/registry.toml` (586 registered cod
 | `GRDR-JOBS-0002` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0003` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0004` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
+| `GRDR-KEYS-0001` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -387,6 +391,13 @@ Generated automatically from `contracts/codes/registry.toml` (586 registered cod
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0004` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0005` | `grdr` | `programs/grdr/src/server_migrate_schema.rs` |
+| `GRDR-MIGRATE-0006` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0007` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0008` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0009` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0010` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0011` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0012` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
@@ -501,6 +512,7 @@ Generated automatically from `contracts/codes/registry.toml` (586 registered cod
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
+| `GRDR-STORE-0004` | `grdr-server-config` | `crates/grdr-server-config/src/state_layout.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |

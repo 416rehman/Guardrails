@@ -364,7 +364,7 @@ Organisations can migrate between hosted cells or export cleanly to self-hosted 
 - Billing reconciliation blocks invoice issuance (`GRDR-SAAS-0007`) whenever any billed metric deviates beyond policy tolerance (`0%` exact line check or `10 bps` drift tolerance) or fails price/subtotal validation.
 - Local endpoint enforcement remains active throughout `14`-day payment retry, past-due, and `60`-day suspended dunning states so endpoints never lose local protection while billing resolves.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:f05584e679ca74292befbf2379bdcc07013cde1c4f51259fb07f81a455743d3c -->
+<!-- source: docs/product/operate/server-profiles.md sha256:6129e03aee7630b62f65f2e2efa1daaddee39abed5270b2738fb348adc573852 -->
 ---
 id: server-profiles
 type: how-to
@@ -401,15 +401,22 @@ Run preflight checks before starting or upgrading a deployment profile:
 cargo run -p grdr -- server preflight --profile ha --strict --json
 ```
 
-Preflight validates disk headroom, PostgreSQL/NATS connectivity where configured, object-store readiness, and sensor skew constraints (`-2` / `+1` minor versions per `contracts/support.toml`).
+Preflight checks disk headroom; logs in to PostgreSQL and confirms the supported server version; completes a verified TLS handshake with NATS and confirms JetStream is enabled for the account; refuses a NATS release or PostgreSQL major the support matrix in `contracts/support.toml` has not tested, and a NATS host that answers on the leafnode or MQTT port; refuses a database an embedded import has not finished; checks S3 signing, clock skew and bucket versioning; and checks sensor skew constraints (`-2` / `+1` minor versions per `contracts/support.toml`).
 
-## Schema Migrations
+Add `--check-object-store-data` to also write, read back, list, range-read, overwrite, upload in parts and delete scratch objects in the lake bucket under `grdr-preflight/`. It needs object-store credentials, removes only the versions it wrote, and reports the store's support tier: Tier 1 when the store is one the support matrix names, Tier 2 (a warning) when it passes every probe but is untested.
 
-Preview and execute deterministic, lock-fenced schema and object migrations prior to rolling traffic:
+## Move an embedded install to `ha` or `distributed`
+
+Stop the embedded server first and run the migration as the account the cluster server runs as, so the files it writes belong to that account. Pass the cluster's boot configuration with `--config`: the migration then writes exactly where the cluster reads (`server.data_dir` and `storage.object_store.dir`) and uses its database, bus and trust anchors. Without `--config`, pass `--to`, `--target-object-store-dir` (and `--target-data-dir` when the state directory is not the `<object-store-dir>-state` sibling), `--postgres-dsn` and, for `distributed`, `--nats-url`. A flag may repeat the configuration but never contradict it.
+
+`--to ha` copies the embedded server into PostgreSQL and the cluster directories; `--to distributed` instead replays the bus messages no consumer has processed yet onto NATS JetStream. The command runs the same checks as preflight before it writes anything, and refuses a database, bus or directory that already holds data, a data directory holding files the server does not own, and an embedded server that is still running. It copies every organisation's records, the event lake and its catalogue, the signing key, lake key, deployment ID, federation, response and job state, and verifies each one by count and SHA-256 digest. Files are written to hidden staging directories and moved into place together only after every check matches. If anything fails, the database stays marked incomplete, cluster servers refuse to start on it, and the command exits non-zero; rerun with `--resume` from the same embedded directory to finish it.
+
+Export destinations are not moved: if the embedded server has any, note their settings, delete them and resolve their dead letters, migrate, then add them on the cluster.
 
 ```powershell
-cargo run -p grdr -- server migrate --from-data-dir ./grdr-data --target-bucket-dir ./grdr-object-store --dry-run
-cargo run -p grdr -- server migrate --from-data-dir ./grdr-data --target-bucket-dir ./grdr-object-store
+cargo run -p grdr -- server migrate --config ./grdr-server.toml --from-data-dir ./grdr-data --dry-run
+cargo run -p grdr -- server migrate --config ./grdr-server.toml --from-data-dir ./grdr-data
+cargo run -p grdr -- server migrate --to ha --from-data-dir ./grdr-data --target-object-store-dir ./grdr-object-store --postgres-dsn "$env:GRDR_POSTGRES_DSN"
 ```
 
 Consult [RB-02 Upgrade and Rollback](../../runbooks/RB-02-release-upgrade-rollback.md) before hopping minor versions.
@@ -1230,7 +1237,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:e6dc6f9f10e311eb89608e49bb313cfb1c74bc70dd5e07a9a960662d7be570ba -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:436256af6c163d40767e613d8a86659b8da1c2f1c5197b72613ddae2449400f4 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1252,7 +1259,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (586 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (598 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1559,6 +1566,10 @@ Generated automatically from `contracts/codes/registry.toml` (586 registered cod
 | `GRDR-JOBS-0002` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0003` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0004` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
+| `GRDR-KEYS-0001` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -1620,6 +1631,13 @@ Generated automatically from `contracts/codes/registry.toml` (586 registered cod
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0004` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0005` | `grdr` | `programs/grdr/src/server_migrate_schema.rs` |
+| `GRDR-MIGRATE-0006` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0007` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0008` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0009` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0010` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0011` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0012` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
@@ -1734,6 +1752,7 @@ Generated automatically from `contracts/codes/registry.toml` (586 registered cod
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
+| `GRDR-STORE-0004` | `grdr-server-config` | `crates/grdr-server-config/src/state_layout.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |
@@ -1843,7 +1862,7 @@ Generated automatically from `contracts/codes/registry.toml` (586 registered cod
 | `GRDR-WIRE-0038` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0039` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:d724b5d1ebb7d27eb68e9da9de0164a0e453f2e002ed919e5eccfd2bb41cf9e9 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1863,7 +1882,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (68 registered crates).
+Generated automatically from `contracts/architecture.toml` (69 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -1898,6 +1917,7 @@ Generated automatically from `contracts/architecture.toml` (68 registered crates
 | `3` | `grdr-integrations` |
 | `3` | `grdr-ipc-os` |
 | `3` | `grdr-jobs` |
+| `3` | `grdr-keys` |
 | `3` | `grdr-lake` |
 | `3` | `grdr-os-clock` |
 | `3` | `grdr-os-service` |

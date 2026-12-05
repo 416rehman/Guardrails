@@ -20,6 +20,8 @@ pub enum NatsWireState {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct NatsServerInfo {
     #[serde(default)]
+    pub(crate) version: Option<String>,
+    #[serde(default)]
     pub(crate) jetstream: Option<bool>,
     #[serde(default)]
     pub(crate) tls_required: Option<bool>,

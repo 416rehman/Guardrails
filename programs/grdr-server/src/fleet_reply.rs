@@ -33,7 +33,7 @@ use crate::connect_error::{
 };
 use crate::store::AppState;
 
-const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+const DEPLOYMENT_ID_FILE: &str = grdr_server_config::state_layout::DEPLOYMENT_ID_FILE;
 
 /// Issues the response keys that sign check-in replies and signs each reply.
 pub(crate) struct FleetReplySigner {

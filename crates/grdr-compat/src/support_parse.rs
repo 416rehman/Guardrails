@@ -7,6 +7,13 @@ use std::collections::BTreeSet;
 
 use super::codes::CompatError;
 
+#[path = "support_parse_values.rs"]
+mod values;
+
+use values::{
+    array_brackets_balanced, parse_bool, parse_str, parse_str_array, parse_u32, strip_toml_comment,
+};
+
 #[derive(Clone, Copy)]
 pub(crate) enum Section {
     Root,
@@ -17,6 +24,7 @@ pub(crate) enum Section {
     PlatformK8s,
     PlatformDb,
     PlatformBus,
+    PlatformNats,
     PlatformObjectStores,
     Agents,
     DeviceKeys,
@@ -64,6 +72,9 @@ pub(crate) struct SupportBuilder {
     pub(crate) kubernetes_supported: Option<Vec<String>>,
     pub(crate) helm_min_v3: Option<String>,
     pub(crate) helm_min_v4: Option<String>,
+    pub(crate) nats_distributed: Option<String>,
+    pub(crate) nats_unused_listener_ports: Option<Vec<String>>,
+    pub(crate) object_store_server_headers: Option<Vec<String>>,
     pub(crate) protocol_version: Option<String>,
     pub(crate) wire_major: Option<u32>,
     pub(crate) schema_rev: Option<u32>,
@@ -89,6 +100,7 @@ impl Section {
             Self::PlatformK8s => "platform.kubernetes",
             Self::PlatformDb => "platform.databases",
             Self::PlatformBus => "platform.bus",
+            Self::PlatformNats => "platform.nats",
             Self::PlatformObjectStores => "platform.object_stores",
             Self::Agents => "agents",
             Self::DeviceKeys => "device_keys",
@@ -221,6 +233,7 @@ fn parse_section_header(
         "platform.kubernetes" => Section::PlatformK8s,
         "platform.databases" => Section::PlatformDb,
         "platform.bus" => Section::PlatformBus,
+        "platform.nats" => Section::PlatformNats,
         "platform.object_stores" => Section::PlatformObjectStores,
         "agents" => Section::Agents,
         "device_keys" => Section::DeviceKeys,
@@ -268,12 +281,25 @@ fn apply_kv(
             "postgresql_major" => b.postgresql_major = Some(parse_u32(val, line_no)?),
             _ => validate_aux_key(section, key, val, line_no)?,
         },
-        Section::OsLinux
-        | Section::OsWindows
-        | Section::OsMacos
-        | Section::PlatformBus
-        | Section::PlatformObjectStores
-        | Section::Agents => validate_aux_key(section, key, val, line_no)?,
+        Section::PlatformBus => match key {
+            "distributed" => b.nats_distributed = Some(parse_str(val, line_no)?),
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::PlatformNats => match key {
+            "unused_listener_ports" => {
+                b.nats_unused_listener_ports = Some(parse_str_array(val, line_no)?)
+            }
+            _ => return Err(unknown_key_err(section, key, line_no)),
+        },
+        Section::PlatformObjectStores => match key {
+            "tier1_server_headers" => {
+                b.object_store_server_headers = Some(parse_str_array(val, line_no)?)
+            }
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::OsLinux | Section::OsWindows | Section::OsMacos | Section::Agents => {
+            validate_aux_key(section, key, val, line_no)?
+        }
         Section::DeviceKeys => {
             if !b.device_keys.apply(key, parse_str(val, line_no)?) {
                 return Err(unknown_key_err(section, key, line_no));
@@ -355,7 +381,7 @@ fn validate_aux_key(
         | (Section::OsMacos, "notarisation_status" | "endpoint_security_status")
         | (Section::PlatformK8s, "server_pod_security_standard")
         | (Section::PlatformDb, "sqlite_embedded_via" | "cnpg_reference_version")
-        | (Section::PlatformBus, "embedded" | "ha" | "distributed") => AuxKind::Str,
+        | (Section::PlatformBus, "embedded" | "ha") => AuxKind::Str,
         _ => return Err(unknown_key_err(section, key, line_no)),
     };
     match kind {
@@ -377,144 +403,4 @@ fn unknown_key_err(section: Section, key: &str, line_no: usize) -> CompatError {
         line_no,
         &format!("unknown key `{key}` in section `{}`", section.tag()),
     )
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return line.get(..idx).unwrap_or(line),
-            _ => {}
-        }
-    }
-    line
-}
-
-fn array_brackets_balanced(val: &str) -> bool {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    let mut depth: usize = 0;
-    for ch in val.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '[' if !in_double && !in_single => depth = depth.saturating_add(1),
-            ']' if !in_double && !in_single => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    !in_double && !in_single && depth == 0
-}
-
-fn parse_str(raw: &str, line_no: usize) -> Result<String, CompatError> {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => {
-                        return Err(parse_err(
-                            line_no,
-                            &format!("unsupported escape `\\{other}`"),
-                        ));
-                    }
-                    None => return Err(parse_err(line_no, "trailing backslash in string")),
-                },
-                '"' => return Err(parse_err(line_no, "unescaped interior quote")),
-                other => out.push(other),
-            }
-        }
-        return Ok(out);
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        && !inner.contains('\'')
-    {
-        return Ok(inner.to_owned());
-    }
-    Err(parse_err(line_no, "expected quoted string"))
-}
-
-fn parse_u32(raw: &str, line_no: usize) -> Result<u32, CompatError> {
-    let t = raw.trim();
-    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(parse_err(line_no, "expected unsigned u32 integer"));
-    }
-    t.parse::<u32>()
-        .map_err(|_| parse_err(line_no, "integer out of range"))
-}
-
-fn parse_bool(raw: &str, line_no: usize) -> Result<bool, CompatError> {
-    match raw.trim() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(parse_err(line_no, "expected boolean")),
-    }
-}
-
-fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, CompatError> {
-    let trimmed = raw.trim();
-    let Some(inner) = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .map(str::trim)
-    else {
-        return Err(parse_err(line_no, "expected string array"));
-    };
-    if inner.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    let mut elem_start: usize = 0;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in inner.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            ',' if !in_double && !in_single => {
-                let piece = inner.get(elem_start..idx).unwrap_or("").trim();
-                if piece.is_empty() {
-                    return Err(parse_err(line_no, "empty element in array"));
-                }
-                out.push(parse_str(piece, line_no)?);
-                elem_start = idx.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-    let tail = inner.get(elem_start..).unwrap_or("").trim();
-    if !tail.is_empty() {
-        out.push(parse_str(tail, line_no)?);
-    }
-    Ok(out)
 }
