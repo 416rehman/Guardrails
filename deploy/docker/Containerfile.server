@@ -55,7 +55,6 @@ RUN case "${TARGETARCH}" in \
          /rootfs/tmp \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-server" /rootfs/usr/local/bin/grdr-server \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr" /rootfs/usr/local/bin/grdr \
-    && install -m 0444 deploy/docker/server.toml /rootfs/etc/grdr/server.toml \
     && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
     && printf 'grdr:x:65532:65532:Guardrails ADR:/var/lib/grdr:/sbin/nologin\n' > /rootfs/etc/passwd \
     && printf 'grdr:x:65532:\n' > /rootfs/etc/group \
@@ -74,6 +73,7 @@ LABEL org.opencontainers.image.title="grdr-server" \
       org.opencontainers.image.source="https://github.com/416rehman/Guardrails"
 
 COPY --from=rust-builder /rootfs /
+COPY --chmod=0444 deploy/docker/server.toml /etc/grdr/server.toml
 
 USER 65532:65532
 EXPOSE 8443 44444

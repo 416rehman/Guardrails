@@ -62,6 +62,7 @@ RUN case "${TARGETARCH}" in \
          /rootfs/usr/share/grdr/web \
          /rootfs/usr/share/grdr/operator-web \
          /rootfs/etc/ssl/certs \
+         /rootfs/etc/grdr \
          /rootfs/var/lib/grdr \
          /rootfs/var/lib/grdr-objects \
          /rootfs/tmp \
