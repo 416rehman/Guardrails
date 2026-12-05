@@ -12,7 +12,11 @@ surface = "internal"
 renders = "none"
 
 [dependencies]
+aws-config = { workspace = true }
+aws-sdk-kms = { workspace = true }
 base64 = { workspace = true }
+google-cloud-gax = { workspace = true }
+google-cloud-kms-v1 = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }

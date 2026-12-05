@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! HTTPS transport for OpenBao Transit. Calls run on a small runtime owned by the transport
-//! (`kms_client_threads` workers), so the synchronous `KeyPort` can be called from any
-//! thread, concurrently, and a runtime that cannot start fails construction.
+//! HTTPS transport for OpenBao Transit. Calls run on the transport's own `ClientRuntime`.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Certificate, Client, Identity, Method, redirect};
 use serde_json::Value;
-use tokio::runtime::Runtime;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -20,6 +16,7 @@ use grdr_crypto::{CryptoError, KeyFileScope, read_verified_key_bytes};
 use grdr_ports::KeyError;
 
 use crate::openbao::{TransitMethod, TransitReply, TransitTransport};
+use crate::runtime::ClientRuntime;
 
 const TOKEN_HEADER: &str = "x-vault-token";
 const NAMESPACE_HEADER: &str = "x-vault-namespace";
@@ -48,29 +45,18 @@ pub struct OpenBaoEndpoint {
 pub struct HttpTransit {
     endpoint: OpenBaoEndpoint,
     client: Client,
-    runtime: Option<Runtime>,
+    runtime: ClientRuntime,
 }
 
 impl HttpTransit {
     pub fn new(endpoint: OpenBaoEndpoint) -> Result<Self, KeyError> {
         validate_address(&endpoint.address)?;
         let client = build_client(&endpoint)?;
-        let threads = usize::try_from(endpoint.client_threads).unwrap_or(1).max(1);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(threads)
-            .thread_name("grdr-keys-openbao")
-            .enable_all()
-            .build()
-            .map_err(|e| {
-                KeyError::unavailable(
-                    format!("Cannot start the OpenBao client runtime: {e}"),
-                    "Check the server's thread limits.",
-                )
-            })?;
+        let runtime = ClientRuntime::new("grdr-keys-openbao", endpoint.client_threads)?;
         Ok(Self {
             endpoint,
             client,
-            runtime: Some(runtime),
+            runtime,
         })
     }
 
@@ -115,28 +101,11 @@ impl TransitTransport for HttpTransit {
             TransitMethod::Post => Method::POST,
         };
         let headers = self.headers()?;
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| unavailable("client stopped"))?;
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let client = self.client.clone();
         let max_bytes = self.endpoint.max_response_bytes;
         let body = body.cloned();
-        runtime.spawn(async move {
-            let res = execute(&client, max_bytes, method, url, headers, body).await;
-            let _ = reply_tx.send(res);
-        });
-        reply_rx.recv().map_err(|_| unavailable("client stopped"))?
-    }
-}
-
-impl Drop for HttpTransit {
-    /// Shuts the runtime down without blocking, so dropping is safe on an async thread too.
-    fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
+        self.runtime
+            .run(async move { execute(&client, max_bytes, method, url, headers, body).await })?
     }
 }
 

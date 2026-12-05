@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use grdr_ports::{KeyBackendKind, KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret};
 
-use crate::cipher::AesKey;
+use crate::cloud::prove_aad_binding;
 use crate::foreign_key;
 
 /// Transit key types that authenticate `associated_data`; any other type would silently drop
@@ -19,8 +19,7 @@ const AEAD_KEY_TYPES: &[&str] = &["aes256-gcm96", "chacha20-poly1305"];
 /// Key settings that must be off so the root key cannot leave OpenBao or be deleted by a
 /// token that can only encrypt and decrypt.
 const MUST_BE_FALSE: &[&str] = &["exportable", "allow_plaintext_backup", "deletion_allowed"];
-const PROBE_AAD: &[u8] = b"grdr.keys.openbao.probe.v1\0a";
-const PROBE_OTHER_AAD: &[u8] = b"grdr.keys.openbao.probe.v1\0b";
+const PROBE_DOMAIN: &[u8] = b"grdr.keys.openbao.probe.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitMethod {
@@ -94,17 +93,7 @@ impl<T: TransitTransport> OpenBaoTransit<T> {
                 return Err(unsafe_key(&format!("does not have {flag} turned off")));
             }
         }
-        let probe = AesKey::generate()
-            .map_err(|_| KeyError::unavailable("No entropy for a probe.", "Retry."))?;
-        let wrapped = self.root_wrap(PROBE_AAD, probe.expose())?;
-        if self.root_unwrap(PROBE_AAD, &wrapped)?.expose() != probe.expose() {
-            return Err(unsafe_key("did not return the probe it encrypted"));
-        }
-        match self.root_unwrap(PROBE_OTHER_AAD, &wrapped) {
-            Err(e) if e.failure == KeyFailure::Integrity => Ok(()),
-            Err(e) => Err(e),
-            Ok(_) => Err(unsafe_key("ignores associated data")),
-        }
+        prove_aad_binding(self, PROBE_DOMAIN, unsafe_key)
     }
 
     fn post(&self, op: &str, body: &Value) -> Result<Value, KeyError> {

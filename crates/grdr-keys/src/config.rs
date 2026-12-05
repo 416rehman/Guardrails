@@ -13,6 +13,10 @@ use url::Url;
 use grdr_ports::{KeyError, KeyPort};
 use grdr_schema::limits::ServerKeysLimits;
 
+use crate::aws_kms::AwsKms;
+use crate::aws_sdk::AwsSdkKms;
+use crate::gcp_kms::{GcpKms, check_key_name};
+use crate::gcp_sdk::GcpSdkKms;
 use crate::local::{LocalRootKeys, LocalRootSource};
 use crate::openbao::OpenBaoTransit;
 use crate::openbao_http::{HttpTransit, OpenBaoEndpoint};
@@ -45,6 +49,17 @@ pub enum KeyBackendConfig {
         /// PEM client certificate chain and private key for OpenBao TLS certificate auth.
         #[serde(default)]
         client_identity_file: Option<PathBuf>,
+    },
+    /// An AWS KMS key. The region comes from the ARN and credentials from the AWS SDK's
+    /// default chain.
+    AwsKms {
+        /// Key ARN, `arn:aws:kms:<region>:<account>:key/<key id>`; aliases are refused.
+        key_arn: String,
+    },
+    /// A Google Cloud KMS key. Credentials come from Application Default Credentials.
+    GcpKms {
+        /// `projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>`.
+        key_name: String,
     },
 }
 
@@ -104,6 +119,17 @@ pub fn open_key_port(
                 max_response_bytes: limits.kms_max_response_bytes,
             })?;
             let port = OpenBaoTransit::new(transport, namespace.as_deref(), mount, key_name)?;
+            port.verify()?;
+            Ok(Arc::new(port))
+        }
+        KeyBackendConfig::AwsKms { key_arn } => {
+            let port = AwsKms::new(AwsSdkKms::new(key_arn, limits)?, key_arn)?;
+            port.verify()?;
+            Ok(Arc::new(port))
+        }
+        KeyBackendConfig::GcpKms { key_name } => {
+            check_key_name(key_name)?;
+            let port = GcpKms::new(GcpSdkKms::new(limits)?, key_name)?;
             port.verify()?;
             Ok(Arc::new(port))
         }

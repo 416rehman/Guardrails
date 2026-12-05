@@ -7,9 +7,14 @@
 //! Every call here may block on a root back end. From async code, call through
 //! `tokio::task::spawn_blocking`.
 
+mod aws_kms;
+mod aws_sdk;
 mod bucket;
 mod cipher;
+mod cloud;
 mod config;
+mod gcp_kms;
+mod gcp_sdk;
 mod kek;
 mod keyring;
 mod local;
@@ -17,9 +22,15 @@ mod maintain;
 mod openbao;
 mod openbao_http;
 mod retry;
+mod runtime;
 mod slot;
 
+pub use aws_kms::{AwsKeyInfo, AwsKms, AwsKmsApi};
+pub use aws_sdk::AwsSdkKms;
+pub use cloud::CloudFault;
 pub use config::{KeyBackendConfig, open_key_port};
+pub use gcp_kms::{GcpKeyInfo, GcpKms, GcpKmsApi};
+pub use gcp_sdk::GcpSdkKms;
 pub use kek::{KekVersionRecord, KekWrappedSecret, KeyMode, data_key_purpose};
 pub use keyring::KeyRing;
 pub use local::{LocalRootKeys, LocalRootSource};
