@@ -1593,7 +1593,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         plane: AuthPlane::Console,
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["auditor".into(), "owner".into(), "privacy-officer".into()],
-        token_scopes: vec![],
+        token_scopes: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     app.update_privacy_config_with_auth(

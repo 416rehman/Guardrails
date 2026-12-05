@@ -2,12 +2,15 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Every RPC method and REST operation names a permission from the catalogue
-//! (`contracts/access/permissions.toml`) of the realm that serves it (`GRDR-LINT-0010`).
+//! (`contracts/access/permissions.toml`) of the realm that serves it, and an operation that can
+//! change state names a `read` permission only by an explicit `read_side_effect` entry of the
+//! catalogue (`GRDR-LINT-0010`). Agent sessions are refused only non-`read` permissions, so a
+//! mutating operation tagged `read` would slip past that refusal.
 
 use std::path::Path;
 
-use grdr_proto::descriptor::{DescriptorSet, read_string_option};
-use grdr_schema::access::{Catalogue, Realm, catalogue};
+use grdr_proto::descriptor::{DescriptorSet, read_string_option, read_varint_option};
+use grdr_schema::access::{Catalogue, PermissionKind, Realm, catalogue};
 use serde::Deserialize;
 
 use crate::io_safe::read_bounded_regular_file;
@@ -19,6 +22,9 @@ const OPERATOR_PROTO_DIR: &str = "operator/";
 /// The control-plane API the server authorises; the daemon, fleet and embedding services
 /// authenticate their callers by other means.
 const CONTROL_PLANE_PROTO_DIRS: &[&str] = &["api/", OPERATOR_PROTO_DIR];
+/// `google.protobuf.MethodOptions.idempotency_level` and its `NO_SIDE_EFFECTS` value.
+const IDEMPOTENCY_LEVEL_TAG: i32 = 34;
+const NO_SIDE_EFFECTS: u64 = 1;
 
 #[derive(Deserialize)]
 struct RestManifest {
@@ -28,6 +34,7 @@ struct RestManifest {
 #[derive(Deserialize)]
 struct RestEndpoint {
     operation_id: String,
+    method: String,
     #[serde(default)]
     plane: Option<String>,
     #[serde(default)]
@@ -42,6 +49,21 @@ fn finding(target: String, message: String) -> LintFinding {
         target,
         message,
     }
+}
+
+/// Why a `read` permission cannot guard `operation`, which can change state, if it cannot.
+fn side_effect_refusal(
+    catalogue: &Catalogue,
+    operation: &str,
+    permission: Option<&str>,
+) -> Option<String> {
+    let id = permission?;
+    let entry = catalogue.permission(id)?;
+    (entry.kind == PermissionKind::Read && !catalogue.allows_read_side_effect(operation)).then(|| {
+        format!(
+            "can change state but names `{id}`, a read permission; name a propose or write permission, or add a `read_side_effect` entry to the catalogue"
+        )
+    })
 }
 
 /// Why `permission` cannot guard an operation served to `realms`, if it cannot.
@@ -106,7 +128,16 @@ pub(crate) fn check_method_permissions(
                 } else {
                     None
                 };
-                if let Some(why) = refusal(catalogue, permission.as_deref(), realms) {
+                let read_only = read_varint_option(&method.raw_options, IDEMPOTENCY_LEVEL_TAG)
+                    .ok()
+                    .flatten()
+                    == Some(NO_SIDE_EFFECTS);
+                let why = refusal(catalogue, permission.as_deref(), realms).or_else(|| {
+                    (!read_only)
+                        .then(|| side_effect_refusal(catalogue, &target, permission.as_deref()))
+                        .flatten()
+                });
+                if let Some(why) = why {
                     findings.push(finding(target, why));
                 }
             }
@@ -156,7 +187,22 @@ pub(crate) fn check_rest_permissions(
                 continue;
             }
         };
-        if let Some(why) = refusal(catalogue, endpoint.permission.as_deref(), &[realm]) {
+        let read_only = matches!(
+            endpoint.method.to_ascii_lowercase().as_str(),
+            "get" | "head"
+        );
+        let why = refusal(catalogue, endpoint.permission.as_deref(), &[realm]).or_else(|| {
+            (!read_only)
+                .then(|| {
+                    side_effect_refusal(
+                        catalogue,
+                        &endpoint.operation_id,
+                        endpoint.permission.as_deref(),
+                    )
+                })
+                .flatten()
+        });
+        if let Some(why) = why {
             findings.push(finding(target, why));
         }
     }
@@ -177,5 +223,20 @@ mod tests {
         assert!(refusal(catalogue, Some(""), &console).is_some());
         assert!(refusal(catalogue, Some("setting.write"), &console).is_some());
         assert!(refusal(catalogue, Some("setting.write"), &[Realm::Operator]).is_none());
+    }
+
+    #[test]
+    fn a_state_changing_operation_names_a_read_permission_only_by_an_explicit_entry() {
+        let catalogue = catalogue().unwrap();
+        assert!(side_effect_refusal(catalogue, "x.Svc/Delete", Some("audit.read")).is_some());
+        assert!(side_effect_refusal(catalogue, "x.Svc/Delete", Some("finding.update")).is_none());
+        assert!(
+            side_effect_refusal(
+                catalogue,
+                "grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
+                Some("overview.read")
+            )
+            .is_none()
+        );
     }
 }

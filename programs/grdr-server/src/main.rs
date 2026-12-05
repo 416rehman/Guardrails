@@ -4,6 +4,7 @@
 mod access;
 mod aip;
 mod auth;
+mod auth_context;
 mod auth_principals;
 mod bff;
 mod boot_config;
@@ -309,9 +310,13 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    state
+    if let Err(conflict) = state
         .role_bindings
-        .bind_principals(principals.by_token_sha256.values());
+        .bind_principals(principals.by_token_sha256.values())
+    {
+        error!(code = access::CODE_ROLE_BINDING_CONFLICT, %conflict, "Conflicting role bindings");
+        return ExitCode::FAILURE;
+    }
 
     let mut security = ServerSecurityConfig {
         api_token: tokens.api.map(SecretToken::from_zeroizing),
@@ -397,6 +402,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    access::custom_roles::warn_unresolved(&state);
     let console_sign_in = browser
         .console
         .as_deref()

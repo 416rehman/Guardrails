@@ -15,16 +15,17 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::access::{RoleBindings, RoleSource, Target};
+use crate::access::RoleBindings;
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
+use crate::store::AppState;
 
 use super::runtime::{
     api_bad_request, api_denied, api_unauthorized, require_console_permission, tenant_trust_domain,
 };
 use super::types::{FedError, FederationState, TenantFederationState};
 
-const EVALUATE: &str = "access.evaluate";
-const EVALUATE_ANY: &str = "access.evaluate.any";
+const EVALUATE: &str = crate::access::perm::ACCESS_EVALUATE;
+const EVALUATE_ANY: &str = crate::access::perm::ACCESS_EVALUATE_ANY;
 
 #[derive(Debug, Deserialize)]
 pub struct TransactionTokenRequest {
@@ -85,7 +86,8 @@ pub async fn post_transaction_token(
     Json(req): Json<TransactionTokenRequest>,
 ) -> Result<Json<TransactionTokenResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
     let dpop_hdr = headers
@@ -195,8 +197,8 @@ pub async fn post_authzen_evaluate(
     Json(req): Json<AuthZenEvaluationRequest>,
 ) -> Result<Json<AuthZenEvaluationResponse>, FedError> {
     st.ensure_healthy()?;
-    let caller = require_console_permission(&st.app.kv, auth.as_deref(), EVALUATE)?;
-    let delegated = crate::access::permits(&st.app.kv, caller, EVALUATE_ANY);
+    let caller = require_console_permission(&st.app, auth.as_deref(), EVALUATE)?;
+    let delegated = crate::access::permits(&st.app, caller, EVALUATE_ANY);
     if !delegated && req.subject.id != caller.principal_id {
         return Err(api_denied(
             "ordinary caller cannot assert another AuthZEN subject.id",
@@ -211,7 +213,7 @@ pub async fn post_authzen_evaluate(
         caller,
         delegated,
     };
-    let decision = evaluate_authzen_decision(&st.app.kv, &subjects, &req);
+    let decision = evaluate_authzen_decision(&st.app, &subjects, &req).await;
     Ok(Json(AuthZenEvaluationResponse {
         decision,
         context: serde_json::json!({
@@ -273,16 +275,17 @@ impl Subjects<'_> {
             plane: AuthPlane::Console,
             kind,
             roles,
-            token_scopes: Vec::new(),
+            token_scopes: None,
             confirmation: ConfirmAssertion::None,
         }
     }
 }
 
-/// True only when the action is a Console permission, the resource is of the type it governs, and
-/// Cedar allows the subject to take it. Unknown actions, resources and subjects are refused.
-pub(crate) fn evaluate_authzen_decision(
-    roles: &dyn RoleSource,
+/// True only when the action is a Console permission, the resource is of the type it governs and
+/// exists in the caller's organisation, and Cedar allows the subject to take it. Unknown actions,
+/// resources and subjects are refused.
+pub(crate) async fn evaluate_authzen_decision(
+    app: &AppState,
     subjects: &Subjects<'_>,
     req: &AuthZenEvaluationRequest,
 ) -> bool {
@@ -309,15 +312,18 @@ pub(crate) fn evaluate_authzen_decision(
         }
         _ => None,
     };
-    subject.is_some_and(|subject| {
-        crate::access::decide(
-            roles,
-            &subject,
-            &permission.id,
-            Target::Named {
-                id: &req.resource.id,
-            },
-        )
-        .is_ok()
-    })
+    let Some(subject) = subject else {
+        return false;
+    };
+    let Some(resource) = super::authzen_resources::resolve(
+        app,
+        &subjects.caller.tenant_id,
+        &req.resource.resource_type,
+        &req.resource.id,
+    )
+    .await
+    else {
+        return false;
+    };
+    crate::access::decide(app, &subject, &permission.id, resource.target()).is_ok()
 }

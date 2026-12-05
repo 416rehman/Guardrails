@@ -21,6 +21,8 @@ export interface RoleEntry {
   built_in: boolean;
   permissions: string[];
   version: number;
+  /** Configured accounts bound to the role now. */
+  bound_principals: string[];
 }
 
 export interface RoleCatalogue {
@@ -41,6 +43,7 @@ function normRole(raw: RawRecord): RoleEntry {
     built_in: raw.builtIn === true || raw.built_in === true,
     permissions: strArr(raw.permissions),
     version: Number(raw.version ?? 0),
+    bound_principals: strArr(raw.boundPrincipals ?? raw.bound_principals),
   };
 }
 

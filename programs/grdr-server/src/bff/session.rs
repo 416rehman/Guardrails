@@ -74,6 +74,7 @@ impl Bff {
         if !self.accepts_sign_in(&account, &source) {
             return Err(Error::Forbidden);
         }
+        self.bind_sign_in(&account, &source)?;
         let limits = &self.app.limits.server.rest;
         let lifetime = limits.console_session_secs;
         let now = Timestamp::now().as_second();
@@ -233,21 +234,25 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
     let session = bff.require_session(&request, false)?.value;
     let key = bff.open_session_key(bff.session_token(request.headers())?)?;
     let rx = bff.app.live_tx.subscribe();
+    let roles = bff
+        .app
+        .role_bindings
+        .roles(&session.account.tenant, &session.account.id);
     let auth = AuthContext {
         principal_id: session.account.id,
         tenant_id: session.account.tenant,
         plane: AuthPlane::Console,
         kind: PrincipalKind::Person,
-        roles: session.account.roles,
-        token_scopes: Vec::new(),
+        roles,
+        token_scopes: None,
         confirmation: ConfirmAssertion::None,
     };
     let active = Arc::clone(&bff);
-    let kv = bff.kv.clone();
+    let app = bff.app.clone();
     let active_key = key.clone();
     let stream = BroadcastStream::new(rx).filter_map(move |message| {
         let event = message.ok().filter(|event| {
-            event.tenant == auth.tenant_id && crate::access::permits(&kv, &auth, event.permission)
+            event.tenant == auth.tenant_id && crate::access::permits(&app, &auth, event.permission)
         });
         let event = event.and_then(|event| {
             active.read_session(&active_key).ok()?;

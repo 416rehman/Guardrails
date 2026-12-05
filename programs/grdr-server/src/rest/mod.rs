@@ -146,7 +146,7 @@ async fn permission_middleware(
             "This operation names no permission, so it is refused.",
         );
     };
-    if let Err(err) = crate::access::require(&app.kv, auth, permission) {
+    if let Err(err) = crate::access::require(&app, auth, permission) {
         return crate::routes::gitops::api_error_json_response(&err);
     }
     next.run(request).await

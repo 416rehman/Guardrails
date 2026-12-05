@@ -222,8 +222,8 @@ mod tests {
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
-            token_scopes: vec![],
+            roles: crate::access::builtin_roles_without_response(),
+            token_scopes: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         }
     }

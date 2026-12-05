@@ -75,7 +75,7 @@ pub async fn validate_mdm_artifact(
     Json(req): Json<MdmValidateRequest>,
 ) -> Result<Json<MdmValidateResponse>, FedError> {
     st.ensure_healthy()?;
-    let _ = require_console_permission(&st.app.kv, auth.as_deref(), "idp.read")?;
+    let _ = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
     if req.payload.len() > MAX_MDM_ARTIFACT_BYTES {
         return Err(api_bad_request("MDM payload exceeds 64 KiB maximum size"));
     }
@@ -108,7 +108,7 @@ pub async fn check_golden_image_prepare(
     Json(req): Json<GoldenImageCheckRequest>,
 ) -> Result<Json<GoldenImageCheckResponse>, FedError> {
     st.ensure_healthy()?;
-    let _ = require_console_permission(&st.app.kv, auth.as_deref(), "idp.read")?;
+    let _ = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
     if is_windows_os(&req.os) && req.windows_topology == WindowsSessionTopology::MultiSessionVdi {
         return Err(api_conflict(
             "Windows multi-session VDI hosts are refused for golden-image prepare (24-11)",

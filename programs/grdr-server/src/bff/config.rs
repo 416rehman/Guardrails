@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::auth::AuthPlane;
 use crate::store::AppState;
 
-use super::{Account, Bff, BrowserPlane, Error, oidc, saml};
+use super::{Account, Bff, BrowserPlane, Error, SignIn, oidc, saml};
 
 pub(crate) struct ParsedConfig {
     inner: Config,
@@ -217,6 +217,8 @@ impl Realm {
         if self.bootstrap {
             bff.webauthn()?;
             bff.bootstrap_enabled = true;
+            bff.bind_sign_in(&super::bootstrap::account(), &SignIn::OperatorBootstrap)
+                .map_err(|_| Error::Invalid)?;
         }
         Ok(Arc::new(bff))
     }
@@ -303,17 +305,27 @@ pub(super) fn validate_accounts(
     if !allowed {
         return Err(Error::Invalid);
     }
-    if bff.plane == BrowserPlane::Console {
-        for account in accounts.values() {
-            bff.app.role_bindings.bind(
+    for account in accounts.values() {
+        let binding = crate::access::Binding {
+            kind: crate::auth::PrincipalKind::Person,
+            roles: account.roles.clone(),
+        };
+        bff.app
+            .role_bindings
+            .bind(
+                crate::access::BindingSource::BrowserSignIn,
                 &account.tenant,
                 &account.id,
-                crate::access::Binding {
-                    kind: crate::auth::PrincipalKind::Person,
-                    roles: account.roles.clone(),
-                },
-            );
-        }
+                binding,
+            )
+            .map_err(|conflict| {
+                tracing::error!(
+                    code = crate::access::CODE_ROLE_BINDING_CONFLICT,
+                    %conflict,
+                    "Refused the browser sign-in accounts"
+                );
+                Error::Invalid
+            })?;
     }
     Ok(())
 }

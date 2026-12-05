@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Custom roles: sets of Console catalogue permissions an organisation defines for itself,
-//! stored per organisation. The base forbids apply to them as to any role.
+//! stored per organisation. The base forbids apply to them as to any role. Every change is
+//! checked against the caller (`role_guard`) and written to the audit log with the role it
+//! changed; a change whose audit record cannot be written is undone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +13,10 @@ use grdr_proto::common::ErrorClass;
 use grdr_schema::access::{Realm, catalogue, is_role_id};
 use serde::{Deserialize, Serialize};
 
+use super::role_guard::{self, RoleChange};
+use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, ConnectCode};
+use crate::store::AppState;
 use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
 const NS_ROLES: &str = "access.custom_roles";
@@ -35,8 +40,14 @@ pub(crate) struct RoleDraft {
     pub permissions: Vec<String>,
 }
 
+/// The store key of a role. The organisation id is length-prefixed, so no organisation's key
+/// range contains another's whatever characters its id holds.
 fn key(tenant: &str, id: &str) -> String {
-    format!("{tenant}/{id}")
+    format!("{}{id}", tenant_prefix(tenant))
+}
+
+fn tenant_prefix(tenant: &str) -> String {
+    format!("{}:{tenant}/", tenant.len())
 }
 
 pub(crate) fn get(
@@ -53,15 +64,15 @@ pub(crate) fn get(
 /// The organisation's custom roles, ordered by id.
 pub(crate) fn list(kv: &DurableKv, tenant: &str) -> Result<Vec<Versioned<CustomRole>>, ApiError> {
     Ok(kv
-        .list::<CustomRole>(NS_ROLES, &format!("{tenant}/"))?
+        .list::<CustomRole>(NS_ROLES, &tenant_prefix(tenant))?
         .into_iter()
         .map(|(_, role)| role)
         .collect())
 }
 
 pub(crate) async fn create(
-    kv: &DurableKv,
-    tenant: &str,
+    state: &AppState,
+    auth: &AuthContext,
     max_roles: u32,
     draft: RoleDraft,
 ) -> Result<Versioned<CustomRole>, ApiError> {
@@ -72,67 +83,148 @@ pub(crate) async fn create(
             format!("`{}` is a built-in role.", role.id),
         ));
     }
-    let _guard = kv.lock().await;
-    let count = list(kv, tenant)?.len();
+    let tenant = auth.tenant_id.as_str();
+    let _guard = state.kv.lock().await;
+    let count = list(&state.kv, tenant)?.len();
     if u32::try_from(count).map_or(true, |n| n >= max_roles) {
-        return Err(ApiError::new(ApiErrorInner {
-            code: ConnectCode::FailedPrecondition,
-            grdr_code: CODE_CONFLICT.into(),
-            reason: "CUSTOM_ROLE_LIMIT".into(),
-            class: ErrorClass::Conflict,
-            message: format!("This organisation already has {max_roles} custom roles."),
-            fix: "Delete a custom role you no longer need, then try again.".into(),
-            metadata: BTreeMap::new(),
-        }));
+        return Err(conflict(
+            "CUSTOM_ROLE_LIMIT",
+            format!("This organisation already has {max_roles} custom roles."),
+            "Delete a custom role you no longer need, then try again.",
+        ));
     }
-    match kv.put(NS_ROLES, &key(tenant, &role.id), Expect::Absent, &role) {
-        Ok(version) => Ok(Versioned {
-            version,
-            value: role,
-        }),
-        Err(KvError::Mismatch { .. }) => Err(ApiError::new(ApiErrorInner {
-            code: ConnectCode::FailedPrecondition,
-            grdr_code: CODE_CONFLICT.into(),
-            reason: "ROLE_EXISTS".into(),
-            class: ErrorClass::Conflict,
-            message: format!("A role named `{}` already exists.", role.id),
-            fix: "Choose another id, or update the existing role.".into(),
-            metadata: BTreeMap::new(),
-        })),
-        Err(other) => Err(other.into()),
-    }
-}
-
-pub(crate) async fn update(
-    kv: &DurableKv,
-    tenant: &str,
-    draft: RoleDraft,
-    version: u64,
-) -> Result<Versioned<CustomRole>, ApiError> {
-    let role = checked(draft)?;
-    let _guard = kv.lock().await;
-    if get(kv, tenant, &role.id)?.is_none() {
-        return Err(not_found(&role.id));
-    }
-    let version = kv.put(
-        NS_ROLES,
-        &key(tenant, &role.id),
-        Expect::Version(version),
-        &role,
-    )?;
+    role_guard::check(state, auth, &role.id, &[], &role.permissions)?;
+    let version = match state
+        .kv
+        .put(NS_ROLES, &key(tenant, &role.id), Expect::Absent, &role)
+    {
+        Ok(version) => version,
+        Err(KvError::Mismatch { .. }) => {
+            return Err(conflict(
+                "ROLE_EXISTS",
+                format!("A role named `{}` already exists.", role.id),
+                "Choose another id, or update the existing role.",
+            ));
+        }
+        Err(other) => return Err(other.into()),
+    };
+    let change = RoleChange::Created(&role);
+    audit_or_undo(state, auth, change, || {
+        state.kv.delete(NS_ROLES, &key(tenant, &role.id))
+    })
+    .await?;
     Ok(Versioned {
         version,
         value: role,
     })
 }
 
-pub(crate) async fn delete(kv: &DurableKv, tenant: &str, id: &str) -> Result<(), ApiError> {
-    let _guard = kv.lock().await;
-    if get(kv, tenant, id)?.is_none() {
-        return Err(not_found(id));
+pub(crate) async fn update(
+    state: &AppState,
+    auth: &AuthContext,
+    draft: RoleDraft,
+    version: u64,
+) -> Result<Versioned<CustomRole>, ApiError> {
+    let role = checked(draft)?;
+    let tenant = auth.tenant_id.as_str();
+    let _guard = state.kv.lock().await;
+    let before = get(&state.kv, tenant, &role.id)?.ok_or_else(|| not_found(&role.id))?;
+    role_guard::check(
+        state,
+        auth,
+        &role.id,
+        &before.value.permissions,
+        &role.permissions,
+    )?;
+    let stored = state.kv.put(
+        NS_ROLES,
+        &key(tenant, &role.id),
+        Expect::Version(version),
+        &role,
+    )?;
+    let change = RoleChange::Updated {
+        before: &before.value,
+        after: &role,
+    };
+    audit_or_undo(state, auth, change, || {
+        state
+            .kv
+            .put(
+                NS_ROLES,
+                &key(tenant, &role.id),
+                Expect::Version(stored),
+                &before.value,
+            )
+            .map(|_| ())
+    })
+    .await?;
+    Ok(Versioned {
+        version: stored,
+        value: role,
+    })
+}
+
+pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Result<(), ApiError> {
+    let tenant = auth.tenant_id.as_str();
+    let _guard = state.kv.lock().await;
+    let before = get(&state.kv, tenant, id)?.ok_or_else(|| not_found(id))?;
+    role_guard::check(state, auth, id, &before.value.permissions, &[])?;
+    state.kv.delete(NS_ROLES, &key(tenant, id))?;
+    audit_or_undo(state, auth, RoleChange::Deleted(&before.value), || {
+        state
+            .kv
+            .put(NS_ROLES, &key(tenant, id), Expect::Absent, &before.value)
+            .map(|_| ())
+    })
+    .await
+}
+
+/// Writes the change's audit record; when that fails the change is undone, so no role change
+/// exists without its record. Decisions on this replica see the change at once.
+async fn audit_or_undo(
+    state: &AppState,
+    auth: &AuthContext,
+    change: RoleChange<'_>,
+    undo: impl FnOnce() -> Result<(), KvError>,
+) -> Result<(), ApiError> {
+    state
+        .role_cache
+        .invalidate(&auth.tenant_id, change.role_id());
+    let Err(err) = role_guard::append_audit(state, auth, &change).await else {
+        return Ok(());
+    };
+    if let Err(undo_err) = undo() {
+        tracing::error!(
+            code = %grdr_model::error::CODE_STORE_IO,
+            role = change.role_id(),
+            error = ?undo_err,
+            "A custom role change could not be audited or undone"
+        );
     }
-    kv.delete(NS_ROLES, &key(tenant, id))?;
-    Ok(())
+    state
+        .role_cache
+        .invalidate(&auth.tenant_id, change.role_id());
+    Err(err)
+}
+
+/// Logs each custom role a configured binding names that its organisation has not defined, so a
+/// typo or a role still to be created is visible at start rather than a silent deny.
+pub(crate) fn warn_unresolved(state: &AppState) {
+    let Ok(catalogue) = catalogue() else {
+        return;
+    };
+    for (tenant, role) in state.role_bindings.bound_roles() {
+        if catalogue.role(&role).is_none() && !matches!(get(&state.kv, &tenant, &role), Ok(Some(_)))
+        {
+            tracing::warn!(
+                code = super::CODE_ROLE_UNRESOLVED,
+                tenant = %tenant,
+                role = %role,
+                holders = state.role_bindings.holders(&tenant, &role).len(),
+                "A role binding names a custom role this organisation has not defined; it grants nothing until the role is created"
+            );
+        }
+    }
 }
 
 /// A custom role names Console permissions from the catalogue, each once, in catalogue order.
@@ -198,6 +290,18 @@ fn invalid(reason: &str, message: String) -> ApiError {
     )
 }
 
+fn conflict(reason: &str, message: String, fix: &str) -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code: ConnectCode::FailedPrecondition,
+        grdr_code: CODE_CONFLICT.into(),
+        reason: reason.into(),
+        class: ErrorClass::Conflict,
+        message,
+        fix: fix.into(),
+        metadata: BTreeMap::new(),
+    })
+}
+
 fn not_found(id: &str) -> ApiError {
     ApiError::new(ApiErrorInner {
         code: ConnectCode::NotFound,
@@ -208,4 +312,17 @@ fn not_found(id: &str) -> ApiError {
         fix: "List the organisation's roles and use a custom role id.".into(),
         metadata: BTreeMap::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_organisation_key_range_never_holds_another_organisations_roles() {
+        let a = tenant_prefix("a");
+        let nested = key("a/b", "help-desk");
+        assert!(!nested.starts_with(&a));
+        assert!(key("a", "help-desk").starts_with(&a));
+    }
 }

@@ -12,6 +12,7 @@ pub mod response;
 pub mod roles;
 pub mod surfaces;
 pub mod tenancy;
+pub mod tenancy_routes;
 pub mod verdict;
 
 use std::future::Future;
@@ -122,7 +123,7 @@ where
             plane: AuthPlane::Console,
             kind: PrincipalKind::ServiceAccount,
             roles: Vec::new(),
-            token_scopes: Vec::new(),
+            token_scopes: None,
             confirmation: ConfirmAssertion::None,
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
@@ -208,7 +209,7 @@ fn authorize_descriptor(
             "Use a device credential for device requests and a Console credential for administration.",
         ));
     }
-    crate::access::require(&state.kv, auth, desc.permission)?;
+    crate::access::require(state, auth, desc.permission)?;
     if !matches!(desc.confirm, ConfirmClass::None | ConfirmClass::Unspecified)
         && !auth.confirmation.is_confirmed()
     {

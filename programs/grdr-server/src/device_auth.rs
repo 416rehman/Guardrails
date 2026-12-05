@@ -318,7 +318,7 @@ pub(crate) async fn require_device_proof(
         plane: AuthPlane::Device,
         kind: PrincipalKind::Device,
         roles: Vec::new(),
-        token_scopes: vec![scope.to_owned()],
+        token_scopes: Some(vec![scope.to_owned()]),
         confirmation: ConfirmAssertion::None,
     });
     parts.extensions.insert(Arc::new(endpoint));

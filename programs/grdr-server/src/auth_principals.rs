@@ -65,7 +65,7 @@ pub(crate) fn resolve_console_principal(
             plane: AuthPlane::Console,
             kind: PrincipalKind::ServiceAccount,
             roles: crate::access::all_builtin_roles(Realm::Console),
-            token_scopes: Vec::new(),
+            token_scopes: None,
             confirmation: hdr_confirm,
         });
     }
@@ -89,7 +89,7 @@ pub(crate) fn resolve_operator_principal(
             plane: AuthPlane::Operator,
             kind: PrincipalKind::ServiceAccount,
             roles: vec![crate::access::PLATFORM_OPERATOR_ROLE.into()],
-            token_scopes: Vec::new(),
+            token_scopes: None,
             confirmation: hdr_confirm,
         });
     }
@@ -109,7 +109,7 @@ fn configured_context(
         plane,
         kind: id.kind,
         roles: id.roles.clone(),
-        token_scopes: Vec::new(),
+        token_scopes: None,
         confirmation: parse_confirm_assertion(headers, id.assurance),
     }
 }

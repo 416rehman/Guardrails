@@ -38,6 +38,8 @@ message Role {
   repeated string permissions = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Custom role version, for optimistic concurrency; 0 for built-in roles.
   uint64 version = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Configured principals bound to the role now, so a change shows whom it affects.
+  repeated string bound_principals = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 

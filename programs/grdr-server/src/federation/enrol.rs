@@ -76,7 +76,8 @@ pub async fn admit_deployment_key(
     Json(req): Json<AdmitDeploymentKeyRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::DEVICE_ENROL)?;
     require_device_administrator(ctx).map_err(|err| api_denied(&err.message))?;
     if req.device_id.trim().is_empty()
         || req.device_id.trim() != req.device_id
@@ -234,7 +235,8 @@ pub async fn enrol_attested_hardware(
     Json(req): Json<AttestedEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::DEVICE_ENROL)?;
     if !matches!(
         req.hardware_vendor.as_str(),
         "tpm2" | "apple_secure_enclave" | "mdm_scep_ca"

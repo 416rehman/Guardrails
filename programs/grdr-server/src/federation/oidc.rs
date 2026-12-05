@@ -125,7 +125,7 @@ pub async fn get_status_list(
     Query(query): Query<StatusListQuery>,
 ) -> Result<impl IntoResponse, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.read")?;
+    let ctx = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
     if query
         .org_id
         .as_ref()
@@ -226,7 +226,8 @@ pub async fn post_device_authorize(
     Json(req): Json<DeviceAuthorizeConfirmRequest>,
 ) -> Result<Json<DeviceAuthorizeConfirmResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     if req.os_username.trim().is_empty() || req.idp_subject.trim().is_empty() {
         return Err(api_bad_request("os_username and idp_subject are required"));
     }

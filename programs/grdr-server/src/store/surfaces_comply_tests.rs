@@ -37,7 +37,7 @@ fn test_auth(tenant_id: &str, principal_id: &str) -> AuthContext {
         plane: AuthPlane::Console,
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["privacy-officer".to_owned()],
-        token_scopes: vec![],
+        token_scopes: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }

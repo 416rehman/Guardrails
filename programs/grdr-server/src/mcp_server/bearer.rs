@@ -66,13 +66,18 @@ pub(super) async fn require_mcp_bearer(
         Err(err) => return unauthorized_challenge(&origin, err.message()),
     };
     request.extensions_mut().insert(McpOrigin(origin));
+    let roles = state
+        .federation
+        .app
+        .role_bindings
+        .roles(&verified.tenant_id, &verified.sponsor_id);
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,
         plane: AuthPlane::Console,
         kind: PrincipalKind::AgentSession,
-        roles: Vec::new(),
-        token_scopes: verified.scopes,
+        roles,
+        token_scopes: Some(verified.scopes),
         confirmation: ConfirmAssertion::None,
     });
     next.run(request).await

@@ -179,6 +179,8 @@ pub struct AppState {
     pub kv: kv::DurableKv,
     /// Roles bound to configured Console principals, for decisions about another subject.
     pub(crate) role_bindings: Arc<crate::access::RoleBindings>,
+    /// Custom role permissions recently read, so decisions do not read the store each time.
+    pub(crate) role_cache: Arc<crate::access::RoleCache>,
 }
 
 impl AppState {
@@ -326,10 +328,15 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        let role_cache = Arc::new(crate::access::RoleCache::new(
+            limits.server.tenancy.custom_role_cache_secs,
+            limits.server.tenancy.custom_role_cache_entries,
+        ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
             role_bindings: Arc::default(),
+            role_cache,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

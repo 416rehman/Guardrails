@@ -77,7 +77,8 @@ pub async fn enrol_workload_oidc(
     Json(req): Json<WorkloadOidcEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     grdr_crypto::validate_public_key_b64(&req.public_key_b64)
         .map_err(|e| api_bad_request(&format!("invalid workload key: {e}")))?;
     let (anchor, ttl) = {

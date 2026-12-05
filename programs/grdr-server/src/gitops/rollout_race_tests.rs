@@ -24,8 +24,8 @@ fn human(name: &str, step_up: bool) -> AuthContext {
         tenant_id: "org-1".into(),
         plane: AuthPlane::Console,
         kind: crate::auth::PrincipalKind::ServiceAccount,
-        roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
-        token_scopes: vec![],
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
         confirmation: if step_up {
             ConfirmAssertion::StepUpVerified
         } else {
@@ -197,7 +197,7 @@ async fn resuming_a_halted_widening_requires_a_distinct_approver() {
     let writer = AuthContext {
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["policy-author".into()],
-        token_scopes: vec![],
+        token_scopes: None,
         ..human("bob", true)
     };
     for (actor, reason) in [
@@ -233,7 +233,7 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         plane: AuthPlane::Operator,
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["policy-author".into()],
-        token_scopes: vec![],
+        token_scopes: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let binding = serde_json::from_value(git_binding_body()).unwrap();

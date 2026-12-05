@@ -196,7 +196,7 @@ mod tests {
     fn console_and_operator_policies_validate_strictly() {
         let console_policy = r#"
             permit (
-                principal is Grdr::Console::User,
+                principal is Grdr::Console::Account,
                 action == Grdr::Console::Action::"policy.change.approve",
                 resource is Grdr::Console::PolicyChange
             )

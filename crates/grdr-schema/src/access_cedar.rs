@@ -34,7 +34,7 @@ impl RealmCedar {
             CedarPlane::Console => Some(Self {
                 realm: Realm::Console,
                 namespace: "Grdr::Console",
-                principals: "User, ServiceAccount, AgentSession",
+                principals: "Account, ServiceAccount, AgentSession",
                 context: "ConsoleContext",
                 entities: crate::cedar::CONSOLE_V1ALPHA1,
                 base_policy: crate::access::CONSOLE_BASE_POLICY,
@@ -45,7 +45,7 @@ impl RealmCedar {
                 principals: "OperatorUser, OperatorServiceAccount",
                 context: "OperatorContext",
                 entities: crate::cedar::OPERATOR_V1ALPHA1,
-                base_policy: "",
+                base_policy: crate::access::OPERATOR_BASE_POLICY,
             }),
         }
     }

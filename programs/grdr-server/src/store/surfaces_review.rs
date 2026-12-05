@@ -235,7 +235,7 @@ impl AppState {
 
         self.emit_live(
             &auth.tenant_id,
-            "policy.read",
+            crate::access::perm::POLICY_READ,
             "policy.changed",
             format!("Review triage applied on {}", updated.rule_id),
             None,

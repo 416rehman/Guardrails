@@ -321,7 +321,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -354,7 +354,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -563,7 +563,18 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    principal_tokens.insert(
+        "responder".into(),
+        PrincipalIdentity {
+            principal_id: "carol".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["responder".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -617,7 +628,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         .clone()
         .oneshot(
             Request::put("/v1/kill-switch")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::AUTHORIZATION, "Bearer responder")
                 .header("x-grdr-confirm", "confirmed")
                 .header("idempotency-key", "idem-ks-bad")
                 .header(header::CONTENT_TYPE, "application/json")

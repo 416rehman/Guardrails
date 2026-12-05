@@ -61,7 +61,7 @@ fn test_security() -> ServerSecurityConfig {
                 tenant_id: "org-default".to_owned(),
                 plane: AuthPlane::Console,
                 kind: crate::auth::PrincipalKind::ServiceAccount,
-                roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+                roles: crate::access::builtin_roles_without_response(),
                 assurance: ConfirmAssertion::ConfirmedIntent,
             },
         );
@@ -73,7 +73,7 @@ fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-default".to_owned(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -95,7 +95,7 @@ fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-tenant-b".to_owned(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -385,7 +385,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_self_reid, StatusCode::BAD_REQUEST);
+    assert_eq!(st_self_reid, StatusCode::FORBIDDEN);
 
     let (st_bob, _) = post_raw_json(
         &console_app,

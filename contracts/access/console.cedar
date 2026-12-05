@@ -16,14 +16,15 @@ forbid (
 )
 when { resource has author && resource.author == principal.subject };
 
-// A person holds policy write or response execution, never both at once. One account
-// may be eligible for both roles but works under one of them.
+// No person or service account holds policy write and response execution together. One account
+// may be eligible for both roles but works under one of them. Agent sessions never write at all.
+// The deployment's own Console token stands for the whole deployment and is the one exception.
 @id("forbid-policy-and-response-together")
 @reason("SEPARATION_OF_DUTIES")
-@message("Your roles grant both policy writing and response, which one person may not use together.")
+@message("Your roles grant both policy writing and response, which one principal may not use together.")
 @fix("Ask an owner to leave you only the policy role or only the response role.")
 forbid (
-  principal is Grdr::Console::User,
+  principal,
   action in [
     Grdr::Console::Action::"policy.draft.write",
     Grdr::Console::Action::"policy.change.approve",
@@ -32,9 +33,28 @@ forbid (
   ],
   resource
 )
+unless { principal has deployment_credential && principal.deployment_credential }
 when {
   principal in Grdr::Console::Permission::"policy.draft.write" &&
-  principal in Grdr::Console::Permission::"response.execute"
+  (principal in Grdr::Console::Permission::"response.execute" ||
+   principal in Grdr::Console::Permission::"response.execute.wide")
+};
+
+// Whoever asked for an Exception or a re-identification never approves it.
+@id("forbid-requester-approves-own-request")
+@reason("REQUESTER_SELF_APPROVAL_FORBIDDEN")
+@message("You asked for this, so you cannot approve it.")
+@fix("Ask another approver to decide it.")
+forbid (
+  principal,
+  action in [
+    Grdr::Console::Action::"exception.approve",
+    Grdr::Console::Action::"reidentify.approve"
+  ],
+  resource
+)
+when {
+  resource has requester && resource.requester == principal.subject
 };
 
 // An agent session proposes; it never changes state itself.
@@ -45,5 +65,16 @@ when {
 forbid (
   principal is Grdr::Console::AgentSession,
   action in Grdr::Console::Action::"write",
+  resource
+);
+
+// An agent session is bound to metadata: it never asks to see who is behind a pseudonym.
+@id("forbid-agent-session-reidentification")
+@reason("AGENT_SESSION_METADATA_ONLY")
+@message("Agent sessions may not ask to re-identify a person.")
+@fix("Ask an investigator to request the re-identification.")
+forbid (
+  principal is Grdr::Console::AgentSession,
+  action == Grdr::Console::Action::"reidentify.request",
   resource
 );

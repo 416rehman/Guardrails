@@ -15,6 +15,7 @@ use crate::codes::CODE_SCHEMA_ACCESS_CATALOGUE;
 pub const PERMISSIONS_TOML: &str = include_str!("../../../contracts/access/permissions.toml");
 pub const ROLES_TOML: &str = include_str!("../../../contracts/access/roles.toml");
 pub const CONSOLE_BASE_POLICY: &str = include_str!("../../../contracts/access/console.cedar");
+pub const OPERATOR_BASE_POLICY: &str = include_str!("../../../contracts/access/operator.cedar");
 
 const PERMISSIONS_SCHEMA: &str = "grdr.access.permissions.v1alpha1";
 const ROLES_SCHEMA: &str = "grdr.access.roles.v1alpha1";
@@ -60,10 +61,19 @@ pub struct BuiltinRole {
     pub permissions: Vec<String>,
 }
 
+/// An operation with side effects that a `read` permission may still guard, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSideEffect {
+    pub operation: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalogue {
     permissions: Vec<Permission>,
     roles: Vec<BuiltinRole>,
+    read_side_effects: Vec<ReadSideEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +86,8 @@ pub struct AccessError {
 struct PermissionsFile {
     schema: String,
     permission: Vec<Permission>,
+    #[serde(default)]
+    read_side_effect: Vec<ReadSideEffect>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +164,15 @@ impl Catalogue {
     pub fn realm_permissions(&self, realm: Realm) -> impl Iterator<Item = &Permission> {
         self.permissions.iter().filter(move |p| p.realm == realm)
     }
+
+    /// Whether `operation` (an RPC `package.Service/Method` or a REST `operation_id`) may change
+    /// state under a `read` permission, by an explicit catalogue entry.
+    #[must_use]
+    pub fn allows_read_side_effect(&self, operation: &str) -> bool {
+        self.read_side_effects
+            .iter()
+            .any(|entry| entry.operation == operation)
+    }
 }
 
 /// The catalogue embedded in this build, parsed and checked once.
@@ -173,6 +194,7 @@ pub fn parse_catalogue(permissions_toml: &str, roles_toml: &str) -> Result<Catal
     let catalogue = Catalogue {
         permissions: permissions.permission,
         roles: roles.role,
+        read_side_effects: permissions.read_side_effect,
     };
     validate(&catalogue)?;
     Ok(catalogue)
@@ -224,6 +246,16 @@ fn validate(catalogue: &Catalogue) -> Result<(), AccessError> {
                 p.id
             )));
         }
+    }
+    if let Some(entry) = catalogue
+        .read_side_effects
+        .iter()
+        .find(|e| e.operation.trim().is_empty() || e.reason.trim().is_empty())
+    {
+        return Err(AccessError::new(format!(
+            "read side-effect entry `{}` needs an operation and a reason",
+            entry.operation
+        )));
     }
     let mut role_ids = BTreeSet::new();
     for role in &catalogue.roles {

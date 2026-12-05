@@ -7,24 +7,36 @@
 //! organisation's store only when the caller holds one.
 
 mod bindings;
+mod cache;
 mod cedar;
 pub(crate) mod custom_roles;
 mod denial;
+pub(crate) mod perm;
+mod role_guard;
 
+#[cfg(test)]
+mod role_tests;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
+
+use grdr_model::KillScope;
 use grdr_schema::access::{Catalogue, Permission, Realm, catalogue};
 
-use crate::auth::{AuthContext, AuthPlane};
+use crate::auth::{AuthContext, AuthPlane, PrincipalKind};
 use crate::connect_error::ApiError;
+use crate::store::AppState;
 use crate::store::kv::DurableKv;
 
 /// The Operator role of the built-in operator credential and the first operator account. GitOps
 /// lock changes need a named `gitops-operator` with a registered approval key instead.
 pub(crate) const PLATFORM_OPERATOR_ROLE: &str = "platform-operator";
 
-pub(crate) use bindings::{Binding, RoleBindings};
+pub(crate) use bindings::{
+    Binding, BindingSource, CODE_ROLE_BINDING_CONFLICT, CODE_ROLE_UNRESOLVED, RoleBindings,
+};
+pub(crate) use cache::RoleCache;
 pub(crate) use cedar::preflight;
 pub(crate) use denial::Denial;
 
@@ -33,8 +45,18 @@ pub(crate) use denial::Denial;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target<'a> {
     Collection,
-    Named { id: &'a str },
-    PolicyChange { id: &'a str, author: &'a str },
+    Named {
+        id: &'a str,
+    },
+    PolicyChange {
+        id: &'a str,
+        author: &'a str,
+    },
+    /// An Exception or re-identification request and the principal that asked for it.
+    Requested {
+        id: &'a str,
+        requester: &'a str,
+    },
 }
 
 /// Where a decision reads custom roles from.
@@ -49,6 +71,15 @@ impl RoleSource for DurableKv {
             .ok()
             .flatten()
             .map(|role| role.value.permissions)
+    }
+}
+
+/// The server's source: the store behind a short cache (see `cache`).
+impl RoleSource for AppState {
+    fn custom_role_permissions(&self, tenant: &str, id: &str) -> Option<Vec<String>> {
+        self.role_cache
+            .get_or_load(tenant, id, || self.kv.custom_role_permissions(tenant, id))
+            .map(|permissions| permissions.as_ref().clone())
     }
 }
 
@@ -76,11 +107,41 @@ pub(crate) fn permits(roles: &dyn RoleSource, auth: &AuthContext, permission: &s
     decide(roles, auth, permission, Target::Collection).is_ok()
 }
 
+/// Refuses an organisation-wide kill or freeze unless the caller also holds
+/// `response.execute.wide`: device and session scope need only the method's `response.execute`.
+pub(crate) fn require_kill_scope(
+    roles: &dyn RoleSource,
+    auth: &AuthContext,
+    scope: KillScope,
+) -> Result<(), ApiError> {
+    match scope {
+        KillScope::Organisation => require(roles, auth, perm::RESPONSE_EXECUTE_WIDE),
+        KillScope::Session | KillScope::Device => Ok(()),
+    }
+}
+
 pub(crate) fn decide(
     roles: &dyn RoleSource,
     auth: &AuthContext,
     permission: &str,
     target: Target<'_>,
+) -> Result<(), Denial> {
+    let proof_age_s = if auth.confirmation.is_step_up() {
+        0
+    } else {
+        -1
+    };
+    decide_with_proof_age(roles, auth, permission, target, proof_age_s)
+}
+
+/// A decision that knows how many seconds ago the caller proved presence with a passkey
+/// (`-1` when it did not), for base policies that require a recent proof.
+pub(crate) fn decide_with_proof_age(
+    roles: &dyn RoleSource,
+    auth: &AuthContext,
+    permission: &str,
+    target: Target<'_>,
+    proof_age_s: i64,
 ) -> Result<(), Denial> {
     let catalogue = catalogue().map_err(|_| Denial::Unavailable)?;
     let entry = catalogue.permission(permission).ok_or(Denial::Unknown)?;
@@ -94,14 +155,30 @@ pub(crate) fn decide(
     }
     if entry.realm == Realm::Device {
         // A device credential is minted for one device operation and carries only it.
-        return if auth.token_scopes.iter().any(|s| s == permission) {
+        return if auth.has_token_scope(permission) {
             Ok(())
         } else {
             Err(Denial::Missing)
         };
     }
     let granted = granted_roles(catalogue, roles, auth, entry.realm);
-    cedar::evaluate(catalogue, entry, auth, &granted, target)
+    cedar::evaluate(catalogue, entry, auth, &granted, target, proof_age_s)
+}
+
+/// Every permission the caller's roles grant in its own realm, before the base forbids.
+pub(crate) fn held_permissions(roles: &dyn RoleSource, auth: &AuthContext) -> BTreeSet<String> {
+    let Ok(catalogue) = catalogue() else {
+        return BTreeSet::new();
+    };
+    let realm = match auth.plane {
+        AuthPlane::Console => Realm::Console,
+        AuthPlane::Operator => Realm::Operator,
+        AuthPlane::Device => return BTreeSet::new(),
+    };
+    granted_roles(catalogue, roles, auth, realm)
+        .into_iter()
+        .flat_map(|role| role.permissions)
+        .collect()
 }
 
 /// A role the caller holds, with the permissions it grants.
@@ -110,16 +187,23 @@ pub(crate) struct GrantedRole {
     pub permissions: Vec<String>,
 }
 
+/// The caller's roles with what each grants. An agent session acts for its sponsor, bounded by
+/// its token: each role keeps only the permissions the token's scopes also name.
 fn granted_roles(
     catalogue: &Catalogue,
     roles: &dyn RoleSource,
     auth: &AuthContext,
     realm: Realm,
 ) -> Vec<GrantedRole> {
+    let in_token = |permission: &String| {
+        auth.kind != PrincipalKind::AgentSession
+            || auth.token_scopes.is_none()
+            || auth.has_token_scope(permission)
+    };
     auth.roles
         .iter()
         .filter_map(|id| {
-            let permissions = match catalogue.role(id) {
+            let permissions: Vec<String> = match catalogue.role(id) {
                 Some(builtin) if builtin.realm == realm => builtin.permissions.clone(),
                 Some(_) => return None,
                 None if realm == Realm::Console => {
@@ -127,6 +211,7 @@ fn granted_roles(
                 }
                 None => return None,
             };
+            let permissions = permissions.into_iter().filter(|p| in_token(p)).collect();
             Some(GrantedRole {
                 id: id.clone(),
                 permissions,
@@ -156,6 +241,26 @@ pub(crate) fn all_builtin_roles(realm: Realm) -> Vec<String> {
             c.roles()
                 .iter()
                 .filter(|r| r.realm == realm)
+                .map(|r| r.id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every built-in Console role except those that execute response, so a test principal can
+/// write policy without breaking separation of duties.
+#[cfg(test)]
+pub(crate) fn builtin_roles_without_response() -> Vec<String> {
+    catalogue()
+        .map(|c| {
+            c.roles()
+                .iter()
+                .filter(|r| {
+                    r.realm == Realm::Console
+                        && !r.permissions.iter().any(|p| {
+                            p == perm::RESPONSE_EXECUTE || p == perm::RESPONSE_EXECUTE_WIDE
+                        })
+                })
                 .map(|r| r.id.clone())
                 .collect()
         })

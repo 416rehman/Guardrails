@@ -109,8 +109,8 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
         tenant_id: "org_default".to_owned(),
         plane: AuthPlane::Console,
         kind: crate::auth::PrincipalKind::ServiceAccount,
-        roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
-        token_scopes: vec![],
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let worker = OutboxWorker::for_app_state(&state).expect("worker");

@@ -26,7 +26,7 @@ pub async fn execute_allowlisted_read_method(
     spec: &'static MethodDescriptor,
     args: &Value,
 ) -> Result<Value, ApiError> {
-    if !crate::access::permits(&state.kv, auth, spec.permission) {
+    if !crate::access::permits(state, auth, spec.permission) {
         return Err(ApiError::new(ApiErrorInner {
             code: ConnectCode::PermissionDenied,
             grdr_code: CODE_POLICY_DENIED.into(),

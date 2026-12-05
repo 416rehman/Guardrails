@@ -23,11 +23,13 @@ use crate::store::AppState;
 use crate::store::kv::Versioned;
 
 fn unavailable() -> ApiError {
-    crate::access::Denial::Unavailable.into_api_error("role.read")
+    crate::access::Denial::Unavailable.into_api_error(crate::access::perm::ROLE_READ)
 }
 
-fn custom_to_proto(role: Versioned<CustomRole>) -> Role {
+/// A custom role with the principals bound to it now, so an owner sees who a change affects.
+fn custom_to_proto(state: &AppState, tenant: &str, role: Versioned<CustomRole>) -> Role {
     Role {
+        bound_principals: state.role_bindings.holders(tenant, &role.value.id),
         id: role.value.id,
         name: role.value.name,
         summary: role.value.summary,
@@ -55,10 +57,11 @@ pub async fn list_roles(State(state): State<AppState>, request: Request<Body>) -
                     built_in: true,
                     permissions: role.permissions.clone(),
                     version: 0,
+                    bound_principals: state.role_bindings.holders(&auth.tenant_id, &role.id),
                 });
             let custom = custom_roles::list(&state.kv, &auth.tenant_id)?
                 .into_iter()
-                .map(custom_to_proto);
+                .map(|role| custom_to_proto(&state, &auth.tenant_id, role));
             let permissions = catalogue
                 .realm_permissions(Realm::Console)
                 .map(|p| CataloguePermission {
@@ -95,10 +98,10 @@ pub async fn create_role(State(state): State<AppState>, request: Request<Body>) 
                 summary: req.summary,
                 permissions: req.permissions,
             };
-            let role = custom_roles::create(&state.kv, &auth.tenant_id, max, draft).await?;
+            let role = custom_roles::create(&state, &auth, max, draft).await?;
             Ok((
                 CreateRoleResponse {
-                    role: Some(custom_to_proto(role)),
+                    role: Some(custom_to_proto(&state, &auth.tenant_id, role)),
                 },
                 None,
             ))
@@ -119,10 +122,10 @@ pub async fn update_role(State(state): State<AppState>, request: Request<Body>) 
                 summary: req.summary,
                 permissions: req.permissions,
             };
-            let role = custom_roles::update(&state.kv, &auth.tenant_id, draft, req.version).await?;
+            let role = custom_roles::update(&state, &auth, draft, req.version).await?;
             Ok((
                 UpdateRoleResponse {
-                    role: Some(custom_to_proto(role)),
+                    role: Some(custom_to_proto(&state, &auth.tenant_id, role)),
                 },
                 None,
             ))
@@ -137,7 +140,7 @@ pub async fn delete_role(State(state): State<AppState>, request: Request<Body>) 
         state,
         request,
         |state, auth, req: DeleteRoleRequest| async move {
-            custom_roles::delete(&state.kv, &auth.tenant_id, &req.id).await?;
+            custom_roles::delete(&state, &auth, &req.id).await?;
             Ok((DeleteRoleResponse {}, None))
         },
     )

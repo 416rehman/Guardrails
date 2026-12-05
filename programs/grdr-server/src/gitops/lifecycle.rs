@@ -15,7 +15,7 @@ use super::types::{
 };
 
 const ETAG_MISMATCH_REASON: &str = "ETAG_MISMATCH";
-const APPROVE_PERMISSION: &str = "policy.change.approve";
+const APPROVE_PERMISSION: &str = crate::access::perm::POLICY_CHANGE_APPROVE;
 
 /// What the caller already established before asking for the rollout, and the version of the
 /// change it established it on. `commit_rollout` re-checks both under the store lock.

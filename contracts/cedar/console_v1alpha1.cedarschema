@@ -10,22 +10,27 @@ namespace Grdr::Console {
 
   entity Organisation;
   entity Group in [Organisation];
-  entity User in [Group, Organisation, Role] {
+  entity Account in [Group, Organisation, Role] {
     subject: String,
   };
+  // `deployment_credential` marks the deployment's own Console token (`--api-token`), which
+  // stands for the whole deployment rather than one job.
   entity ServiceAccount in [Group, Organisation, Role] {
     subject: String,
+    deployment_credential?: Bool,
   };
-  // An agent acting through a delegated token: a member of the person it acts for and of the
-  // permissions its token carries.
-  entity AgentSession in [User, ServiceAccount, Organisation, Permission] {
+  // An agent acting through a delegated token: a member of its sponsor's roles, each narrowed to
+  // the permissions its token's scopes also name.
+  entity AgentSession in [Account, ServiceAccount, Organisation, Role] {
     subject: String,
   };
 
   entity Device in [Organisation];
   entity Session in [Organisation];
   entity Finding in [Organisation];
-  entity Approval in [Organisation];
+  entity Approval in [Organisation] {
+    requester?: String,
+  };
   entity PolicyPack in [Organisation];
   entity PolicyRule in [PolicyPack, Organisation];
   entity PolicyChange in [Organisation] {
@@ -36,7 +41,9 @@ namespace Grdr::Console {
   entity IdentityProvider in [Organisation];
   entity AuditLog in [Organisation];
   entity PrivacySettings in [Organisation];
-  entity Reidentification in [Organisation];
+  entity Reidentification in [Organisation] {
+    requester?: String,
+  };
   entity Compliance in [Organisation];
   entity Provider in [Organisation];
 

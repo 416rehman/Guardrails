@@ -1345,16 +1345,18 @@ mod security_audit_e2e {
             plane: AuthPlane::Operator,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["platform-operator".into()],
-            token_scopes: vec![],
+            token_scopes: None,
             confirmation: ConfirmAssertion::StepUpVerified,
         };
-        assert!(crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(60)).is_ok());
+        assert!(
+            crate::bff::operator_policy::authorize_revision(&app(), &step_up_ctx, Some(60)).is_ok()
+        );
         assert_eq!(
-            crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(301)),
+            crate::bff::operator_policy::authorize_revision(&app(), &step_up_ctx, Some(301)),
             Err(Error::Forbidden)
         );
         assert_eq!(
-            crate::bff::operator_policy::authorize_revision(&step_up_ctx, None),
+            crate::bff::operator_policy::authorize_revision(&app(), &step_up_ctx, None),
             Err(Error::Forbidden)
         );
 
@@ -1367,7 +1369,7 @@ mod security_audit_e2e {
             plane: AuthPlane::Operator,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["platform-observer".into(), "platform-operator".into()],
-            token_scopes: vec![],
+            token_scopes: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
         let challenge = issue_challenge(&app.kv, 60, &cli_auth).unwrap();

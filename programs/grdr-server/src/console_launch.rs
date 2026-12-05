@@ -108,6 +108,8 @@ impl ConsoleLaunch {
         }
         let origin = url.origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
+        bff.bind_sign_in(&launch_account(), &SignIn::LocalConsole)
+            .ok()?;
         let access = LaunchToken {
             digest: sha256_digest(token.as_bytes()),
             expires_at: Instant::now()
@@ -197,17 +199,18 @@ impl ConsoleLaunch {
         }
         let cookie = self
             .bff
-            .issue_session(
-                Account {
-                    id: LAUNCH_PRINCIPAL_ID.into(),
-                    tenant: DEFAULT_TENANT.into(),
-                    roles: LOCAL_ROLES.iter().map(ToString::to_string).collect(),
-                },
-                SignIn::LocalConsole,
-            )
+            .issue_session(launch_account(), SignIn::LocalConsole)
             .ok()?;
         *access = None;
         Some(cookie)
+    }
+}
+
+fn launch_account() -> Account {
+    Account {
+        id: LAUNCH_PRINCIPAL_ID.into(),
+        tenant: DEFAULT_TENANT.into(),
+        roles: LOCAL_ROLES.iter().map(ToString::to_string).collect(),
     }
 }
 

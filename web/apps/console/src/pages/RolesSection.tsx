@@ -164,7 +164,8 @@ export function RolesSection() {
                     </Badge>
                   </HStack>
                   <Text size="sm" color="secondary">
-                    {pluralize(role.permissions.length, "permission")}
+                    {pluralize(role.permissions.length, "permission")} ·{" "}
+                    {pluralize(role.bound_principals.length, "account")}
                   </Text>
                 </VStack>
               </button>
@@ -257,6 +258,24 @@ function RoleDetail({
         ) : null}
       </VStack>
       <PermissionGroups permissions={permissions} granted={granted} />
+      <VStack gap={1}>
+        <Text size="sm" weight="semibold">
+          Held by
+        </Text>
+        {role.bound_principals.length === 0 ? (
+          <Text size="sm" color="secondary">
+            No account is bound to this role.
+          </Text>
+        ) : (
+          <HStack gap={2} align="center" wrap="wrap">
+            {role.bound_principals.map((principal) => (
+              <code key={principal} className="mono">
+                {principal}
+              </code>
+            ))}
+          </HStack>
+        )}
+      </VStack>
       {role.built_in ? null : (
         <VStack gap={1}>
           {deleteError ? <Banner status="error" title={deleteError} collapsible={false} /> : null}
@@ -269,7 +288,11 @@ function RoleDetail({
             />
             {confirmingDelete ? (
               <Text size="sm" color="secondary">
-                Accounts bound to this role lose its permissions at once.
+                {role.bound_principals.length === 0
+                  ? "No account holds this role."
+                  : `${pluralize(role.bound_principals.length, "account")} ${
+                      role.bound_principals.length === 1 ? "loses" : "lose"
+                    } its permissions at once.`}
               </Text>
             ) : null}
           </HStack>

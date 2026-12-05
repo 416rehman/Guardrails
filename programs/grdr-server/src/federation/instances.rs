@@ -60,7 +60,7 @@ pub async fn list_instances(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Vec<AgentInstanceRecord>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.read")?;
+    let ctx = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
     let rt = st.runtime.read().await;
     let out = rt
         .tenant(&ctx.tenant_id)
@@ -75,7 +75,8 @@ pub async fn register_instance(
     Json(req): Json<RegisterInstanceRequest>,
 ) -> Result<Json<RegisterInstanceResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     let expected_dom = tenant_trust_domain(&ctx.tenant_id);
     if tenant_trust_domain(&req.org_id) != expected_dom {
         return Err(api_denied(
@@ -174,7 +175,8 @@ pub async fn transfer_sponsor(
     Json(req): Json<TransferSponsorRequest>,
 ) -> Result<Json<AgentInstanceRecord>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     let actor = ctx.principal_id.clone();
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
@@ -222,7 +224,8 @@ pub async fn retire_instance(
     Json(req): Json<RetireInstanceRequest>,
 ) -> Result<Json<AgentInstanceRecord>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let mut deny_list = std::mem::take(&mut rt.jti_deny_list);
@@ -258,7 +261,8 @@ pub async fn report_retired_seen(
     Json(req): Json<ReportRetiredSeenRequest>,
 ) -> Result<Json<Option<RetiredSeenEvent>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     let now = Timestamp::now();
     let rt = st.runtime.read().await;
     let tenant = rt

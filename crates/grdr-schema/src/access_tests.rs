@@ -32,12 +32,40 @@ fn the_embedded_catalogue_parses_and_every_realm_compiles_to_cedar() {
 }
 
 #[test]
+fn the_operator_realm_can_name_no_organisation_resource() {
+    let schema = realm_schema(CedarPlane::Operator).unwrap();
+    let types: Vec<String> = schema.entity_types().map(ToString::to_string).collect();
+    for console_only in [
+        "Organisation",
+        "Session",
+        "Finding",
+        "Reidentification",
+        "PolicyChange",
+        "AuditLog",
+    ] {
+        assert!(
+            !types
+                .iter()
+                .any(|t| t.ends_with(&format!("::{console_only}"))),
+            "the Operator schema declares `{console_only}`"
+        );
+    }
+    let catalogue = catalogue().unwrap();
+    assert!(
+        catalogue
+            .realm_permissions(Realm::Operator)
+            .all(|p| !p.id.starts_with("session.") && !p.id.starts_with("reidentify."))
+    );
+}
+
+#[test]
 fn no_built_in_role_holds_both_policy_write_and_response_execution() {
     let catalogue = catalogue().unwrap();
     for role in catalogue.roles() {
         let holds = |id: &str| role.permissions.iter().any(|p| p == id);
         assert!(
-            !(holds("policy.draft.write") && holds("response.execute")),
+            !(holds("policy.draft.write")
+                && (holds("response.execute") || holds("response.execute.wide"))),
             "{} holds both",
             role.id
         );

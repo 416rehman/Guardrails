@@ -1,30 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::LazyLock;
-
-use cedar_policy::{
-    Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicySet,
-    Request,
-};
-use grdr_schema::cedar::{CedarPlane, validate_policy_source};
-use serde_json::json;
-
+use crate::access::{RoleSource, Target};
 use crate::auth::{AuthContext, AuthPlane};
 
 use super::Error;
 
 const OPERATOR_SERVICE: &str = "/grdr.operator.v1alpha1.OperatorService/";
-const REVISION_POLICY: &str = r#"
-permit(principal is Grdr::Operator::OperatorUser,
-       action == Grdr::Operator::Action::"setting.write",
-       resource is Grdr::Operator::DeploymentSetting);
-
-forbid(principal, action == Grdr::Operator::Action::"setting.write", resource)
-unless { context.person_proof_age_s >= 0 && context.person_proof_age_s <= 300 };
-"#;
-static POLICY: LazyLock<Option<PolicySet>> =
-    LazyLock::new(|| validate_policy_source(CedarPlane::Operator, REVISION_POLICY).ok());
+/// The resource a revision change is decided on; `contracts/access/operator.cedar` requires a
+/// recent passkey proof for `setting.write` on it.
+const REVISION: &str = "revision";
 
 pub(crate) fn requires_passkey(path: &str) -> bool {
     matches!(
@@ -46,7 +31,11 @@ pub(super) fn allows_browser_route(path: &str) -> bool {
         )
 }
 
+/// Decides an Apply or Rollback of a configuration revision from a browser session: the caller's
+/// Operator roles must grant `setting.write`, and the Operator base policy needs a passkey proof
+/// from the last five minutes.
 pub(super) fn authorize_revision(
+    roles: &dyn RoleSource,
     auth: &AuthContext,
     proof_age_secs: Option<i64>,
 ) -> Result<(), Error> {
@@ -57,46 +46,57 @@ pub(super) fn authorize_revision(
         (true, Some(age)) if age >= 0 => age,
         _ => -1,
     };
-    match allowed(&auth.principal_id, "OperatorUser", person_proof_age_s)? {
-        true => Ok(()),
-        false => Err(Error::Forbidden),
-    }
-}
-
-fn allowed(principal: &str, kind: &str, proof_age: i64) -> Result<bool, Error> {
-    let policy = POLICY.as_ref().ok_or(Error::Unavailable)?;
-    let context = Context::from_json_value(json!({ "person_proof_age_s": proof_age }), None)
-        .map_err(|_| Error::Unavailable)?;
-    let request = Request::new(
-        uid(&format!("Grdr::Operator::{kind}"), principal)?,
-        uid("Grdr::Operator::Action", "setting.write")?,
-        uid("Grdr::Operator::DeploymentSetting", "revision")?,
-        context,
-        None,
+    crate::access::decide_with_proof_age(
+        roles,
+        auth,
+        crate::access::perm::SETTING_WRITE,
+        Target::Named { id: REVISION },
+        person_proof_age_s,
     )
-    .map_err(|_| Error::Unavailable)?;
-    Ok(Authorizer::new()
-        .is_authorized(&request, policy, &Entities::empty())
-        .decision()
-        == Decision::Allow)
-}
-
-fn uid(ty: &str, id: &str) -> Result<EntityUid, Error> {
-    let ty = ty
-        .parse::<EntityTypeName>()
-        .map_err(|_| Error::Unavailable)?;
-    Ok(EntityUid::from_type_name_and_id(ty, EntityId::new(id)))
+    .map_err(|_| Error::Forbidden)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::{ConfirmAssertion, PrincipalKind};
+    use crate::store::{AppState, StorageBackend};
+
+    fn operator(kind: PrincipalKind, roles: &[&str], step_up: bool) -> AuthContext {
+        AuthContext {
+            principal_id: "opr_owner".into(),
+            tenant_id: super::super::OPERATOR_TENANT.into(),
+            plane: AuthPlane::Operator,
+            kind,
+            roles: roles.iter().map(ToString::to_string).collect(),
+            token_scopes: None,
+            confirmation: if step_up {
+                ConfirmAssertion::StepUpVerified
+            } else {
+                ConfirmAssertion::None
+            },
+        }
+    }
 
     #[test]
-    fn an_operator_permit_cannot_override_the_revision_forbid() {
-        assert!(!allowed("opr_owner", "OperatorUser", -1).unwrap());
-        assert!(!allowed("opr_owner", "OperatorUser", 301).unwrap());
-        assert!(!allowed("opr_automation", "OperatorServiceAccount", 0).unwrap());
-        assert!(allowed("opr_owner", "OperatorUser", 300).unwrap());
+    fn a_revision_needs_the_role_and_a_recent_passkey_proof() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
+        let person = operator(PrincipalKind::Person, &["platform-operator"], true);
+        assert!(authorize_revision(&app, &person, Some(300)).is_ok());
+        assert!(authorize_revision(&app, &person, Some(301)).is_err());
+        assert!(authorize_revision(&app, &person, None).is_err());
+        let no_proof = operator(PrincipalKind::Person, &["platform-operator"], false);
+        assert!(authorize_revision(&app, &no_proof, Some(0)).is_err());
+        let observer = operator(PrincipalKind::Person, &["platform-observer"], true);
+        assert!(authorize_revision(&app, &observer, Some(0)).is_err());
+        let automation = operator(PrincipalKind::ServiceAccount, &["platform-operator"], true);
+        assert!(authorize_revision(&app, &automation, Some(0)).is_err());
+    }
+
+    #[test]
+    fn other_setting_writes_are_not_held_to_the_revision_proof() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
+        let token = operator(PrincipalKind::ServiceAccount, &["platform-operator"], false);
+        assert!(crate::access::require(&app, &token, crate::access::perm::SETTING_WRITE).is_ok());
     }
 }

@@ -15,7 +15,7 @@ fn ctx(plane: AuthPlane, kind: PrincipalKind, roles: &[&str]) -> AuthContext {
         plane,
         kind,
         roles: roles.iter().map(ToString::to_string).collect(),
-        token_scopes: Vec::new(),
+        token_scopes: None,
         confirmation: ConfirmAssertion::None,
     }
 }
@@ -25,7 +25,29 @@ fn person(roles: &[&str]) -> AuthContext {
 }
 
 fn kv() -> DurableKv {
-    AppState::init(StorageBackend::Memory, false).unwrap().kv
+    app().kv
+}
+
+fn app() -> AppState {
+    AppState::init(StorageBackend::Memory, false).unwrap()
+}
+
+/// An owner who proved presence with a passkey, as a custom role change needs.
+fn owner() -> AuthContext {
+    AuthContext {
+        principal_id: "acc_owner".into(),
+        confirmation: ConfirmAssertion::StepUpVerified,
+        ..person(&["owner"])
+    }
+}
+
+fn draft(id: &str, permissions: &[&str]) -> RoleDraft {
+    RoleDraft {
+        id: id.into(),
+        name: "Role".into(),
+        summary: String::new(),
+        permissions: permissions.iter().map(ToString::to_string).collect(),
+    }
 }
 
 fn forbidden_reason(result: Result<(), Denial>) -> String {
@@ -90,26 +112,16 @@ fn a_policy_author_cannot_approve_their_own_change() {
 
 #[tokio::test]
 async fn a_custom_role_with_two_permissions_allows_exactly_those_two() {
-    let kv = kv();
+    let app = app();
     let granted = ["finding.read", "finding.update"];
-    custom_roles::create(
-        &kv,
-        DEFAULT_TENANT,
-        10,
-        RoleDraft {
-            id: "help-desk".into(),
-            name: "Help desk".into(),
-            summary: "Triages findings.".into(),
-            permissions: granted.iter().map(ToString::to_string).collect(),
-        },
-    )
-    .await
-    .unwrap();
+    custom_roles::create(&app, &owner(), 10, draft("help-desk", &granted))
+        .await
+        .unwrap();
     let caller = person(&["help-desk"]);
     let catalogue = catalogue().unwrap();
     let allowed: Vec<&str> = catalogue
         .realm_permissions(Realm::Console)
-        .filter(|p| decide(&kv, &caller, &p.id, Target::Collection).is_ok())
+        .filter(|p| decide(&app, &caller, &p.id, Target::Collection).is_ok())
         .map(|p| p.id.as_str())
         .collect();
     assert_eq!(allowed, granted);
@@ -119,20 +131,15 @@ async fn a_custom_role_with_two_permissions_allows_exactly_those_two() {
         ..caller
     };
     assert_eq!(
-        decide(&kv, &other_org, "finding.read", Target::Collection),
+        decide(&app, &other_org, "finding.read", Target::Collection),
         Err(Denial::Missing)
     );
 }
 
 #[tokio::test]
 async fn custom_roles_are_checked_and_bounded() {
-    let kv = kv();
-    let draft = |id: &str, permissions: &[&str]| RoleDraft {
-        id: id.into(),
-        name: "Role".into(),
-        summary: String::new(),
-        permissions: permissions.iter().map(ToString::to_string).collect(),
-    };
+    let app = app();
+    let owner = owner();
     for (id, permissions) in [
         ("auditor", &["audit.read"][..]),
         ("Bad Id", &["audit.read"][..]),
@@ -142,31 +149,34 @@ async fn custom_roles_are_checked_and_bounded() {
         ("device-only", &["device.self.ingest"][..]),
     ] {
         assert!(
-            custom_roles::create(&kv, DEFAULT_TENANT, 10, draft(id, permissions))
+            custom_roles::create(&app, &owner, 10, draft(id, permissions))
                 .await
                 .is_err(),
             "role `{id}` must be refused"
         );
     }
-    custom_roles::create(&kv, DEFAULT_TENANT, 1, draft("first", &["audit.read"]))
+    custom_roles::create(&app, &owner, 1, draft("first", &["audit.read"]))
         .await
         .unwrap();
     assert!(
-        custom_roles::create(&kv, DEFAULT_TENANT, 1, draft("second", &["audit.read"]))
+        custom_roles::create(&app, &owner, 1, draft("second", &["audit.read"]))
             .await
             .is_err()
     );
     assert!(
-        custom_roles::update(&kv, DEFAULT_TENANT, draft("auditor", &["audit.read"]), 1)
+        custom_roles::update(&app, &owner, draft("auditor", &["audit.read"]), 1)
             .await
             .is_err()
     );
-    custom_roles::delete(&kv, DEFAULT_TENANT, "first")
-        .await
-        .unwrap();
     assert_eq!(
-        decide(&kv, &person(&["first"]), "audit.read", Target::Collection),
-        Err(Denial::Missing)
+        decide(&app, &person(&["first"]), "audit.read", Target::Collection),
+        Ok(())
+    );
+    custom_roles::delete(&app, &owner, "first").await.unwrap();
+    assert_eq!(
+        decide(&app, &person(&["first"]), "audit.read", Target::Collection),
+        Err(Denial::Missing),
+        "a deleted role grants nothing at once on this replica"
     );
 }
 
@@ -249,7 +259,7 @@ fn realms_do_not_cross() {
 fn a_device_credential_carries_only_its_own_operation() {
     let kv = kv();
     let mut device = ctx(AuthPlane::Device, PrincipalKind::Device, &[]);
-    device.token_scopes = vec!["device.self.checkin".into()];
+    device.token_scopes = Some(vec!["device.self.checkin".into()]);
     assert_eq!(
         decide(&kv, &device, "device.self.checkin", Target::Collection),
         Ok(())
@@ -291,6 +301,13 @@ fn every_permission_reaches_a_cedar_decision() {
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
         );
+        let caller = AuthContext {
+            principal_id: match realm {
+                Realm::Console => crate::auth::CONSOLE_ADMIN_ID.into(),
+                _ => caller.principal_id,
+            },
+            ..caller
+        };
         for permission in catalogue.realm_permissions(realm) {
             for target in [Target::Collection, Target::Named { id: "rec_1" }] {
                 assert_eq!(
@@ -299,6 +316,222 @@ fn every_permission_reaches_a_cedar_decision() {
                     "{}",
                     permission.id
                 );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn wide_response_counts_as_response_for_separation_of_duties() {
+    let app = app();
+    custom_roles::create(
+        &app,
+        &owner(),
+        10,
+        draft(
+            "policy-and-wide",
+            &["policy.draft.write", "response.execute.wide"],
+        ),
+    )
+    .await
+    .unwrap();
+    let mixed = person(&["policy-and-wide"]);
+    for permission in ["policy.draft.write", "response.execute.wide"] {
+        assert_eq!(
+            forbidden_reason(decide(&app, &mixed, permission, Target::Collection)),
+            "SEPARATION_OF_DUTIES"
+        );
+    }
+}
+
+#[test]
+fn service_accounts_are_held_to_separation_of_duties_but_the_deployment_token_is_not() {
+    let kv = kv();
+    let service = ctx(
+        AuthPlane::Console,
+        PrincipalKind::ServiceAccount,
+        &["policy-author", "responder"],
+    );
+    assert_eq!(
+        forbidden_reason(decide(
+            &kv,
+            &service,
+            "response.execute",
+            Target::Collection
+        )),
+        "SEPARATION_OF_DUTIES"
+    );
+    let deployment = AuthContext {
+        principal_id: crate::auth::CONSOLE_ADMIN_ID.into(),
+        ..service.clone()
+    };
+    assert_eq!(
+        decide(&kv, &deployment, "response.execute", Target::Collection),
+        Ok(())
+    );
+    let person_named_like_it = AuthContext {
+        kind: PrincipalKind::Person,
+        ..deployment
+    };
+    assert_eq!(
+        forbidden_reason(decide(
+            &kv,
+            &person_named_like_it,
+            "response.execute",
+            Target::Collection
+        )),
+        "SEPARATION_OF_DUTIES"
+    );
+}
+
+#[test]
+fn an_organisation_wide_kill_needs_wide_response() {
+    let kv = kv();
+    let technician = person(&["provider-response-technician"]);
+    let refused =
+        require_kill_scope(&kv, &technician, grdr_model::KillScope::Organisation).unwrap_err();
+    assert_eq!(refused.reason(), "PERMISSION_DENIED");
+    assert!(require_kill_scope(&kv, &technician, grdr_model::KillScope::Device).is_ok());
+    assert!(require_kill_scope(&kv, &technician, grdr_model::KillScope::Session).is_ok());
+    let responder = person(&["responder"]);
+    assert!(require_kill_scope(&kv, &responder, grdr_model::KillScope::Organisation).is_ok());
+}
+
+#[test]
+fn a_requester_never_approves_their_own_request() {
+    let kv = kv();
+    for (role, permission) in [
+        ("privacy-officer", "reidentify.approve"),
+        ("policy-approver", "exception.approve"),
+    ] {
+        let approver = person(&[role]);
+        let own = Target::Requested {
+            id: "req_1",
+            requester: "acc_person",
+        };
+        assert_eq!(
+            forbidden_reason(decide(&kv, &approver, permission, own)),
+            "REQUESTER_SELF_APPROVAL_FORBIDDEN"
+        );
+        let other = Target::Requested {
+            id: "req_1",
+            requester: "acc_other",
+        };
+        assert_eq!(decide(&kv, &approver, permission, other), Ok(()));
+    }
+}
+
+#[test]
+fn an_agent_session_never_asks_to_reidentify() {
+    let kv = kv();
+    let agent = ctx(
+        AuthPlane::Console,
+        PrincipalKind::AgentSession,
+        &["investigator"],
+    );
+    assert_eq!(
+        forbidden_reason(decide(
+            &kv,
+            &agent,
+            "reidentify.request",
+            Target::Collection
+        )),
+        "AGENT_SESSION_METADATA_ONLY"
+    );
+    assert_eq!(
+        decide(
+            &kv,
+            &person(&["investigator"]),
+            "reidentify.request",
+            Target::Collection
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_agent_token_reaches_only_what_both_its_scopes_and_its_sponsor_grant() {
+    let kv = kv();
+    let mut agent = ctx(
+        AuthPlane::Console,
+        PrincipalKind::AgentSession,
+        &["auditor"],
+    );
+    agent.token_scopes = Some(vec![
+        "audit.read".into(),
+        "overview.read".into(),
+        "verdict.evaluate".into(),
+    ]);
+    assert_eq!(
+        decide(&kv, &agent, "audit.read", Target::Collection),
+        Ok(())
+    );
+    assert_eq!(
+        decide(&kv, &agent, "privacy.settings.read", Target::Collection),
+        Err(Denial::Missing),
+        "the sponsor holds it but the token does not"
+    );
+    assert_eq!(
+        decide(&kv, &agent, "verdict.evaluate", Target::Collection),
+        Err(Denial::Missing),
+        "the token names it but the sponsor does not hold it"
+    );
+    let unsponsored = AuthContext {
+        roles: Vec::new(),
+        ..agent
+    };
+    assert_eq!(
+        decide(&kv, &unsponsored, "audit.read", Target::Collection),
+        Err(Denial::Missing)
+    );
+}
+
+#[test]
+fn every_named_permission_is_in_the_catalogue_and_code_names_none_other() {
+    let catalogue = catalogue().unwrap();
+    for id in perm::ALL {
+        assert!(
+            catalogue.permission(id).is_some(),
+            "`{id}` is not catalogued"
+        );
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stray = Vec::new();
+    scan_for_permission_literals(&src, catalogue, &mut stray);
+    assert!(
+        stray.is_empty(),
+        "name these through `access::perm`: {stray:?}"
+    );
+}
+
+/// Every catalogue id written as a string literal in non-test server code outside `perm.rs`.
+fn scan_for_permission_literals(
+    dir: &std::path::Path,
+    catalogue: &grdr_schema::access::Catalogue,
+    stray: &mut Vec<String>,
+) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name != "tests" {
+                scan_for_permission_literals(&path, catalogue, stray);
+            }
+            continue;
+        }
+        if !name.ends_with(".rs") || name.ends_with("tests.rs") || name == "perm.rs" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
+        let code = text
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or_default();
+        for permission in catalogue.permissions() {
+            if code.contains(&format!("\"{}\"", permission.id)) {
+                stray.push(format!("{} in {}", permission.id, path.display()));
             }
         }
     }

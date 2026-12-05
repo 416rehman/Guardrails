@@ -15,12 +15,12 @@ use grdr_schema::cedar::CedarPlane;
 use serde_json::{Map, Value, json};
 
 use super::{Denial, GrantedRole, Target};
-use crate::auth::{AuthContext, PrincipalKind};
+use crate::auth::{AuthContext, CONSOLE_ADMIN_ID, PrincipalKind};
 
 const DEPLOYMENT_ID: &str = "deployment";
 /// The Cedar type of each kind of caller. These types carry the `subject` they stand for.
 const PRINCIPAL_TYPES: &[(Realm, PrincipalKind, &str)] = &[
-    (Realm::Console, PrincipalKind::Person, "User"),
+    (Realm::Console, PrincipalKind::Person, "Account"),
     (
         Realm::Console,
         PrincipalKind::ServiceAccount,
@@ -112,6 +112,7 @@ pub(super) fn evaluate(
     auth: &AuthContext,
     granted: &[GrantedRole],
     target: Target<'_>,
+    proof_age_s: i64,
 ) -> Result<(), Denial> {
     let cedar = RealmCedar::of(entry.realm).ok_or(Denial::Unavailable)?;
     let principal_type = cedar
@@ -134,7 +135,7 @@ pub(super) fn evaluate(
         .parse()
         .map_err(|_| Denial::Unavailable)?;
     let context = Context::from_json_value(
-        json!({ "person_proof_age_s": if auth.confirmation.is_step_up() { 0 } else { -1 } }),
+        json!({ "person_proof_age_s": proof_age_s }),
         Some((&cedar.schema, &action)),
     )
     .map_err(|_| Denial::Unavailable)?;
@@ -184,6 +185,7 @@ impl Resource {
             Target::Collection => (auth.tenant_id.as_str(), json!({})),
             Target::Named { id } => (id, json!({})),
             Target::PolicyChange { id, author } => (id, json!({ "author": author })),
+            Target::Requested { id, requester } => (id, json!({ "requester": requester })),
         };
         if PRINCIPAL_TYPES
             .iter()
@@ -227,12 +229,6 @@ fn entities(
         .iter()
         .map(|role| cedar.uid("Role", &role.id))
         .collect();
-    if auth.kind == PrincipalKind::AgentSession {
-        for scope in auth.token_scopes.iter().filter(|s| realm_permission(s)) {
-            permissions.insert(scope.clone());
-            principal_parents.push(cedar.uid("Permission", scope));
-        }
-    }
     let root = cedar.root(realm, auth);
     if realm == Realm::Console {
         principal_parents.push(root.clone());
@@ -243,6 +239,12 @@ fn entities(
     }
     let mut principal_attrs = Map::new();
     principal_attrs.insert("subject".into(), Value::String(auth.principal_id.clone()));
+    if realm == Realm::Console
+        && auth.kind == PrincipalKind::ServiceAccount
+        && auth.principal_id == CONSOLE_ADMIN_ID
+    {
+        principal_attrs.insert("deployment_credential".into(), Value::Bool(true));
+    }
     out.push(json!({ "uid": principal, "attrs": principal_attrs, "parents": principal_parents }));
     out.extend(resource.entity.clone());
     Value::Array(out)

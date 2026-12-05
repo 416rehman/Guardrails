@@ -170,7 +170,7 @@ summary = "Manage sign-in providers, SCIM, trust anchors and agent identities"
 [[permission]]
 id = "account.read"
 realm = "console"
-resource = "User"
+resource = "Account"
 kind = "read"
 widens = false
 summary = "See the people in the organisation"
@@ -414,3 +414,32 @@ resource = "Device"
 kind = "write"
 widens = false
 summary = "Send telemetry"
+
+# Operations that can change state yet are guarded by a `read` permission, each with the reason.
+# `grdr-schema-lint` fails any other RPC method without `NO_SIDE_EFFECTS`, or REST operation other
+# than GET, that names a `read` permission. Operations are `package.Service/Method` or a REST
+# `operation_id`.
+
+[[read_side_effect]]
+operation = "grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket"
+reason = "Issues a short-lived ticket that opens the caller's own live stream; organisation state is unchanged."
+
+[[read_side_effect]]
+operation = "grdr.api.verdict.v1alpha1.VerdictService/Evaluate"
+reason = "Returns a Verdict and records its decision receipt; policy and settings are unchanged."
+
+[[read_side_effect]]
+operation = "grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser"
+reason = "Returns a Verdict and records its decision receipt; policy and settings are unchanged."
+
+[[read_side_effect]]
+operation = "guard"
+reason = "Returns a Verdict and records its decision receipt; policy and settings are unchanged."
+
+[[read_side_effect]]
+operation = "issue_step_up_challenge"
+reason = "Issues a one-time challenge for the caller's own step-up proof; organisation state is unchanged."
+
+[[read_side_effect]]
+operation = "replay_rule"
+reason = "Replays a rule over stored history to show what it would have done; nothing is stored."

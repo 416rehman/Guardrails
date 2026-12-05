@@ -133,6 +133,9 @@ pub struct Role {
     pub permissions: Vec<String>,
     #[prost(uint64, tag = "6")]
     pub version: u64,
+    #[prost(string, repeated, tag = "7")]
+    #[serde(alias = "bound_principals")]
+    pub bound_principals: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

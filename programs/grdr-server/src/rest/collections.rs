@@ -379,7 +379,7 @@ fn default_sys_auth() -> AuthContext {
         plane: crate::auth::AuthPlane::Console,
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: Vec::new(),
-        token_scopes: Vec::new(),
+        token_scopes: None,
         confirmation: crate::auth::ConfirmAssertion::None,
     }
 }

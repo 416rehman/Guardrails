@@ -189,7 +189,7 @@ pub async fn live_stream(
     let stream = BroadcastStream::new(rx).filter_map(move |msg| match msg {
         Ok(event)
             if event.tenant == auth.tenant_id
-                && crate::access::permits(&state.kv, &auth, event.permission) =>
+                && crate::access::permits(&state, &auth, event.permission) =>
         {
             let event = event.event;
             let topic = event.topic.clone();

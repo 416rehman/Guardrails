@@ -25,6 +25,7 @@ use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::routes::rest::rate_limit::{self, TenantRateLimiter, TrafficClass};
 use crate::store::AppState;
 
+pub use crate::auth_context::{AuthContext, PrincipalKind};
 use crate::auth_principals::{
     resolve_console_principal, resolve_operator_principal, with_step_up_proof,
 };
@@ -39,15 +40,6 @@ pub const DEFAULT_TENANT: &str = "org-default";
 pub enum AuthPlane {
     Console,
     Operator,
-    Device,
-}
-
-/// What kind of caller a credential belongs to; it picks the Cedar principal type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrincipalKind {
-    Person,
-    ServiceAccount,
-    AgentSession,
     Device,
 }
 
@@ -67,19 +59,6 @@ pub struct PrincipalIdentity {
     pub kind: PrincipalKind,
     pub roles: Vec<String>,
     pub assurance: ConfirmAssertion,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthContext {
-    pub principal_id: String,
-    pub tenant_id: String,
-    pub plane: AuthPlane,
-    pub kind: PrincipalKind,
-    /// Built-in or custom role ids bound to the principal.
-    pub roles: Vec<String>,
-    /// OAuth scopes of a delegated access token (agent sessions only).
-    pub token_scopes: Vec<String>,
-    pub confirmation: ConfirmAssertion,
 }
 
 /// Secret bearer credential cleared from memory on drop and hidden from debug logs.
@@ -184,13 +163,6 @@ impl ConfirmAssertion {
 
     pub fn is_step_up(self) -> bool {
         matches!(self, Self::StepUpVerified)
-    }
-}
-
-impl AuthContext {
-    /// Whether a delegated access token carries an OAuth scope.
-    pub fn has_token_scope(&self, scope: &str) -> bool {
-        self.token_scopes.iter().any(|s| s == scope)
     }
 }
 

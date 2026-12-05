@@ -461,6 +461,8 @@ pub struct ServerTenancyLimits {
     pub free_inactive_days: u32,
     pub structural_default_retention_days: u32,
     pub custom_roles_max: u32,
+    pub custom_role_cache_secs: u32,
+    pub custom_role_cache_entries: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

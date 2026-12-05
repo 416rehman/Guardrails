@@ -964,7 +964,7 @@ async fn authzen_decides_with_catalogue_cedar(
     app: &axum::Router,
     tok: Option<&str>,
 ) {
-    state.role_bindings.bind(
+    state.role_bindings.rebind(
         "org-default",
         "usr_alice",
         crate::access::Binding {
@@ -972,11 +972,20 @@ async fn authzen_decides_with_catalogue_cedar(
             roles: vec!["content-reader".into()],
         },
     );
+    let (device, pack, rule) = {
+        let data = state.inner.read().await;
+        let pack = data.packs.first().expect("a seeded pack");
+        (
+            data.devices.first().expect("a seeded device").id.clone(),
+            pack.id.clone(),
+            pack.rules.first().expect("a seeded rule").id.clone(),
+        )
+    };
     let read_device = |subject: serde_json::Value| {
         serde_json::json!({
             "subject": subject,
             "action": {"name": "inventory.read"},
-            "resource": {"type": "Device", "id": "dev_1"}
+            "resource": {"type": "Device", "id": device}
         })
     };
     let alice_agent = serde_json::json!({"type": "agent", "id": "agi_alice_1"});
@@ -1034,7 +1043,7 @@ async fn authzen_decides_with_catalogue_cedar(
         serde_json::json!({
             "subject": {"type": "user", "id": "usr_bob"},
             "action": {"name": "policy.draft.write"},
-            "resource": {"type": "PolicyRule", "id": "rule_1"}
+            "resource": {"type": "PolicyRule", "id": rule}
         }),
     )
     .await;
@@ -1049,12 +1058,34 @@ async fn authzen_decides_with_catalogue_cedar(
         serde_json::json!({
             "subject": {"type": "user", "id": "usr_bob"},
             "action": {"name": "policy.draft.write"},
-            "resource": {"type": "PolicyRule", "id": "rule_1"}
+            "resource": {"type": "PolicyRule", "id": rule}
         }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(own["decision"], true);
+
+    for resource in [
+        serde_json::json!({"type": "PolicyRule", "id": "rule_missing"}),
+        serde_json::json!({"type": "Organisation", "id": "org-other"}),
+    ] {
+        let action = if resource["type"] == "PolicyRule" {
+            "policy.draft.write"
+        } else {
+            "overview.read"
+        };
+        let (_, unknown) = evaluate(
+            app,
+            Some("ordinary-caller"),
+            serde_json::json!({
+                "subject": {"type": "user", "id": "usr_bob"},
+                "action": {"name": action},
+                "resource": resource
+            }),
+        )
+        .await;
+        assert_eq!(unknown["decision"], false, "{resource}");
+    }
 
     for context in [
         serde_json::json!({"agi_id": "agi_disc_1"}),
@@ -1066,7 +1097,7 @@ async fn authzen_decides_with_catalogue_cedar(
             serde_json::json!({
                 "subject": {"type": "user", "id": "usr_bob"},
                 "action": {"name": "policy.read"},
-                "resource": {"type": "PolicyPack", "id": "pack_1"},
+                "resource": {"type": "PolicyPack", "id": pack},
                 "context": context
             }),
         )

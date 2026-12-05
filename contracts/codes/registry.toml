@@ -62,6 +62,9 @@ GRDR-AUTH-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/conso
 GRDR-AUTH-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/main.rs" }
 GRDR-AUTH-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/step_up.rs" }
 GRDR-AUTH-0403 = { owner = "grdr-server", file = "programs/grdr-server/src/rpc/mod.rs" }
+GRDR-AUTH-0500 = { owner = "grdr-server", file = "programs/grdr-server/src/access/cedar.rs" }
+GRDR-AUTH-0501 = { owner = "grdr-server", file = "programs/grdr-server/src/access/bindings.rs" }
+GRDR-AUTH-0502 = { owner = "grdr-server", file = "programs/grdr-server/src/access/bindings.rs" }
 GRDR-BLOB-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-BLOB-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
 GRDR-BLOB-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }

@@ -7024,6 +7024,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.tenancy.v1alpha1.Role.bound_principals",
+      "package": "grdr.api.tenancy.v1alpha1",
+      "message": "Role",
+      "field": "bound_principals",
+      "number": 7,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.tenancy.v1alpha1.Role.built_in",
       "package": "grdr.api.tenancy.v1alpha1",
       "message": "Role",

@@ -63,6 +63,9 @@ pub async fn put_kill_switch(
     let Some(scope) = obj.get("scope").and_then(parse_kill_scope) else {
         return bad_arg("Missing or invalid kill-switch scope");
     };
+    if let Err(err) = crate::access::require_kill_scope(&state, &auth, scope) {
+        return api_error_json_response(&err);
+    }
     let target_id = match obj_strict_opt_str(&obj, "targetId", "target_id") {
         Ok(v) => v.unwrap_or_default(),
         Err(msg) => return bad_arg(&msg),
@@ -135,6 +138,9 @@ pub async fn decide_approval(
         return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
     }
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
+        return api_error_json_response(&err);
+    }
+    if let Err(err) = state.require_approval_decider(&auth, id).await {
         return api_error_json_response(&err);
     }
     match state

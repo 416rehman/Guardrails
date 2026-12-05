@@ -7042,6 +7042,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         sealable: false,
     },
     RegistryFieldSpec {
+        path: "grdr.api.tenancy.v1alpha1.Role.bound_principals",
+        package: "grdr.api.tenancy.v1alpha1",
+        message: "Role",
+        field: "bound_principals",
+        number: 7,
+        data_class: DataClass::Identifier,
+        content_kind: None,
+        commitment_class: CommitmentClass::Identifier,
+        policy_readable: false,
+        sealable: false,
+    },
+    RegistryFieldSpec {
         path: "grdr.api.tenancy.v1alpha1.Role.built_in",
         package: "grdr.api.tenancy.v1alpha1",
         message: "Role",

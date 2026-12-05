@@ -23,7 +23,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -34,7 +34,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -45,7 +45,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -56,7 +56,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-2".into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );

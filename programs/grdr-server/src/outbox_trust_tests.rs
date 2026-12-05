@@ -234,8 +234,8 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
         tenant_id: "org_mismatch".to_owned(),
         plane: AuthPlane::Operator,
         kind: crate::auth::PrincipalKind::ServiceAccount,
-        roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
-        token_scopes: vec![],
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let err = state

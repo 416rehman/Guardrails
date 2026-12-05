@@ -31,7 +31,7 @@ pub(crate) const NS_OPERATIONS: &str = "gitops.operations";
 pub(crate) const BINDING_KEY: &str = "global";
 
 /// Applying a change that needs no approval writes policy directly.
-const ROLLOUT_PERMISSION: &str = "policy.draft.write";
+const ROLLOUT_PERMISSION: &str = crate::access::perm::POLICY_DRAFT_WRITE;
 
 /// PolicyChanges, the GitOps binding, edit-anyway operations and cancelled LROs, all kept in the
 /// durable store. The binding is one global record because the policy packs it guards are global.

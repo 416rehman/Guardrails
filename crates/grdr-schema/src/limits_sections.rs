@@ -318,6 +318,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "free_inactive_days",
             "structural_default_retention_days",
             "custom_roles_max",
+            "custom_role_cache_secs",
+            "custom_role_cache_entries",
         ],
     ),
     (
