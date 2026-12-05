@@ -496,7 +496,7 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
     let (st_b2, b2) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
     assert_eq!(st_b2, StatusCode::OK);
     assert_eq!(b2["binding"]["source"], "git");
-    for secret_key in [
+    for operator_field in [
         "lockedBy",
         "editAnywayApprovers",
         "signers",
@@ -506,8 +506,8 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
         "commit",
     ] {
         assert!(
-            b2["binding"].get(secret_key).is_none(),
-            "console GET /v1/gitops-binding leaked operator field `{secret_key}`"
+            b2["binding"].get(operator_field).is_none(),
+            "console GET /v1/gitops-binding leaked operator field `{operator_field}`"
         );
     }
     let (st_op_bind, op_bind) = send_req(

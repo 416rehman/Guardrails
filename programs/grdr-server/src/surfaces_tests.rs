@@ -1904,12 +1904,13 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
 
     // Wrong nonce burns an unspent Operator challenge slot.
     let nonce_burn = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    let unissued_nonce = uuid::Uuid::now_v7().simple().to_string();
     assert_eq!(
         post_signed_operator_apply(
             &operator_app,
             op_tok,
             "op-su",
-            "wrong-nonce-value",
+            &unissued_nonce,
             &op_key,
             &apply_req
         )
