@@ -14,6 +14,14 @@ use crate::{
 /// The id of the pending confirmation that moves every rule to Watch.
 pub const WATCH_ONLY_PRESET_ID: &str = "preset.watch_only";
 
+/// Enters the confirmation state, remembering the daemon-reported state it started from.
+fn begin_pause_confirm(app: &mut AppVm) {
+    if app.settings.pause_state != PauseState::PendingConfirm {
+        app.settings.pause_confirm_from = Some(app.settings.pause_state);
+    }
+    app.settings.pause_state = PauseState::PendingConfirm;
+}
+
 fn kill_switch_rule_id() -> String {
     rule_id_for_class(SpecialActionClass::KillSwitch)
         .unwrap_or_default()
@@ -156,7 +164,11 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
             app.first_run.profile_picked = true;
             app.rules.pending_widening_rule_id = None;
             if app.settings.pause_state == PauseState::PendingConfirm {
-                app.settings.pause_state = PauseState::Active;
+                app.settings.pause_state = app
+                    .settings
+                    .pause_confirm_from
+                    .take()
+                    .unwrap_or(PauseState::Active);
             }
             Vec::new()
         }
@@ -203,11 +215,11 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
             }
             match app.settings.pause_state {
                 PauseState::Paused => {
-                    app.settings.pause_state = PauseState::PendingConfirm;
+                    begin_pause_confirm(app);
                     vec![Effect::TogglePauseProtection { pause: false }]
                 }
                 PauseState::Active | PauseState::PendingConfirm => {
-                    app.settings.pause_state = PauseState::PendingConfirm;
+                    begin_pause_confirm(app);
                     vec![Effect::ProposeWidening {
                         rule_id: kill_switch_rule_id(),
                         target_mode: ModeLevel::Off,
@@ -220,7 +232,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
                 return read_only_effect("Agent callers cannot confirm pause protection.");
             }
             if app.settings.pause_state == PauseState::Paused {
-                app.settings.pause_state = PauseState::PendingConfirm;
+                begin_pause_confirm(app);
                 return vec![Effect::TogglePauseProtection { pause: false }];
             }
             app.pending_widening = None;
@@ -448,12 +460,14 @@ pub fn rollback_failed_effect(app: &mut AppVm, effect: &Effect, previous: &AppVm
             app.settings.pending_widening = previous.settings.pending_widening.clone();
             app.rules.pending_widening_rule_id = previous.rules.pending_widening_rule_id.clone();
             app.settings.pause_state = previous.settings.pause_state;
+            app.settings.pause_confirm_from = previous.settings.pause_confirm_from;
         }
         Effect::RevokeGrant { .. } => {
             app.settings.active_grants = previous.settings.active_grants.clone();
         }
         Effect::TogglePauseProtection { .. } => {
             app.settings.pause_state = previous.settings.pause_state;
+            app.settings.pause_confirm_from = previous.settings.pause_confirm_from;
         }
         Effect::ApplyReviewDecision { .. } => {
             app.activity.review_clusters = previous.activity.review_clusters.clone();
