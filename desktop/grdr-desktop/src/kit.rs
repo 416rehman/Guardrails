@@ -470,7 +470,7 @@ fn meaning_glyph_or(key: &str, fallback: &'static rune::Icon) -> &'static rune::
 #[must_use]
 pub fn os_glyph(os: OsKind) -> &'static rune::Icon {
     match os {
-        OsKind::Windows => &icons::HARD_DRIVE,
+        OsKind::Windows => &icons::LAYOUT_GRID,
         OsKind::MacOs => &icons::CPU,
         OsKind::Linux => &icons::TERMINAL,
         OsKind::Unknown => &icons::BOX,
