@@ -12,7 +12,7 @@ test("a machine that joins with an approval key waits until an administrator app
   await enrolTestDevice(request, { hostname, requiresApproval: true });
 
   await page.goto("/inventory/connect");
-  const row = page.getByRole("row", { name: new RegExp(hostname) });
+  const row = page.getByRole("row").filter({ hasText: hostname });
   await expect(row).toBeVisible();
   await expect(row.getByText("Waiting")).toBeVisible();
   await assertNoHorizontalOverflow(page, "Connect admission queue");
@@ -21,5 +21,5 @@ test("a machine that joins with an approval key waits until an administrator app
   await row.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByText("Approve this machine")).toBeVisible();
   await page.getByRole("button", { name: "Approve" }).last().click();
-  await expect(page.getByRole("row", { name: new RegExp(hostname) })).toHaveCount(0);
+  await expect(page.getByRole("row").filter({ hasText: hostname })).toHaveCount(0);
 });
