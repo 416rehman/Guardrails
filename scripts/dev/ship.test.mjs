@@ -79,6 +79,16 @@ test("validateShipInputs waives issue and design-doc requirements for dev-meta-o
   });
   assert.deepEqual(devMetaErrs, []);
 
+  const folderContextErrs = validateShipInputs({
+    issue: 0,
+    branch: "chore/folder-context",
+    commitSubject: "docs(agents): move web rules into web/AGENTS.md",
+    bodyText: "Pure dev-meta update without issue or design ref.",
+    changedFiles: ["web/AGENTS.md", "web/CLAUDE.md", "crates/grdr-core/CLAUDE.md", "AGENTS.md"],
+    repoRoot: dir,
+  });
+  assert.deepEqual(folderContextErrs, []);
+
   const mixedErrs = validateShipInputs({
     issue: 700,
     branch: "feat/mixed-prod",

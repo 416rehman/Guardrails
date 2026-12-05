@@ -12,6 +12,7 @@ const RULES_FILE = fileURLToPath(new URL("./branch-rules.json", import.meta.url)
 const WORK_BRANCH_RE = /^(?:(feat|fix|chore|docs|refactor)\/([a-z0-9][a-z0-9._-]{1,78})|issue\/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*))$/;
 const EXIT = { clean: 0, findings: 1, couldNotLook: 2 };
 const PUSH_VAL_FLAGS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
+const ANY_FOLDER_PREFIX = "**/";
 // Shell redirections such as 2>&1 or >log are not refspecs.
 const REDIRECT_RE = /^(?:\d+|&)?(?:>>?|<)/;
 const REDIRECT_WITHOUT_TARGET_RE = /^(?:\d+|&)?(?:>>?|<)$/;
@@ -74,9 +75,11 @@ export function loadRules(text) {
   const rawDevMeta = raw?.dev_meta_paths;
   if (
     rawDevMeta !== undefined &&
-    (!Array.isArray(rawDevMeta) || !rawDevMeta.every((entry) => typeof entry === "string" && entry.trim() !== ""))
+    (!Array.isArray(rawDevMeta) || !rawDevMeta.every(isDevMetaEntry))
   ) {
-    throw new Error("branch-rules.json dev_meta_paths needs an array of non-empty strings");
+    throw new Error(
+      'branch-rules.json dev_meta_paths needs non-empty strings: "dir/" (prefix), "file" (exact) or "**/name" (that file name in any folder)',
+    );
   }
   const devMetaPaths = (rawDevMeta ?? []).map((entry) => entry.replace(/\\/g, "/").replace(/^\.\//, ""));
   return {
@@ -98,13 +101,23 @@ function normalizeRelPath(relPath) {
   return relPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+function isDevMetaEntry(entry) {
+  if (typeof entry !== "string" || entry.trim() === "") return false;
+  if (!entry.startsWith(ANY_FOLDER_PREFIX)) return true;
+  const name = entry.slice(ANY_FOLDER_PREFIX.length);
+  return name !== "" && !/[\\/*]/.test(name);
+}
+
+function matchesDevMetaEntry(path, entry) {
+  if (entry.startsWith(ANY_FOLDER_PREFIX)) return path.split("/").pop() === entry.slice(ANY_FOLDER_PREFIX.length);
+  return entry.endsWith("/") ? path.startsWith(entry) : path === entry;
+}
+
 export function isDevMetaPath(relPath, rules) {
   const normalized = normalizeRelPath(relPath);
   if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) return false;
   if (normalized.split("/").includes("..")) return false;
-  return (rules?.devMetaPaths ?? []).some((entry) =>
-    entry.endsWith("/") ? normalized.startsWith(entry) : normalized === entry,
-  );
+  return (rules?.devMetaPaths ?? []).some((entry) => matchesDevMetaEntry(normalized, entry));
 }
 
 export function isDevMetaOnlyFiles(files, rules) {

@@ -3,7 +3,7 @@
 // Unit tests for design-doc alignment and banned-stack checks in .claude/hooks/docs-check.mjs.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +16,7 @@ import {
   fromHookCommand,
   isWebPackageJsonPath,
 } from "./docs-check.mjs";
+import { isDevMetaOnlyFiles, isDevMetaPath, loadRules } from "./branch-findings.mjs";
 import { resolveFreshestBaseRef } from "./security-audit-git.mjs";
 import "./commit-commands.test.mjs";
 
@@ -243,4 +244,41 @@ test("allows fast-forward main push and issue-free PR only when diff is exclusiv
   );
   assert.ok(mixedPrFindings.some((f) => f.includes("accompanying GitHub issue")));
   assert.ok(mixedPrFindings.some((f) => f.includes("governing docs/design/")));
+});
+
+test("dev_meta_paths admits folder AGENTS.md and CLAUDE.md files and agent config folders only", () => {
+  const rules = loadRules(readFileSync(new URL("./branch-rules.json", import.meta.url), "utf8"));
+  for (const path of [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "web/CLAUDE.md",
+    "web/AGENTS.md",
+    "crates/grdr-core/CLAUDE.md",
+    ".claude/hooks/AGENTS.md",
+    ".gemini/settings.json",
+    ".codex/hooks.json",
+  ]) {
+    assert.equal(isDevMetaPath(path, rules), true, path);
+  }
+  for (const path of [
+    "web/CLAUDE.md.bak",
+    "web/MY-CLAUDE.md",
+    "crates/x/src/lib.rs",
+    "../CLAUDE.md",
+    "web/../../CLAUDE.md",
+    "/CLAUDE.md",
+    "C:/x/CLAUDE.md",
+    "web/GEMINI.md",
+  ]) {
+    assert.equal(isDevMetaPath(path, rules), false, path);
+  }
+  assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/CLAUDE.md", "AGENTS.md"], rules), true);
+  assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/apps/console/src/App.tsx"], rules), false);
+});
+
+test("dev_meta_paths refuses an any-folder entry that is not a single file name", () => {
+  const base = JSON.parse(readFileSync(new URL("./branch-rules.json", import.meta.url), "utf8"));
+  for (const bad of ["**/", "**/a/b.md", "**/*.md"]) {
+    assert.throws(() => loadRules(JSON.stringify({ ...base, dev_meta_paths: [bad] })), /dev_meta_paths/, bad);
+  }
 });

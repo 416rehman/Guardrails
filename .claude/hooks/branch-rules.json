@@ -4,10 +4,12 @@
   "dev_meta_paths": [
     ".agents/",
     ".claude/",
+    ".codex/",
+    ".gemini/",
     "scripts/dev/",
-    "AGENTS.md",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
     "GEMINI.md",
-    "CLAUDE.md",
     "CODEX.md"
   ],
   "exempt_from_name": [
