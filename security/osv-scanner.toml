@@ -5,3 +5,9 @@
 id = "RUSTSEC-2026-0543"
 ignoreUntil = 2027-06-01
 reason = "Informational unmaintained notice for chrono; transitive dep of cedar-policy-core datetime feature with no upstream replacement yet."
+
+# Informational unmaintained notice in platform/windows/grdr-driver/Cargo.lock; no CVSS and no fix.
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+ignoreUntil = 2027-06-01
+reason = "Informational unmaintained notice for paste; build-time proc-macro dependency of wdk-build (windows-drivers-rs) in the optional driver crate, with no upstream replacement yet."

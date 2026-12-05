@@ -5,53 +5,7 @@ use grdr_ui_model::{ContrastMode, ThemeChoice};
 use rune::{Color, TextStyle};
 use rune_kit::{Kit, PaletteSeed, StateColors};
 
-/// Spacing from the design tokens (`meta.spacingScale` of `contracts/interface/tokens.json`).
-pub mod space {
-    use std::sync::LazyLock;
-
-    use serde_json::Value;
-
-    const TOKENS_JSON: &str = include_str!("../../../contracts/interface/tokens.json");
-    const STEPS: usize = 5;
-
-    static SCALE: LazyLock<[f32; STEPS]> = LazyLock::new(|| {
-        let mut out = [0.0_f32; STEPS];
-        let parsed: Option<Value> = serde_json::from_str(TOKENS_JSON).ok();
-        let steps = parsed
-            .as_ref()
-            .and_then(|doc| doc.get("meta"))
-            .and_then(|meta| meta.get("spacingScale"))
-            .and_then(Value::as_array);
-        for (slot, step) in out.iter_mut().zip(steps.into_iter().flatten()) {
-            *slot = step.as_f64().map_or(0.0, |v| v as f32);
-        }
-        out
-    });
-
-    fn step(index: usize) -> f32 {
-        SCALE.get(index).copied().unwrap_or_default()
-    }
-
-    #[must_use]
-    pub fn xs() -> f32 {
-        step(0)
-    }
-
-    #[must_use]
-    pub fn sm() -> f32 {
-        step(1)
-    }
-
-    #[must_use]
-    pub fn md() -> f32 {
-        step(2)
-    }
-
-    #[must_use]
-    pub fn lg() -> f32 {
-        step(3)
-    }
-}
+pub use crate::tokens::{control, icon_size, radius, space};
 
 #[derive(Clone, Copy, Debug)]
 pub struct StudioColors {
