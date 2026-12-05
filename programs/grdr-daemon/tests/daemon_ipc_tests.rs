@@ -322,27 +322,29 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn approved_relative_read_is_allowed_on_retry_through_the_engine() {
-    let result = run_relative_approval_retry();
+fn engine_asks_for_a_relative_read_by_its_resolved_path() {
+    let pid = std::process::id().saturating_add(563_000);
+    let root = test_root_dir(pid);
+    let _ = std::fs::remove_dir_all(&root);
+    let result = run_relative_read_checks(&root, pid);
+    // The staged engine is large; a failed run must not leave it filling a small runtime dir.
+    let _ = std::fs::remove_dir_all(&root);
     assert!(result.is_ok(), "{result:?}");
 }
 
-/// The daemon resolves `../vault/release-notes.txt` against the caller's directory once, so the
-/// engine rule, the approval's Grant fingerprint and the daemon's Grant check all see
-/// `/srv/vault/release-notes.txt`, and an approved read goes through on retry.
-fn run_relative_approval_retry() -> Result<(), Box<dyn Error>> {
+/// The daemon resolves `../vault/release-notes.txt` against the caller's directory before the
+/// engine sees it, so the engine's `/srv/vault/` rule asks. Approving needs a user-presence proof;
+/// `approvals::tests::an_approved_relative_read_matches_its_resolved_retry` covers the retry.
+fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<dyn Error>> {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let Some(engine_exe) = daemon_exe
         .parent()
         .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
         .filter(|p| p.is_file())
     else {
-        eprintln!("grdr-engine is not built beside grdr-daemon; relative approval retry skipped");
+        eprintln!("grdr-engine is not built beside grdr-daemon; relative read check skipped");
         return Ok(());
     };
-    let pid = std::process::id().saturating_add(563_000);
-    let root = test_root_dir(pid);
-    let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let staged_engine = stage_trusted_test_bin(&root.join("bin"), &engine_exe)?;
@@ -400,7 +402,7 @@ fn run_relative_approval_retry() -> Result<(), Box<dyn Error>> {
         pending_receipts: vec![],
         last_checkin_server_s: None,
     })?;
-    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(root, pid);
     let stderr_log = root.join("daemon.stderr");
     let daemon = ChildGuard(
         Command::new(&daemon_exe)
@@ -418,13 +420,11 @@ fn run_relative_approval_retry() -> Result<(), Box<dyn Error>> {
             .spawn()?,
     );
     let local_addr = endpoint_to_addr(&local_ep);
-    let mut local_status =
-        connect_and_open(&local_addr, EndpointServiceKind::Local).map_err(|err| {
-            let daemon_stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
-            format!("connect local: {err}; daemon stderr: {daemon_stderr}")
-        })?;
-    let can_answer = daemon_reports_privileged_caller(&mut local_status, 1)?;
-    drop(local_status);
+    let ready = connect_and_open(&local_addr, EndpointServiceKind::Local).map_err(|err| {
+        let daemon_stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+        format!("connect local: {err}; daemon stderr: {daemon_stderr}")
+    })?;
+    drop(ready);
     let read = |id: &str| -> Result<DecideVerdictFrame, Box<dyn Error>> {
         let mut decide =
             connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
@@ -461,36 +461,10 @@ fn run_relative_approval_retry() -> Result<(), Box<dyn Error>> {
     {
         return Err(format!("the engine must ask for the resolved vault path: {first:?}").into());
     }
-    let Some(approval_id) = first.approval_request_id else {
+    if first.approval_request_id.is_none() {
         return Err("the Ask carried no approval reference".into());
-    };
-    if !can_answer {
-        note_unprivileged_test_caller("relative approval retry");
-        drop(daemon);
-        let _ = std::fs::remove_dir_all(&root);
-        return Ok(());
-    }
-    let mut local = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
-    local.send_frame(WireFrame::with_payload(
-        1,
-        1,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            kind: LocalCommandKind::AnswerApproval as i32,
-            payload: AnswerApprovalFrame::request_payload(approval_id, ApprovalAnswer::ApproveOnce),
-            ..LocalRequestFrame::default()
-        }),
-    ))?;
-    match local.recv_frame()?.payload {
-        Some(WirePayload::LocalResponse(response)) if response.ok => {}
-        other => return Err(format!("approval was not recorded: {other:?}").into()),
-    }
-    drop(local);
-    let retry = read("relative-read-2")?;
-    if retry.verdict != WireVerdict::Allow as i32 || retry.floor_fallback {
-        return Err(format!("the approved read must be allowed on retry: {retry:?}").into());
     }
     drop(daemon);
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
