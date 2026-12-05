@@ -41,22 +41,6 @@ preflight:
       cpu: "250m"
       memory: "256Mi"
 
-pkcs11Sidecar:
-  enabled: false
-  image:
-    repository: "grdr-keys-pkcs11"
-    digest: ""
-    pullPolicy: "IfNotPresent"
-  modulePath: "/usr/lib/grdr/pkcs11/libpkcs11.so"
-  moduleVolumeClaimName: ""
-  resources:
-    requests:
-      cpu: "50m"
-      memory: "64Mi"
-    limits:
-      cpu: "250m"
-      memory: "256Mi"
-
 security:
   runAsUser: 65532
   runAsGroup: 65532
