@@ -18,7 +18,11 @@ use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, OrgId, SingleCtx};
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::routes;
+use crate::store::access_audit::{AccessChannel, AccessRecord};
 use crate::store::{AppState, StorageBackend};
+
+#[path = "rpc_contract_hardening_tests.rs"]
+mod hardening;
 
 const ALPHA_TOK: &str = "alpha-admin-token";
 const ALPHA_TENANT: &str = "org-alpha";
@@ -112,20 +116,20 @@ fn grdr_code(reply: &Reply) -> &str {
         .unwrap_or_default()
 }
 
-fn access_records(state: &AppState) -> Vec<grdr_model::AuditEntry> {
-    let store = state.inner.try_read().unwrap();
-    store
-        .audit
-        .iter()
-        .filter(|e| e.kind == "audit.access")
-        .cloned()
-        .collect()
+fn access_records(state: &AppState, tenant: &str) -> Vec<AccessRecord> {
+    state.access_records(tenant).unwrap()
 }
 
+const CANCELLABLE: &str = "policy_change.simulate";
+
 fn enqueue(state: &AppState, tenant: &str, key: &str) -> String {
+    enqueue_kind(state, tenant, key, CANCELLABLE)
+}
+
+fn enqueue_kind(state: &AppState, tenant: &str, key: &str, kind: &str) -> String {
     let ctx = SingleCtx::new(OrgId::new(tenant).unwrap());
     let req = JobEnqueueRequest {
-        kind: "export.replay".into(),
+        kind: kind.into(),
         idempotency_key: key.into(),
         payload_json: "{}".into(),
         not_before_ms: 0,
@@ -144,7 +148,7 @@ async fn rate_class_quota_refuses_one_organisation_with_retry_metadata() {
     let app = app_with(state, 1024 * 1024);
     let get = format!("{OPS}/GetOperation");
 
-    for _ in 0..2 {
+    for remaining in [1, 0] {
         let reply = call(
             &app,
             ALPHA_TOK,
@@ -154,8 +158,18 @@ async fn rate_class_quota_refuses_one_organisation_with_retry_metadata() {
         )
         .await;
         assert_eq!(reply.status, StatusCode::NOT_FOUND);
-        assert!(reply.headers.contains_key("ratelimit"));
-        assert!(reply.headers.contains_key("ratelimit-policy"));
+        assert!(
+            reply.headers["ratelimit"]
+                .to_str()
+                .unwrap()
+                .starts_with(&format!("default;r={remaining};"))
+        );
+        assert!(
+            reply.headers["ratelimit-policy"]
+                .to_str()
+                .unwrap()
+                .starts_with("default;q=2;")
+        );
     }
     let refused = call(
         &app,
@@ -250,7 +264,7 @@ async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payl
 }
 
 #[tokio::test]
-async fn stale_if_match_is_refused_and_validate_only_writes_nothing() {
+async fn stale_if_match_is_refused_and_validate_only_is_refused_unchecked() {
     let (_state, app) = app();
     let read = call(&app, ALPHA_TOK, PRIVACY_GET, json!({}), &[]).await;
     let etag = read.body["revision"]["etag"].as_str().unwrap().to_owned();
@@ -267,8 +281,9 @@ async fn stale_if_match_is_refused_and_validate_only_writes_nothing() {
         ],
     )
     .await;
-    assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
-    assert_eq!(dry.headers["grdr-validate-only"], "true");
+    assert_eq!(dry.status, StatusCode::NOT_IMPLEMENTED, "{}", dry.body);
+    assert_eq!(dry.body["code"], "unimplemented");
+    assert_eq!(reason(&dry), "VALIDATE_ONLY_UNSUPPORTED");
     let after_dry = call(&app, ALPHA_TOK, PRIVACY_GET, json!({}), &[]).await;
     assert_eq!(after_dry.body["config"]["identityMode"], original_mode);
     assert_eq!(after_dry.body["revision"]["etag"], etag.as_str());
@@ -313,7 +328,20 @@ async fn stale_if_match_is_refused_and_validate_only_writes_nothing() {
 #[tokio::test]
 async fn sensitive_reads_append_audit_access_naming_the_principal() {
     let (state, app) = app();
-    assert!(access_records(&state).is_empty());
+    state
+        .inner
+        .write()
+        .await
+        .user_directory
+        .push(crate::store::users::DirectoryUserRecord {
+            id: "usr_contract".into(),
+            display_name: "Contract User".into(),
+            email: "contract@alpha.example".into(),
+            department: "Platform".into(),
+            idp_source: "scim".into(),
+            pseudonym_id: "prn_contract".into(),
+        });
+    assert!(access_records(&state, ALPHA_TENANT).is_empty());
 
     let listed = call(
         &app,
@@ -324,11 +352,20 @@ async fn sensitive_reads_append_audit_access_naming_the_principal() {
     )
     .await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
-    let records = access_records(&state);
+    let records = access_records(&state, ALPHA_TENANT);
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].actor, ALPHA_PRINCIPAL);
-    assert!(records[0].summary.contains("UserService/ListUsers"));
-    assert!(records[0].summary.contains(ALPHA_TENANT));
+    assert_eq!(records[0].principal, ALPHA_PRINCIPAL);
+    assert_eq!(records[0].organisation, ALPHA_TENANT);
+    assert_eq!(records[0].method, "UserService/ListUsers");
+    assert_eq!(records[0].channel, AccessChannel::Api);
+    let listed_users = listed.body["users"].as_array().unwrap().len();
+    assert!(listed_users >= 1);
+    assert_eq!(records[0].rows, listed_users as u64);
+    assert_eq!(
+        records[0].request_id.as_deref(),
+        listed.headers["grdr-request-id"].to_str().ok(),
+        "the record joins the request by its id"
+    );
 
     let missing = call(
         &app,
@@ -340,32 +377,35 @@ async fn sensitive_reads_append_audit_access_naming_the_principal() {
     .await;
     assert_ne!(missing.status, StatusCode::OK);
     assert_eq!(
-        access_records(&state).len(),
+        access_records(&state, ALPHA_TENANT).len(),
         1,
         "a refused read discloses nothing"
     );
 
-    if let Some(user_id) = listed.body["users"][0]["id"].as_str() {
-        let got = call(
-            &app,
-            ALPHA_TOK,
-            "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
-            json!({ "id": user_id }),
-            &[],
-        )
-        .await;
-        assert_eq!(got.status, StatusCode::OK);
-        let records = access_records(&state);
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0].target, user_id);
-        assert!(records[0].summary.contains("UserService/GetUser"));
-    }
+    let got = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
+        json!({ "id": "usr_contract" }),
+        &[],
+    )
+    .await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    let records = access_records(&state, ALPHA_TENANT);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].target, "usr_contract");
+    assert_eq!(records[0].method, "UserService/GetUser");
+    assert_eq!(records[0].rows, 1);
+    assert!(
+        access_records(&state, "org-beta").is_empty(),
+        "records stay in their organisation"
+    );
 
     let plain = call(&app, ALPHA_TOK, PRIVACY_GET, json!({}), &[]).await;
     assert_eq!(plain.status, StatusCode::OK);
-    let after_plain = access_records(&state).len();
-    assert!(
-        after_plain <= 2,
+    assert_eq!(
+        access_records(&state, ALPHA_TENANT).len(),
+        2,
         "a read of class READ adds no access record"
     );
 }
@@ -449,7 +489,7 @@ async fn operations_service_lists_inspects_waits_on_and_cancels_jobs() {
     .await;
     assert_eq!(got.body["operation"]["state"], "OPERATION_STATE_QUEUED");
     assert_eq!(got.body["operation"]["done"], false);
-    assert_eq!(got.body["operation"]["kind"], "export.replay");
+    assert_eq!(got.body["operation"]["kind"], CANCELLABLE);
     let hidden = call(
         &app,
         ALPHA_TOK,

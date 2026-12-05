@@ -11,6 +11,28 @@ pub const CODE_JOBS_IO: &str = "GRDR-JOBS-0001";
 pub const CODE_JOBS_STALE_FENCE: &str = "GRDR-JOBS-0002";
 pub const CODE_JOBS_NOT_FOUND: &str = "GRDR-JOBS-0003";
 pub const CODE_JOBS_INVALID_STATE: &str = "GRDR-JOBS-0004";
+/// Kinds of the outbox's delivery jobs (audit, SIEM and other exports), which always run to
+/// the end (D-68).
+pub const DELIVERY_JOB_KIND_PREFIX: &str = "outbox.deliver.";
+
+/// Why the job cannot be cancelled; `None` when it can.
+pub fn cancellation_refusal(job: &JobRecord) -> Option<CodedError> {
+    if job.kind.starts_with(DELIVERY_JOB_KIND_PREFIX) {
+        return Some(CodedError::new(
+            CODE_JOBS_INVALID_STATE,
+            "Delivery jobs are never cancelled.",
+            "Let the delivery finish; it retries until the destination accepts it.",
+        ));
+    }
+    match job.state {
+        JobState::Queued | JobState::Running { .. } => None,
+        _ => Some(CodedError::new(
+            CODE_JOBS_INVALID_STATE,
+            "The job has already finished.",
+            "Only a queued or running job can be cancelled.",
+        )),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -180,6 +202,12 @@ pub trait JobPort {
         message: &str,
         now_ms: i64,
     ) -> Result<JobRecord, CodedError>;
+
+    /// Ends a queued or running job as `Cancelled` in one step, so no worker claims it again
+    /// and the fence of a worker still running it no longer records steps or a result. A job
+    /// that has finished is `CODE_JOBS_INVALID_STATE`; delivery jobs of the outbox are never
+    /// cancelled (D-68).
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError>;
 
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError>;
 

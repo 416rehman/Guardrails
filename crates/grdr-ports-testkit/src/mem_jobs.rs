@@ -12,6 +12,7 @@ use grdr_ports::{
     CODE_JOBS_INVALID_STATE, CODE_JOBS_NOT_FOUND, CODE_JOBS_STALE_FENCE, FencingToken,
     JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort, JobRecord, JobState, JobStepRecord,
     JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState, SingleCtx, TenantCtx,
+    cancellation_refusal,
 };
 
 use crate::mem_blob::sha256_hex;
@@ -277,6 +278,27 @@ impl JobPort for MemoryJobJournal {
                 "Check current job state.",
             )),
         }
+    }
+
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError> {
+        let mut g = lock_jobs(&self.inner)?;
+        let job = g
+            .jobs
+            .get_mut(&(ctx.organisation_id().as_str().into(), job_id.into()))
+            .ok_or_else(|| {
+                CodedError::new(
+                    CODE_JOBS_NOT_FOUND,
+                    format!("Job `{job_id}` was not found."),
+                    "Verify job_id and organisation context.",
+                )
+            })?;
+        if let Some(refusal) = cancellation_refusal(job) {
+            return Err(refusal);
+        }
+        job.state = JobState::Cancelled {
+            finished_at_ms: now_ms,
+        };
+        Ok(job.clone())
     }
 
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError> {

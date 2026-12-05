@@ -17,17 +17,23 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use grdr_crypto::{open_token, seal_token};
-use grdr_ports::{JobRecord, JobState};
+use grdr_model::CodedError;
+use grdr_ports::{CODE_JOBS_IO, JobRecord, JobState};
 use grdr_proto::api::operations::{
     CancelOperationRequest, CancelOperationResponse, GetOperationRequest, GetOperationResponse,
     ListOperationsRequest, ListOperationsResponse, Operation, OperationError, OperationState,
     WaitOperationRequest, WaitOperationResponse,
 };
-use grdr_proto::common::PageInfo;
+use grdr_proto::common::{ErrorClass, PageInfo};
+use grdr_strings::sanitize_untrusted_text;
 
 use crate::aip::pagination::{PAGE_TOKEN_TTL_SECS, PageBounds};
 use crate::auth::AuthContext;
-use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
+use crate::connect_error::{
+    ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_RATE_LIMITED, ConnectCode,
+};
+use crate::routes::gitops::GitopsStore;
+use crate::routes::gitops::operations::agent_propose_only_err;
 use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
 use crate::store::operations::{OperationJournal, is_terminal, operation_not_found};
@@ -106,10 +112,13 @@ pub async fn cancel_operation(State(state): State<AppState>, request: Request<Bo
         state,
         request,
         |state, auth, req: CancelOperationRequest| async move {
-            let id = job_id(&req.name)?;
-            let job = OperationJournal::new(&state.kv, &state.limits)
-                .cancel(&auth, id)
-                .await?;
+            if GitopsStore::is_agent_lineage(&auth) {
+                return Err(agent_propose_only_err(
+                    "AgentSession cannot cancel async operations.",
+                    "Require a human operator.",
+                ));
+            }
+            let job = state.cancel_operation(&auth, job_id(&req.name)?).await?;
             Ok((
                 CancelOperationResponse {
                     operation: Some(to_operation(job)),
@@ -127,7 +136,11 @@ pub async fn wait_operation(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: WaitOperationRequest| async move {
-            let id = job_id(&req.name)?;
+            let id = job_id(&req.name)?.to_owned();
+            let _slot = state
+                .operation_waits
+                .acquire(&auth, &state.limits.server.rpc)
+                .ok_or_else(too_many_waits)?;
             let rpc = &state.limits.server.rpc;
             let wait_ms = match u64::from(req.timeout_ms) {
                 0 => rpc.operation_wait_max_ms,
@@ -138,11 +151,10 @@ pub async fn wait_operation(State(state): State<AppState>, request: Request<Body
             let deadline = start
                 .checked_add(Duration::from_millis(wait_ms))
                 .unwrap_or(start);
-            let journal = OperationJournal::new(&state.kv, &state.limits);
             loop {
-                let job = journal
-                    .get(&auth.tenant_id, id)?
-                    .ok_or_else(|| operation_not_found(id))?;
+                let job = read_job(&state, &auth.tenant_id, &id)
+                    .await?
+                    .ok_or_else(|| operation_not_found(&id))?;
                 let now = Instant::now();
                 if is_terminal(&job.state) || now >= deadline {
                     return Ok((
@@ -180,6 +192,39 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
+/// Reads the job off the async runtime: the journal is a blocking store.
+async fn read_job(
+    state: &AppState,
+    tenant_id: &str,
+    job_id: &str,
+) -> Result<Option<JobRecord>, ApiError> {
+    let (kv, limits) = (state.kv.clone(), state.limits.clone());
+    let (tenant_id, job_id) = (tenant_id.to_owned(), job_id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        OperationJournal::new(&kv, &limits).get(&tenant_id, &job_id)
+    })
+    .await
+    .map_err(|_| {
+        ApiError::from_coded(CodedError::new(
+            CODE_JOBS_IO,
+            "The job journal read did not finish.",
+            "Retry the wait.",
+        ))
+    })?
+}
+
+fn too_many_waits() -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code: ConnectCode::ResourceExhausted,
+        grdr_code: CODE_API_RATE_LIMITED.into(),
+        reason: "TOO_MANY_OPERATION_WAITS".into(),
+        class: ErrorClass::RateLimit,
+        message: "Too many WaitOperation calls are open for this principal or organisation.".into(),
+        fix: "Let an open wait finish, or read the operation with GetOperation.".into(),
+        metadata: std::collections::BTreeMap::new(),
+    })
+}
+
 /// The job id an AIP-122 name `operations/{id}` or a bare id names.
 fn job_id(name: &str) -> Result<&str, ApiError> {
     let name = name.trim();
@@ -208,15 +253,15 @@ pub(crate) fn to_operation(job: JobRecord) -> Operation {
             OperationState::Failed,
             finished_at_ms,
             Some(OperationError {
-                code: error_code,
-                message,
+                code: sanitize_untrusted_text(&error_code),
+                message: sanitize_untrusted_text(&message),
             }),
         ),
         JobState::Cancelled { finished_at_ms } => (OperationState::Cancelled, finished_at_ms, None),
     };
     Operation {
         name: format!("{NAME_PREFIX}{}", job.id),
-        kind: job.kind,
+        kind: sanitize_untrusted_text(&job.kind),
         done: !matches!(state, OperationState::Queued | OperationState::Running),
         state: state as i32,
         error,

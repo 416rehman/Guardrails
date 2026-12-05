@@ -97,6 +97,10 @@ impl JobPort for SqliteJobJournal {
         )
     }
 
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError> {
+        self.cancel_impl(ctx, job_id, now_ms)
+    }
+
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError> {
         self.get_job_impl(ctx, job_id)
     }

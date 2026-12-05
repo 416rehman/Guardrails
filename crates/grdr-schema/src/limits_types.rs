@@ -382,6 +382,8 @@ pub struct ServerRestLimits {
     pub shed_bulk_percent: u32,
     pub shed_standard_percent: u32,
     pub max_body_bytes: usize,
+    /// The smallest request-body limit `--max-body-bytes` may set.
+    pub min_body_bytes: usize,
     pub max_batch_events: usize,
     pub webhook_timeout_ms: u64,
     pub webhook_endpoints_per_tenant: usize,
@@ -408,7 +410,6 @@ pub struct ServerRestLimits {
     pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
     pub policy_changes_per_tenant: usize,
-    pub cancelled_operations_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
 }

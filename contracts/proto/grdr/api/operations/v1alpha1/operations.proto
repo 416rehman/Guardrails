@@ -29,8 +29,8 @@ enum OperationState {
 message OperationError {
   // Registry error code, for example `GRDR-JOBS-0004`.
   string code = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // English description of the failure.
-  string message = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Description of the failure as the job recorded it, with control characters removed.
+  string message = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   reserved 900 to 999;
 }
 

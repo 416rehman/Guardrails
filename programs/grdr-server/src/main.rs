@@ -313,6 +313,18 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let rest_limits = &state.limits.server.rest;
+    let max_body_bytes = args.max_body_bytes.unwrap_or(rest_limits.max_body_bytes);
+    if max_body_bytes < rest_limits.min_body_bytes {
+        error!(
+            code = CODE_BOOT_CONFIG_INVALID,
+            max_body_bytes,
+            min_body_bytes = rest_limits.min_body_bytes,
+            "--max-body-bytes is below server.rest.min_body_bytes"
+        );
+        return ExitCode::FAILURE;
+    }
+
     let mut security = ServerSecurityConfig {
         api_token: tokens.api.map(SecretToken::from_zeroizing),
         operator_token: tokens.operator.map(SecretToken::from_zeroizing),
@@ -322,10 +334,7 @@ async fn main() -> ExitCode {
         cors_origins: args.cors_origins,
         operator_cors_origins: args.operator_cors_origins,
         trusted_proxies: args.trusted_proxies,
-        max_body_bytes: args
-            .max_body_bytes
-            .unwrap_or(state.limits.server.rest.max_body_bytes)
-            .max(16 * 1024),
+        max_body_bytes,
         principal_tokens: std::collections::BTreeMap::new(),
         principal_token_hashes: principals.by_token_sha256,
         step_up_public_keys: principals.step_up_public_keys,

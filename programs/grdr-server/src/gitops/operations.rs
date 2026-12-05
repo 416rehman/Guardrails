@@ -31,17 +31,6 @@ impl GitopsStore {
             .map(|job| serde_json::to_value(job).unwrap_or_else(|_| json!({}))))
     }
 
-    pub async fn cancel_operation(
-        &self,
-        auth: &AuthContext,
-        job_id: &str,
-    ) -> Result<Value, ApiError> {
-        let job = OperationJournal::new(&self.kv, &self.limits)
-            .cancel(auth, job_id)
-            .await?;
-        Ok(serde_json::to_value(job).unwrap_or_else(|_| json!({})))
-    }
-
     pub(crate) fn record_simulation_job(
         &self,
         tenant_id: &str,

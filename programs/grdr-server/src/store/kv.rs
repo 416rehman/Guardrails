@@ -207,6 +207,39 @@ impl DurableKv {
         }
     }
 
+    /// Writes an append-only record under a fresh key from any replica, leader or standby; the
+    /// key must not exist yet.
+    pub(crate) fn append<T: Serialize>(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &T,
+    ) -> Result<(), KvError> {
+        let raw = serde_json::to_string(&Versioned { version: 1, value })
+            .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
+        let inserted = match &self.backend {
+            KvBackend::Relational(store) => store
+                .kv_insert(namespace, key, &raw)
+                .map_err(KvError::Storage)?,
+            KvBackend::Process { map, .. } => {
+                let mut guard = lock_process(map)?;
+                let slot = (namespace.to_owned(), key.to_owned());
+                match guard.entry(slot) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(raw);
+                        true
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => false,
+                }
+            }
+        };
+        if inserted {
+            Ok(())
+        } else {
+            Err(KvError::Mismatch { current: Some(1) })
+        }
+    }
+
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         match &self.backend {
             KvBackend::Relational(store) => {

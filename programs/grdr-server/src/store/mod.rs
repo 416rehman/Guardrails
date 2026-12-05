@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod access_audit;
 mod adapters;
 mod browser;
 mod connect;
@@ -110,6 +111,7 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
 pub(crate) mod users;
+mod write_revision;
 
 pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
 pub(crate) use surfaces_operator::OperatorView;
@@ -181,6 +183,8 @@ pub struct AppState {
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) operation_waits: Arc<operations::WaitSlots>,
+    pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
 
 impl AppState {
@@ -328,10 +332,15 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        let write_gate = Arc::new(write_revision::WriteGate::new(
+            limits.server.rpc.write_lock_stripes,
+        ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
             tls_rotation: Arc::default(),
+            operation_waits: Arc::default(),
+            write_gate,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

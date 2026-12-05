@@ -3,9 +3,10 @@
 
 use grdr_ports::{
     BlobPort, BlobVersionCondition, ByteRange, CODE_BLOB_ALREADY_EXISTS,
-    CODE_BLOB_VERSION_CONFLICT, CODE_JOBS_STALE_FENCE, CODE_TENANT_SCOPE_MISMATCH, FencingToken,
-    JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobState, LeaseAcquireOutcome, LeaseState,
-    OrgId, SingleCtx, TenantCtx, TenantPath, TenantRelPath,
+    CODE_BLOB_VERSION_CONFLICT, CODE_JOBS_INVALID_STATE, CODE_JOBS_NOT_FOUND,
+    CODE_JOBS_STALE_FENCE, CODE_TENANT_SCOPE_MISMATCH, FencingToken, JobEnqueueOutcome,
+    JobEnqueueRequest, JobPort, JobState, LeaseAcquireOutcome, LeaseState, OrgId, SingleCtx,
+    TenantCtx, TenantPath, TenantRelPath,
 };
 
 pub fn assert_blob_port_contract(blobs: &impl BlobPort) -> Result<(), String> {
@@ -221,6 +222,7 @@ pub fn assert_job_port_contract(jobs: &impl JobPort) -> Result<(), String> {
     }
 
     assert_job_listing_contract(jobs, &ctx_a, &job_a.id, &job_b.id)?;
+    assert_job_cancel_contract(jobs)?;
     assert_lease_fencing_contract(jobs)
 }
 
@@ -269,6 +271,82 @@ fn assert_job_listing_contract(
         return Err(format!(
             "expected the page after {second_a} to hold {first_a}, got {next:?}"
         ));
+    }
+    Ok(())
+}
+
+/// A cancelled job is never claimed again, fences out the worker that held it, and stays
+/// cancelled; another organisation cannot reach it.
+fn assert_job_cancel_contract(jobs: &impl JobPort) -> Result<(), String> {
+    let ctx = SingleCtx::new(OrgId::new("org-jobs-cancel").map_err(|e| e.to_string())?);
+    let other = SingleCtx::new(OrgId::new("org-jobs-other").map_err(|e| e.to_string())?);
+    let enqueue = |key: &str| -> Result<String, String> {
+        let req = JobEnqueueRequest {
+            kind: "policy_change.simulate".into(),
+            idempotency_key: key.into(),
+            payload_json: "{}".into(),
+            not_before_ms: 0,
+        };
+        match jobs.enqueue(&ctx, &req).map_err(|e| e.to_string())? {
+            JobEnqueueOutcome::Enqueued(j) | JobEnqueueOutcome::AlreadyExists(j) => Ok(j.id),
+        }
+    };
+    let code = |result: Result<grdr_ports::JobRecord, grdr_model::CodedError>| match result {
+        Ok(job) => format!("ok {:?}", job.state),
+        Err(err) => err.code,
+    };
+
+    let queued = enqueue("cancel-queued")?;
+    if code(jobs.cancel(&other, &queued, 2_000)) != CODE_JOBS_NOT_FOUND {
+        return Err("another organisation must not cancel the job".into());
+    }
+    let cancelled = jobs
+        .cancel(&ctx, &queued, 2_000)
+        .map_err(|e| e.to_string())?;
+    if cancelled.state
+        != (JobState::Cancelled {
+            finished_at_ms: 2_000,
+        })
+    {
+        return Err(format!("expected Cancelled, got {:?}", cancelled.state));
+    }
+    if jobs
+        .claim(&ctx, &[], "worker-1", 3_000, 1_000)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("a cancelled queued job must never be claimed".into());
+    }
+    if code(jobs.cancel(&ctx, &queued, 4_000)) != CODE_JOBS_INVALID_STATE {
+        return Err("cancelling a finished job must be refused".into());
+    }
+
+    let running = enqueue("cancel-running")?;
+    let claimed = jobs
+        .claim(&ctx, &[], "worker-1", 5_000, 1_000)
+        .map_err(|e| e.to_string())?
+        .ok_or("expected the second job to be claimed")?;
+    let JobState::Running { fence, .. } = claimed.state else {
+        return Err("expected a running job".into());
+    };
+    jobs.cancel(&ctx, &running, 5_100)
+        .map_err(|e| e.to_string())?;
+    if jobs.complete(&ctx, &running, fence, 5_200).is_ok() {
+        return Err("the worker of a cancelled job must not complete it".into());
+    }
+    if jobs
+        .claim(&ctx, &[], "worker-2", 10_000, 1_000)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("a cancelled running job must not be claimed after its lease".into());
+    }
+    let read = jobs
+        .get_job(&TenantCtx::Single(ctx.clone()), &running)
+        .map_err(|e| e.to_string())?
+        .ok_or("expected the cancelled job to stay readable")?;
+    if !matches!(read.state, JobState::Cancelled { .. }) {
+        return Err(format!("expected Cancelled, got {:?}", read.state));
     }
     Ok(())
 }

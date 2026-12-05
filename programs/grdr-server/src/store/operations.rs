@@ -2,26 +2,47 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Long-running server work as AIP-151 operations (design/23 section 3): the organisation's
-//! jobs in the job journal, with each cancellation kept in the durable store so a job still
-//! queued or running reads as cancelled from the moment a person stops it.
+//! jobs in the job journal. A cancellation is a state of the job in the journal itself, so no
+//! worker claims a cancelled job and every reader sees it as cancelled.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
+use grdr_model::CodedError;
 use grdr_model::error::CODE_NOT_FOUND;
-use grdr_ports::{JobRecord, JobState, OrgId, SingleCtx, TenantCtx};
+use grdr_ports::{
+    CODE_JOBS_INVALID_STATE, CODE_JOBS_NOT_FOUND, JobRecord, JobState, OrgId, SingleCtx, TenantCtx,
+};
 use grdr_proto::common::ErrorClass;
-use grdr_schema::limits::LimitsConfig;
+use grdr_schema::limits::{LimitsConfig, ServerRpcLimits};
 use jiff::Timestamp;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, DEFAULT_TENANT};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
-use crate::routes::gitops::GitopsStore;
-use crate::routes::gitops::operations::agent_propose_only_err;
 
-use super::kv::{DurableKv, Expect};
+use super::AppState;
+use super::kv::DurableKv;
 
-pub(crate) const NS_CANCELLED_OPS: &str = "gitops.cancelled_ops";
-const DEFAULT_ORGANISATION: &str = "org-default";
+const CANCEL_AUDIT_KIND: &str = "operation.cancelled";
+
+/// The `WaitOperation` calls open now, per organisation and per principal in it.
+#[derive(Default)]
+pub(crate) struct WaitSlots {
+    open: Mutex<BTreeMap<String, OrganisationWaits>>,
+}
+
+#[derive(Default)]
+struct OrganisationWaits {
+    total: u32,
+    by_principal: BTreeMap<String, u32>,
+}
+
+/// One open wait; dropping it frees the slot.
+pub(crate) struct WaitSlot {
+    slots: Arc<WaitSlots>,
+    organisation: String,
+    principal: String,
+}
 
 pub(crate) struct OperationJournal<'a> {
     kv: &'a DurableKv,
@@ -34,16 +55,10 @@ impl<'a> OperationJournal<'a> {
     }
 
     pub(crate) fn get(&self, tenant_id: &str, job_id: &str) -> Result<Option<JobRecord>, ApiError> {
-        let ctx = TenantCtx::Single(single_ctx(tenant_id)?);
-        let Some(job) = self
-            .kv
+        self.kv
             .jobs_journal()
-            .get_job(&ctx, job_id)
-            .map_err(ApiError::from_coded)?
-        else {
-            return Ok(None);
-        };
-        self.with_cancellation(tenant_id, job).map(Some)
+            .get_job(&TenantCtx::Single(single_ctx(tenant_id)?), job_id)
+            .map_err(ApiError::from_coded)
     }
 
     /// The organisation's operations newest first, at most `limit`, older than `before_id`.
@@ -53,94 +68,113 @@ impl<'a> OperationJournal<'a> {
         before_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<JobRecord>, ApiError> {
-        let ctx = TenantCtx::Single(single_ctx(tenant_id)?);
         self.kv
             .jobs_journal()
-            .list_jobs(&ctx, before_id, limit)
-            .map_err(ApiError::from_coded)?
-            .into_iter()
-            .map(|job| self.with_cancellation(tenant_id, job))
-            .collect()
+            .list_jobs(&TenantCtx::Single(single_ctx(tenant_id)?), before_id, limit)
+            .map_err(ApiError::from_coded)
     }
 
-    /// Stops an operation that has not finished. An agent session may not cancel work a
-    /// person started (D-31).
-    pub(crate) async fn cancel(
+    /// Stops an operation that has not finished, when its kind is one
+    /// `server.rpc.cancellable_job_kinds` lets a person stop.
+    pub(crate) fn cancel(&self, tenant_id: &str, job_id: &str) -> Result<JobRecord, ApiError> {
+        let job = self
+            .get(tenant_id, job_id)?
+            .ok_or_else(|| operation_not_found(job_id))?;
+        if !self
+            .limits
+            .server
+            .rpc
+            .cancellable_job_kinds
+            .contains(&job.kind)
+        {
+            return Err(invalid_operation_state(
+                "OPERATION_NOT_CANCELLABLE",
+                "This kind of operation always runs to the end.",
+            ));
+        }
+        self.kv
+            .jobs_journal()
+            .cancel(
+                &single_ctx(tenant_id)?,
+                job_id,
+                Timestamp::now().as_millisecond(),
+            )
+            .map_err(|err| cancel_error(job_id, err))
+    }
+}
+
+impl WaitSlots {
+    /// Opens one wait, or `None` when the principal or its organisation already holds as many
+    /// as `[server.rpc]` allows.
+    pub(crate) fn acquire(
+        self: &Arc<Self>,
+        auth: &AuthContext,
+        rpc: &ServerRpcLimits,
+    ) -> Option<WaitSlot> {
+        let mut open = self.open.lock().ok()?;
+        let org = open.entry(auth.tenant_id.clone()).or_default();
+        let mine = org
+            .by_principal
+            .get(&auth.principal_id)
+            .copied()
+            .unwrap_or(0);
+        if org.total >= rpc.operation_waits_per_organisation
+            || mine >= rpc.operation_waits_per_principal
+        {
+            return None;
+        }
+        org.total = org.total.saturating_add(1);
+        org.by_principal
+            .insert(auth.principal_id.clone(), mine.saturating_add(1));
+        Some(WaitSlot {
+            slots: Arc::clone(self),
+            organisation: auth.tenant_id.clone(),
+            principal: auth.principal_id.clone(),
+        })
+    }
+}
+
+impl Drop for WaitSlot {
+    fn drop(&mut self) {
+        let Ok(mut open) = self.slots.open.lock() else {
+            return;
+        };
+        let Some(org) = open.get_mut(&self.organisation) else {
+            return;
+        };
+        org.total = org.total.saturating_sub(1);
+        if let Some(count) = org.by_principal.get_mut(&self.principal) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                org.by_principal.remove(&self.principal);
+            }
+        }
+        if org.total == 0 {
+            open.remove(&self.organisation);
+        }
+    }
+}
+
+impl AppState {
+    /// Cancels the operation and records who did it in the organisation's `audit.admin` trail.
+    pub(crate) async fn cancel_operation(
         &self,
         auth: &AuthContext,
         job_id: &str,
     ) -> Result<JobRecord, ApiError> {
-        if GitopsStore::is_agent_lineage(auth) {
-            return Err(agent_propose_only_err(
-                "AgentSession cannot cancel async operations.",
-                "Require a human operator.",
-            ));
-        }
-        let single = single_ctx(&auth.tenant_id)?;
-        let jobs = self.kv.jobs_journal();
-        let _gate = self.kv.lock().await;
-        let mut job = jobs
-            .get_job(&TenantCtx::Single(single.clone()), job_id)
-            .map_err(ApiError::from_coded)?
-            .ok_or_else(|| operation_not_found(job_id))?;
-        let key = cancel_key(&auth.tenant_id, job_id);
-        if is_terminal(&job.state) || self.kv.get::<i64>(NS_CANCELLED_OPS, &key)?.is_some() {
-            return Err(crate::routes::gitops::binding::failed_precondition(
-                "INVALID_OPERATION_STATE",
-                "Completed or terminal operations cannot be cancelled.",
-            ));
-        }
-        let now_ms = Timestamp::now().as_millisecond();
-        if let JobState::Running { fence, .. } = job.state {
-            jobs.fail(
-                &single,
-                job_id,
-                fence,
-                "CANCELLED",
-                "Cancelled by operator",
-                now_ms,
-            )
-            .map_err(ApiError::from_coded)?;
-        }
-        job.state = JobState::Cancelled {
-            finished_at_ms: now_ms,
-        };
-        self.trim_cancelled(&auth.tenant_id)?;
-        self.kv.put(NS_CANCELLED_OPS, &key, Expect::Any, &now_ms)?;
+        let job = OperationJournal::new(&self.kv, &self.limits).cancel(&auth.tenant_id, job_id)?;
+        self.audit_endpoint(
+            CANCEL_AUDIT_KIND,
+            &auth.principal_id,
+            &format!("operations/{job_id}"),
+            &format!(
+                "Cancelled a {} operation in organisation {}",
+                job.kind, auth.tenant_id
+            ),
+        )
+        .await
+        .map_err(ApiError::from_coded)?;
         Ok(job)
-    }
-
-    fn with_cancellation(
-        &self,
-        tenant_id: &str,
-        mut job: JobRecord,
-    ) -> Result<JobRecord, ApiError> {
-        if is_terminal(&job.state) {
-            return Ok(job);
-        }
-        if let Some(cancelled) = self
-            .kv
-            .get::<i64>(NS_CANCELLED_OPS, &cancel_key(tenant_id, &job.id))?
-        {
-            job.state = JobState::Cancelled {
-                finished_at_ms: cancelled.value,
-            };
-        }
-        Ok(job)
-    }
-
-    fn trim_cancelled(&self, tenant_id: &str) -> Result<(), ApiError> {
-        let cap = self.limits.server.rest.cancelled_operations_per_tenant;
-        let rows = self
-            .kv
-            .list::<i64>(NS_CANCELLED_OPS, &format!("{tenant_id}/"))?;
-        if rows.len() < cap {
-            return Ok(());
-        }
-        if let Some((oldest, _)) = rows.iter().min_by_key(|(_, v)| v.value) {
-            self.kv.delete(NS_CANCELLED_OPS, oldest)?;
-        }
-        Ok(())
     }
 }
 
@@ -154,7 +188,7 @@ pub(crate) fn is_terminal(state: &JobState) -> bool {
 /// The journal organisation of a console organisation; the unnamed one is the default.
 pub(crate) fn journal_org(tenant_id: &str) -> &str {
     if tenant_id.trim().is_empty() {
-        DEFAULT_ORGANISATION
+        DEFAULT_TENANT
     } else {
         tenant_id
     }
@@ -166,8 +200,28 @@ fn single_ctx(tenant_id: &str) -> Result<SingleCtx, ApiError> {
         .map_err(ApiError::from_coded)
 }
 
-fn cancel_key(tenant_id: &str, job_id: &str) -> String {
-    format!("{tenant_id}/{job_id}")
+fn cancel_error(job_id: &str, err: CodedError) -> ApiError {
+    match err.code.as_str() {
+        CODE_JOBS_NOT_FOUND => operation_not_found(job_id),
+        CODE_JOBS_INVALID_STATE => invalid_operation_state(
+            "INVALID_OPERATION_STATE",
+            "Completed or terminal operations cannot be cancelled.",
+        ),
+        _ => ApiError::from_coded(err),
+    }
+}
+
+fn invalid_operation_state(reason: &str, message: &str) -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code: ConnectCode::FailedPrecondition,
+        grdr_code: CODE_JOBS_INVALID_STATE.into(),
+        reason: reason.into(),
+        class: ErrorClass::Validation,
+        message: message.into(),
+        fix: "Read the operation again; only a queued or running operation can be cancelled."
+            .into(),
+        metadata: BTreeMap::new(),
+    })
 }
 
 pub(crate) fn operation_not_found(job_id: &str) -> ApiError {

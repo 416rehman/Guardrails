@@ -29,6 +29,7 @@ mod endpoint_parity_tests;
 #[cfg(test)]
 mod tests;
 
+use axum::RequestExt as _;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Request, State};
@@ -42,7 +43,7 @@ use crate::auth::{
 use crate::store::AppState;
 
 use endpoints::{EndpointPlane, find_endpoint, requires_idempotency_key, traffic_class};
-use etag::{check_if_match_tag, source_etag};
+use etag::source_collection;
 use idempotency::{
     IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response,
 };
@@ -101,25 +102,36 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     Router::new().nest("/v1", protected)
 }
 
-/// AIP-154: a mutation naming `If-Match` is refused when the resource's etag has moved on.
+/// AIP-154, as on the Connect API: a mutation of a resource with an etag runs under its
+/// collection's write lock, is refused when its `If-Match` names an older write revision, and
+/// moves the write revision on when it succeeds.
 async fn if_match_middleware(
     State(app): State<AppState>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if request.method() == axum::http::Method::GET
-        || !request.headers().contains_key(header::IF_MATCH)
-    {
+    if request.method() == axum::http::Method::GET {
         return next.run(request).await;
     }
     let source = find_endpoint(request.method(), request.uri().path()).and_then(|e| e.etag);
     let auth = request.extensions().get::<AuthContext>().cloned();
-    if let (Some(source), Some(auth)) = (source, auth)
-        && let Err(err) = check_if_match_tag(request.headers(), &source_etag(&app, &auth, source))
+    let (Some(source), Some(auth)) = (source, auth) else {
+        return next.run(request).await;
+    };
+    let (collection, _) = source_collection(source);
+    let _write_lock = app.write_gate.lock(&auth.tenant_id, collection).await;
+    if let Err(err) =
+        crate::rpc::contract::if_match_holds(&app, &auth.tenant_id, collection, request.headers())
     {
         return crate::routes::gitops::api_error_json_response(&err);
     }
-    next.run(request).await
+    let response = next.run(request).await;
+    if response.status().is_success()
+        && let Err(err) = app.advance_write_revision(&auth.tenant_id, collection)
+    {
+        tracing::error!(code = %err.code, "write revision not advanced");
+    }
+    response
 }
 
 async fn rate_limit_middleware(
@@ -200,9 +212,8 @@ async fn idempotency_middleware(
         &idem_key,
     );
 
-    let max_body = app.limits.server.rest.max_body_bytes;
-    let (parts, body) = request.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, max_body).await else {
+    let (parts, body) = request.with_limited_body().into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
         return idempotency_error_response(
             "BODY_TOO_LARGE",
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -252,14 +263,20 @@ async fn idempotency_middleware(
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
     let (resp_parts, resp_body) = response.into_parts();
-    let Ok(resp_bytes) = axum::body::to_bytes(resp_body, max_body).await else {
+    let Ok(resp_bytes) = axum::body::to_bytes(resp_body, usize::MAX).await else {
         if cache.abort(&auth.tenant_id, &composite).await.is_err() {
             return storage_unavailable();
         }
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let recorded = if status.is_server_error() {
-        cache.abort(&auth.tenant_id, &composite).await
+    let too_large = resp_bytes.len() > app.limits.server.rpc.idempotency_body_max_bytes;
+    let recorded = if status.is_server_error() || too_large {
+        let freed = cache.abort(&auth.tenant_id, &composite).await;
+        if too_large {
+            Err(())
+        } else {
+            freed.map_err(|_| ())
+        }
     } else {
         cache
             .finish(
@@ -271,6 +288,7 @@ async fn idempotency_middleware(
                 &resp_bytes,
             )
             .await
+            .map_err(|_| ())
     };
     let mut response = Response::from_parts(resp_parts, Body::from(resp_bytes));
     if recorded.is_err() {

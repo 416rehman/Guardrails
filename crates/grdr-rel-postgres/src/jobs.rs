@@ -17,7 +17,7 @@ use crate::{PostgresRelationalStore, rls_write_statements};
 
 pub(crate) const CURRENT_JOB: &str = "organisation_id = $1 AND id = $2 AND fence = $3::bigint
     AND lease_expires_at_ms > COALESCE($4::bigint, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)";
-pub(crate) const OUTBOX_KIND_PREFIX: &str = concat!("outbox.deliver", ".");
+pub(crate) const OUTBOX_KIND_PREFIX: &str = grdr_ports::DELIVERY_JOB_KIND_PREFIX;
 
 const INSERT_JOB: &str = "INSERT INTO grdr_job
     (organisation_id, id, kind, idempotency_key, delegation_id, delegation_epoch, payload_json,
@@ -292,6 +292,37 @@ impl JobPort for PostgresRelationalStore {
                 finished_at_ms: now_ms,
             },
         )
+    }
+
+    fn cancel(&self, ctx: &SingleCtx, job_id: &str, now_ms: i64) -> Result<JobRecord, CodedError> {
+        let state = encode_json(&JobState::Cancelled {
+            finished_at_ms: now_ms,
+        })?;
+        let cancelled: Option<JobRecord> = self.statement_json(
+            &job_scope(ctx)?,
+            "UPDATE grdr_job SET state = $3::jsonb, fence = NULL, lease_expires_at_ms = NULL
+             WHERE organisation_id = $1 AND id = $2 AND state->>'state' IN ('queued', 'running')
+               AND NOT starts_with(kind, $4) RETURNING to_jsonb(grdr_job)::text",
+            strings([
+                ctx.organisation_id().as_str().into(),
+                job_id.into(),
+                state,
+                OUTBOX_KIND_PREFIX.into(),
+            ]),
+        )?;
+        if let Some(job) = cancelled {
+            return Ok(job);
+        }
+        let current = self
+            .get_job(&TenantCtx::Single(ctx.clone()), job_id)?
+            .ok_or_else(|| {
+                CodedError::new(
+                    grdr_ports::CODE_JOBS_NOT_FOUND,
+                    format!("Job `{job_id}` was not found."),
+                    "Verify job_id and organisation context.",
+                )
+            })?;
+        Err(grdr_ports::cancellation_refusal(&current).unwrap_or_else(stale_fence))
     }
 
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError> {
