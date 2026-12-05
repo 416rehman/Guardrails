@@ -1591,12 +1591,9 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         principal_id: "usr_acme".into(),
         tenant_id: "org-acme".into(),
         plane: AuthPlane::Console,
-        scopes: vec![
-            "identity:read".into(),
-            "identity:write".into(),
-            "privacy:write".into(),
-            "comply:write".into(),
-        ],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["auditor".into(), "owner".into(), "privacy-officer".into()],
+        token_scopes: vec![],
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     app.update_privacy_config_with_auth(

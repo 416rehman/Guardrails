@@ -187,7 +187,10 @@ pub async fn live_stream(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.live_tx.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(move |msg| match msg {
-        Ok(event) if event.tenant == auth.tenant_id && auth.allows_scope(event.scope) => {
+        Ok(event)
+            if event.tenant == auth.tenant_id
+                && crate::access::permits(&state.kv, &auth, event.permission) =>
+        {
             let event = event.event;
             let topic = event.topic.clone();
             let proto_ev = live_event_to_proto(&event);

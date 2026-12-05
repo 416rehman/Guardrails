@@ -12,7 +12,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind, ServerSecurityConfig};
 use crate::federation::FederationState;
 
 use super::{
@@ -70,7 +70,9 @@ pub(super) async fn require_mcp_bearer(
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,
         plane: AuthPlane::Console,
-        scopes: verified.scopes,
+        kind: PrincipalKind::AgentSession,
+        roles: Vec::new(),
+        token_scopes: verified.scopes,
         confirmation: ConfirmAssertion::None,
     });
     next.run(request).await

@@ -259,7 +259,7 @@ impl AppState {
                 drop(guard);
                 self.emit_live(
                     &auth.tenant_id,
-                    "privacy:read",
+                    "privacy.settings.read",
                     "privacy.updated",
                     "Proposed works-council downgrade awaiting co-approver quorum".to_owned(),
                     None,
@@ -326,7 +326,7 @@ impl AppState {
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "privacy:read",
+            "privacy.settings.read",
             "privacy.updated",
             "Updated compliance privacy profile and retention windows".to_owned(),
             None,
@@ -382,7 +382,7 @@ impl AppState {
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "inventory:read",
+            "inventory.read",
             "inventory.device",
             "Updated local endpoint protection profile".to_owned(),
             None,

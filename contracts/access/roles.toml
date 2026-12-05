@@ -1,0 +1,165 @@
+# Built-in roles: one set of catalogue permissions per job (design/21 section 7, D-55).
+#
+# Roles only reference ids from `permissions.toml`. Organisations add custom roles from the same
+# catalogue; the base policies in `console.cedar` still apply to every role. No built-in role holds
+# both `policy.draft.write` and `response.execute`.
+
+schema = "grdr.access.roles.v1alpha1"
+
+[[role]]
+id = "owner"
+realm = "console"
+name = "Owner"
+summary = "Runs the organisation: people, roles, sign-in, devices, keys, integrations and the provider workspace."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "device.enrol", "device.manage", "keys.read", "integration.read", "integration.write",
+  "idp.read", "idp.manage", "account.read", "role.read", "role.assign", "audit.read",
+  "compliance.read", "compliance.export", "access.evaluate", "step_up.request",
+  "report.read", "delegation.use", "baseline.assign",
+]
+
+[[role]]
+id = "policy-author"
+realm = "console"
+name = "Policy author"
+summary = "Writes rules and policy changes. Cannot approve their own changes."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "policy.change.propose", "policy.draft.write", "access.evaluate", "step_up.request",
+]
+
+[[role]]
+id = "policy-contributor"
+realm = "console"
+name = "Policy contributor"
+summary = "Proposes policy changes for a policy approver to decide."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "policy.change.propose",
+]
+
+[[role]]
+id = "policy-approver"
+realm = "console"
+name = "Policy approver"
+summary = "Approves other people's policy changes and agents' exception requests."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "policy.change.approve", "exception.approve", "step_up.request",
+]
+
+[[role]]
+id = "responder"
+realm = "console"
+name = "Responder"
+summary = "Triages findings and freezes or kills agents, up to the whole organisation."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "finding.update", "response.execute", "response.execute.wide", "step_up.request",
+]
+
+[[role]]
+id = "investigator"
+realm = "console"
+name = "Investigator"
+summary = "Investigates findings and may ask to see who is behind a pseudonym."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "finding.update", "reidentify.request",
+]
+
+[[role]]
+id = "content-reader"
+realm = "console"
+name = "Content reader"
+summary = "Reads session metadata and may ask to see who is behind a pseudonym."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "reidentify.request",
+]
+
+[[role]]
+id = "auditor"
+realm = "console"
+name = "Auditor"
+summary = "Reads everything except content, including the audit log. Changes nothing."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "keys.read", "integration.read", "idp.read", "account.read", "role.read", "audit.read",
+  "privacy.settings.read", "compliance.read",
+]
+
+[[role]]
+id = "privacy-officer"
+realm = "console"
+name = "Privacy officer"
+summary = "Owns privacy settings, re-identification approvals, legal holds and compliance evidence."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "privacy.settings.read", "privacy.settings.write", "reidentify.approve", "audit.read",
+  "compliance.read", "compliance.settings.write", "compliance.export", "legal_hold.manage",
+  "step_up.request",
+]
+
+[[role]]
+id = "provider-policy-technician"
+realm = "console"
+name = "Provider policy technician"
+summary = "A provider's technician who writes and approves policy, devices and integrations inside a delegation."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "policy.change.propose", "policy.draft.write", "policy.change.approve", "exception.approve",
+  "device.enrol", "device.manage", "integration.read", "integration.write", "step_up.request",
+]
+
+[[role]]
+id = "provider-response-technician"
+realm = "console"
+name = "Provider response technician"
+summary = "A provider's technician who triages findings and responds on devices and sessions inside a delegation."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "finding.update", "response.execute", "step_up.request",
+]
+
+[[role]]
+id = "provider-reader"
+realm = "console"
+name = "Provider reader"
+summary = "A provider's read-only view of its customers' organisations."
+permissions = [
+  "overview.read", "inventory.read", "session.metadata.read", "finding.read", "policy.read",
+  "report.read",
+]
+
+[[role]]
+id = "gateway"
+realm = "console"
+name = "Gateway"
+summary = "A service account for an AI gateway or proxy that asks for Verdicts and access decisions."
+permissions = ["verdict.evaluate", "access.evaluate", "access.evaluate.any"]
+
+[[role]]
+id = "platform-operator"
+realm = "operator"
+name = "Platform operator"
+summary = "Runs the deployment: settings, health, upgrades, backups and keys."
+permissions = [
+  "deployment.read", "deployment.manage", "setting.read", "setting.write", "backup.run",
+  "operator_audit.read", "key.read",
+]
+
+[[role]]
+id = "gitops-operator"
+realm = "operator"
+name = "GitOps operator"
+summary = "Binds the policy GitOps source and signs lock changes with a registered approval key."
+permissions = ["deployment.read", "setting.read", "gitops.manage"]
+
+[[role]]
+id = "platform-observer"
+realm = "operator"
+name = "Platform observer"
+summary = "Sees deployment health, settings, keys and the Operator audit log. Changes nothing."
+permissions = ["deployment.read", "setting.read", "operator_audit.read", "key.read"]

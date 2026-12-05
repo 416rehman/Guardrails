@@ -225,7 +225,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         error_detail(cross_tenant).await["message"]
             .as_str()
             .unwrap()
-            .contains("provider:act_as")
+            .contains("delegation.use")
     );
 
     let proposal = send(
@@ -245,7 +245,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     let change: Value =
         serde_json::from_slice(&to_bytes(proposal.into_body(), 32_768).await.unwrap()).unwrap();
     let change_id = change["change"]["id"].as_str().unwrap();
-    let forbidden = send(
+    let submitted = send(
         &app,
         local_request(
             Method::POST,
@@ -259,7 +259,13 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         "{}",
     )
     .await;
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(submitted.status(), StatusCode::OK);
+    let submitted: Value =
+        serde_json::from_slice(&to_bytes(submitted.into_body(), 32_768).await.unwrap()).unwrap();
+    assert_eq!(
+        submitted["change"]["state"], "AWAITING_APPROVAL",
+        "the local Console only proposes, so its widening change waits for an approver"
+    );
 
     let prior_mode = state_privacy(&app, &cookie).await;
     let invalid = send(
@@ -427,7 +433,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
             Account {
                 id: LAUNCH_PRINCIPAL_ID.into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec![],
+                roles: vec![],
             },
             SignIn::LocalConsole,
         ),

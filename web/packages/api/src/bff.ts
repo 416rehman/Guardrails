@@ -12,7 +12,7 @@ import {
 export interface BffAccount {
   id: string;
   tenant: string;
-  scopes: string[];
+  roles: string[];
 }
 
 export type BffSignInMethod = "local_console" | "passkey" | "oidc" | "saml";

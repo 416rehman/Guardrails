@@ -83,7 +83,7 @@ impl AppState {
 
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "activity:read",
+            "session.metadata.read",
             "session.verdict",
             format!(
                 "{:?} {} -> {}",
@@ -314,7 +314,7 @@ impl AppState {
         if committed_records > 0 {
             self.emit_live(
                 crate::auth::DEFAULT_TENANT,
-                "activity:read",
+                "session.metadata.read",
                 "uplink.batch",
                 format!("Ingested {committed_records} endpoint trace record(s)"),
                 None,

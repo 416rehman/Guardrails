@@ -15,7 +15,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, constant_time_eq, single_header};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind, constant_time_eq, single_header,
+};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::{
@@ -235,15 +237,18 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
         principal_id: session.account.id,
         tenant_id: session.account.tenant,
         plane: AuthPlane::Console,
-        scopes: session.account.scopes,
+        kind: PrincipalKind::Person,
+        roles: session.account.roles,
+        token_scopes: Vec::new(),
         confirmation: ConfirmAssertion::None,
     };
     let active = Arc::clone(&bff);
+    let kv = bff.kv.clone();
     let active_key = key.clone();
     let stream = BroadcastStream::new(rx).filter_map(move |message| {
-        let event = message
-            .ok()
-            .filter(|event| event.tenant == auth.tenant_id && auth.allows_scope(event.scope));
+        let event = message.ok().filter(|event| {
+            event.tenant == auth.tenant_id && crate::access::permits(&kv, &auth, event.permission)
+        });
         let event = event.and_then(|event| {
             active.read_session(&active_key).ok()?;
             let topic = event.event.topic.clone();
@@ -285,7 +290,7 @@ mod tests {
                 .issue(Account {
                     id: "acc_user".into(),
                     tenant: DEFAULT_TENANT.into(),
-                    scopes: vec![],
+                    roles: vec![],
                 })
                 .unwrap();
             let cookie = issued.to_str().unwrap().split(';').next().unwrap();

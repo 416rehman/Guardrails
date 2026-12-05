@@ -25,7 +25,9 @@ fn auth(tenant: &str) -> AuthContext {
         principal_id: "alice".into(),
         tenant_id: tenant.into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+        token_scopes: vec![],
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }

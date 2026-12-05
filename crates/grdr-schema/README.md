@@ -9,6 +9,7 @@ Contributors and anyone embedding the decision engine. Operators change values b
 ## What it holds
 
 - The Cedar schemas for the endpoint, console and operator planes, embedded from [`contracts/cedar/`](../../contracts/cedar/), with functions to parse a schema and to check a policy against it.
+- The permission catalogue and built-in roles from [`contracts/access/`](../../contracts/access/) (`access::catalogue`), and the Console and Operator Cedar built from them (`access_cedar`): one action and one permit per permission, plus the base forbids.
 - The operating limits (timeouts, size caps, retry budgets) embedded from [`contracts/limits.toml`](../../contracts/limits.toml), with a typed loader (`load_embedded_limits`) that rejects invalid files.
 - The brand identity (product name, namespaces) and display strings.
 - Data classes and capture levels that decide what a record may contain.

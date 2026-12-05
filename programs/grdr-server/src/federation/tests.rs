@@ -39,7 +39,8 @@ fn test_security_config() -> ServerSecurityConfig {
             principal_id: "usr_bob".into(),
             tenant_id: "org-default".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["identity:read".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["auditor".into(), "policy-author".into()],
             assurance: ConfirmAssertion::None,
         },
     );
@@ -49,7 +50,8 @@ fn test_security_config() -> ServerSecurityConfig {
             principal_id: "usr_alice".into(),
             tenant_id: "org-default".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["identity:write".into(), "identity:read".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["owner".into(), "auditor".into()],
             assurance: ConfirmAssertion::None,
         },
     );
@@ -59,7 +61,8 @@ fn test_security_config() -> ServerSecurityConfig {
             principal_id: "usr_acme".into(),
             tenant_id: "org-acme".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["identity:write".into(), "identity:read".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["owner".into(), "auditor".into()],
             assurance: ConfirmAssertion::None,
         },
     );
@@ -138,8 +141,12 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         .public_origin("0.0.0.0:8787".parse().expect("listener address"))
         .expect("configured public URL");
     let fed = FederationState::try_new(state.clone(), issuer.clone(), None).expect("federation");
-    let app =
-        routes::build_console_router_with_federation(state, None, test_security_config(), fed);
+    let app = routes::build_console_router_with_federation(
+        state.clone(),
+        None,
+        test_security_config(),
+        fed,
+    );
     let tok = Some("console-secret");
 
     let (st_disc, disc) = send_json(
@@ -933,102 +940,147 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     assert_eq!(st_txn_capped, StatusCode::OK);
     assert!(txn_capped["expires_in"].as_i64().expect("exp") <= 60);
 
-    let (st_az_deny_caller, _) = send_json(
-        &app,
+    authzen_decides_with_catalogue_cedar(&state, &app, tok).await;
+}
+
+async fn evaluate(
+    app: &axum::Router,
+    caller: Option<&str>,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    send_json(
+        app,
         "POST",
         "/access/v1/evaluation",
+        caller,
+        &[],
+        Some(body),
+    )
+    .await
+}
+
+async fn authzen_decides_with_catalogue_cedar(
+    state: &AppState,
+    app: &axum::Router,
+    tok: Option<&str>,
+) {
+    state.role_bindings.bind(
+        "org-default",
+        "usr_alice",
+        crate::access::Binding {
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["content-reader".into()],
+        },
+    );
+    let read_device = |subject: serde_json::Value| {
+        serde_json::json!({
+            "subject": subject,
+            "action": {"name": "inventory.read"},
+            "resource": {"type": "Device", "id": "dev_1"}
+        })
+    };
+    let alice_agent = serde_json::json!({"type": "agent", "id": "agi_alice_1"});
+
+    let (status, _) = evaluate(
+        app,
         Some("ordinary-caller"),
-        &[],
-        Some(serde_json::json!({
-            "subject": {"type": "agent", "id": "agi_alice_1"},
-            "action": {"name": "invoke"},
-            "resource": {"type": "mcp_tool", "id": "tool_fs"}
-        })),
+        read_device(alice_agent.clone()),
     )
     .await;
-    assert_eq!(st_az_deny_caller, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "only access.evaluate.any asserts another subject"
+    );
 
-    let (st_az_disc, az_disc) = send_json(
-        &app,
-        "POST",
-        "/access/v1/evaluation",
+    let (status, allowed) = evaluate(app, tok, read_device(alice_agent.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        allowed["decision"], true,
+        "the agent acts with its sponsor's roles"
+    );
+
+    let (_, disconnected) = evaluate(
+        app,
         tok,
-        &[],
-        Some(serde_json::json!({
-            "subject": {"type": "agent", "id": "agi_disc_1"},
-            "action": {"name": "invoke"},
-            "resource": {"type": "mcp_tool", "id": "tool_fs"}
-        })),
+        read_device(serde_json::json!({"type": "agent", "id": "agi_disc_1"})),
     )
     .await;
-    assert_eq!(st_az_disc, StatusCode::OK);
-    assert_eq!(az_disc["decision"], false);
+    assert_eq!(disconnected["decision"], false);
 
-    let (st_az_ok, az_ok) = send_json(
-        &app,
-        "POST",
-        "/access/v1/evaluation",
+    for (action, resource) in [
+        ("finding.update", "Finding"),
+        ("invoke", "mcp_tool"),
+        ("inventory.read", "Finding"),
+        ("setting.write", "DeploymentSetting"),
+    ] {
+        let (status, refused) = evaluate(
+            app,
+            tok,
+            serde_json::json!({
+                "subject": alice_agent,
+                "action": {"name": action},
+                "resource": {"type": resource, "id": "res_1"}
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(refused["decision"], false, "{action} on {resource}");
+    }
+
+    let (_, unbound) = evaluate(
+        app,
         tok,
-        &[],
-        Some(serde_json::json!({
-            "subject": {"type": "agent", "id": "agi_alice_1"},
-            "action": {"name": "invoke"},
-            "resource": {"type": "mcp_tool", "id": "tool_fs"}
-        })),
-    )
-    .await;
-    assert_eq!(st_az_ok, StatusCode::OK);
-    assert_eq!(az_ok["decision"], true);
-
-    let (st_az_ctx, az_ctx) = send_json(
-        &app,
-        "POST",
-        "/access/v1/evaluation",
-        Some("ordinary-caller"),
-        &[],
-        Some(serde_json::json!({
+        serde_json::json!({
             "subject": {"type": "user", "id": "usr_bob"},
-            "action": {"name": "invoke"},
-            "resource": {"type": "mcp_tool", "id": "tool_fs"},
-            "context": {"agi_id": "agi_disc_1"}
-        })),
+            "action": {"name": "policy.draft.write"},
+            "resource": {"type": "PolicyRule", "id": "rule_1"}
+        }),
     )
     .await;
-    assert_eq!(st_az_ctx, StatusCode::OK);
-    assert_eq!(az_ctx["decision"], false);
+    assert_eq!(
+        unbound["decision"], false,
+        "usr_bob is bound only through its token"
+    );
 
-    let (st_az_non_str, az_non_str) = send_json(
-        &app,
-        "POST",
-        "/access/v1/evaluation",
+    let (status, own) = evaluate(
+        app,
         Some("ordinary-caller"),
-        &[],
-        Some(serde_json::json!({
+        serde_json::json!({
             "subject": {"type": "user", "id": "usr_bob"},
-            "action": {"name": "invoke"},
-            "resource": {"type": "mcp_tool", "id": "tool_fs"},
-            "context": {"agi_id": 123}
-        })),
+            "action": {"name": "policy.draft.write"},
+            "resource": {"type": "PolicyRule", "id": "rule_1"}
+        }),
     )
     .await;
-    assert_eq!(st_az_non_str, StatusCode::OK);
-    assert_eq!(az_non_str["decision"], false);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(own["decision"], true);
 
-    let (st_az_bad_type, az_bad_type) = send_json(
-        &app,
-        "POST",
-        "/access/v1/evaluation",
+    for context in [
+        serde_json::json!({"agi_id": "agi_disc_1"}),
+        serde_json::json!({"agi_id": 123}),
+    ] {
+        let (_, in_session) = evaluate(
+            app,
+            Some("ordinary-caller"),
+            serde_json::json!({
+                "subject": {"type": "user", "id": "usr_bob"},
+                "action": {"name": "policy.read"},
+                "resource": {"type": "PolicyPack", "id": "pack_1"},
+                "context": context
+            }),
+        )
+        .await;
+        assert_eq!(in_session["decision"], false);
+    }
+
+    let (_, unknown_subject) = evaluate(
+        app,
         tok,
-        &[],
-        Some(serde_json::json!({
-            "subject": {"type": "service_account", "id": "svc_1"},
-            "action": {"name": "invoke"},
-            "resource": {"type": "mcp_tool", "id": "tool_fs"}
-        })),
+        read_device(serde_json::json!({"type": "service_account", "id": "svc_1"})),
     )
     .await;
-    assert_eq!(st_az_bad_type, StatusCode::OK);
-    assert_eq!(az_bad_type["decision"], false);
+    assert_eq!(unknown_subject["decision"], false);
 }
 
 #[tokio::test]

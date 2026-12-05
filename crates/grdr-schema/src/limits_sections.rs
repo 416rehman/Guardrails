@@ -317,6 +317,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "suspended_grace_days",
             "free_inactive_days",
             "structural_default_retention_days",
+            "custom_roles_max",
         ],
     ),
     (

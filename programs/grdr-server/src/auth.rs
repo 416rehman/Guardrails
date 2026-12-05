@@ -42,6 +42,15 @@ pub enum AuthPlane {
     Device,
 }
 
+/// What kind of caller a credential belongs to; it picks the Cedar principal type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalKind {
+    Person,
+    ServiceAccount,
+    AgentSession,
+    Device,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAssertion {
     None,
@@ -55,7 +64,8 @@ pub struct PrincipalIdentity {
     pub principal_id: String,
     pub tenant_id: String,
     pub plane: AuthPlane,
-    pub scopes: Vec<String>,
+    pub kind: PrincipalKind,
+    pub roles: Vec<String>,
     pub assurance: ConfirmAssertion,
 }
 
@@ -64,7 +74,11 @@ pub struct AuthContext {
     pub principal_id: String,
     pub tenant_id: String,
     pub plane: AuthPlane,
-    pub scopes: Vec<String>,
+    pub kind: PrincipalKind,
+    /// Built-in or custom role ids bound to the principal.
+    pub roles: Vec<String>,
+    /// OAuth scopes of a delegated access token (agent sessions only).
+    pub token_scopes: Vec<String>,
     pub confirmation: ConfirmAssertion,
 }
 
@@ -174,17 +188,9 @@ impl ConfirmAssertion {
 }
 
 impl AuthContext {
-    pub fn allows_scope(&self, required: &str) -> bool {
-        if required.is_empty() {
-            return true;
-        }
-        let service_prefix = required
-            .split_once(':')
-            .map(|(ns, _)| format!("{ns}:*"))
-            .unwrap_or_default();
-        self.scopes.iter().any(|s| {
-            s == "*" || s == required || (!service_prefix.is_empty() && s == &service_prefix)
-        })
+    /// Whether a delegated access token carries an OAuth scope.
+    pub fn has_token_scope(&self, scope: &str) -> bool {
+        self.token_scopes.iter().any(|s| s == scope)
     }
 }
 

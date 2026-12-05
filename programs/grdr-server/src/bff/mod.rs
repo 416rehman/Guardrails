@@ -25,7 +25,9 @@ use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind, single_header,
+};
 use crate::auth_principals::parse_confirm_assertion;
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
@@ -44,7 +46,8 @@ pub(crate) const OPERATOR_TENANT: &str = "operator-realm";
 pub(crate) struct Account {
     pub id: String,
     pub tenant: String,
-    pub scopes: Vec<String>,
+    /// Built-in or custom roles bound to the account.
+    pub roles: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,8 +243,10 @@ impl Bff {
         let auth = AuthContext {
             principal_id: session.value.account.id,
             tenant_id: session.value.account.tenant,
-            scopes: session.value.account.scopes,
             plane,
+            kind: PrincipalKind::Person,
+            roles: session.value.account.roles,
+            token_scopes: Vec::new(),
             confirmation,
         };
         if plane == AuthPlane::Operator && operator_policy::requires_passkey(request.uri().path()) {

@@ -295,11 +295,27 @@ pub(super) fn validate_accounts(
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
             })
-            && account.scopes.iter().all(|scope| {
-                crate::principals::is_valid_plane_scope(bff.plane.as_auth_plane(), scope)
-            })
+            && account
+                .roles
+                .iter()
+                .all(|role| crate::access::is_bindable_role(bff.plane.as_auth_plane(), role))
     });
-    if allowed { Ok(()) } else { Err(Error::Invalid) }
+    if !allowed {
+        return Err(Error::Invalid);
+    }
+    if bff.plane == BrowserPlane::Console {
+        for account in accounts.values() {
+            bff.app.role_bindings.bind(
+                &account.tenant,
+                &account.id,
+                crate::access::Binding {
+                    kind: crate::auth::PrincipalKind::Person,
+                    roles: account.roles.clone(),
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn binding_key(provider: &[&str], subject: &str) -> Result<String, Error> {

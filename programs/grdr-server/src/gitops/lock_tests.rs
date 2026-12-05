@@ -468,7 +468,7 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
             "id": "op-file",
             "tenant": "operator-realm",
             "plane": "operator",
-            "scopes": ["policy:read", "policy:write"],
+            "roles": ["gitops-operator"],
             "token_sha256": digest,
             "step_up_public_key": operator_key("op-file").public_key_b64(),
         }],
@@ -497,7 +497,7 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     assert_eq!(
         st_built_in,
         StatusCode::FORBIDDEN,
-        "the built-in operator carries no policy:write"
+        "the built-in operator does not hold gitops.manage"
     );
     let (st_file, bound) = send_req(
         &op_app,

@@ -96,18 +96,28 @@ pub fn schema_source(plane: CedarPlane) -> &'static str {
     }
 }
 
+/// The schema of a plane. The Console and Operator planes add one action per catalogue permission
+/// to the entity types of their schema file (see [`crate::access_cedar`]).
 pub fn parse_schema(plane: CedarPlane) -> Result<Schema, CedarSchemaError> {
+    if plane != CedarPlane::Runtime {
+        return crate::access_cedar::realm_schema(plane);
+    }
     let (schema, _warnings) =
-        Schema::from_cedarschema_str(schema_source(plane)).map_err(|err| {
-            CedarSchemaError::SchemaParse {
-                plane,
-                detail: err.to_string(),
-            }
+        Schema::from_cedarschema_str(V1ALPHA1).map_err(|err| CedarSchemaError::SchemaParse {
+            plane,
+            detail: err.to_string(),
         })?;
     Ok(schema)
 }
 
 pub fn validate_policy_source(
+    plane: CedarPlane,
+    source: &str,
+) -> Result<PolicySet, CedarSchemaError> {
+    validate_policy_set(plane, source)
+}
+
+pub(crate) fn validate_policy_set(
     plane: CedarPlane,
     source: &str,
 ) -> Result<PolicySet, CedarSchemaError> {
@@ -187,20 +197,20 @@ mod tests {
         let console_policy = r#"
             permit (
                 principal is Grdr::Console::User,
-                action == Grdr::Console::Action::"policy.approve",
-                resource is Grdr::Console::PolicyRule
+                action == Grdr::Console::Action::"policy.change.approve",
+                resource is Grdr::Console::PolicyChange
             )
-            when { context.roles.contains("policy-approver") && context.person_proof_age_s <= 300 };
+            when { context.person_proof_age_s <= 300 };
         "#;
         assert!(validate_policy_source(CedarPlane::Console, console_policy).is_ok());
 
         let operator_policy = r#"
             permit (
                 principal is Grdr::Operator::OperatorUser,
-                action == Grdr::Operator::Action::"key.rotate",
-                resource is Grdr::Operator::SigningKey
+                action == Grdr::Operator::Action::"setting.write",
+                resource is Grdr::Operator::DeploymentSetting
             )
-            when { context.roles.contains("operator-admin") && context.person_proof_age_s <= 300 };
+            when { context.person_proof_age_s <= 300 };
         "#;
         assert!(validate_policy_source(CedarPlane::Operator, operator_policy).is_ok());
 
@@ -216,35 +226,12 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_session_cannot_make_a_console_approval_request() {
-        let schema = parse_schema(CedarPlane::Console).unwrap();
-        let action = r#"Grdr::Console::Action::"policy.approve""#.parse().unwrap();
-        let context = cedar_policy::Context::from_json_value(
-            serde_json::json!({
-                "roles": ["policy-approver"],
-                "token_scopes": ["policy:approve"],
-                "person_proof_age_s": 0,
-                "lineage": []
-            }),
-            Some((&schema, &action)),
-        )
-        .unwrap();
-        let request_error = |principal: &str| {
-            cedar_policy::Request::new(
-                principal.parse().unwrap(),
-                action.clone(),
-                r#"Grdr::Console::PolicyRule::"rule""#.parse().unwrap(),
-                context.clone(),
-                Some(&schema),
-            )
-            .err()
-        };
-        assert!(request_error(r#"Grdr::Console::User::"approver""#).is_none());
+    fn a_console_action_outside_the_catalogue_does_not_validate() {
+        let unknown =
+            r#"permit (principal, action == Grdr::Console::Action::"policy.approve", resource);"#;
         assert!(matches!(
-            request_error(r#"Grdr::Console::AgentSession::"session""#),
-            Some(cedar_policy::RequestValidationError::InvalidPrincipalType(
-                _
-            ))
+            validate_policy_source(CedarPlane::Console, unknown),
+            Err(CedarSchemaError::PolicyValidation { .. })
         ));
     }
 }

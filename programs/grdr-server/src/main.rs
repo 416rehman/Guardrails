@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod access;
 mod aip;
 mod auth;
 mod auth_principals;
@@ -283,6 +284,10 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
+    if let Err(message) = access::preflight() {
+        error!(message = %message, "The permission catalogue did not load");
+        return ExitCode::FAILURE;
+    }
     let bound = match listeners::bind(&boot).await {
         Ok(bound) => bound,
         Err(failure) => {
@@ -303,6 +308,10 @@ async fn main() -> ExitCode {
         error!(code = CODE_STARTUP_AUTH, reason = %reason, "Invalid --trusted-proxies entry");
         return ExitCode::FAILURE;
     }
+
+    state
+        .role_bindings
+        .bind_principals(principals.by_token_sha256.values());
 
     let mut security = ServerSecurityConfig {
         api_token: tokens.api.map(SecretToken::from_zeroizing),

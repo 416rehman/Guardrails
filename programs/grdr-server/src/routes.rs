@@ -269,6 +269,22 @@ pub fn build_console_router_with_federation(
             post(rpc::tenancy::update_privacy_config),
         )
         .route(
+            "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
+            get(rpc::roles::list_roles).post(rpc::roles::list_roles),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
+            post(rpc::roles::create_role),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
+            post(rpc::roles::update_role),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
+            post(rpc::roles::delete_role),
+        )
+        .route(
             "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
             get(rpc::response::list_approvals).post(rpc::response::list_approvals),
         )

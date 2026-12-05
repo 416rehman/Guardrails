@@ -104,13 +104,10 @@ mod tests {
     }
 
     #[test]
-    fn method_descriptors_enforce_scope_audit_rate_and_mcp_policy_boundary() {
+    fn method_descriptors_enforce_permission_audit_rate_and_mcp_policy_boundary() {
         assert!(!ALL_METHODS.is_empty());
-        for method in ALL_METHODS
-            .iter()
-            .chain(crate::common::SURFACES_AND_OPERATOR_METHODS.iter())
-        {
-            assert!(!method.scope.is_empty());
+        for method in crate::common::served_methods() {
+            assert!(!method.permission.is_empty());
             assert!(method.path.starts_with('/'));
             assert_ne!(method.rate_class, RateClass::Unspecified);
             assert_ne!(method.audit, AuditClass::Unspecified);

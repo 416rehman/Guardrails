@@ -1,61 +1,46 @@
-// Canonical Cedar 4.x schema for the Guardrails ADR Console API plane (v1alpha1).
-// Governing spec: docs/design/23-api-policy-as-code-and-mcp-server.md section 6.
+// Canonical Cedar 4.x schema for the Guardrails ADR Console API plane (v1alpha1): entity types and
+// the request context. Actions are not declared here: `grdr-schema` adds one action per
+// `contracts/access/permissions.toml` entry of the `console` realm, so a permission is named once.
+// Governing spec: docs/design/21-tenancy-keys-and-access.md section 7, design/23 section 6.
 namespace Grdr::Console {
+  // A catalogue permission. Roles are members of the permissions they grant.
+  entity Permission;
+  // A built-in or custom role.
+  entity Role in [Permission, Organisation];
+
   entity Organisation;
   entity Group in [Organisation];
-  entity User in [Group] {
-    pseudonym: String,
+  entity User in [Group, Organisation, Role] {
+    subject: String,
   };
-  entity ServiceAccount in [Group];
-  entity AgentSession in [User, Group];
+  entity ServiceAccount in [Group, Organisation, Role] {
+    subject: String,
+  };
+  // An agent acting through a delegated token: a member of the person it acts for and of the
+  // permissions its token carries.
+  entity AgentSession in [User, ServiceAccount, Organisation, Permission] {
+    subject: String,
+  };
 
-  entity PolicyPack in [Group, Organisation];
-  entity PolicyRule in [PolicyPack, Group, Organisation];
-  entity Approval in [Group, Organisation];
-  entity Finding in [Group, Organisation];
-  entity Incident in [Group, Organisation];
-  entity Device in [Group, Organisation];
+  entity Device in [Organisation];
+  entity Session in [Organisation];
+  entity Finding in [Organisation];
+  entity Approval in [Organisation];
+  entity PolicyPack in [Organisation];
+  entity PolicyRule in [PolicyPack, Organisation];
+  entity PolicyChange in [Organisation] {
+    author?: String,
+  };
+  entity EnrolmentKey in [Organisation];
+  entity Integration in [Organisation];
+  entity IdentityProvider in [Organisation];
+  entity AuditLog in [Organisation];
+  entity PrivacySettings in [Organisation];
+  entity Reidentification in [Organisation];
+  entity Compliance in [Organisation];
+  entity Provider in [Organisation];
 
   type ConsoleContext = {
-    roles: Set<String>,
-    token_scopes: Set<String>,
     person_proof_age_s: Long,
-    lineage: Set<String>,
-  };
-
-  action "policy.read" appliesTo {
-    principal: [User, ServiceAccount, AgentSession],
-    resource: [PolicyPack, PolicyRule],
-    context: ConsoleContext,
-  };
-
-  action "policy.propose" appliesTo {
-    principal: [User, ServiceAccount, AgentSession],
-    resource: [PolicyPack, PolicyRule],
-    context: ConsoleContext,
-  };
-
-  action "policy.approve" appliesTo {
-    principal: [User, ServiceAccount],
-    resource: [PolicyPack, PolicyRule],
-    context: ConsoleContext,
-  };
-
-  action "approval.decide" appliesTo {
-    principal: [User, ServiceAccount],
-    resource: [Approval],
-    context: ConsoleContext,
-  };
-
-  action "finding.update" appliesTo {
-    principal: [User, ServiceAccount, AgentSession],
-    resource: [Finding, Incident],
-    context: ConsoleContext,
-  };
-
-  action "killswitch.set" appliesTo {
-    principal: [User, ServiceAccount],
-    resource: [Device, Organisation],
-    context: ConsoleContext,
   };
 }

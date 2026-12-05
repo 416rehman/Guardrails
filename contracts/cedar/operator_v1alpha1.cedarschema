@@ -1,39 +1,23 @@
-// Canonical Cedar 4.x schema for the Guardrails ADR Operator control plane (v1alpha1).
+// Canonical Cedar 4.x schema for the Guardrails ADR Operator control plane (v1alpha1): entity types
+// and the request context. `grdr-schema` adds one action per `contracts/access/permissions.toml`
+// entry of the `operator` realm.
 // Governing spec: docs/design/23-api-policy-as-code-and-mcp-server.md section 15, D-70.
 namespace Grdr::Operator {
-  entity OperatorUser;
-  entity OperatorServiceAccount;
-  entity DeploymentSetting;
-  entity Organisation;
-  entity SigningKey;
+  entity Permission;
+  entity Role in [Permission];
+
+  entity OperatorUser in [Role] {
+    subject: String,
+  };
+  entity OperatorServiceAccount in [Role] {
+    subject: String,
+  };
+  entity Deployment;
+  entity DeploymentSetting in [Deployment];
+  entity OperatorAuditLog in [Deployment];
+  entity SigningKey in [Deployment];
 
   type OperatorContext = {
-    roles: Set<String>,
-    token_scopes: Set<String>,
     person_proof_age_s: Long,
-  };
-
-  action "setting.read" appliesTo {
-    principal: [OperatorUser, OperatorServiceAccount],
-    resource: [DeploymentSetting],
-    context: OperatorContext,
-  };
-
-  action "setting.write" appliesTo {
-    principal: [OperatorUser, OperatorServiceAccount],
-    resource: [DeploymentSetting],
-    context: OperatorContext,
-  };
-
-  action "org.provision" appliesTo {
-    principal: [OperatorUser, OperatorServiceAccount],
-    resource: [Organisation],
-    context: OperatorContext,
-  };
-
-  action "key.rotate" appliesTo {
-    principal: [OperatorUser, OperatorServiceAccount],
-    resource: [SigningKey],
-    context: OperatorContext,
   };
 }

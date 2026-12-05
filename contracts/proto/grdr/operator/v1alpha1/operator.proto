@@ -187,7 +187,7 @@ service OperatorPlaneService {
   // Lists runtime configuration revisions.
   rpc ListRuntimeRevisions(ListRuntimeRevisionsRequest) returns (ListRuntimeRevisionsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:config:read";
+    option (grdr.common.v1alpha1.permission) = "setting.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -196,7 +196,7 @@ service OperatorPlaneService {
 
   // Validates and stages a runtime configuration revision.
   rpc StageRuntimeRevision(StageRuntimeRevisionRequest) returns (StageRuntimeRevisionResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:config:write";
+    option (grdr.common.v1alpha1.permission) = "setting.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -205,7 +205,7 @@ service OperatorPlaneService {
 
   // Rolls a validated runtime configuration revision across targets with health rollback.
   rpc ApplyRuntimeRevision(ApplyRuntimeRevisionRequest) returns (ApplyRuntimeRevisionResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:config:apply";
+    option (grdr.common.v1alpha1.permission) = "setting.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
@@ -215,7 +215,7 @@ service OperatorPlaneService {
   // Lists target and port health across the local cell.
   rpc ListTargetHealth(ListTargetHealthRequest) returns (ListTargetHealthResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:health:read";
+    option (grdr.common.v1alpha1.permission) = "deployment.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_NONE;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_HEALTH;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -225,7 +225,7 @@ service OperatorPlaneService {
   // Lists operator-realm tamper-evident audit records.
   rpc ListOperatorAudit(ListOperatorAuditRequest) returns (ListOperatorAuditResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:audit:read";
+    option (grdr.common.v1alpha1.permission) = "operator_audit.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;

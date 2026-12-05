@@ -10,96 +10,47 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::ServerSecurityConfig;
 use crate::federation::FederationState;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
+/// MCP access tokens the tests mint: alias, organisation, subject and OAuth scopes. Catalogue
+/// permission ids in the scope are what the agent session may exercise.
+const GRANTS: &[(&str, &str, &str, &str)] = &[
+    ("tok-no-mcp", "org-1", "user-1", "console:read"),
+    ("tok-mcp-read", "org-1", "analyst", "mcp:read"),
+    (
+        "tok-mcp-full",
+        "org-1",
+        "responder",
+        "mcp:read mcp:propose mcp:api-read overview.read",
+    ),
+    (
+        "tok-mcp-no-underlying",
+        "org-1",
+        "limited-rpc",
+        "mcp:read mcp:api-read",
+    ),
+    (
+        "tok-mcp-other-agent",
+        "org-1",
+        "other",
+        "mcp:read mcp:propose",
+    ),
+    ("tok-mcp-org2", "org-2", "org2", "mcp:read mcp:propose"),
+    (
+        "tok-mcp-inventory",
+        "org-1",
+        "analyst",
+        "mcp:read mcp:api-read inventory.read",
+    ),
+];
+
 fn mcp_security() -> ServerSecurityConfig {
-    let mut tokens = BTreeMap::new();
-    tokens.insert(
-        "tok-no-mcp".into(),
-        PrincipalIdentity {
-            principal_id: "user-1".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["console:read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-read".into(),
-        PrincipalIdentity {
-            principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-full".into(),
-        PrincipalIdentity {
-            principal_id: "agent:responder".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec![
-                "mcp:read".into(),
-                "mcp:propose".into(),
-                "mcp:api-read".into(),
-                "overview:read".into(),
-            ],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-no-underlying".into(),
-        PrincipalIdentity {
-            principal_id: "agent:limited-rpc".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:api-read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-other-agent".into(),
-        PrincipalIdentity {
-            principal_id: "agent:other".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:propose".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-org2".into(),
-        PrincipalIdentity {
-            principal_id: "agent:org2".into(),
-            tenant_id: "org-2".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:propose".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-inventory".into(),
-        PrincipalIdentity {
-            principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec![
-                "mcp:read".into(),
-                "mcp:api-read".into(),
-                "inventory:read".into(),
-            ],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
     ServerSecurityConfig {
         api_token: Some("admin".into()),
         cors_origins: vec!["https://console.acme.example:8787".into()],
-        principal_tokens: tokens,
         ..Default::default()
     }
 }
@@ -114,21 +65,11 @@ async fn mcp_app(state: AppState) -> (axum::Router, Tokens, FederationState) {
     let security = mcp_security();
     let fed = FederationState::from_app(state.clone());
     let mut tokens = BTreeMap::new();
-    for (alias, id) in &security.principal_tokens {
-        let subject = id
-            .principal_id
-            .strip_prefix("agent:")
-            .unwrap_or(&id.principal_id);
+    for (alias, tenant, subject, scope) in GRANTS {
         let jwt = fed
-            .mint_test_token(
-                &id.tenant_id,
-                subject,
-                &id.scopes.join(" "),
-                MCP_AUDIENCE,
-                TOKEN_TTL_SECS,
-            )
+            .mint_test_token(tenant, subject, scope, MCP_AUDIENCE, TOKEN_TTL_SECS)
             .await;
-        tokens.insert(alias.clone(), jwt);
+        tokens.insert((*alias).to_owned(), jwt);
     }
     let app = routes::build_console_router_with_federation(state, None, security, fed.clone());
     (app, tokens, fed)
@@ -465,7 +406,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     .await;
     assert!(self_get.get("error").is_some());
 
-    // 2. call_read_method requires underlying RPC scope (`overview:read`)
+    // 2. call_read_method requires the method's permission (`overview.read`)
     let (_, _, missing_underlying) = mcp_rpc(
         &app,
         &tokens["tok-mcp-no-underlying"],
@@ -477,7 +418,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
         missing_underlying["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("overview:read")
+            .contains("overview.read")
     );
 
     // 3. RFC 9728 WWW-Authenticate on unauthenticated POST /mcp + dynamic origin metadata + RFC 8707 aud validation

@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Roles: built-in and custom sets of catalogue permissions (D-55).
+syntax = "proto3";
+
+package grdr.api.tenancy.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/types.proto";
+
+// One entry of the permission catalogue.
+message CataloguePermission {
+  // Stable permission id, such as `policy.change.approve`.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Cedar resource type the permission acts on.
+  string resource_type = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // `read`, `propose` or `write`.
+  string kind = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Whether exercising it can loosen protection or reach more data.
+  bool widens = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // One-line description of what it allows.
+  string summary = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// A role: a named set of catalogue permissions.
+message Role {
+  // Role id, such as `policy-author`.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Display name.
+  string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // What the role is for.
+  string summary = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True for roles shipped with the release; they cannot be changed.
+  bool built_in = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Permission ids the role grants.
+  repeated string permissions = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Custom role version, for optimistic concurrency; 0 for built-in roles.
+  uint64 version = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ListRoles.
+message ListRolesRequest {
+  reserved 900 to 999;
+}
+
+// Response for ListRoles.
+message ListRolesResponse {
+  // Built-in roles followed by the organisation's custom roles.
+  repeated Role roles = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The Console permission catalogue roles are built from.
+  repeated CataloguePermission permissions = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for CreateRole.
+message CreateRoleRequest {
+  // New role id: lowercase words joined by hyphens, unique in the organisation.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Display name.
+  string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // What the role is for.
+  string summary = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Permission ids from the Console catalogue.
+  repeated string permissions = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for CreateRole.
+message CreateRoleResponse {
+  // The stored role.
+  Role role = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for UpdateRole.
+message UpdateRoleRequest {
+  // Custom role id.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Display name.
+  string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // What the role is for.
+  string summary = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Permission ids from the Console catalogue; replaces the current set.
+  repeated string permissions = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Version the change was based on; a newer stored version refuses the update.
+  uint64 version = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for UpdateRole.
+message UpdateRoleResponse {
+  // The stored role.
+  Role role = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for DeleteRole.
+message DeleteRoleRequest {
+  // Custom role id.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for DeleteRole.
+message DeleteRoleResponse {
+  reserved 900 to 999;
+}
+
+// Built-in and custom roles of the organisation.
+service RoleService {
+  // Lists built-in and custom roles with the permission catalogue.
+  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "role.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Creates a custom role from catalogue permissions.
+  rpc CreateRole(CreateRoleRequest) returns (CreateRoleResponse) {
+    option (grdr.common.v1alpha1.permission) = "role.assign";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+  }
+
+  // Replaces a custom role's name, summary and permissions.
+  rpc UpdateRole(UpdateRoleRequest) returns (UpdateRoleResponse) {
+    option (grdr.common.v1alpha1.permission) = "role.assign";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+  }
+
+  // Deletes a custom role.
+  rpc DeleteRole(DeleteRoleRequest) returns (DeleteRoleResponse) {
+    option (grdr.common.v1alpha1.permission) = "role.assign";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+  }
+}

@@ -19,7 +19,7 @@ use crate::auth::AuthContext;
 
 use super::runtime::{
     api_bad_request, api_denied, api_internal, api_not_found, auth_actor, random_token_hex,
-    require_console_scope,
+    require_console_permission,
 };
 use super::types::{
     DeviceCodeRecord, DeviceFlowStatus, DeviceUserBinding, FedError, FederationState,
@@ -125,7 +125,7 @@ pub async fn get_status_list(
     Query(query): Query<StatusListQuery>,
 ) -> Result<impl IntoResponse, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
+    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.read")?;
     if query
         .org_id
         .as_ref()
@@ -226,7 +226,7 @@ pub async fn post_device_authorize(
     Json(req): Json<DeviceAuthorizeConfirmRequest>,
 ) -> Result<Json<DeviceAuthorizeConfirmResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
     if req.os_username.trim().is_empty() || req.idp_subject.trim().is_empty() {
         return Err(api_bad_request("os_username and idp_subject are required"));
     }

@@ -27,7 +27,7 @@ pub struct ResolvedSchemaContext {
     pub options_ext: ResolvedOptionsExtension,
     pub dc_wire_to_num: BTreeMap<String, i32>,
     pub ck_wire_to_num: BTreeMap<String, i32>,
-    pub method_scope_tag: i32,
+    pub method_permission_tag: i32,
     pub method_mcp_tag: i32,
     pub fields: Vec<FieldSnapshot>,
     pub enums: Vec<EnumValueSnapshot>,

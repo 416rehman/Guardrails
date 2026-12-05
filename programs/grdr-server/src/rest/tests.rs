@@ -320,7 +320,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "alice".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -330,7 +331,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "bob".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["overview:read".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["auditor".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -340,7 +342,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "op-writer".into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["policy:write".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["gitops-operator".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -350,7 +353,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "agent:triage".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -558,7 +562,8 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
             principal_id: "alice".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );

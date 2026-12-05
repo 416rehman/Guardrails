@@ -8,7 +8,7 @@ use grdr_schema::limits::LimitsConfig;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, PrincipalKind};
 use crate::connect_error::ApiError;
 use crate::store::AppState;
 use crate::store::kv::{DurableKv, Expect, Versioned};
@@ -29,6 +29,9 @@ pub(crate) const NS_BINDING: &str = "gitops.binding";
 pub(crate) const NS_CANCELLED_OPS: &str = "gitops.cancelled_ops";
 pub(crate) const NS_OPERATIONS: &str = "gitops.operations";
 pub(crate) const BINDING_KEY: &str = "global";
+
+/// Applying a change that needs no approval writes policy directly.
+const ROLLOUT_PERMISSION: &str = "policy.draft.write";
 
 /// PolicyChanges, the GitOps binding, edit-anyway operations and cancelled LROs, all kept in the
 /// durable store. The binding is one global record because the policy packs it guards are global.
@@ -52,12 +55,9 @@ impl GitopsStore {
     }
 
     pub fn is_agent_lineage(auth: &AuthContext) -> bool {
-        auth.principal_id.starts_with("agent:")
+        auth.kind == PrincipalKind::AgentSession
+            || auth.principal_id.starts_with("agent:")
             || auth.principal_id.starts_with("session:")
-            || auth
-                .scopes
-                .iter()
-                .any(|s| s.starts_with("mcp:") || s == "agent:session")
     }
 
     pub(crate) fn load_binding(&self) -> Result<Option<Versioned<GitopsBinding>>, ApiError> {
@@ -362,6 +362,7 @@ impl GitopsStore {
             self.save_change(&mut slot, loaded_version)?;
             return Ok(slot);
         }
+        crate::access::require(&self.kv, auth, ROLLOUT_PERMISSION)?;
 
         self.commit_rollout(
             app_state,

@@ -57,28 +57,16 @@ pub(super) fn authorize_revision(
         (true, Some(age)) if age >= 0 => age,
         _ => -1,
     };
-    match allowed(
-        &auth.principal_id,
-        "OperatorUser",
-        &auth.scopes,
-        person_proof_age_s,
-    )? {
+    match allowed(&auth.principal_id, "OperatorUser", person_proof_age_s)? {
         true => Ok(()),
         false => Err(Error::Forbidden),
     }
 }
 
-fn allowed(principal: &str, kind: &str, scopes: &[String], proof_age: i64) -> Result<bool, Error> {
+fn allowed(principal: &str, kind: &str, proof_age: i64) -> Result<bool, Error> {
     let policy = POLICY.as_ref().ok_or(Error::Unavailable)?;
-    let context = Context::from_json_value(
-        json!({
-            "roles": [],
-            "token_scopes": scopes,
-            "person_proof_age_s": proof_age,
-        }),
-        None,
-    )
-    .map_err(|_| Error::Unavailable)?;
+    let context = Context::from_json_value(json!({ "person_proof_age_s": proof_age }), None)
+        .map_err(|_| Error::Unavailable)?;
     let request = Request::new(
         uid(&format!("Grdr::Operator::{kind}"), principal)?,
         uid("Grdr::Operator::Action", "setting.write")?,
@@ -106,17 +94,9 @@ mod tests {
 
     #[test]
     fn an_operator_permit_cannot_override_the_revision_forbid() {
-        assert!(!allowed("opr_owner", "OperatorUser", &["operator:*".into()], -1).unwrap());
-        assert!(!allowed("opr_owner", "OperatorUser", &["operator:*".into()], 301).unwrap());
-        assert!(
-            !allowed(
-                "opr_automation",
-                "OperatorServiceAccount",
-                &["operator:*".into()],
-                0
-            )
-            .unwrap()
-        );
-        assert!(allowed("opr_owner", "OperatorUser", &["operator:*".into()], 300).unwrap());
+        assert!(!allowed("opr_owner", "OperatorUser", -1).unwrap());
+        assert!(!allowed("opr_owner", "OperatorUser", 301).unwrap());
+        assert!(!allowed("opr_automation", "OperatorServiceAccount", 0).unwrap());
+        assert!(allowed("opr_owner", "OperatorUser", 300).unwrap());
     }
 }

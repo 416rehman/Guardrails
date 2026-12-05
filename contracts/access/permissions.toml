@@ -1,0 +1,416 @@
+# The permission catalogue: every action a role can allow, named once (design/21 section 7, D-55).
+#
+# Each entry names the permission, the realm whose credentials can hold it, the Cedar resource type
+# it acts on, its kind and whether it widens what agents or people may do:
+# - realm: `console` (organisation accounts and service accounts, Cedar `Grdr::Console`),
+#   `operator` (Operator Plane accounts, Cedar `Grdr::Operator`) or `device` (an enrolled device
+#   proving its own key; no role holds these).
+# - kind: `read` changes nothing, `propose` records a proposal someone else decides, `write`
+#   changes state. Agent sessions are refused every `write` permission.
+# - widens: exercising it can loosen protection or reach more data.
+#
+# RPC methods (`option (grdr.common.v1alpha1.permission)`) and REST operations
+# (`programs/grdr-server/src/rest/endpoints.json`) reference these ids; `grdr-schema-lint` fails a
+# reference to an id missing here. New permissions need an RFC.
+
+schema = "grdr.access.permissions.v1alpha1"
+
+[[permission]]
+id = "overview.read"
+realm = "console"
+resource = "Organisation"
+kind = "read"
+widens = false
+summary = "See the overview, server health and decision receipts"
+
+[[permission]]
+id = "inventory.read"
+realm = "console"
+resource = "Device"
+kind = "read"
+widens = false
+summary = "See devices, agents, MCP servers and artifacts"
+
+[[permission]]
+id = "session.metadata.read"
+realm = "console"
+resource = "Session"
+kind = "read"
+widens = false
+summary = "See agent sessions and their activity metadata"
+
+[[permission]]
+id = "finding.read"
+realm = "console"
+resource = "Finding"
+kind = "read"
+widens = false
+summary = "See findings, incidents, approvals and the kill switch"
+
+[[permission]]
+id = "finding.update"
+realm = "console"
+resource = "Finding"
+kind = "write"
+widens = false
+summary = "Change the status of a finding"
+
+[[permission]]
+id = "policy.read"
+realm = "console"
+resource = "PolicyPack"
+kind = "read"
+widens = false
+summary = "See packs, rules, policy changes and the review queue"
+
+[[permission]]
+id = "policy.change.propose"
+realm = "console"
+resource = "PolicyChange"
+kind = "propose"
+widens = false
+summary = "Propose or withdraw a policy change for someone else to approve"
+
+[[permission]]
+id = "policy.draft.write"
+realm = "console"
+resource = "PolicyRule"
+kind = "write"
+widens = true
+summary = "Write rules, change rule Modes and apply checked policy changes"
+
+[[permission]]
+id = "policy.change.approve"
+realm = "console"
+resource = "PolicyChange"
+kind = "write"
+widens = true
+summary = "Approve, deny or resume someone else's policy change"
+
+[[permission]]
+id = "exception.approve"
+realm = "console"
+resource = "Approval"
+kind = "write"
+widens = true
+summary = "Decide an agent's request for an exception"
+
+[[permission]]
+id = "response.execute"
+realm = "console"
+resource = "Device"
+kind = "write"
+widens = false
+summary = "Freeze or kill a session or a device"
+
+[[permission]]
+id = "response.execute.wide"
+realm = "console"
+resource = "Organisation"
+kind = "write"
+widens = false
+summary = "Freeze or kill agents across the whole organisation"
+
+[[permission]]
+id = "device.enrol"
+realm = "console"
+resource = "EnrolmentKey"
+kind = "write"
+widens = true
+summary = "Create and revoke the keys devices enrol with"
+
+[[permission]]
+id = "device.manage"
+realm = "console"
+resource = "Device"
+kind = "write"
+widens = false
+summary = "Revoke a device or let it enrol again"
+
+[[permission]]
+id = "keys.read"
+realm = "console"
+resource = "EnrolmentKey"
+kind = "read"
+widens = false
+summary = "See signing keys and enrolment keys"
+
+[[permission]]
+id = "integration.read"
+realm = "console"
+resource = "Integration"
+kind = "read"
+widens = false
+summary = "See integrations, webhooks and the change feed"
+
+[[permission]]
+id = "integration.write"
+realm = "console"
+resource = "Integration"
+kind = "write"
+widens = true
+summary = "Set up and test integrations and webhooks"
+
+[[permission]]
+id = "idp.read"
+realm = "console"
+resource = "IdentityProvider"
+kind = "read"
+widens = false
+summary = "See sign-in providers, SCIM, trust anchors and agent identities"
+
+[[permission]]
+id = "idp.manage"
+realm = "console"
+resource = "IdentityProvider"
+kind = "write"
+widens = true
+summary = "Manage sign-in providers, SCIM, trust anchors and agent identities"
+
+[[permission]]
+id = "account.read"
+realm = "console"
+resource = "User"
+kind = "read"
+widens = false
+summary = "See the people in the organisation"
+
+[[permission]]
+id = "role.read"
+realm = "console"
+resource = "Role"
+kind = "read"
+widens = false
+summary = "See roles and the permissions in each"
+
+[[permission]]
+id = "role.assign"
+realm = "console"
+resource = "Role"
+kind = "write"
+widens = true
+summary = "Create, change and delete custom roles"
+
+[[permission]]
+id = "audit.read"
+realm = "console"
+resource = "AuditLog"
+kind = "read"
+widens = false
+summary = "Read and export the audit log"
+
+[[permission]]
+id = "privacy.settings.read"
+realm = "console"
+resource = "PrivacySettings"
+kind = "read"
+widens = false
+summary = "See the organisation's privacy settings"
+
+[[permission]]
+id = "privacy.settings.write"
+realm = "console"
+resource = "PrivacySettings"
+kind = "write"
+widens = true
+summary = "Change the organisation's privacy settings"
+
+[[permission]]
+id = "reidentify.request"
+realm = "console"
+resource = "Reidentification"
+kind = "propose"
+widens = false
+summary = "Ask to see who is behind a pseudonym"
+
+[[permission]]
+id = "reidentify.approve"
+realm = "console"
+resource = "Reidentification"
+kind = "write"
+widens = true
+summary = "Approve a request to see who is behind a pseudonym"
+
+[[permission]]
+id = "compliance.read"
+realm = "console"
+resource = "Compliance"
+kind = "read"
+widens = false
+summary = "See the compliance workspace"
+
+[[permission]]
+id = "compliance.settings.write"
+realm = "console"
+resource = "Compliance"
+kind = "write"
+widens = false
+summary = "Change retention and compliance settings"
+
+[[permission]]
+id = "compliance.export"
+realm = "console"
+resource = "Compliance"
+kind = "write"
+widens = true
+summary = "Export compliance evidence and push it to a GRC tool"
+
+[[permission]]
+id = "legal_hold.manage"
+realm = "console"
+resource = "Compliance"
+kind = "write"
+widens = false
+summary = "Place and approve legal holds"
+
+[[permission]]
+id = "verdict.evaluate"
+realm = "console"
+resource = "Organisation"
+kind = "read"
+widens = false
+summary = "Ask the server for a Verdict on an action"
+
+[[permission]]
+id = "access.evaluate"
+realm = "console"
+resource = "Organisation"
+kind = "read"
+widens = false
+summary = "Ask whether the caller may perform an action"
+
+[[permission]]
+id = "access.evaluate.any"
+realm = "console"
+resource = "Organisation"
+kind = "read"
+widens = false
+summary = "Ask whether any person or agent may perform an action, as a gateway"
+
+[[permission]]
+id = "step_up.request"
+realm = "console"
+resource = "Organisation"
+kind = "read"
+widens = false
+summary = "Ask for a step-up challenge to sign with an approval key"
+
+[[permission]]
+id = "report.read"
+realm = "console"
+resource = "Provider"
+kind = "read"
+widens = false
+summary = "See the provider workspace across customer organisations"
+
+[[permission]]
+id = "delegation.use"
+realm = "console"
+resource = "Provider"
+kind = "write"
+widens = true
+summary = "Work inside a customer organisation through a delegation"
+
+[[permission]]
+id = "baseline.assign"
+realm = "console"
+resource = "Provider"
+kind = "write"
+widens = true
+summary = "Roll a provider baseline out to the next ring of organisations"
+
+[[permission]]
+id = "deployment.read"
+realm = "operator"
+resource = "Deployment"
+kind = "read"
+widens = false
+summary = "See deployment health, targets and Operator state"
+
+[[permission]]
+id = "deployment.manage"
+realm = "operator"
+resource = "Deployment"
+kind = "write"
+widens = false
+summary = "Run upgrade preflight and reset target circuit breakers"
+
+[[permission]]
+id = "setting.read"
+realm = "operator"
+resource = "DeploymentSetting"
+kind = "read"
+widens = false
+summary = "See runtime setting revisions"
+
+[[permission]]
+id = "setting.write"
+realm = "operator"
+resource = "DeploymentSetting"
+kind = "write"
+widens = true
+summary = "Stage, apply and roll back runtime settings"
+
+[[permission]]
+id = "gitops.manage"
+realm = "operator"
+resource = "DeploymentSetting"
+kind = "write"
+widens = true
+summary = "Bind policy to a Git source and attest GitOps operations"
+
+[[permission]]
+id = "backup.run"
+realm = "operator"
+resource = "Deployment"
+kind = "write"
+widens = false
+summary = "Run backup and restore drills"
+
+[[permission]]
+id = "operator_audit.read"
+realm = "operator"
+resource = "OperatorAuditLog"
+kind = "read"
+widens = false
+summary = "Read the Operator Plane audit log"
+
+[[permission]]
+id = "key.read"
+realm = "operator"
+resource = "SigningKey"
+kind = "read"
+widens = false
+summary = "See the deployment's signing and enrolment keys"
+
+[[permission]]
+id = "device.self.enrol"
+realm = "device"
+resource = "Device"
+kind = "write"
+widens = false
+summary = "Enrol this device"
+
+[[permission]]
+id = "device.self.checkin"
+realm = "device"
+resource = "Device"
+kind = "write"
+widens = false
+summary = "Check in and fetch policy"
+
+[[permission]]
+id = "device.self.rotate_key"
+realm = "device"
+resource = "Device"
+kind = "write"
+widens = false
+summary = "Rotate this device's key"
+
+[[permission]]
+id = "device.self.ingest"
+realm = "device"
+resource = "Device"
+kind = "write"
+widens = false
+summary = "Send telemetry"

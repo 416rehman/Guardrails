@@ -300,17 +300,16 @@ pub fn orphan_sponsor_instances(
     Ok((orphaned_agis, revoked_jtis))
 }
 
-pub fn require_console_scope<'a>(
+pub fn require_console_permission<'a>(
+    roles: &dyn crate::access::RoleSource,
     auth: Option<&'a AuthContext>,
-    scope: &str,
+    permission: &str,
 ) -> Result<&'a AuthContext, FedError> {
     let ctx = auth.ok_or_else(|| api_unauthorized("authenticated console principal required"))?;
-    if ctx.plane != AuthPlane::Console || !ctx.allows_scope(scope) {
-        return Err(api_denied(&format!(
-            "principal `{}` lacks required `{scope}` scope",
-            ctx.principal_id
-        )));
+    if ctx.plane != AuthPlane::Console {
+        return Err(api_denied("a Console principal is required"));
     }
+    crate::access::require(roles, ctx, permission).map_err(FedError)?;
     Ok(ctx)
 }
 

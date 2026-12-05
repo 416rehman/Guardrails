@@ -193,6 +193,8 @@ payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90
 structural_default_retention_days = 184
+# Custom roles one organisation may define (design/21 section 7).
+custom_roles_max = 200
 
 [server.preflight]
 backup_max_age_hours = 24

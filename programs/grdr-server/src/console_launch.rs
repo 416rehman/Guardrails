@@ -34,21 +34,8 @@ const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_LENGTH: usize = TOKEN_BYTES * 2;
 const LAUNCH_STYLE: &str = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }";
-const LOCAL_SCOPES: &[&str] = &[
-    "activity:read",
-    "audit:read",
-    "compliance:read",
-    "integrations:read",
-    "inventory:read",
-    "keys:read",
-    "overview:read",
-    "policy:read",
-    crate::routes::gitops::PROPOSAL_SCOPE,
-    "privacy:read",
-    "response:read",
-    "review:read",
-    "users:read",
-];
+/// The local Console reads everything and proposes policy changes; it never approves or acts.
+const LOCAL_ROLES: &[&str] = &["auditor", "policy-contributor"];
 const LAUNCH_SCRIPT: &str = r##"
 const token = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
@@ -214,7 +201,7 @@ impl ConsoleLaunch {
                 Account {
                     id: LAUNCH_PRINCIPAL_ID.into(),
                     tenant: DEFAULT_TENANT.into(),
-                    scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
+                    roles: LOCAL_ROLES.iter().map(ToString::to_string).collect(),
                 },
                 SignIn::LocalConsole,
             )

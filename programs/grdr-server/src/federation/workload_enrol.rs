@@ -19,7 +19,7 @@ use crate::auth::AuthContext;
 
 use super::enrol::EnrolmentDecisionResponse;
 use super::runtime::{
-    api_bad_request, api_conflict, api_denied, require_console_scope, tenant_trust_domain,
+    api_bad_request, api_conflict, api_denied, require_console_permission, tenant_trust_domain,
 };
 use super::types::{
     EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationState, ServerEnrolmentState,
@@ -77,7 +77,7 @@ pub async fn enrol_workload_oidc(
     Json(req): Json<WorkloadOidcEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = require_console_permission(&st.app.kv, auth.as_deref(), "idp.manage")?;
     grdr_crypto::validate_public_key_b64(&req.public_key_b64)
         .map_err(|e| api_bad_request(&format!("invalid workload key: {e}")))?;
     let (anchor, ttl) = {

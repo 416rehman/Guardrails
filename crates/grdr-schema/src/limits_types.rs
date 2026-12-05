@@ -460,6 +460,7 @@ pub struct ServerTenancyLimits {
     pub suspended_grace_days: u32,
     pub free_inactive_days: u32,
     pub structural_default_retention_days: u32,
+    pub custom_roles_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

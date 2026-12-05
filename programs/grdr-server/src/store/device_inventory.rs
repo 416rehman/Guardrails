@@ -201,7 +201,7 @@ impl AppState {
         drop(guard);
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "inventory:read",
+            "inventory.read",
             "inventory.device",
             format!(
                 "Endpoint {} checked in ({} agents)",

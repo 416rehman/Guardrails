@@ -153,7 +153,8 @@ pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 #[derive(Clone)]
 pub(crate) struct TenantLiveEvent {
     pub tenant: String,
-    pub scope: &'static str,
+    /// The catalogue permission a subscriber needs to see the event.
+    pub permission: &'static str,
     pub event: LiveEvent,
 }
 
@@ -176,6 +177,8 @@ pub struct AppState {
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
+    /// Roles bound to configured Console principals, for decisions about another subject.
+    pub(crate) role_bindings: Arc<crate::access::RoleBindings>,
 }
 
 impl AppState {
@@ -326,6 +329,7 @@ impl AppState {
         Ok(Self {
             limits: Arc::new(limits),
             kv,
+            role_bindings: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -411,14 +415,14 @@ impl AppState {
     pub(crate) fn emit_live(
         &self,
         tenant: &str,
-        scope: &'static str,
+        permission: &'static str,
         topic: &str,
         summary: String,
         verdict: Option<Verdict>,
     ) {
         let _ = self.live_tx.send(TenantLiveEvent {
             tenant: tenant.into(),
-            scope,
+            permission,
             event: LiveEvent {
                 id: format!("evt_{}", Uuid::now_v7().simple()),
                 topic: topic.into(),

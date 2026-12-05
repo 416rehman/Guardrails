@@ -26,17 +26,17 @@ pub async fn execute_allowlisted_read_method(
     spec: &'static MethodDescriptor,
     args: &Value,
 ) -> Result<Value, ApiError> {
-    if !auth.allows_scope(spec.scope) {
+    if !crate::access::permits(&state.kv, auth, spec.permission) {
         return Err(ApiError::new(ApiErrorInner {
             code: ConnectCode::PermissionDenied,
             grdr_code: CODE_POLICY_DENIED.into(),
             reason: "INSUFFICIENT_SCOPE".into(),
             class: ErrorClass::Permission,
             message: format!(
-                "Caller lacks underlying RPC scope `{}` for {}.",
-                spec.scope, spec.method
+                "Caller lacks the permission `{}` for {}.",
+                spec.permission, spec.method
             ),
-            fix: "Obtain an OAuth token carrying both `mcp:api-read` and the target RPC scope."
+            fix: "Obtain an OAuth token carrying both `mcp:api-read` and the method's permission."
                 .into(),
             metadata: std::collections::BTreeMap::new(),
         }));
