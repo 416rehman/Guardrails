@@ -10,5 +10,5 @@ Codex loads `AGENTS.md` from the repository root down to its working directory w
 - Skills are under `.agents/skills`, a link to `.claude/skills` that `node scripts/dev/agent-context.mjs write` creates.
 - Automated Codex lanes run without hooks, so there is no skill gate: read the skills named in `AGENTS.md` "Required skills" yourself before designing or editing product, interface or user-facing text; `.claude/hooks/skill-gates.json` lists which paths need which skill.
 - Map before editing: `codex exec --sandbox read-only -C <wt> "<prompt from the grdr-map-subsystem skill>"`.
-- Interactive sessions in a trusted checkout run `.codex/hooks.json` (the once-per-session context suggestion).
+- Interactive sessions started at the root of a trusted checkout run `.codex/hooks.json` (the once-per-session context suggestion); `/hooks` reviews and trusts it.
 - Always pass `--ephemeral -c features.hooks=false -c notify=[]` plus disabled unused GUI/3D MCP servers in automated Codex lanes, and never touch `.git/` internals.

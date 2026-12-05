@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .claude/hooks/context-suggest.mjs --dialect codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

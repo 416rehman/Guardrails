@@ -1,5 +1,23 @@
 {
   "context": {
-    "fileName": ["AGENTS.md", "GEMINI.md"]
+    "fileName": [
+      "AGENTS.md",
+      "GEMINI.md"
+    ]
+  },
+  "hooks": {
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "grdr-context-suggest",
+            "type": "command",
+            "command": "node \"$GEMINI_PROJECT_DIR/.claude/hooks/context-suggest.mjs\" --dialect gemini",
+            "timeout": 15000,
+            "description": "Once per session, asks for AGENTS.md updates the session learned"
+          }
+        ]
+      }
+    ]
   }
 }
