@@ -389,6 +389,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "rto_events_hours",
             "rollback_circuit_breaker_pct",
             "boot_file_max_bytes",
+            "bootstrap_ttl_s",
+            "bootstrap_holder_lease_s",
         ],
     ),
     (
