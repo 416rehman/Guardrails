@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use grdr_crypto::SigningKeypair;
 use grdr_wire::device_request::{MAX_TRANSPORT_CERT_LIFETIME_S, TransportKeyCertificate};
@@ -15,7 +16,9 @@ use zeroize::Zeroizing;
 use crate::enrolment_record::read_trusted_file;
 use crate::receipt_audit::now_wall_checked;
 use crate::state::DaemonState;
-use crate::supervisor::{SupervisedChild, SupervisorError};
+use crate::supervisor::SupervisorError;
+use crate::supervisor::child_link::ChildLink;
+use crate::types::ChildSlot;
 
 const UPLINK_CONFIG_FILE: &str = "uplink-config.json";
 
@@ -25,6 +28,20 @@ pub(crate) struct UplinkOrigin {
     pub(crate) deployment_id: String,
 }
 
+/// The transport key the running uplink holds: the epoch it was issued at and when to renew it.
+/// Its mutex also keeps two refreshes from configuring the same uplink at once.
+#[derive(Debug, Default)]
+pub(crate) struct TransportLease {
+    issued: Option<(u64, i64)>,
+}
+
+/// What a caller needs to talk to the uplink without holding its supervision slot.
+pub(crate) struct UplinkSession {
+    link: ChildLink,
+    origin: Option<UplinkOrigin>,
+    lease: Arc<Mutex<TransportLease>>,
+}
+
 #[derive(Deserialize)]
 struct EnrolmentAuth {
     server_url: Option<String>,
@@ -32,21 +49,42 @@ struct EnrolmentAuth {
     enroll_token: Option<String>,
 }
 
-pub(crate) fn refresh_transport(
-    child: &mut SupervisedChild,
+impl UplinkSession {
+    /// Copies the running uplink's link and lease out of its slot, holding the slot only for that.
+    pub(crate) fn from_slot(slot: &Mutex<ChildSlot>) -> Option<Self> {
+        let slot = slot.lock().ok()?;
+        let child = slot.child.as_ref()?;
+        Some(Self {
+            link: child.link().clone(),
+            origin: child.uplink_origin.clone(),
+            lease: Arc::clone(&child.transport_lease),
+        })
+    }
+
+    /// Makes sure the uplink holds a current transport key, then returns the link to send on.
+    pub(crate) fn ready_link(self, state: &DaemonState) -> Result<ChildLink, SupervisorError> {
+        if let Some(origin) = &self.origin {
+            let mut lease = self.lease.lock().unwrap_or_else(PoisonError::into_inner);
+            refresh_transport(&self.link, origin, &mut lease, state)?;
+        }
+        Ok(self.link)
+    }
+}
+
+fn refresh_transport(
+    link: &ChildLink,
+    origin: &UplinkOrigin,
+    lease: &mut TransportLease,
     state: &DaemonState,
 ) -> Result<(), SupervisorError> {
-    let Some(origin) = child.uplink_origin.clone() else {
-        return Ok(());
-    };
     let now = now_wall_checked().map_err(transport_error)?.as_second();
     let (epoch, device_id, device_key, data_dir) = {
         let guard = state
             .inner
             .lock()
             .map_err(|_| transport_error("device identity is unavailable".into()))?;
-        if child
-            .transport_lease
+        if lease
+            .issued
             .is_some_and(|(epoch, renew)| epoch == guard.epoch && now < renew)
         {
             return Ok(());
@@ -58,7 +96,7 @@ pub(crate) fn refresh_transport(
             guard.data_dir.clone(),
         )
     };
-    provision_enrolment_auth(child, &data_dir, &origin)?;
+    provision_enrolment_auth(link, &data_dir, origin)?;
     let transport = SigningKeypair::generate().map_err(|e| transport_error(e.to_string()))?;
     let cert = TransportKeyCertificate::issue(
         &device_key,
@@ -72,19 +110,14 @@ pub(crate) fn refresh_transport(
     let seed = Zeroizing::new(transport.seed_b64());
     let payload =
         serde_json::to_vec(&(seed.as_str(), cert)).map_err(|e| transport_error(e.to_string()))?;
-    configure_uplink(
-        child,
-        "configure_transport",
-        "transport-configured",
-        payload,
-    )?;
+    configure_uplink(link, "configure_transport", "transport-configured", payload)?;
     let renew = now.saturating_add(MAX_TRANSPORT_CERT_LIFETIME_S.saturating_div(2));
-    child.transport_lease = Some((epoch, renew));
+    lease.issued = Some((epoch, renew));
     Ok(())
 }
 
 fn provision_enrolment_auth(
-    child: &mut SupervisedChild,
+    link: &ChildLink,
     data_dir: &Path,
     origin: &UplinkOrigin,
 ) -> Result<(), SupervisorError> {
@@ -101,7 +134,7 @@ fn provision_enrolment_auth(
         .flatten();
     let payload = serde_json::to_vec(&BTreeMap::from([("enroll_token", token.as_deref())]))
         .map_err(|e| transport_error(e.to_string()))?;
-    configure_uplink(child, "configure_auth", "auth-configured", payload)
+    configure_uplink(link, "configure_auth", "auth-configured", payload)
 }
 
 fn token_for_origin(
@@ -123,13 +156,13 @@ fn token_for_origin(
 }
 
 fn configure_uplink(
-    child: &mut SupervisedChild,
+    link: &ChildLink,
     action: &str,
     ack_lane: &str,
     payload: Vec<u8>,
 ) -> Result<(), SupervisorError> {
     let command_id = uuid::Uuid::now_v7().to_string();
-    let response = child.send_uplink_command(UplinkCommandFrame {
+    let response = link.send_uplink_command(UplinkCommandFrame {
         command_id: command_id.clone(),
         action: action.into(),
         payload,

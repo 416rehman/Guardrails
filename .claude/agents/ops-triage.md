@@ -3,7 +3,7 @@ name: ops-triage
 description: "First responder for the hosted service: enriches every alert and synthetic miss, classifies severity, opens the incident record, keeps the timeline and drafts the postmortem. Never lowers or closes a Sev1 or Sev2."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

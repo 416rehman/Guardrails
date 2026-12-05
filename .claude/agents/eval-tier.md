@@ -3,7 +3,7 @@ name: eval-tier
 description: "Raises the risk tier of a change above the path-rule floor. Use before the other evaluators when an issue has no tier label or its diff leaves the write set."
 model: claude-sonnet-5-5
 effort: low
-tools: Read, Grep, Glob, Bash, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

@@ -456,6 +456,9 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertNotEqual(workflow_problems(fixture(PINNED + CARGO, job_lines=job_lines)), [])
 
+    def test_a_deployment_environment_on_a_job_is_read(self):
+        self.assertEqual(workflow_problems(fixture(PINNED + CARGO, job_lines="    environment: signing\n")), [])
+
     def test_a_workflow_the_reader_does_not_read_is_refused(self):
         for name, job in UNREADABLE.items():
             with self.subTest(case=name):

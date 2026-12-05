@@ -3,7 +3,7 @@ name: garden-catalogue
 description: "Catalogue gardener: checks agent catalogue tiers and hook-contract notes against vendors' published docs, and fixes the factual fields an issue names. Use on request, or on an issue labelled agent:garden-catalogue."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill, WebFetch
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill, WebFetch
 disallowedTools: NotebookEdit, Agent, WebSearch, PowerShell
 skills:
   - grdr-add-agent-adapter

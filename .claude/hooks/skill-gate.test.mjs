@@ -23,6 +23,8 @@ test("maps product and UI paths to their skills and skips tests", () => {
 test("resolves paths against the enclosing checkout", () => {
   assert.equal(repoRelativePath(join(repo, "crates", "a", "src", "lib.rs")), "crates/a/src/lib.rs");
   assert.equal(skillNameRead("E:\\r\\.claude\\skills\\ui-architect\\SKILL.md"), "ui-architect");
+  assert.equal(skillNameRead("/r/.agents/skills/grdr-interface/SKILL.md"), "grdr-interface");
+  assert.equal(skillNameRead("/r/.agents/skills/grdr-interface/README.md"), undefined);
 });
 
 test("claude: reminds once per skill, stays quiet after the skill loads", () => {

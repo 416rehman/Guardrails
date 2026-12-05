@@ -101,6 +101,9 @@ fn main() -> ExitCode {
     {
         tracing::debug!("tracing subscriber already initialized");
     }
+    if let Err(error) = grdr_peer_os::process_name::adopt_launch_name() {
+        tracing::debug!(%error, "cannot set the process name");
+    }
 
     let cli = Cli::parse();
     match run_cli(cli) {

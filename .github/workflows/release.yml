@@ -36,6 +36,11 @@ on:
 
 permissions: {}
 
+env:
+  # Pinned dated nightly for the kernel object build, the same as .github/workflows/kernel-object.yml.
+  RUST_NIGHTLY_TOOLCHAIN: "nightly-2026-11-22"
+  OBJECT_NAME: grdr-sensor-linux-kernel
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -274,6 +279,77 @@ jobs:
           name: release-bin-${{ matrix.target }}-fips-${{ matrix.fips }}
           path: dist-out/
 
+  kernel-object:
+    needs: verify-tags
+    name: Build and sign the Linux kernel object (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    environment: kernel-object-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: bpf_linker
+        uses: $/.github/actions/install-tool
+        with:
+          tool: bpf-linker
+      - name: Install the nightly toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
+      - name: Build the kernel object from the tagged source
+        shell: bash
+        env:
+          BPF_LINKER_DIR: ${{ steps.bpf_linker.outputs.path }}
+          RUSTFLAGS: "-C target-cpu=v3 -C link-arg=--btf"
+        run: |
+          PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core
+      - name: Build the manifest signer
+        shell: bash
+        run: cargo build --release --locked -p grdr-sensor-linux --bin grdr-kernel-object-sign
+      - name: Stage the object, sign its manifest with the release key and write its digest
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+          SEQUENCE: ${{ needs.verify-tags.outputs.source_date_epoch }}
+          KERNEL_OBJECT_SIGNING_SEED: ${{ secrets.KERNEL_OBJECT_SIGNING_SEED }}
+        run: |
+          : "${KERNEL_OBJECT_SIGNING_SEED:?the kernel-object-signing environment holds no KERNEL_OBJECT_SIGNING_SEED}"
+          mkdir -p kernel-object-out
+          object="kernel-object-out/grdr-kernel-object-${BUNDLE_VER}-${ARCH}.o"
+          cp "bpf/grdr-sensor-linux-bpf/target/bpfel-unknown-none/release/$OBJECT_NAME" "$object"
+          printf '%s' "$KERNEL_OBJECT_SIGNING_SEED" | target/release/grdr-kernel-object-sign --object "$object" --sequence "$SEQUENCE"
+          (cd kernel-object-out && sha256sum "$(basename "$object")" > "$(basename "$object").sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-kernel-object-${{ matrix.arch }}
+          path: kernel-object-out/
+          if-no-files-found: error
+
   containers-and-helm:
     needs: verify-tags
     name: Containerfiles, FIPS image scan, and Helm chart lint
@@ -415,7 +491,7 @@ jobs:
           path: rebuild-out/
 
   manifest-and-advisories:
-    needs: [verify-tags, build-binaries, containers-and-helm, rebuilder]
+    needs: [verify-tags, build-binaries, kernel-object, containers-and-helm, rebuilder]
     name: Sign multi-OS release, verify attestations, and assemble manifest
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -470,11 +546,11 @@ jobs:
               exit 1
             fi
             cp "$f" "release-dist/$base"
-          done < <(find dl-all -type f \( -name '*.tar.gz' -o -name '*.cdx.json' -o -name '*.tgz' -o -name '*.bins.sha256' \) -print0)
+          done < <(find dl-all -type f \( -name '*.tar.gz' -o -name '*.cdx.json' -o -name '*.tgz' -o -name '*.bins.sha256' -o -name '*.o' -o -name '*.o.sha256' -o -name '*.o.manifest.json' -o -name '*.o.manifest.sig' \) -print0)
       - name: Sign multi-OS release tarballs, SBOMs, Helm charts, and checksums keylessly on main
         if: github.ref == 'refs/heads/main' && github.event.repository.private == false
         run: |
-          for artifact in release-dist/*.tar.gz release-dist/*.cdx.json release-dist/*.tgz release-dist/*.bins.sha256; do
+          for artifact in release-dist/*.tar.gz release-dist/*.cdx.json release-dist/*.tgz release-dist/*.bins.sha256 release-dist/*.o release-dist/*.o.sha256 release-dist/*.o.manifest.json release-dist/*.o.manifest.sig; do
             [ -e "$artifact" ] || continue
             cosign sign-blob --yes --bundle "$artifact.sigstore.json" "$artifact"
           done
@@ -482,7 +558,9 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event.repository.private == false
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release-dist/*.tar.gz
+          subject-path: |
+            release-dist/*.tar.gz
+            release-dist/*.o
       - name: Verify Cosign signatures and SLSA build provenance on main
         if: github.ref == 'refs/heads/main' && github.event.repository.private == false
         env:
@@ -494,7 +572,7 @@ jobs:
             echo "::error::missing provenance bundle at $PROVENANCE_BUNDLE"
             exit 1
           fi
-          for tarball in release-dist/*.tar.gz; do
+          for tarball in release-dist/*.tar.gz release-dist/*.o; do
             cosign verify-blob \
               --trusted-root deploy/release/sigstore/trusted_root.json \
               --bundle "$tarball.sigstore.json" \

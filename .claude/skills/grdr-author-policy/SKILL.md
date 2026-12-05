@@ -1,5 +1,8 @@
 ---
 name: grdr-author-policy
+paths:
+  - "packs/**"
+  - "contracts/cedar/**"
 description: Write or change a Cedar policy or pack. Use for items touching `packs/`, the Cedar schema or Essentials.
 license: Apache-2.0
 metadata:

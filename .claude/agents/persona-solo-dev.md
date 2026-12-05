@@ -3,7 +3,7 @@ name: persona-solo-dev
 description: "Persona council seat 1, the solo developer. Use to review design documents, screen specs and preview builds that affect first run, tray, desktop, CLI and block messages."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

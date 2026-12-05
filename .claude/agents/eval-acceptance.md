@@ -3,7 +3,7 @@ name: eval-acceptance
 description: "Verifies one change against its issue's acceptance criteria by driving the built artefact. Use on every code change."
 model: claude-sonnet-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, mcp__playwright__*, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, mcp__plugin_grdr-dev_playwright__*, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

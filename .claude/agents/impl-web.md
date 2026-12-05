@@ -3,7 +3,7 @@ name: impl-web
 description: "Implements exactly one work item, a GitHub issue, in contracts/interface/ (except its translations), web/, the desktop/ view-models and kit, or the kit and ui packages, composing registered patterns only. Use from grdr-work-issue with an issue number."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill, LSP, mcp__playwright__*, WebFetch, WebSearch
+tools: Read, Grep, Glob, Edit, Write, Bash, Skill, LSP, mcp__plugin_grdr-dev_playwright__*, WebFetch, WebSearch
 disallowedTools: Agent, PowerShell
 skills:
   - grdr-start-item

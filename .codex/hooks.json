@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"try{const r=require('child_process').execFileSync('git',['rev-parse','--show-toplevel'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();import(require('url').pathToFileURL(r+'/.claude/hooks/context-suggest.mjs').href).then(m=>m.main('codex'),()=>process.stdout.write('{}'))}catch{process.stdout.write('{}')}\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

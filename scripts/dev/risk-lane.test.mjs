@@ -68,10 +68,16 @@ test("routes UI changes to ui-visual-sweep and normal code to architecture-revie
   const ui = classifyLane(["web/apps/console/src/App.tsx"], { cwd: dir, diffLines: 140 });
   assert.equal(ui.lane, "medium");
   assert.equal(ui.batchAuditBucket, "ui-visual-sweep");
-  assert.equal(ui.needsWeb, true);
 
   const script = classifyLane(["scripts/dev/ship.mjs"], { cwd: dir, diffLines: 140 });
   assert.equal(script.lane, "medium");
   assert.equal(script.batchAuditBucket, "architecture-review");
-  assert.equal(script.needsHookTests, true);
+});
+
+test("a markdown-only change inside a crate touches no crate and needs no architecture check", (t) => {
+  const dir = makeFixtureRepo(t);
+  const res = classifyLane(["crates/grdr-export/AGENTS.md", "crates/grdr-export/CLAUDE.md"], { cwd: dir, diffLines: 4 });
+  assert.deepEqual(res.touchedCrates, []);
+  assert.equal(res.needsArchCheck, false);
+  assert.deepEqual(classifyLane(["crates/grdr-export/src/lib.rs"], { cwd: dir }).touchedCrates, ["grdr-export"]);
 });

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_crypto::SigningKeypair;
 use grdr_model::api::TrustedKeyInfo;
 use grdr_update::{
     RootKeyRole, RootMetadata, SignedMetadata, TufRole, TufRootKind, roles_to_reset,
@@ -19,8 +19,9 @@ use crate::dsse_guard::decode_ed25519_pubkey_b64_strict;
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_bytes};
 use crate::limits::limits;
+use crate::signed_state::verify_seal;
 
-const TUF_JOURNAL_FILE: &str = "tuf-state.journal.json";
+pub(crate) const TUF_JOURNAL_FILE: &str = "tuf-state.journal.json";
 const TUF_JOURNAL_DOMAIN: &str = "grdr-tuf-state-v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,24 +219,22 @@ fn load_verified_tuf_journal(
         serde_json::from_slice(&raw).map_err(|e| UpdaterError::TufVerification {
             detail: format!("corrupt TUF journal: {e}"),
         })?;
-    if envelope.key_id != signer.key_id() {
-        return Err(UpdaterError::TufVerification {
-            detail: "TUF journal signer key_id mismatch".to_string(),
-        });
-    }
-    let canonical = serde_json::to_vec(&envelope.state).map_err(|e| UpdaterError::Io {
-        detail: format!("failed to canonicalize TUF journal: {e}"),
-    })?;
-    verify_bytes(
-        &signer.public_key_b64(),
+    verify_seal(
+        TUF_JOURNAL_FILE,
         TUF_JOURNAL_DOMAIN,
-        &canonical,
+        &envelope.state,
+        &envelope.key_id,
         &envelope.signature_b64,
-    )
-    .map_err(|_| UpdaterError::TufVerification {
-        detail: "TUF journal Ed25519 verification failed (tamper detected)".to_string(),
-    })?;
+        signer,
+    )?;
     Ok(envelope.state)
+}
+
+pub(crate) fn verify_tuf_journal_file(
+    path: &Path,
+    signer: &SigningKeypair,
+) -> Result<(), UpdaterError> {
+    load_verified_tuf_journal(path, signer).map(drop)
 }
 
 pub(crate) fn check_persisted_versions(
@@ -406,6 +405,9 @@ pub(crate) fn root_kind_key(kind: TufRootKind) -> &'static str {
 }
 
 #[cfg(test)]
+pub(crate) use tests::project_root;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -420,7 +422,7 @@ mod tests {
     use super::*;
     use crate::tuf_freshness::verify_freshness_statement_strict;
 
-    fn project_root(
+    pub(crate) fn project_root(
         key: &SigningKeypair,
         version: u64,
         lifetime_s: i64,

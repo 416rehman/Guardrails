@@ -1,5 +1,11 @@
 ---
 name: grdr-add-agent-adapter
+paths:
+  - "crates/grdr-agents/**"
+  - "packs/agents/**"
+  - "packs/catalogue/agents/**"
+  - "programs/grdr-hook/**"
+  - "contracts/support.toml"
 description: Add or update support for a coding agent or harness. Use for any item naming a new agent, a new agent version or a hook dialect.
 license: Apache-2.0
 metadata:
