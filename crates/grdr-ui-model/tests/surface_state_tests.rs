@@ -291,3 +291,53 @@ fn the_offline_banner_shows_the_code_and_never_a_pipe_path() {
     assert!(detail.contains("GRDR-IPC-0003"));
     assert!(!detail.contains("pipe"));
 }
+
+fn ask_receipt() -> LiveReceiptInput {
+    LiveReceiptInput {
+        receipt_id: "r-1".to_owned(),
+        reference: "a-1".to_owned(),
+        session_id: "s-1".to_owned(),
+        agent_name: "agent".to_owned(),
+        action_class: grdr_model::ActionClass::FileRead,
+        verdict_kind: "ask".to_owned(),
+        decision_code: "ask".to_owned(),
+        rule_id: "essentials.cred-store.read".to_owned(),
+        rule_title: "Credential store".to_owned(),
+        target_preview: "~/.ssh/id_ed25519".to_owned(),
+        day_label: "today".to_owned(),
+    }
+}
+
+#[test]
+fn historical_ask_receipts_are_not_waiting_approvals() {
+    let mut vm = user_vm();
+    let mut input = snapshot(AgentScanState::Complete);
+    input.receipts = vec![ask_receipt()];
+    hydrate_from_live(&mut vm, input);
+    assert!(vm.home.pending_approvals.is_empty());
+}
+
+#[test]
+fn a_refresh_keeps_the_freeze_confirmation_until_the_daemon_reports_the_change() {
+    let mut vm = user_vm();
+    hydrate_from_live(&mut vm, snapshot(AgentScanState::Complete));
+    reduce(&mut vm, Intent::TriggerPauseProtection);
+    assert_eq!(vm.settings.pause_state, PauseState::PendingConfirm);
+    hydrate_from_live(&mut vm, snapshot(AgentScanState::Complete));
+    assert_eq!(vm.settings.pause_state, PauseState::PendingConfirm);
+    let mut frozen = snapshot(AgentScanState::Complete);
+    frozen.kill_switch_active = true;
+    hydrate_from_live(&mut vm, frozen);
+    assert_eq!(vm.settings.pause_state, PauseState::Paused);
+}
+
+#[test]
+fn dismissing_the_freeze_confirmation_restores_the_daemon_state() {
+    let mut vm = user_vm();
+    hydrate_from_live(&mut vm, snapshot(AgentScanState::Complete));
+    reduce(&mut vm, Intent::TriggerPauseProtection);
+    reduce(&mut vm, Intent::DismissWidening);
+    assert_eq!(vm.settings.pause_state, PauseState::Active);
+    hydrate_from_live(&mut vm, snapshot(AgentScanState::Complete));
+    assert_eq!(vm.settings.pause_state, PauseState::Active);
+}
