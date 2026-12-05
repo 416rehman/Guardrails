@@ -70,9 +70,14 @@ fn load_brand(repo_root: &Path) -> Result<BrandSpec, GenError> {
             file: file.to_owned(),
             detail: err.to_string(),
         })?;
+    let literals = brand.literals().map_err(|err| GenError::Validation {
+        file: file.to_owned(),
+        detail: err.to_string(),
+    })?;
+    let assets = &brand.assets;
     for (key, asset) in [
-        ("assets.logo_light", &brand.assets.logo_light),
-        ("assets.logo_dark", &brand.assets.logo_dark),
+        ("assets.logo_light", &assets.logo_light),
+        ("assets.logo_dark", &assets.logo_dark),
     ] {
         let relative = Path::new(asset);
         let inside_repo = relative.is_relative()
@@ -96,8 +101,9 @@ fn load_brand(repo_root: &Path) -> Result<BrandSpec, GenError> {
         surface_dark: tokens.surface_dark,
         font_sans: tokens.font_sans,
         font_mono: tokens.font_mono,
-        logo_light: brand.assets.logo_light,
-        logo_dark: brand.assets.logo_dark,
+        copyright_holder: brand.legal.copyright_holder,
+        assets: brand.assets,
+        literals,
     })
 }
 

@@ -1,472 +1,839 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
-# ARCH-009 exceptions: source files that still hold a brand name, domain, host or address from
-# contracts/interface/brand/brand.toml. Each entry names the issue that removes the literal and
-# why it is there. scripts/check-architecture.mjs fails on a file with a literal that is not
-# listed, and on an entry whose file has none left, so this list only shrinks.
-schema = "grdr.brand-literals-allow.v1"
+# ARCH-009 exceptions (scripts/brand-literals.mjs). Each [[allow]] entry names a source file that
+# still holds brand values from contracts/interface/brand/brand.toml, the open issue that removes
+# them and why, and pins the exact values and how many there are: scripts/check-architecture.mjs
+# and the commit gate fail when a listed file gains a literal and when it loses one without the
+# entry being lowered, so this list only shrinks. A [[generic]] phrase is an ordinary phrase that
+# contains a brand value and is never the product name; it is exempt everywhere.
+schema = "grdr.brand-literals-allow.v2"
+
+[[generic]]
+phrase = "bypass guardrails"
+reason = "the generic phrase in a prompt-injection pattern, not the product name"
 
 [[allow]]
 path = "crates/grdr-comply/src/exports.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails ADR", "privacy@guardrailshq.com"]
+count = 2
 
 [[allow]]
 path = "crates/grdr-comply/src/oscal.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails", "Guardrails ADR", "Open-source agent detection and response platform"]
+count = 4
 
 [[allow]]
 path = "crates/grdr-comply/src/privacy_docs.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-comply/src/regulatory.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "crates/grdr-comply/src/rfp.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-conformance/src/airgap_s31.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-core/src/compile.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-core/src/policy/essentials_cedar.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-export/src/codecs.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-export/src/containers.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 3
 
 [[allow]]
 path = "crates/grdr-export/src/lib.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-identity/src/device_key_macos.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "crates/grdr-identity/src/issuer.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "crates/grdr-integrations/src/grc.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
-
-[[allow]]
-path = "crates/grdr-integrations/src/notifications.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-
-[[allow]]
-path = "crates/grdr-integrations/src/notifications_ops.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-integrations/src/vpa.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-intel/src/codecs.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-lake/src/parquet_schema.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-llm-proto/src/lib.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-model/src/eval_rules.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
-
-[[allow]]
-path = "crates/grdr-schema-lint/src/codegen.rs"
-owner = "#485"
-reason = "writes the SPDX copyright line of generated files"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 owner = "#288"
 reason = "Windows sensor WFP display names"
+values = ["Guardrails"]
+count = 5
 
 [[allow]]
 path = "crates/grdr-ui-model/src/demo.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "crates/grdr-update/src/fips_pq.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails", "Guardrails ADR"]
+count = 3
 
 [[allow]]
 path = "crates/grdr-wire/src/device_request.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-wire/src/endpoint.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 3
 
 [[allow]]
 path = "crates/grdr-wire/src/enrolment_file.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "crates/grdr-wire/src/socket_units.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["com.guardrailshq.grdr.daemon"]
+count = 2
 
 [[allow]]
-path = "desktop/grdr-desktop/src/app_state.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
+path = "deploy/packaging/deb/scripts/postinstall.sh"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails ADR.app", "com.guardrailshq.grdr.agent"]
+count = 2
+
+[[allow]]
+path = "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["com.guardrailshq.grdr.daemon"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist.in"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["com.guardrailshq.grdr.daemon"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["com.guardrailshq.grdr.server"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/rpm/scripts/postinstall.sh"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/systemd/grdr-daemon.service"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails", "Guardrails ADR"]
+count = 3
+
+[[allow]]
+path = "deploy/packaging/systemd/grdr-decide.socket"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails", "Guardrails ADR"]
+count = 2
+
+[[allow]]
+path = "deploy/packaging/systemd/grdr-decide.socket.in"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails ADR"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/systemd/grdr-local.socket"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails", "Guardrails ADR"]
+count = 2
+
+[[allow]]
+path = "deploy/packaging/systemd/grdr-local.socket.in"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails ADR"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/systemd/grdr-server.service"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails ADR"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/systemd/user/grdr-daemon.service"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails ADR"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/wix/Package.wixproj"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "deploy/packaging/wix/Package.wxs"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["7E9B4C2A-31F5-4D88-9E12-6A4B8C0D5101", "Guardrails", "Guardrails ADR", "Loonaro"]
+count = 13
 
 [[allow]]
 path = "desktop/grdr-desktop/src/ipc_transport.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 4
 
 [[allow]]
 path = "platform/browser-ext/mdm/render-mdm.mjs"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails", "Guardrails ADR"]
+count = 26
 
 [[allow]]
 path = "platform/browser-ext/scripts/build.mjs"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails", "Guardrails ADR"]
+count = 2
 
 [[allow]]
 path = "platform/browser-ext/src/content-bridge.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "platform/browser-ext/src/content-notice.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "platform/browser-ext/src/content-page-hook.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "platform/browser-ext/src/content-webmcp.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "platform/browser-ext/src/service-worker-config.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "platform/browser-ext/src/ui-i18n.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "platform/browser-ext/src/ui-options.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "platform/browser-ext/src/ui-popup.ts"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
+values = ["Guardrails", "Guardrails ADR"]
+count = 2
+
+[[allow]]
+path = "platform/browser-ext/ui/options.html"
+owner = "#282"
+reason = "browser extension names not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "platform/browser-ext/ui/popup.html"
+owner = "#282"
+reason = "browser extension names not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
+
+[[allow]]
+path = "platform/macos/ContainerApp/Info.plist"
+owner = "#484"
+reason = "macOS bundle names and identifiers not yet rendered from the brand file"
+values = ["Guardrails", "Guardrails ADR", "com.guardrailshq.grdr"]
+count = 3
+
+[[allow]]
+path = "platform/macos/EndpointSecurityExtension/Info.plist"
+owner = "#484"
+reason = "macOS bundle names and identifiers not yet rendered from the brand file"
+values = ["Guardrails ADR", "com.guardrailshq.grdr.esext"]
+count = 3
+
+[[allow]]
+path = "platform/macos/NetworkExtension/Info.plist"
+owner = "#484"
+reason = "macOS bundle names and identifiers not yet rendered from the brand file"
+values = ["Guardrails ADR", "com.guardrailshq.grdr.netext"]
+count = 4
+
+[[allow]]
+path = "platform/macos/Package.swift"
+owner = "#484"
+reason = "macOS bundle names and identifiers not yet rendered from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-acp/src/conductor_caps.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-approve/src/ipc_transport.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 8
 
 [[allow]]
 path = "programs/grdr-approve/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-daemon/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-engine/src/detections.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-engine/src/types.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-hook/plugins/opencode-grdr-hook.mjs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
-
-[[allow]]
-path = "programs/grdr-infer/src/normalize.rs"
-owner = "#485"
-reason = "the generic phrase \"bypass guardrails\" in a prompt-injection pattern, not the product name"
+values = ["Guardrails", "Guardrails ADR"]
+count = 4
 
 [[allow]]
 path = "programs/grdr-mcp/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-mcp/src/revisions.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "programs/grdr-mcp/src/stdio_duplex.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-proxy/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-server/src/bff/saml.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-server/src/connect_error.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-server/src/console_launch.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 4
 
 [[allow]]
 path = "programs/grdr-server/src/exports.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails", "Guardrails ADR"]
+count = 4
 
 [[allow]]
 path = "programs/grdr-server/src/federation/oidc.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-server/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 2
 
 [[allow]]
 path = "programs/grdr-server/src/rpc/overview.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "programs/grdr-server/src/store/connect_mdm.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 17
 
 [[allow]]
 path = "programs/grdr-server/src/store/surfaces_exports.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails", "Guardrails ADR"]
+count = 5
 
 [[allow]]
 path = "programs/grdr-server/src/store/surfaces_respond_playbooks.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-updater/src/compat_config.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-updater/src/legacy_key.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-updater/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr-uplink/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr/src/airgap_bundle.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 3
 
 [[allow]]
 path = "programs/grdr/src/airgap_s31.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr/src/airgap_verify.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 3
 
 [[allow]]
 path = "programs/grdr/src/cli_dispatch.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr/src/cli_inspect.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 5
 
 [[allow]]
 path = "programs/grdr/src/cli_term.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 4
 
 [[allow]]
 path = "programs/grdr/src/comply.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["privacy@guardrailshq.com"]
+count = 2
 
 [[allow]]
 path = "programs/grdr/src/doctor.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr/src/egress.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr/src/hook.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails", "Guardrails ADR"]
+count = 5
 
 [[allow]]
 path = "programs/grdr/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "programs/grdr/src/runner.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 2
 
 [[allow]]
 path = "programs/grdr/src/server_init.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "programs/grdr/src/server_preflight.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "programs/grdr/src/server_preflight_pg_version.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "sdk/terraform-provider-grdr/main.go"
+owner = "#876"
+reason = "the Go module path names the source repository"
+values = ["Guardrails"]
+count = 2
+
+[[allow]]
+path = "sdk/terraform-provider-grdr/provider/provider.go"
+owner = "#876"
+reason = "the Go module path names the source repository"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "sdk/terraform-provider-grdr/provider/resource.go"
+owner = "#876"
+reason = "the Go module path names the source repository"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "sdk/terraform-provider-grdr/provider/resources_generated.go"
+owner = "#876"
+reason = "the Go module path names the source repository"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "sdk/tools/go-licences.mjs"
 owner = "#484"
 reason = "published SDK package names and generated headers"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "sdk/tools/render-go.mjs"
 owner = "#484"
 reason = "published SDK package names and generated headers"
+values = ["Guardrails", "The Guardrails ADR Authors"]
+count = 2
+
+[[allow]]
+path = "sdk/tools/render-python.mjs"
+owner = "#876"
+reason = "SDK generators write the copyright holder; read it from the brand file"
+values = ["The Guardrails ADR Authors"]
+count = 1
+
+[[allow]]
+path = "sdk/tools/render-typescript.mjs"
+owner = "#876"
+reason = "SDK generators write the copyright holder; read it from the brand file"
+values = ["The Guardrails ADR Authors"]
+count = 1
 
 [[allow]]
 path = "sdk/typescript/grdr-sdk/src/wasm.ts"
 owner = "#484"
 reason = "published SDK package names and generated headers"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "web/apps/console/index.html"
+owner = "#876"
+reason = "page titles not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "web/apps/console/src/pages/CompliancePage.tsx"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "web/apps/console/src/pages/ConnectMdmAndIntegrations.tsx"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 1
 
 [[allow]]
 path = "web/apps/console/src/pages/RespondPage.tsx"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 2
+
+[[allow]]
+path = "web/apps/operator/index.html"
+owner = "#876"
+reason = "page titles not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "web/apps/operator/src/OperatorOrgsView.tsx"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 3
 
 [[allow]]
 path = "web/apps/operator/src/OperatorSettingsView.tsx"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 4
 
 [[allow]]
 path = "web/apps/operator/src/router.tsx"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
+path = "web/index.html"
+owner = "#876"
+reason = "page titles not yet read from the brand file"
+values = ["Guardrails ADR"]
+count = 1
 
 [[allow]]
 path = "web/packages/api/src/client.ts"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails"]
+count = 2
 
 [[allow]]
 path = "web/packages/api/src/normalize-surfaces.ts"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
+values = ["Guardrails ADR"]
+count = 1

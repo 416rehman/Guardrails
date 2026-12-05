@@ -48,8 +48,6 @@ pub struct DomainBound {
 pub struct BrandHosts {
     pub product: DomainBound,
     pub updates: DomainBound,
-    pub releases: DomainBound,
-    pub pages: DomainBound,
     pub enrol: DomainBound,
     pub docs: DomainBound,
     pub status: DomainBound,
@@ -115,8 +113,6 @@ pub struct BrandLinks {
     pub homepage: String,
     pub docs: String,
     pub status: String,
-    pub security_policy: String,
-    pub source: String,
 }
 
 /// `[assets]`: repository-relative paths of the brand's images.
@@ -170,14 +166,15 @@ impl BrandManifest {
         }
     }
 
-    /// Windows services the product installs, plus the names its installer and handover use,
-    /// in the order a client probes them.
+    /// The Windows services the installer creates (`deploy/packaging/wix/Package.wxs`), in the
+    /// order a client probes them. Only these names are trusted to host the product's pipe.
     #[must_use]
     pub fn windows_scm_services(&self) -> Vec<String> {
+        let os = &self.os_identity;
         vec![
-            self.os_identity.windows_daemon_service.clone(),
-            self.identity.short_name.clone(),
-            format!("{}Handover", self.identity.short_name),
+            os.windows_daemon_service.clone(),
+            os.windows_engine_service.clone(),
+            os.windows_proxy_service.clone(),
         ]
     }
 }

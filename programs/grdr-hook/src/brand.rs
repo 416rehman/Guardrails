@@ -7,11 +7,11 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use grdr_schema::BrandManifest;
+use grdr_schema::{BrandError, BrandManifest};
 
-static BRAND_CACHE: OnceLock<HookBrandConfig> = OnceLock::new();
+static BRAND_CACHE: OnceLock<Result<HookBrandConfig, BrandError>> = OnceLock::new();
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookBrandConfig {
     pub namespace: String,
     pub product_name: String,
@@ -21,15 +21,13 @@ pub struct HookBrandConfig {
 }
 
 impl HookBrandConfig {
-    /// The built-in brand. A manifest that cannot be read leaves every name empty, so the
-    /// protected-install probe below treats the machine as protected.
-    #[must_use]
-    pub fn embedded() -> &'static Self {
-        BRAND_CACHE.get_or_init(|| {
-            grdr_schema::brand::embedded()
-                .map(Self::from_manifest)
-                .unwrap_or_default()
-        })
+    /// The built-in brand. Callers that cannot read it fail closed: the install counts as
+    /// protected and no pipe host is trusted.
+    pub fn embedded() -> Result<&'static Self, BrandError> {
+        BRAND_CACHE
+            .get_or_init(|| grdr_schema::brand::embedded().map(Self::from_manifest))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     #[must_use]

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
-"""Typed data structures and failure modes for the Guardrails Agent SDK."""
+"""Typed data structures and failure modes for the Agent SDK."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class FailurePolicy(str, Enum):
 
 
 class GrdrError(Exception):
-    """Base error raised by the Guardrails Agent SDK."""
+    """Base error raised by the Agent SDK."""
 
 
 class ApprovalRequired(GrdrError):

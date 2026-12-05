@@ -1,73 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // ARCH-009 (docs/design/03, design/36 section 2): no product, company or vendor name, brand
-// domain, host or address in source code outside the brand manifest. The values come from the
-// manifest itself, so a partner's rebrand is checked against the partner's own names.
+// domain, host or address in source code outside the brand manifest. The values, and the files
+// a generator writes, come from contracts/interface/generated/brand-literals.json, which
+// grdr-interface-gen writes from the one brand loader in grdr-schema; a partner's rebrand is
+// checked against the partner's own names.
 
 import { maskRustComments, stripTestItems } from "./rust-scan.mjs";
 
-export const BRAND_MANIFEST = "contracts/interface/brand/brand.toml";
+export const BRAND_LITERALS_FILE = "contracts/interface/generated/brand-literals.json";
 export const BRAND_ALLOW_FILE = "contracts/brand-literals-allow.toml";
-export const BRAND_ALLOW_SCHEMA = "grdr.brand-literals-allow.v1";
+export const BRAND_ALLOW_SCHEMA = "grdr.brand-literals-allow.v2";
+const BRAND_LITERALS_SCHEMA = "grdr.brand-literals.v1";
 
-// Repository paths and design tokens, not names.
-const UNSCANNED_TABLES = new Set(["assets", "tokens"]);
-// Class A wire identity and the licence id are not brand names.
-const UNSCANNED_KEYS = new Set(["schema", "identity.namespace", "legal.licence"]);
-// Lowercase machine names (`grdr-daemon`, `wsl-guest`) are built from the Class A namespace or
-// from generic words; ARCH-009 targets names a person reads and the domain.
-const MACHINE_TOKEN = /^[a-z0-9][a-z0-9._/-]*$/;
-const SOURCE_ROOTS = ["bpf/", "crates/", "desktop/", "platform/", "programs/", "sdk/", "web/"];
-const SOURCE_FILE = /\.(rs|ts|tsx|js|mjs|cjs)$/;
-const TEST_PATH = /(^|\/)(tests?|__tests__|e2e|fixtures|testdata)\/|(^|\/)tests?\.rs$|_tests?\.rs$|\.(test|spec)\.[cm]?[jt]sx?$|\.d\.ts$/;
-const GENERATED_MARK = "@generated";
-
-function scalarEntries(manifest) {
-  const out = [];
-  for (const [table, body] of Object.entries(manifest)) {
-    if (typeof body !== "object" || body === null) {
-      out.push([table, body]);
-      continue;
-    }
-    if (UNSCANNED_TABLES.has(table)) continue;
-    for (const [key, raw] of Object.entries(body)) {
-      const value = raw && typeof raw === "object" && "value" in raw ? raw.value : raw;
-      out.push([`${table}.${key}`, value]);
-    }
-  }
-  return out;
-}
-
-/** The literal values ARCH-009 looks for, longest first, each with the manifest key it came from. */
-export function brandLiteralValues(manifest) {
-  const domain = String(manifest.identity?.domain ?? "");
-  if (!domain) throw new Error(`ARCH-009: ${BRAND_MANIFEST} has no identity.domain`);
-  const reverseDomain = domain.split(".").reverse().join(".");
-  const onDomain = (value) => value.includes(domain) || value.includes(reverseDomain);
-  const found = new Map([
-    [domain, "identity.domain"],
-    [reverseDomain, "identity.domain (reversed)"],
-  ]);
-  for (const [key, value] of scalarEntries(manifest)) {
-    if (typeof value !== "string" || UNSCANNED_KEYS.has(key)) continue;
-    const text = value.trim();
-    if (!text || /^\d+$/.test(text)) continue;
-    if (MACHINE_TOKEN.test(text) && !onDomain(text)) continue;
-    if (!found.has(text)) found.set(text, key);
-  }
-  return [...found.entries()]
-    .map(([value, key]) => ({ value, key, lower: value.toLowerCase() }))
-    .sort((a, b) => b.value.length - a.value.length);
-}
+const SOURCE_ROOTS = ["bpf/", "crates/", "deploy/packaging/", "desktop/", "platform/", "programs/", "sdk/", "web/"];
+const TEST_PATH =
+  /(^|\/)(tests?|Tests|__tests__|e2e|fixtures|testdata)\/|(^|\/)tests?\.rs$|_tests?\.(rs|py|go)$|\.(test|spec)\.[cm]?[jt]sx?$|\.d\.ts$|(^|\/)(test_[^/]*|conftest)\.py$/;
+const OWNER = /^#\d+$/;
 
 function blankRange(text, start, end) {
   return text.slice(start, end).replace(/[^\r\n]/g, " ");
 }
 
-/** Blanks `//` and block comments in TypeScript or JavaScript, keeping string contents. */
-export function maskScriptComments(text) {
+function blankSpans(text, spans) {
   let out = "";
   let last = 0;
+  for (const [start, end] of spans) {
+    out += text.slice(last, start) + blankRange(text, start, end);
+    last = end;
+  }
+  return out + text.slice(last);
+}
+
+/** Blanks `//` and block comments in C-family sources (TypeScript, JavaScript, Go, Swift), keeping strings. */
+export function maskScriptComments(text) {
+  const spans = [];
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
@@ -86,81 +53,229 @@ export function maskScriptComments(text) {
       end = end < 0 ? text.length : end + 2;
     }
     if (end > i) {
-      out += text.slice(last, i) + blankRange(text, i, end);
-      last = end;
+      spans.push([i, end]);
       i = end;
     } else {
       i += 1;
     }
   }
-  return out + text.slice(last);
+  return blankSpans(text, spans);
 }
 
-/** Whether `file` is product source ARCH-009 scans. */
-export function isScannedSource(file) {
-  return (
-    SOURCE_ROOTS.some((root) => file.startsWith(root)) &&
-    SOURCE_FILE.test(file) &&
-    !TEST_PATH.test(file) &&
-    !file.includes("generated")
-  );
+/** Blanks `#` comments (Python, shell, PowerShell): a `#` outside quotes at a line start or after a space. */
+export function maskHashComments(text) {
+  const spans = [];
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    let quote = "";
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (quote) {
+        if (ch === "\\") i += 1;
+        else if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+        spans.push([offset + i, offset + line.length]);
+        break;
+      }
+    }
+    offset += line.length + 1;
+  }
+  return blankSpans(text, spans);
 }
 
-function codeOf(file, content) {
-  if (content.slice(0, 400).includes(GENERATED_MARK)) return "";
-  return file.endsWith(".rs") ? maskRustComments(stripTestItems(content).prod) : maskScriptComments(content);
+/** PowerShell: `<# ... #>` blocks, then `#` comments. */
+export function maskPowerShellComments(text) {
+  return maskHashComments(maskDelimited(text, "<#", "#>"));
+}
+
+/** systemd units and Windows INF files: whole lines starting with `#` or `;`. */
+export function maskUnitComments(text) {
+  return text.replace(/^[ \t]*[#;].*$/gm, (line) => line.replace(/[^\r\n]/g, " "));
+}
+
+/** XML and HTML: `<!-- ... -->`. */
+export function maskXmlComments(text) {
+  return maskDelimited(text, "<!--", "-->");
+}
+
+function maskDelimited(text, open, close) {
+  const spans = [];
+  let i = text.indexOf(open);
+  while (i >= 0) {
+    const end = text.indexOf(close, i + open.length);
+    const stop = end < 0 ? text.length : end + close.length;
+    spans.push([i, stop]);
+    i = text.indexOf(open, stop);
+  }
+  return blankSpans(text, spans);
+}
+
+const MASKERS = new Map([
+  ...["ts", "tsx", "js", "mjs", "cjs", "go", "swift"].map((ext) => [ext, maskScriptComments]),
+  ["rs", (text) => maskRustComments(stripTestItems(text).prod)],
+  ["py", maskHashComments],
+  ["sh", maskHashComments],
+  ["ps1", maskPowerShellComments],
+  ...["service", "socket", "inf"].map((ext) => [ext, maskUnitComments]),
+  ...["html", "wxs", "wixproj", "plist"].map((ext) => [ext, maskXmlComments]),
+]);
+
+/** The comment masker for `file`; a `.in` template uses the masker of the file it renders. */
+function maskerFor(file) {
+  const name = file.endsWith(".in") ? file.slice(0, -3) : file;
+  const dot = name.lastIndexOf(".");
+  const ext = dot > name.lastIndexOf("/") ? name.slice(dot + 1) : "";
+  return MASKERS.get(ext) ?? (file.endsWith(".in") ? (text) => text : undefined);
 }
 
 /**
- * Every brand literal in `sources` ({ file, content }), as `{ file, line, value, key }`. Names
- * match without regard to case, so `guardrails` in a path or `GuardrailsMark` in an identifier
- * is found as well.
+ * The scan inputs: the literal list and generated files from `brand-literals.json` and the
+ * exceptions from the allow-list. Throws when the literal file is missing or malformed, so a
+ * caller fails closed.
  */
-export function findBrandLiterals(sources, literals) {
+export function loadBrandScan(literalsDoc, allowCfg = {}) {
+  if (literalsDoc?.schema !== BRAND_LITERALS_SCHEMA || !Array.isArray(literalsDoc.literals) || literalsDoc.literals.length === 0) {
+    throw new Error(`ARCH-009: ${BRAND_LITERALS_FILE} is missing or is not ${BRAND_LITERALS_SCHEMA}; run grdr-interface-gen`);
+  }
+  const literals = literalsDoc.literals
+    .map(({ value, key }) => ({ value: String(value), key: String(key), lower: String(value).toLowerCase() }))
+    .sort((a, b) => b.value.length - a.value.length);
+  return {
+    literals,
+    generated: new Set(Array.isArray(literalsDoc.generated) ? literalsDoc.generated : []),
+    allowCfg,
+  };
+}
+
+/** Whether `file` is product source of a scanned type, before the generated files are excepted. */
+export function isScanCandidate(file) {
+  return SOURCE_ROOTS.some((root) => file.startsWith(root)) && maskerFor(file) !== undefined && !TEST_PATH.test(file);
+}
+
+/** Whether `file` is product source ARCH-009 scans. */
+export function isScannedSource(file, scan) {
+  return isScanCandidate(file) && !scan.generated.has(file);
+}
+
+function genericPhrases(scan) {
+  const entries = Array.isArray(scan.allowCfg?.generic) ? scan.allowCfg.generic : [];
+  return entries.map((entry) => String(entry.phrase ?? "").toLowerCase()).filter(Boolean);
+}
+
+/** Every literal occurrence on one line, longest literal first, each counted once. */
+function lineHits(line, literals, phrases) {
+  let lower = line.toLowerCase();
+  for (const phrase of phrases) lower = lower.replaceAll(phrase, " ".repeat(phrase.length));
   const hits = [];
-  for (const { file, content } of sources) {
-    const lines = codeOf(file, content).split(/\r?\n/);
-    lines.forEach((line, idx) => {
-      if (line.includes("SPDX-")) return;
-      const lower = line.toLowerCase();
-      const literal = literals.find((lit) => lower.includes(lit.lower));
-      if (literal) hits.push({ file, line: idx + 1, value: literal.value, key: literal.key });
-    });
+  for (const literal of literals) {
+    let at = lower.indexOf(literal.lower);
+    while (at >= 0) {
+      hits.push(literal);
+      lower = lower.slice(0, at) + " ".repeat(literal.lower.length) + lower.slice(at + literal.lower.length);
+      at = lower.indexOf(literal.lower, at + literal.lower.length);
+    }
   }
   return hits;
 }
 
 /**
- * ARCH-009 errors: hits in files the allow-list does not name, and, with `stale` (the whole tree
- * is scanned), allow-list entries that no longer match any hit, so the list shrinks as files are
- * fixed.
+ * Every brand literal in `sources` ({ file, content }), as `{ file, line, value, key }`. Names
+ * match without regard to case, so `guardrails` in a path or `GuardrailsMark` in an identifier
+ * is found as well. Comments are skipped; string literals are not.
  */
-export function validateBrandLiterals(sources, manifest, allowCfg, { stale = true } = {}) {
-  const literals = brandLiteralValues(manifest);
-  const entries = Array.isArray(allowCfg?.allow) ? allowCfg.allow : [];
-  const errors = [];
-  if (allowCfg?.schema !== undefined && allowCfg.schema !== BRAND_ALLOW_SCHEMA) {
-    errors.push(`ARCH-009: ${BRAND_ALLOW_FILE} declares schema ${allowCfg.schema}; expected ${BRAND_ALLOW_SCHEMA}`);
+export function findBrandLiterals(sources, scan) {
+  const phrases = genericPhrases(scan);
+  const hits = [];
+  for (const { file, content } of sources) {
+    const mask = maskerFor(file) ?? ((text) => text);
+    mask(content)
+      .split(/\r?\n/)
+      .forEach((line, idx) => {
+        for (const literal of lineHits(line, scan.literals, phrases)) {
+          hits.push({ file, line: idx + 1, value: literal.value, key: literal.key });
+        }
+      });
   }
-  for (const entry of entries) {
-    if (!entry.path || !entry.owner || !entry.reason) {
-      errors.push(`ARCH-009: ${BRAND_ALLOW_FILE} entry ${JSON.stringify(entry)} needs path, owner and reason`);
+  return hits;
+}
+
+function entryErrors(scan) {
+  const errors = [];
+  const { allowCfg } = scan;
+  if (allowCfg?.schema !== BRAND_ALLOW_SCHEMA) {
+    errors.push(`ARCH-009: ${BRAND_ALLOW_FILE} declares schema ${allowCfg?.schema}; expected ${BRAND_ALLOW_SCHEMA}`);
+  }
+  const known = new Set(scan.literals.map((lit) => lit.value));
+  for (const entry of Array.isArray(allowCfg?.allow) ? allowCfg.allow : []) {
+    const where = `${BRAND_ALLOW_FILE} entry ${entry.path ?? JSON.stringify(entry)}`;
+    if (!entry.path || !entry.reason) errors.push(`ARCH-009: ${where} needs path, owner and reason`);
+    if (!OWNER.test(String(entry.owner ?? ""))) errors.push(`ARCH-009: ${where} owner must be an issue such as "#123"`);
+    if (!Array.isArray(entry.values) || entry.values.length === 0 || !Number.isInteger(entry.count) || entry.count < 1) {
+      errors.push(`ARCH-009: ${where} must pin values (the brand values it holds) and count (how many)`);
+    } else {
+      for (const value of entry.values.filter((v) => !known.has(v))) {
+        errors.push(`ARCH-009: ${where} pins "${value}", which is not a brand value`);
+      }
     }
   }
-  const allowed = new Map(entries.map((entry) => [entry.path, 0]));
-  const scanned = sources.filter(({ file }) => isScannedSource(file));
-  for (const hit of findBrandLiterals(scanned, literals)) {
-    if (allowed.has(hit.file)) {
-      allowed.set(hit.file, allowed.get(hit.file) + 1);
+  for (const generic of Array.isArray(allowCfg?.generic) ? allowCfg.generic : []) {
+    const phrase = String(generic.phrase ?? "").toLowerCase();
+    const inner = scan.literals.filter((lit) => phrase.includes(lit.lower));
+    if (!generic.reason || inner.length === 0 || inner.some((lit) => lit.lower === phrase)) {
+      errors.push(`ARCH-009: ${BRAND_ALLOW_FILE} generic phrase "${generic.phrase}" needs a reason and must be longer than the brand value it holds`);
+    }
+  }
+  return errors;
+}
+
+function pinErrors(entry, hits) {
+  const found = new Map();
+  for (const hit of hits) found.set(hit.value, (found.get(hit.value) ?? 0) + 1);
+  const pinned = new Set(entry.values);
+  const errors = [];
+  for (const hit of hits.filter((h) => !pinned.has(h.value))) {
+    errors.push(`ARCH-009: ${hit.file}:${hit.line} adds the brand value "${hit.value}" (${hit.key}) to an allow-listed file; read it from the brand manifest`);
+  }
+  for (const value of entry.values.filter((v) => !found.has(v))) {
+    errors.push(`ARCH-009: ${BRAND_ALLOW_FILE} pins "${value}" for ${entry.path}, which no longer holds it; remove it from values`);
+  }
+  if (hits.length > entry.count) {
+    errors.push(`ARCH-009: ${entry.path} holds ${hits.length} brand literals but ${BRAND_ALLOW_FILE} pins ${entry.count}; read the new ones from the brand manifest`);
+  } else if (hits.length < entry.count && hits.length > 0) {
+    errors.push(`ARCH-009: ${entry.path} holds ${hits.length} brand literals; lower count in ${BRAND_ALLOW_FILE} from ${entry.count} to ${hits.length}`);
+  }
+  return errors;
+}
+
+/**
+ * ARCH-009 errors. A hit in an unlisted file fails. A listed file must hold exactly its pinned
+ * values and count, so the list only shrinks. With `stale` (the whole tree is in `sources`), an
+ * entry whose file holds no literal, or is not scanned, fails too.
+ */
+export function validateBrandLiterals(sources, scan, { stale = true } = {}) {
+  const errors = entryErrors(scan);
+  const entries = new Map((Array.isArray(scan.allowCfg?.allow) ? scan.allowCfg.allow : []).map((e) => [e.path, e]));
+  const scanned = sources.filter(({ file }) => isScannedSource(file, scan));
+  const byFile = new Map(scanned.map(({ file }) => [file, []]));
+  for (const hit of findBrandLiterals(scanned, scan)) byFile.get(hit.file).push(hit);
+  for (const [file, hits] of byFile) {
+    const entry = entries.get(file);
+    if (entry && Array.isArray(entry.values)) {
+      if (hits.length > 0) errors.push(...pinErrors(entry, hits));
       continue;
     }
-    errors.push(
-      `ARCH-009: ${hit.file}:${hit.line} contains the brand value "${hit.value}" (${hit.key}); read it from the brand manifest`,
-    );
+    for (const hit of hits) {
+      errors.push(`ARCH-009: ${hit.file}:${hit.line} contains the brand value "${hit.value}" (${hit.key}); read it from the brand manifest`);
+    }
   }
   if (!stale) return errors;
-  for (const [path, count] of allowed) {
-    if (count === 0) errors.push(`ARCH-009: ${BRAND_ALLOW_FILE} lists ${path}, which has no brand literal any more; remove the entry`);
+  for (const [path] of entries) {
+    const hits = byFile.get(path);
+    if (hits === undefined || hits.length === 0) {
+      errors.push(`ARCH-009: ${BRAND_ALLOW_FILE} lists ${path}, which is not scanned or has no brand literal any more; remove the entry`);
+    }
   }
   return errors;
 }

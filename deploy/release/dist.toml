@@ -5,12 +5,6 @@ brand_manifest = "contracts/interface/brand/brand.toml"
 channel_default = "broad"
 phone_home = false
 
-[repository]
-# Where this distribution's source, content packs and community contributions live (owner/name).
-source = "416rehman/Guardrails"
-content = "416rehman/Guardrails-packs"
-contrib = "416rehman/Guardrails-contrib"
-
 [endpoints]
 # Only origins that serve today: docs use the GitHub Pages site until the brand's docs host resolves,
 # and an empty origin means the distribution runs no such service.

@@ -77,7 +77,7 @@ function renderPopup(
   const brand = document.createElement("div");
   brand.className = "ext-brand";
   const mark = document.createElement("img");
-  mark.src = "assets/guardrails-mark.png";
+  mark.src = "assets/brand-mark.png";
   mark.alt = "Guardrails";
   mark.width = 22;
   mark.height = 22;

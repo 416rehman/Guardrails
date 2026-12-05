@@ -333,6 +333,28 @@ class DeployManifestTests(unittest.TestCase):
         vpn = next(p for p in net_tpl["PayloadContent"] if p["PayloadType"] == "com.apple.vpn.managed")
         self.assertTrue(vpn["VendorConfig"]["TransparentProxy"])
 
+    def test_web_builder_stages_copy_every_file_the_web_build_imports_from_outside_web(self) -> None:
+        brand_ts = ROOT / "web/packages/ui/src/generated-brand.ts"
+        imports = re.findall(r'from "([^"]+)"', brand_ts.read_text("utf-8"))
+        outside = sorted(
+            (brand_ts.parent / rel).resolve().relative_to(ROOT).as_posix()
+            for rel in imports
+            if not (brand_ts.parent / rel).resolve().is_relative_to(ROOT / "web")
+        )
+        self.assertTrue(outside, "generated-brand.ts imports the brand logos from contracts/")
+        for rel in ("deploy/docker/Containerfile.server", "deploy/release/fips/Containerfile.server-fips", "deploy/qa/Dockerfile"):
+            text = (ROOT / rel).read_text("utf-8")
+            stage = text.split("AS web-builder", 1)[1].split("\nFROM ", 1)[0]
+            build_at = stage.index("run build")
+            sources = [
+                line.split()[1].rstrip("/") + "/"
+                for line in stage[:build_at].splitlines()
+                if line.startswith("COPY ") and not line.startswith("COPY --")
+            ]
+            for path in outside:
+                with self.subTest(file=rel, path=path):
+                    self.assertTrue(any(path.startswith(src) for src in sources), sources)
+
     def test_containers_compose_and_helm_wire_isolation_and_hardening(self) -> None:
         cf_srv = (ROOT / "deploy/docker/Containerfile.server").read_text("utf-8")
         self.assertIn("COPY --from=web-builder /src/web/dist /rootfs/usr/share/grdr/web", cf_srv)

@@ -17,7 +17,6 @@ const MAX_BRAND_TOML_BYTES: u64 = 65_536;
 pub struct BrokerBrand {
     pub product_name: String,
     pub short_name: String,
-    pub namespace: String,
 }
 
 impl Default for BrokerBrand {
@@ -35,7 +34,6 @@ impl BrokerBrand {
             |_| Self {
                 product_name: grdr_strings::BRAND_NAME.to_owned(),
                 short_name: grdr_strings::BRAND_SHORT_NAME.to_owned(),
-                namespace: String::new(),
             },
             Self::from_manifest,
         )
@@ -46,18 +44,16 @@ impl BrokerBrand {
         Self {
             product_name: brand.identity.product_name.clone(),
             short_name: brand.identity.short_name.clone(),
-            namespace: brand.identity.namespace.clone(),
         }
     }
 
-    /// The built-in brand shown under another product name (a co-brand).
+    /// A co-brand: another product name in place of the built-in one.
     #[must_use]
     pub fn with_product_name(product_name: impl Into<String>) -> Self {
         let name = product_name.into();
         Self {
             product_name: name.clone(),
             short_name: name,
-            ..Self::workspace_default()
         }
     }
 

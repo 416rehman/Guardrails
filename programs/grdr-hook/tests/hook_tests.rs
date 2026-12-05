@@ -1279,7 +1279,7 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
     };
     use std::io::Read;
 
-    let brand = HookBrandConfig::embedded();
+    let brand = HookBrandConfig::embedded().expect("embedded brand");
     assert_eq!(brand.namespace, "grdr");
     assert_eq!(brand.windows_data_dir, "grdr");
     let sys_dir = system_state_dir();

@@ -10,8 +10,6 @@ use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
-#[cfg(windows)]
-use grdr_schema::BrandManifest;
 use grdr_ui_model::OsKind;
 use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, resolve_endpoint};
 #[cfg(unix)]
@@ -26,62 +24,9 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
 use jiff::Timestamp;
 
-use crate::brand::tray_brand;
 use crate::ipc::TrayError;
 
 const MAX_CREDIT_SKIPS: usize = 8;
-
-#[must_use]
-pub fn default_data_dir(profile: Profile) -> PathBuf {
-    if profile != Profile::Protected
-        && let Ok(env_dir) = std::env::var("GRDR_STATE_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        return PathBuf::from(env_dir);
-    }
-    let Ok(brand) = tray_brand() else {
-        return PathBuf::new();
-    };
-    #[cfg(windows)]
-    {
-        let short_name = &brand.identity.short_name;
-        if profile != Profile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local).join(short_name).join("data");
-        }
-        windows_protected_data_dir(short_name)
-    }
-    #[cfg(not(windows))]
-    {
-        let dir_name = crate::brand::unix_dir_name(brand);
-        if profile != Profile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home)
-                .join(".local/state")
-                .join(&dir_name)
-                .join("data");
-        }
-        PathBuf::from("/var/lib").join(dir_name)
-    }
-}
-
-#[cfg(windows)]
-fn windows_protected_data_dir(short_name: &str) -> PathBuf {
-    PathBuf::from(r"C:\ProgramData")
-        .join(short_name)
-        .join("data")
-}
-
-#[cfg(windows)]
-fn windows_scm_services() -> Vec<String> {
-    tray_brand()
-        .map(BrandManifest::windows_scm_services)
-        .unwrap_or_default()
-}
 
 #[must_use]
 pub fn current_os_kind() -> OsKind {
@@ -104,41 +49,38 @@ pub fn current_platform() -> PlatformKind {
     }
 }
 
+/// The profile of the running install. Without the brand manifest there are no names to probe,
+/// so the tray assumes the protected install and its stricter peer checks.
 #[must_use]
 pub fn detect_profile(explicit: Option<Profile>) -> Profile {
     if let Some(p) = explicit {
         return p;
     }
-    let Ok(brand) = tray_brand() else {
+    let Some(protected) = grdr_wire::data_dirs::data_dirs(Profile::Protected) else {
         return Profile::Protected;
     };
     #[cfg(windows)]
     {
-        let names = brand.windows_scm_services();
+        let Ok(names) = grdr_schema::brand::windows_service_names() else {
+            return Profile::Protected;
+        };
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         if grdr_peer_os::win_peer::probe_scm_services(&refs)
             .into_iter()
             .any(|p| p.is_some())
-            || trusted_protected_dir_exists(&windows_protected_data_dir(&brand.identity.short_name))
+            || trusted_protected_dir_exists(&protected.data_dir)
         {
             return Profile::Protected;
         }
     }
     #[cfg(unix)]
     {
-        let dir_name = crate::brand::unix_dir_name(brand);
-        let mut protected = vec![
-            PathBuf::from("/run").join(&dir_name),
-            PathBuf::from("/var/lib").join(&dir_name),
-        ];
-        if cfg!(target_os = "macos") {
-            protected.push(
-                PathBuf::from("/Library/Application Support").join(&brand.identity.namespace),
-            );
-        }
-        if protected
-            .iter()
-            .any(|dir| trusted_protected_dir_exists(dir))
+        let Some(names) = grdr_wire::data_dirs::brand_data_dirs() else {
+            return Profile::Protected;
+        };
+        let run_dir = PathBuf::from("/run").join(&names.namespace);
+        if trusted_protected_dir_exists(&run_dir)
+            || trusted_protected_dir_exists(&protected.data_dir)
         {
             return Profile::Protected;
         }
@@ -223,7 +165,8 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let scm_names = windows_scm_services();
+    let scm_names = grdr_schema::brand::windows_service_names()
+        .map_err(|e| TrayError::DaemonIpc(e.to_string()))?;
     #[cfg(windows)]
     let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
     #[cfg(windows)]

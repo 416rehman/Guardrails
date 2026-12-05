@@ -78,12 +78,10 @@ impl BrandManifest {
     }
 }
 
-/// The Windows services a client probes to find the installed product (empty when the built-in
-/// manifest cannot be read, so nothing matches).
-pub fn windows_service_names() -> Vec<String> {
-    embedded()
-        .map(BrandManifest::windows_scm_services)
-        .unwrap_or_default()
+/// The Windows services a client probes to find the installed product. A caller that cannot read
+/// them treats the machine as protected (design/36 section 2: no brand, no trust downgrade).
+pub fn windows_service_names() -> Result<Vec<String>, BrandError> {
+    embedded().map(BrandManifest::windows_scm_services)
 }
 
 /// `https://<brand domain>/schemas/v1`, the `$id` base of every published JSON schema.

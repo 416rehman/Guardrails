@@ -67,7 +67,7 @@ class ClientConfig:
 
 
 class GrdrClient:
-    """Thread-safe Guardrails ADR runtime enforcement client."""
+    """Thread-safe runtime enforcement client."""
 
     def __init__(
         self,

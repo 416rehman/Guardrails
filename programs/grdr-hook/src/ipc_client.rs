@@ -55,7 +55,9 @@ enum RoundError {
 
 #[must_use]
 pub fn is_protected_profile_active() -> bool {
-    let brand = crate::brand::HookBrandConfig::embedded();
+    let Ok(brand) = crate::brand::HookBrandConfig::embedded() else {
+        return true;
+    };
     #[cfg(target_os = "windows")]
     {
         let names = brand.windows_scm_services();

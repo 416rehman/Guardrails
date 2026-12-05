@@ -6,12 +6,14 @@
 //! and a replacement brand handed in at run time goes through [`BrandManifest::parse`].
 
 mod error;
+mod literals;
 mod load;
 mod manifest;
 #[cfg(test)]
 mod tests;
 
 pub use error::BrandError;
+pub use literals::BrandLiteral;
 pub use load::{
     BRAND_SCHEMA, MANIFEST_PATH, embedded, is_valid_brand_domain, is_valid_brand_namespace,
     schema_base_uri, windows_service_names,

@@ -48,9 +48,11 @@ pub struct BrandSpec {
     pub surface_dark: String,
     pub font_sans: String,
     pub font_mono: String,
-    /// Repository-relative logo images from the manifest's `[assets]`.
-    pub logo_light: String,
-    pub logo_dark: String,
+    pub copyright_holder: String,
+    /// Repository-relative images from the manifest's `[assets]`.
+    pub assets: grdr_schema::brand::BrandAssets,
+    /// The values the ARCH-009 scan looks for.
+    pub literals: Vec<grdr_schema::brand::BrandLiteral>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

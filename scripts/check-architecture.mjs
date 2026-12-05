@@ -10,7 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { BRAND_ALLOW_FILE, BRAND_MANIFEST, isScannedSource, validateBrandLiterals } from "./brand-literals.mjs";
+import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
 import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
@@ -269,7 +269,7 @@ export function checkDesktopCryptoDeps(desktopPkg, restrictedCrypto) {
   return errors;
 }
 
-function runNegativeSelfTests(archCfg, registryCfg, brandCfg) {
+function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const brokenUpward = validateArchitectureGraph(
     [
       { name: "grdr-core", metadata: { grdr: { layer: 1, privilege: "none" } }, dependencies: [{ name: "grdr-blob", kind: null }] },
@@ -346,8 +346,8 @@ function runNegativeSelfTests(archCfg, registryCfg, brandCfg) {
   const brokenNative = validateNativeSources(["platform/windows/rogue.c", "contracts/abi/orphan.h"]);
   assert.equal(brokenNative.length, 2, "self-test must reject C sources and headers without an ABI description");
 
-  const planted = `pub const NAME: &str = "${brandCfg.identity.product_name}";\n`;
-  const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandCfg, {});
+  const planted = `pub const NAME: &str = "${brandScan.literals[0].value}";\n`;
+  const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
   assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
 }
 
@@ -384,10 +384,12 @@ function main() {
   const unsafeCfg = parseSimpleToml(unsafeText);
   const trustCoreText = readFileSync(resolve(ROOT, "security/trust-core.paths"), "utf8");
 
-  const brandCfg = parseSimpleToml(readFileSync(resolve(ROOT, BRAND_MANIFEST), "utf8"));
-  const brandAllowCfg = parseSimpleToml(readFileSync(resolve(ROOT, BRAND_ALLOW_FILE), "utf8"));
+  const brandScan = loadBrandScan(
+    JSON.parse(readFileSync(resolve(ROOT, BRAND_LITERALS_FILE), "utf8")),
+    parseSimpleToml(readFileSync(resolve(ROOT, BRAND_ALLOW_FILE), "utf8")),
+  );
 
-  runNegativeSelfTests(archCfg, registryCfg, brandCfg);
+  runNegativeSelfTests(archCfg, registryCfg, brandScan);
   if (process.argv.includes("--self-test")) {
     console.log("check-architecture self-tests: OK (15 assertions)");
     return;
@@ -422,10 +424,9 @@ function main() {
     ...validateNativeSources(trackedFiles),
     ...validateBrandLiterals(
       trackedFiles
-        .filter(isScannedSource)
+        .filter((file) => isScannedSource(file, brandScan))
         .map((file) => ({ file, content: readFileSync(resolve(ROOT, file), "utf8") })),
-      brandCfg,
-      brandAllowCfg,
+      brandScan,
     ),
   ];
 

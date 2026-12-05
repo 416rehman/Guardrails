@@ -167,7 +167,9 @@ pub(crate) fn probe_product_services() -> ScmProbeResult {
 
 #[cfg(windows)]
 pub(crate) fn probe_product_services() -> ScmProbeResult {
-    let names = crate::brand::HookBrandConfig::embedded().windows_scm_services();
+    let names = crate::brand::HookBrandConfig::embedded()
+        .map(crate::brand::HookBrandConfig::windows_scm_services)
+        .unwrap_or_default();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     grdr_peer_os::win_peer::probe_scm_services(&refs)
 }
@@ -200,7 +202,9 @@ pub(crate) fn extract_server_claims(
     pre_scm: &ScmProbeResult,
 ) -> Result<(OsPeerClaims, u64, PeerHoldGuard), String> {
     let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
-    let names = crate::brand::HookBrandConfig::embedded().windows_scm_services();
+    let names = crate::brand::HookBrandConfig::embedded()
+        .map_err(|e| e.to_string())?
+        .windows_scm_services();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
         link.borrowed_handle(),

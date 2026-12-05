@@ -58,7 +58,7 @@ function renderOptions(
   const header = el("header", "ext-options-header");
   const brand = el("div", "ext-brand");
   const mark = document.createElement("img");
-  mark.src = "assets/guardrails-mark.png";
+  mark.src = "assets/brand-mark.png";
   mark.alt = "Guardrails";
   mark.width = 28;
   mark.height = 28;

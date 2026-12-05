@@ -49,14 +49,7 @@ fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
         "security@sentinel.acme.example"
     );
     assert_eq!(rebuilt.identity.namespace, brand.identity.namespace);
-    assert_eq!(
-        rebuilt.windows_scm_services(),
-        vec![
-            brand.os_identity.windows_daemon_service.clone(),
-            "Sentinel".to_owned(),
-            "SentinelHandover".to_owned(),
-        ]
-    );
+    assert_eq!(rebuilt.windows_scm_services(), brand.windows_scm_services());
     assert_eq!(rebuilt.data_dirs().namespace, brand.identity.namespace);
 }
 
@@ -156,4 +149,68 @@ fn text_that_is_not_toml_is_refused() {
         BrandManifest::parse("[identity\nnamespace ="),
         Err(BrandError::Malformed { .. })
     ));
+}
+
+/// The services a client trusts as the pipe host are exactly the ones the installer creates.
+#[test]
+fn trusted_windows_services_are_the_installer_services() {
+    let brand = embedded().expect("embedded manifest");
+    let wxs = include_str!("../../../../deploy/packaging/wix/Package.wxs");
+    let mut installed: Vec<String> = wxs
+        .split("<ServiceInstall")
+        .skip(1)
+        .filter_map(|element| {
+            let end = element.find("</ServiceInstall>")?;
+            let name = element
+                .get(..end)?
+                .split_whitespace()
+                .find_map(|attr| attr.strip_prefix("Name=\"")?.split('"').next())?;
+            Some(match name {
+                "$(var.DaemonServiceName)" => brand.os_identity.windows_daemon_service.clone(),
+                other => other.to_owned(),
+            })
+        })
+        .collect();
+    installed.sort();
+    let mut trusted = brand.windows_scm_services();
+    trusted.sort();
+    assert_eq!(trusted, installed);
+    assert_eq!(
+        windows_service_names().as_ref(),
+        Ok(&brand.windows_scm_services())
+    );
+}
+
+#[test]
+fn literals_hold_names_and_the_domain_but_not_wire_or_machine_values() {
+    let brand = BrandManifest::parse(&rebranded()).expect("rebranded manifest");
+    let literals = brand.literals().expect("literals");
+    let has = |value: &str| literals.iter().any(|lit| lit.value == value);
+    assert!(has("Acme Sentinel"));
+    assert!(has("Sentinel"));
+    assert!(has("sentinel.acme.example"));
+    assert!(has("example.acme.sentinel"));
+    assert!(has("docs.sentinel.acme.example"));
+    let built_in = embedded().expect("embedded manifest");
+    let label = &built_in.os_identity.macos_daemon_label;
+    assert!(
+        built_in
+            .literals()
+            .expect("literals")
+            .iter()
+            .any(|lit| &lit.value == label)
+    );
+    assert!(!has(&brand.identity.namespace));
+    assert!(!has(&brand.os_identity.windows_daemon_service));
+    assert!(!has(&brand.os_identity.windows_driver_altitude));
+    assert!(!has(&brand.legal.licence));
+    assert!(!has(&brand.assets.logo_light));
+    assert!(!has(&brand.tokens.accent));
+    let keys: Vec<&str> = literals.iter().map(|lit| lit.key.as_str()).collect();
+    assert!(keys.contains(&"hosts.docs"), "{keys:?}");
+    assert!(
+        literals
+            .windows(2)
+            .all(|pair| pair[0].value.len() >= pair[1].value.len())
+    );
 }

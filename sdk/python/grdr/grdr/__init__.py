@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
-"""Guardrails ADR Python Agent SDK."""
+"""Python Agent SDK."""
 
 from .client import (
     ClientConfig,

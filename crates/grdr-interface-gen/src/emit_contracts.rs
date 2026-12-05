@@ -114,7 +114,10 @@ struct AnsiPaletteRole<'a> {
     light_hex: String,
 }
 
-fn serialize_pretty<T: Serialize>(value: &T, artifact_path: &str) -> Result<String, GenError> {
+pub(crate) fn serialize_pretty<T: Serialize>(
+    value: &T,
+    artifact_path: &str,
+) -> Result<String, GenError> {
     let mut json = serde_json::to_string_pretty(value).map_err(|source| GenError::Json {
         path: PathBuf::from(artifact_path),
         source,

@@ -4,8 +4,6 @@
 //! The Windows service names `grdr-acp` probes, from the brand manifest.
 
 #[cfg(windows)]
-pub(crate) fn windows_scm_services() -> Vec<String> {
-    grdr_schema::brand::embedded()
-        .map(grdr_schema::BrandManifest::windows_scm_services)
-        .unwrap_or_default()
+pub(crate) fn windows_scm_services() -> Result<Vec<String>, String> {
+    grdr_schema::brand::windows_service_names().map_err(|e| e.to_string())
 }

@@ -45,7 +45,9 @@ pub fn detect_active_profile(explicit: Option<Profile>) -> Profile {
     }
     #[cfg(windows)]
     {
-        let service_names = grdr_schema::brand::windows_service_names();
+        let Ok(service_names) = grdr_schema::brand::windows_service_names() else {
+            return Profile::Protected;
+        };
         let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
         if grdr_peer_os::win_peer::probe_scm_services(&service_refs)
             .into_iter()
@@ -216,7 +218,8 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let service_names = grdr_schema::brand::windows_service_names();
+    let service_names = grdr_schema::brand::windows_service_names()
+        .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
     let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
     let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&service_refs);
     let link = SystemConnector::default()
@@ -238,8 +241,6 @@ pub fn send_local_command(
     #[cfg(windows)]
     let (claims, connected_ticks) = {
         let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
-        let service_names = grdr_schema::brand::windows_service_names();
-        let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,

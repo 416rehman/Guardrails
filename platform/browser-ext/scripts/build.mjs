@@ -16,6 +16,11 @@ const REPO_ROOT = resolve(EXT_ROOT, "../..");
 const DIST_ROOT = resolve(EXT_ROOT, "dist");
 const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(EXT_ROOT, "package.json"), "utf8")).version;
 const disclosure = JSON.parse(readFileSync(resolve(EXT_ROOT, "data/disclosure.json"), "utf8"));
+// The logo named by the brand manifest's [assets], written by grdr-interface-gen.
+const BRAND_ASSETS = JSON.parse(
+  readFileSync(resolve(REPO_ROOT, "contracts/interface/generated/brand-assets.json"), "utf8"),
+);
+const BRAND_MARK = "assets/brand-mark.png";
 
 async function loadLucideModeIcons() {
   const req = createRequire(import.meta.url);
@@ -90,16 +95,16 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
     version: PACKAGE_VERSION,
     default_locale: "en",
     icons: {
-      "16": "ui/assets/guardrails-mark.png",
-      "48": "ui/assets/guardrails-mark.png",
-      "128": "ui/assets/guardrails-mark.png",
+      "16": `ui/${BRAND_MARK}`,
+      "48": `ui/${BRAND_MARK}`,
+      "128": `ui/${BRAND_MARK}`,
     },
     action: {
       default_title: "Guardrails ADR",
       default_popup: "ui/popup.html",
       default_icon: {
-        "16": "ui/assets/guardrails-mark.png",
-        "48": "ui/assets/guardrails-mark.png",
+        "16": `ui/${BRAND_MARK}`,
+        "48": `ui/${BRAND_MARK}`,
       },
     },
     options_ui: {
@@ -174,7 +179,7 @@ export async function buildAll() {
     );
   }
   const tokensCss = resolve(REPO_ROOT, "web/packages/tokens/src/tokens.css");
-  const markPng = resolve(REPO_ROOT, "contracts/interface/brand/guardrails-mark.png");
+  const markPng = resolve(REPO_ROOT, BRAND_ASSETS.logo_light);
 
   const virtualPlugin = createVirtualAssetsPlugin({
     "grdr-disclosure": JSON.stringify({
@@ -282,7 +287,7 @@ export async function buildAll() {
     copyFileSync(resolve(EXT_ROOT, "ui/options.html"), resolve(outDir, "ui/options.html"));
     copyFileSync(resolve(EXT_ROOT, "ui/ui-common.css"), resolve(outDir, "ui/ui-common.css"));
     cpSync(tokensBundle, resolve(outDir, "ui"), { recursive: true });
-    copyFileSync(markPng, resolve(outDir, "ui/assets/guardrails-mark.png"));
+    copyFileSync(markPng, resolve(outDir, `ui/${BRAND_MARK}`));
     copyFileSync(
       resolve(EXT_ROOT, "manifests/managed_schema.json"),
       resolve(outDir, "managed_schema.json"),

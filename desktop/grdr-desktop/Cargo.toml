@@ -28,6 +28,9 @@ rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "ec399fdccaac1
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
+[build-dependencies]
+grdr-schema = { path = "../../crates/grdr-schema", default-features = false }
+
 [features]
 # Fixture scenes for screenshots; never part of a release build.
 dev-scenes = ["grdr-ui-model/demo"]

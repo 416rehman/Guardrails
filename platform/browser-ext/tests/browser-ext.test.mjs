@@ -100,7 +100,7 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
     assert.ok(matches.includes("https://gemini.google.com/*"));
     assert.ok(existsSync(resolve(base, "wasm/grdr_browser_wasm.wasm")));
     assert.ok(existsSync(resolve(base, "ui/tokens.css")));
-    assert.ok(existsSync(resolve(base, "ui/assets/guardrails-mark.png")));
+    assert.ok(existsSync(resolve(base, "ui/assets/brand-mark.png")));
     assert.ok(existsSync(resolve(base, "_locales/en/messages.json")));
     assert.ok(existsSync(resolve(base, "_locales/ar/messages.json")));
 
