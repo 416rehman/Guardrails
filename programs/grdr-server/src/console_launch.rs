@@ -102,24 +102,11 @@ impl ConsoleLaunch {
         overview: Option<String>,
         bff: Arc<Bff>,
     ) -> Option<(Self, Zeroizing<String>)> {
-        if !address.ip().is_loopback() {
+        if !launch_reaches(bff.origin(), address) {
             return None;
         }
         let token = new_token()?;
-        let url = bff.origin();
-        let local_host = match url.host() {
-            Some(url::Host::Domain("localhost")) => true,
-            Some(url::Host::Ipv4(ip)) => address.ip() == ip,
-            Some(url::Host::Ipv6(ip)) => address.ip() == ip,
-            _ => false,
-        };
-        if !local_host
-            || url.scheme() != "http"
-            || url.port_or_known_default() != Some(address.port())
-        {
-            return None;
-        }
-        let origin = url.origin().ascii_serialization();
+        let origin = bff.origin().origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
         let access = LaunchToken {
             digest: sha256_digest(token.as_bytes()),
@@ -222,6 +209,21 @@ impl ConsoleLaunch {
         *access = None;
         Some(cookie)
     }
+}
+
+/// Whether a launch link on `origin` reaches the Console listening on `address`: plain HTTP
+/// to `localhost` or the listen's own loopback IP, on its port.
+pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
+    let local_host = match origin.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => address.ip() == ip,
+        Some(url::Host::Ipv6(ip)) => address.ip() == ip,
+        _ => false,
+    };
+    address.ip().is_loopback()
+        && local_host
+        && origin.scheme() == "http"
+        && origin.port_or_known_default() == Some(address.port())
 }
 
 fn new_token() -> Option<Zeroizing<String>> {

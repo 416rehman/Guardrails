@@ -388,6 +388,12 @@ async fn main() -> ExitCode {
     {
         return code;
     }
+    let needs_launch_link = local_launch && !sign_in.console;
+    if needs_launch_link
+        && let Err(code) = startup::check_console_launch(&browser, planned.console.addr())
+    {
+        return code;
+    }
     let public_origin = match startup::console_origin(&browser, &boot, planned.console.addr()) {
         Ok(origin) => origin,
         Err(code) => return code,
@@ -403,11 +409,7 @@ async fn main() -> ExitCode {
         .console_url
         .as_deref()
         .or_else(|| boot.public_url_https());
-    if let Err(code) = startup::prepare_runtime_services(
-        &state,
-        feed_console_url,
-        security.enroll_token.as_deref(),
-    ) {
+    if let Err(code) = startup::set_console_url(&state, feed_console_url) {
         return code;
     }
 
@@ -424,8 +426,9 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    // A port-0 Console listen learns its port only once bound; the launch realm and the
-    // federation issuer need the real one.
+    // The bound address differs from the checked one when a port-0 listen learns its port or
+    // a later resolved address binds after the first fails; the launch realm and the
+    // federation issuer follow the bound one.
     if console_address != planned.console.addr() {
         if local_launch
             && browser
@@ -439,11 +442,13 @@ async fn main() -> ExitCode {
             Err(code) => return code,
         }
     }
-    if let Err(code) = startup::start_runtime_services(&state).await {
+    if let Err(code) =
+        startup::start_runtime_services(&state, security.enroll_token.as_deref()).await
+    {
         return code;
     }
 
-    let launch_link = if has_console_credential || sign_in.console {
+    let launch_link = if !needs_launch_link {
         None
     } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
         console_address,

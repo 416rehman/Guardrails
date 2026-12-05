@@ -323,11 +323,31 @@ pub(crate) async fn provision_outbox_secret_from_stdin(state: &AppState, target:
     }
 }
 
-/// Checks the console URL and registers the startup enrolment key, before any port opens.
-pub(crate) fn prepare_runtime_services(
+/// Refuses a start whose one-time Console launch link could not be redeemed: the Console
+/// realm must be plain HTTP on the Console listen address. Runs before any port opens; a
+/// port-0 listen passes, as its local realm is rebuilt for the bound port.
+pub(crate) fn check_console_launch(
+    browser: &Listeners,
+    console_address: SocketAddr,
+) -> Result<(), ExitCode> {
+    if browser
+        .console
+        .as_deref()
+        .is_some_and(|bff| crate::console_launch::launch_reaches(bff.origin(), console_address))
+    {
+        return Ok(());
+    }
+    error!(
+        code = CODE_STARTUP_AUTH,
+        "Configure Console OIDC or SAML sign-in or --api-token, or set the Console browser origin to plain HTTP on the Console listen address"
+    );
+    Err(ExitCode::FAILURE)
+}
+
+/// Checks and sets the console URL before any port opens.
+pub(crate) fn set_console_url(
     state: &AppState,
     console_base_url: Option<&str>,
-    enroll_token: Option<&str>,
 ) -> Result<(), ExitCode> {
     if let Some(url) = console_base_url
         && let Err(err) = state.feed.set_console_base_url(url)
@@ -335,17 +355,21 @@ pub(crate) fn prepare_runtime_services(
         error!(code = %err.code, message = %err.message, "Invalid console URL");
         return Err(ExitCode::FAILURE);
     }
+    Ok(())
+}
+
+/// Registers the startup enrolment key and starts background feed, outbox, webhook, and
+/// poller workers once listeners are bound, so a start refused at bind writes nothing.
+pub(crate) async fn start_runtime_services(
+    state: &AppState,
+    enroll_token: Option<&str>,
+) -> Result<(), ExitCode> {
     if let Some(token) = enroll_token
         && let Err(err) = state.register_bootstrap_deployment_key(token)
     {
         error!(code = %err.code, "Failed to register the server enrollment key");
         return Err(ExitCode::FAILURE);
     }
-    Ok(())
-}
-
-/// Starts background feed, outbox, webhook, and poller workers once listeners are bound.
-pub(crate) async fn start_runtime_services(state: &AppState) -> Result<(), ExitCode> {
     if let Err(err) = state.start_event_feed().await {
         error!(code = %err.code, message = %err.message, "Failed starting the event feed");
         return Err(ExitCode::FAILURE);

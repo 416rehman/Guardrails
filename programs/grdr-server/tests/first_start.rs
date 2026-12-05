@@ -12,9 +12,9 @@ use tokio::process::Command;
 use url::Url;
 
 const PUBLIC_ORIGIN: &str = "https://console.example.invalid";
-/// A non-loopback address this host does not own (RFC 5737 TEST-NET-1), so a test never
-/// listens on a real network interface. Every case is refused before binding: hosts with
-/// `net.ipv4.ip_nonlocal_bind=1` can bind it, so no case relies on the bind failing.
+/// A non-loopback address this host does not own (RFC 5737 TEST-NET-1), for Operator checks
+/// that need a network listen. Every case puts the Console, bound first, on a loopback port
+/// the test holds, so a check that ran after bind would log a bind failure on every host.
 const UNBINDABLE_NETWORK_ADDRESS: &str = "192.0.2.1:0";
 /// Refused by the console URL check, which runs after the credential check and before bind.
 const PLAIN_HTTP_CONSOLE_URL: &str = "http://console.example.invalid";
@@ -94,17 +94,7 @@ async fn first_start_prints_one_redeemable_console_link_on_the_configured_listen
         .env("GRDR_CONFIG", &config)
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let mut link = tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(line) = lines.next_line().await.unwrap() {
-            if let Some((_, link)) = line.split_once("seconds: http://") {
-                return Url::parse(&format!("http://{link}")).unwrap();
-            }
-        }
-        panic!("server exited without a Console link")
-    })
-    .await
-    .unwrap();
+    let (mut link, mut lines) = console_link(&mut child).await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     assert_eq!(link.host_str(), Some("127.0.0.1"));
     assert!(link.port().is_some_and(|port| port != 0 && port != 8787));
@@ -179,6 +169,50 @@ async fn first_start_prints_one_redeemable_console_link_on_the_configured_listen
     while let Some(line) = lines.next_line().await.unwrap() {
         assert!(!line.contains("Open the Console once"));
     }
+}
+
+/// The one-time Console link the server prints, and the rest of its stderr.
+async fn console_link(
+    child: &mut tokio::process::Child,
+) -> Option<(
+    Url,
+    tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
+)> {
+    let mut lines = BufReader::new(child.stderr.take()?).lines();
+    let link = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some((_, link)) = line.split_once("seconds: http://") {
+                return Url::parse(&format!("http://{link}")).ok();
+            }
+        }
+        None
+    })
+    .await
+    .ok()??;
+    Some((link, lines))
+}
+
+#[tokio::test]
+async fn a_port_zero_start_issues_and_links_on_the_bound_port() {
+    let mut child = server("127.0.0.1:0", "127.0.0.1:0").spawn().unwrap();
+    let (link, _lines) = console_link(&mut child).await.unwrap();
+    assert!(link.port().is_some_and(|port| port != 0));
+    let discovery = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .get(link.join("/.well-known/openid-configuration").unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(discovery["issuer"], link.origin().ascii_serialization());
+    child.kill().await.unwrap();
 }
 
 fn private_test_base_dir() -> std::path::PathBuf {
@@ -257,68 +291,84 @@ async fn network_listeners_check_credentials_before_binding() {
     )
     .unwrap();
     let console_bootstrap = console_bootstrap.to_str().unwrap();
+    let console_without_sign_in = dir.join("console-without-sign-in.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &console_without_sign_in,
+        format!(r#"{{"console":{{"origin":{PUBLIC_ORIGIN:?}}}}}"#).as_bytes(),
+    )
+    .unwrap();
+    let console_without_sign_in = console_without_sign_in.to_str().unwrap();
+    let held_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_listen = held_listener.local_addr().unwrap().to_string();
+    let console_tls = [
+        "--tls-cert-file",
+        console_cert.to_str().unwrap(),
+        "--tls-key-file",
+        console_key.to_str().unwrap(),
+    ];
+    let operator_tls = [
+        "--operator-tls-cert-file",
+        operator_cert.to_str().unwrap(),
+        "--operator-tls-key-file",
+        operator_key.to_str().unwrap(),
+        "--operator-host",
+        "operator.localhost",
+    ];
     struct CredCase<'a> {
         bind: &'a str,
         operator_bind: &'a str,
-        cert_arg: &'a str,
-        cert_path: &'a std::path::Path,
-        key_arg: &'a str,
-        key_path: &'a std::path::Path,
-        extra: &'a [&'a str],
+        args: Vec<&'a str>,
         expected: &'a str,
         absent: &'a str,
     }
     let cases = [
         CredCase {
-            bind: UNBINDABLE_NETWORK_ADDRESS,
+            bind: &held_listen,
             operator_bind: "127.0.0.1:0",
-            cert_arg: "--tls-cert-file",
-            cert_path: &console_cert,
-            key_arg: "--tls-key-file",
-            key_path: &console_key,
-            extra: &[],
+            args: console_tls.to_vec(),
             expected: "--api-token",
-            absent: "Failed binding a listener",
+            absent: "--operator-token",
         },
         CredCase {
-            bind: "127.0.0.1:0",
+            bind: &held_listen,
             operator_bind: UNBINDABLE_NETWORK_ADDRESS,
-            cert_arg: "--operator-tls-cert-file",
-            cert_path: &operator_cert,
-            key_arg: "--operator-tls-key-file",
-            key_path: &operator_key,
-            extra: &["--operator-host", "operator.localhost"],
+            args: operator_tls.to_vec(),
             expected: "--operator-token",
-            absent: "Failed binding a listener",
+            absent: "--api-token",
         },
         CredCase {
-            bind: "127.0.0.1:0",
+            bind: &held_listen,
             operator_bind: UNBINDABLE_NETWORK_ADDRESS,
-            cert_arg: "--operator-tls-cert-file",
-            cert_path: &operator_cert,
-            key_arg: "--operator-tls-key-file",
-            key_path: &operator_key,
-            extra: &[
-                "--operator-host",
-                "operator.localhost",
-                "--browser-auth-file",
-                browser_auth,
-                "--console-url",
-                PLAIN_HTTP_CONSOLE_URL,
-            ],
+            args: [
+                operator_tls.as_slice(),
+                &[
+                    "--browser-auth-file",
+                    browser_auth,
+                    "--console-url",
+                    PLAIN_HTTP_CONSOLE_URL,
+                ],
+            ]
+            .concat(),
             expected: "Invalid console URL",
             absent: "--operator-token",
         },
         CredCase {
-            bind: UNBINDABLE_NETWORK_ADDRESS,
+            bind: &held_listen,
             operator_bind: "127.0.0.1:0",
-            cert_arg: "--tls-cert-file",
-            cert_path: &console_cert,
-            key_arg: "--tls-key-file",
-            key_path: &console_key,
-            extra: &["--browser-auth-file", console_bootstrap],
+            args: [
+                console_tls.as_slice(),
+                &["--browser-auth-file", console_bootstrap],
+            ]
+            .concat(),
             expected: "Invalid or unavailable browser sign-in configuration",
-            absent: "Failed binding a listener",
+            absent: "--api-token",
+        },
+        CredCase {
+            bind: &held_listen,
+            operator_bind: "127.0.0.1:0",
+            args: vec!["--browser-auth-file", console_without_sign_in],
+            expected: "set the Console browser origin to plain HTTP",
+            absent: "Failed generating the Console launch link",
         },
     ];
     for case in &cases {
@@ -327,11 +377,7 @@ async fn network_listeners_check_credentials_before_binding() {
             server(case.bind, case.operator_bind)
                 .env("RUST_LOG", "error")
                 .args(["--public-url", PUBLIC_ORIGIN])
-                .arg(case.cert_arg)
-                .arg(case.cert_path)
-                .arg(case.key_arg)
-                .arg(case.key_path)
-                .args(case.extra)
+                .args(&case.args)
                 .stdout(Stdio::piped())
                 .output(),
         )
@@ -351,12 +397,14 @@ async fn network_listeners_check_credentials_before_binding() {
         );
         for absent in [
             case.absent,
+            "Failed binding a listener",
             "Failed resolving a listen address",
             "Open the Console once",
         ] {
             assert!(!logs.contains(absent), "unexpected `{absent}`; logs={logs}");
         }
     }
+    drop(held_listener);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
