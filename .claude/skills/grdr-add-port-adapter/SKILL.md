@@ -1,5 +1,14 @@
 ---
 name: grdr-add-port-adapter
+paths:
+  - "crates/grdr-ports/**"
+  - "crates/grdr-ports-testkit/**"
+  - "crates/grdr-store-*/**"
+  - "crates/grdr-rel-*/**"
+  - "crates/grdr-bus-*/**"
+  - "crates/grdr-blob/**"
+  - "crates/grdr-sandbox-engine/**"
+  - "crates/grdr-sensor-*/**"
 description: Implement a store, bus, blob, sandbox or sensor back end behind a port. Use for any item that adds or changes a port adapter.
 license: Apache-2.0
 metadata:
