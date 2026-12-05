@@ -752,9 +752,16 @@ function parentGlobs(path) {
 }
 
 function eventPaths(workflow, event) {
-  const block = workflow.match(new RegExp(`^  ${event}:\n((?:    .*\n|\n)*)`, "m"));
-  if (!block) return [];
-  return [...block[1].matchAll(/^\s+- "([^"]+)"$/gm)].map((m) => m[1]);
+  const lines = workflow.split(/\r?\n/);
+  const start = lines.indexOf(`  ${event}:`);
+  if (start < 0) return [];
+  const paths = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line !== "" && !line.startsWith("    ")) break;
+    const m = /^\s+- "([^"]+)"$/.exec(line);
+    if (m) paths.push(m[1]);
+  }
+  return paths;
 }
 
 function initCommand(text, origin) {
@@ -793,7 +800,10 @@ function checkImageBuildContext(errors) {
       .split(/\r?\n/)
       .filter((line) => /^COPY\s/.test(line) && !line.includes("--from="));
     const handKept = copies.filter((line) => /\b(?:Cargo\.toml|crates|programs|contracts|bpf|packs|spec)\b/.test(line));
-    const whole = copies.filter((line) => /^COPY (?:--exclude=\S+ )*\. \.\/$/.test(line));
+    const whole = copies.filter((line) => {
+      const words = line.split(" ");
+      return words.slice(1, -2).every((word) => word.startsWith("--exclude=")) && words.slice(-2).join(" ") === ". ./";
+    });
     if (handKept.length > 0 || whole.length !== 1) {
       errors.push(`${file}: the Rust stage must take the build context whole with "COPY . ./", not a hand-kept folder list`);
     }
