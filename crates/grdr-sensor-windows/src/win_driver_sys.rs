@@ -16,8 +16,8 @@ use windows_sys::Win32::Storage::InstallableFileSystems::{
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_windows_wire::driver_wire::{
     DRIVER_FLOOR_EVAL_FIXED_BODY_BYTES, DRIVER_PROTOCOL_HEADER_BYTES,
-    DRIVER_TRACKED_PID_SYNC_BYTES, DRIVER_VERDICT_REPLY_BYTES, DriverMessageKind,
-    DriverProcessKey, DriverTrackedPidOp, DriverVerdictReply, DriverWireVerdict, FloorPatternWire,
+    DRIVER_TRACKED_PID_SYNC_BYTES, DRIVER_VERDICT_REPLY_BYTES, DriverMessageKind, DriverProcessKey,
+    DriverTrackedPidOp, DriverVerdictReply, DriverWireVerdict, FloorPatternWire,
     FloorTableSyncMessage, TrackedPidSyncMessage, encode_floor_eval_request,
 };
 
@@ -172,8 +172,9 @@ impl WinMinifilterPort {
         expected_kind: DriverMessageKind,
     ) -> Result<DriverWireVerdict, WindowsSensorError> {
         let limits = windows_sensor_limits()?;
-        let in_len = u32::try_from(payload.len())
-            .map_err(|_| WindowsSensorError::Driver("driver message length overflow".to_string()))?;
+        let in_len = u32::try_from(payload.len()).map_err(|_| {
+            WindowsSensorError::Driver("driver message length overflow".to_string())
+        })?;
         let mut reply_buf = [0u8; DRIVER_VERDICT_REPLY_BYTES];
         let out_len = u32::try_from(reply_buf.len()).unwrap_or(32);
         let mut returned: u32 = 0;
@@ -220,7 +221,11 @@ impl WinMinifilterPort {
             ))
         })?;
         reply
-            .validate_reply(expected_kind, limits.driver_reply_deadline_max_ms, elapsed_ms)
+            .validate_reply(
+                expected_kind,
+                limits.driver_reply_deadline_max_ms,
+                elapsed_ms,
+            )
             .map_err(|err| {
                 WindowsSensorError::Driver(format!(
                     "rejected driver reply from `{}`: {err}",

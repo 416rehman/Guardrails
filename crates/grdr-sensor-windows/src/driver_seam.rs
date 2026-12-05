@@ -80,7 +80,8 @@ pub fn new_driver_header(
     payload_len: u32,
 ) -> Result<DriverProtocolHeader, WindowsSensorError> {
     let limits = windows_sensor_limits()?;
-    let hdr = DriverProtocolHeader::new(kind.as_u32(), payload_len, limits.driver_reply_deadline_ms);
+    let hdr =
+        DriverProtocolHeader::new(kind.as_u32(), payload_len, limits.driver_reply_deadline_ms);
     validate_driver_header(&hdr)?;
     Ok(hdr)
 }

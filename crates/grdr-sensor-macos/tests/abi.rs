@@ -28,9 +28,9 @@ use grdr_sensor_macos::ffi_types::{
     GRDR_MAC_ES_FLAG_IMMUTABLE_CDHASH, GRDR_MACOS_ABI_VERSION, GrdrMacAuditTokenC,
     GrdrMacBrandInfoC, GrdrMacCapabilitiesC, GrdrMacDnsParseOutC, GrdrMacEsConcernCode,
     GrdrMacEsEventC, GrdrMacEsEventKind, GrdrMacEsFollower, GrdrMacEsVerdictC, GrdrMacFfiStatus,
-    GrdrMacFloorRuleC, GrdrMacNeFlowC, GrdrMacNeVerdictC, GrdrMacProcessKeyC,
-    GrdrMacSeatbeltPlanC, GrdrMacSeatbeltRequestC, GrdrMacStrSliceC, GrdrMacTlsSniOutC,
-    GrdrMacTlsSniStatusCode, GrdrMacTokenLookupOutC, GrdrMacVerdictCode,
+    GrdrMacFloorRuleC, GrdrMacNeFlowC, GrdrMacNeVerdictC, GrdrMacProcessKeyC, GrdrMacSeatbeltPlanC,
+    GrdrMacSeatbeltRequestC, GrdrMacStrSliceC, GrdrMacTlsSniOutC, GrdrMacTlsSniStatusCode,
+    GrdrMacTokenLookupOutC, GrdrMacVerdictCode,
 };
 
 fn declared_abi() -> Abi {
@@ -415,9 +415,12 @@ fn the_checked_in_abi_files_match_the_exported_surface() {
 /// header the Swift package imports; count the unmangled symbols in the sources and compare.
 #[test]
 fn every_unmangled_export_in_the_crate_is_declared() {
-    let exported: usize = [include_str!("../src/ffi.rs"), include_str!("../src/ffi_net.rs")]
-        .iter()
-        .map(|source| source.matches("#[unsafe(no_mangle)]").count())
-        .sum();
+    let exported: usize = [
+        include_str!("../src/ffi.rs"),
+        include_str!("../src/ffi_net.rs"),
+    ]
+    .iter()
+    .map(|source| source.matches("#[unsafe(no_mangle)]").count())
+    .sum();
     assert_eq!(exported, declared_abi().functions.len());
 }
