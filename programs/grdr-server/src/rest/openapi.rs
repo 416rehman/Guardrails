@@ -59,6 +59,15 @@ fn operation_parameters(endpoint: &EndpointSpec, page: PageBounds) -> Vec<Value>
     params
 }
 
+fn plane_name(plane: EndpointPlane) -> &'static str {
+    match plane {
+        EndpointPlane::Device => "device",
+        EndpointPlane::Public => "public",
+        EndpointPlane::Console => "console",
+        EndpointPlane::Operator => "operator",
+    }
+}
+
 fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
     let mut op = Map::new();
     op.insert("summary".into(), json!(endpoint.summary));
@@ -73,21 +82,17 @@ fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
     if endpoint.paginated {
         op.insert("x-grdr-paginated".into(), json!(true));
     }
-    if endpoint.plane != EndpointPlane::Console {
-        op.insert(
-            "x-grdr-plane".into(),
-            json!(format!("{:?}", endpoint.plane).to_lowercase()),
-        );
+    match endpoint.sole_plane() {
+        Some(EndpointPlane::Console) => {}
+        Some(plane) => {
+            op.insert("x-grdr-plane".into(), json!(plane_name(plane)));
+        }
+        None => {
+            let planes: Vec<&str> = endpoint.planes.iter().copied().map(plane_name).collect();
+            op.insert("x-grdr-planes".into(), json!(planes));
+        }
     }
-    if !endpoint.planes.is_empty() {
-        let planes: Vec<String> = endpoint
-            .all_planes()
-            .into_iter()
-            .map(|p| format!("{p:?}").to_lowercase())
-            .collect();
-        op.insert("x-grdr-planes".into(), json!(planes));
-    }
-    if endpoint.plane == EndpointPlane::Device {
+    if endpoint.has_plane(EndpointPlane::Device) {
         op.insert("security".into(), json!([{ "deviceSignature": [] }]));
     }
     if !endpoint.terraform.is_empty()

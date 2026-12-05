@@ -43,11 +43,7 @@ async fn policy_changes_webhooks_and_idempotency_records_survive_a_restart() {
     let dir = temp_state_dir();
     let (change_id, endpoint_id, key) = {
         let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
-        let gitops = GitopsStore::new(
-            state.kv.clone(),
-            state.operator_kv.clone(),
-            state.limits.clone(),
-        );
+        let gitops = GitopsStore::new(&state);
         let change = gitops
             .create_change(
                 &auth("org-1"),
@@ -89,11 +85,7 @@ async fn policy_changes_webhooks_and_idempotency_records_survive_a_restart() {
     };
 
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
-    let gitops = GitopsStore::new(
-        state.kv.clone(),
-        state.operator_kv.clone(),
-        state.limits.clone(),
-    );
+    let gitops = GitopsStore::new(&state);
     let reread = gitops.get_change(&auth("org-1"), &change_id).await.unwrap();
     assert_eq!(reread.state, PolicyChangeState::Draft);
     assert!(

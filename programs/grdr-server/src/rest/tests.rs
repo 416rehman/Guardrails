@@ -452,11 +452,11 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         .unwrap();
     assert_eq!(cross_op_bind.status(), StatusCode::UNAUTHORIZED);
 
-    let bundle_resp = operator_app
+    let bundle_resp = console_app
         .clone()
         .oneshot(
             Request::get("/v1/gitops-bundle")
-                .header(header::AUTHORIZATION, "Bearer op-writer")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -822,34 +822,24 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         .unwrap();
     assert_eq!(mode_resp.status(), StatusCode::OK);
 
-    // 4. The signed bundle export is Operator-only and carries the next bundle version.
-    let console_bundle = app
-        .oneshot(
-            Request::get("/v1/gitops-bundle")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(console_bundle.status(), StatusCode::NOT_FOUND);
-
-    let cross_bundle = operator_app
+    // 4. The signed bundle export is the tenant's own policy: a console read with no operator
+    // route, and it carries the next bundle version.
+    let operator_bundle = operator_app
         .clone()
         .oneshot(
             Request::get("/v1/gitops-bundle")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::AUTHORIZATION, "Bearer op-reader")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(cross_bundle.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(operator_bundle.status(), StatusCode::NOT_FOUND);
 
-    let bundle_resp = operator_app
+    let bundle_resp = app
         .oneshot(
             Request::get("/v1/gitops-bundle")
-                .header(header::AUTHORIZATION, "Bearer op-reader")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
                 .body(Body::empty())
                 .unwrap(),
         )

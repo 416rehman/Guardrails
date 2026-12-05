@@ -3,6 +3,8 @@
 
 #[path = "server_migrate_lake.rs"]
 mod lake;
+#[path = "server_migrate_operator.rs"]
+mod operator;
 #[path = "server_migrate_schema.rs"]
 pub(crate) mod schema;
 
@@ -18,6 +20,7 @@ use crate::fs_safe;
 use grdr_blob::FilesystemBlobStore;
 use grdr_bus_log::SqliteLogBus;
 use grdr_model::CodedError;
+use grdr_ports::operator_namespaces::is_operator_only_namespace;
 use grdr_ports::{
     BlobPort, BusPort, DeviceRepo, FindingRepo, KvSnapshotRepo, OrgId, PolicyRepo,
     SessionSummaryRepo, SingleCtx, TenantCtx, TenantRelPath, UserRepo,
@@ -42,6 +45,7 @@ pub struct MigrationReport {
     pub packs_copied: usize,
     pub users_copied: usize,
     pub kv_entries_copied: usize,
+    pub operator_kv_entries_copied: usize,
     pub blobs_copied: usize,
     pub bus_messages_replayed: usize,
     pub lake_catalogue_rows_copied: usize,
@@ -68,7 +72,7 @@ pub fn run_migrate_command(opts: &MigrateHaOptions<'_>, json: bool) -> ExitCode 
                 }
             } else {
                 println!(
-                    "Migrated embedded store to {} (dry_run={}): orgs={}, devices={}, sessions={}, findings={}, packs={}, users={}, kv={}, blobs={}, bus_tail={}, lake_rows={}",
+                    "Migrated embedded store to {} (dry_run={}): orgs={}, devices={}, sessions={}, findings={}, packs={}, users={}, kv={}, operator_kv={}, blobs={}, bus_tail={}, lake_rows={}",
                     report.target_profile,
                     report.dry_run,
                     report.organisations_migrated,
@@ -78,6 +82,7 @@ pub fn run_migrate_command(opts: &MigrateHaOptions<'_>, json: bool) -> ExitCode 
                     report.packs_copied,
                     report.users_copied,
                     report.kv_entries_copied,
+                    report.operator_kv_entries_copied,
                     report.blobs_copied,
                     report.bus_messages_replayed,
                     report.lake_catalogue_rows_copied
@@ -205,6 +210,7 @@ pub(super) fn migrate_with_postgres(
         packs_copied: 0,
         users_copied: 0,
         kv_entries_copied: 0,
+        operator_kv_entries_copied: 0,
         blobs_copied: 0,
         bus_messages_replayed: 0,
         lake_catalogue_rows_copied: 0,
@@ -250,6 +256,8 @@ pub(super) fn migrate_with_postgres(
             &mut report,
         )?;
     }
+
+    operator::copy_operator_kv(&rel_path, &src_rel, dst_rel.as_ref(), &mut report)?;
 
     let lake_cat_src = opts.from_data_dir.join("lake-catalogue.sqlite3");
     if lake::verify_regular_source_file(&lake_cat_src, "lake-catalogue.sqlite3")? {
@@ -419,7 +427,7 @@ fn copy_org_kv(
         .map_err(lake::migrate_sql_err)?;
 
     for ns in namespaces {
-        if is_operator_kv_namespace(&ns) {
+        if is_operator_only_namespace(&ns) {
             continue;
         }
         for (key, val) in src.list_kv(read_ctx, &ns)? {
@@ -430,12 +438,6 @@ fn copy_org_kv(
         }
     }
     Ok(())
-}
-
-pub(crate) fn is_operator_kv_namespace(namespace: &str) -> bool {
-    namespace.starts_with("operator.")
-        || namespace.starts_with("bff.operator.")
-        || matches!(namespace, "gitops.binding" | "gitops.operations")
 }
 
 fn copy_org_blobs(

@@ -366,11 +366,7 @@ pub fn build_console_router_with_federation(
             require_console_auth,
         ));
 
-    let gitops_store = gitops::GitopsStore::new(
-        state.kv.clone(),
-        state.operator_kv.clone(),
-        state.limits.clone(),
-    );
+    let gitops_store = gitops::GitopsStore::new(&state);
     let idempotency_cache =
         rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
     let webhook_store = rest::WebhookStore::new(
@@ -468,16 +464,17 @@ pub fn build_operator_router_with_security(
             "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
             post(rpc::operator::run_backup_drill),
         )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+            get(rpc::operator_audit::list_operator_audit)
+                .post(rpc::operator_audit::list_operator_audit),
+        )
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
         ));
 
-    let op_gitops = gitops::GitopsStore::new(
-        state.kv.clone(),
-        state.operator_kv.clone(),
-        state.limits.clone(),
-    );
+    let op_gitops = gitops::GitopsStore::new(&state);
     let op_idempotency =
         rest::idempotency::IdempotencyCache::new(state.operator_kv.clone(), state.limits.clone());
     let op_limiter = rest::rate_limit::TenantRateLimiter::new(

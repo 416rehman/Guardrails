@@ -112,6 +112,38 @@ fn test_security() -> ServerSecurityConfig {
     }
 }
 
+/// Applies the most private runtime profile, so a later revision in a test is a widening that
+/// needs step-up. A narrowing apply needs none.
+async fn narrow_operator_baseline(operator_app: &Router, token: &str) {
+    let (st, staged): (_, StageConfigRevisionResponse) = post_json(
+        operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        token,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "works-council".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Narrow the runtime profile".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        token,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: staged.revision.expect("narrowing revision").revision_id,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "a narrowing apply needs no step-up");
+}
+
 async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
     app: &Router,
     path: &str,
@@ -491,6 +523,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert!(!ticket.ticket.is_empty());
 
     // Operator Plane isolated router workflows
+    narrow_operator_baseline(&operator_app, OP_TOK).await;
     let (st, op_state): (_, GetOperatorStateResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
@@ -583,10 +616,11 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     let otlp_off_id = otlp_off_staged.revision.expect("otlp off").revision_id;
 
+    // Standard privacy widens the works-council baseline, so this apply needs step-up.
     let (st, otlp_off_applied): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
-        OP_TOK,
+        OP_STEPUP_TOK,
         true,
         &ApplyConfigRevisionRequest {
             revision_id: otlp_off_id.clone(),
@@ -771,13 +805,13 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         OP_TOK,
         true,
         &RunBackupDrillRequest {
-            kind: "restore".into(),
+            kind: "backup".into(),
             note: Some("Pre-upgrade verification".into()),
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(drill.drill.expect("drill").kind, "restore");
+    assert_eq!(drill.drill.expect("drill").kind, "backup");
 }
 
 #[tokio::test]
@@ -1293,9 +1327,6 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let rev_comp_before = state
-        .revisions
-        .current(grdr_proto::common::CollectionKind::ComplianceWorkspace);
     let rev_priv_before = state
         .revisions
         .current(grdr_proto::common::CollectionKind::PrivacyConfig);
@@ -1347,6 +1378,35 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         applied_wc.runtime_config.expect("cfg").privacy_profile,
         "works-council"
     );
+    {
+        // D-11: the applied operator narrowing is the tenant's effective ceiling, while the
+        // tenant's own stored setting is left untouched.
+        let guard = state.inner.read().await;
+        assert_eq!(guard.privacy, privacy_before);
+        let effective = guard.effective_privacy();
+        assert_eq!(
+            effective.identity_mode,
+            grdr_model::IdentityMode::Pseudonymous
+        );
+        assert!(!effective.user_risk_scoring);
+        if let Some(comp) = guard.effective_compliance() {
+            assert_eq!(
+                comp.privacy_profile,
+                grdr_comply::PrivacyCeilingProfile::WorksCouncil
+            );
+        }
+    }
+    assert_eq!(
+        state.privacy_config().await.identity_mode,
+        grdr_model::IdentityMode::Pseudonymous
+    );
+    assert!(
+        state
+            .revisions
+            .current(grdr_proto::common::CollectionKind::PrivacyConfig)
+            != rev_priv_before,
+        "tenant privacy readers are told the effective value changed"
+    );
 
     let (st, staged_std): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
@@ -1397,13 +1457,31 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         OP_TOK,
         true,
         &RunBackupDrillRequest {
-            kind: "restore".into(),
+            kind: "backup".into(),
             note: Some("Operator metadata drill".into()),
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(drill.drill.expect("drill").record_count > 0);
+
+    let (st, restore): (_, serde_json::Value) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        OP_TOK,
+        true,
+        &RunBackupDrillRequest {
+            kind: "restore".into(),
+            note: None,
+        },
+    )
+    .await;
+    assert_ne!(
+        st,
+        StatusCode::OK,
+        "a restore drill is never reported as passed"
+    );
+    assert!(restore.to_string().contains("GRDR-OPERATOR-0002"));
 
     {
         let guard = state.inner.read().await;
@@ -1422,18 +1500,6 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     assert_eq!(
         state
             .revisions
-            .current(grdr_proto::common::CollectionKind::ComplianceWorkspace),
-        rev_comp_before
-    );
-    assert_eq!(
-        state
-            .revisions
-            .current(grdr_proto::common::CollectionKind::PrivacyConfig),
-        rev_priv_before
-    );
-    assert_eq!(
-        state
-            .revisions
             .current(grdr_proto::common::CollectionKind::AuditEvents),
         rev_audit_before
     );
@@ -1449,7 +1515,9 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(audit_export_after.payload, audit_export_before.payload);
 
-    let op_audit = state.operator_audit_entries().await;
+    let op_audit = state
+        .operator_audit_entries()
+        .expect("verified operator ledger");
     assert!(op_audit.iter().any(|e| e.kind == "operator.config.staged"));
     assert!(op_audit.iter().any(|e| e.kind == "operator.config.applied"));
     assert!(
@@ -1457,7 +1525,47 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
             .iter()
             .any(|e| e.kind == "operator.config.rolled_back")
     );
-    assert!(op_audit.iter().any(|e| e.kind == "operator.drill.restore"));
+    assert!(op_audit.iter().any(|e| e.kind == "operator.drill.backup"));
+
+    let (st, listed): (
+        _,
+        grdr_proto::canonical::operator::ListOperatorAuditResponse,
+    ) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        OP_TOK,
+        false,
+        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+            page_size: 2,
+            page_token: String::new(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(listed.entries.len(), 2);
+    assert_eq!(
+        listed.entries[0].entry_id, op_audit[0].id,
+        "newest entry first"
+    );
+    assert!(!listed.entries[0].chain_digest.is_empty());
+    let next = listed.page_info.expect("page info").next_page_token;
+    assert!(!next.is_empty(), "the ledger has more than one page");
+    let (st, _) = post_raw_json(
+        &console_app,
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        Some(CONSOLE_TOK),
+        false,
+        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+            page_size: 2,
+            page_token: String::new(),
+        },
+    )
+    .await;
+    assert_ne!(
+        st,
+        StatusCode::OK,
+        "the console realm has no route to the operator ledger"
+    );
 
     // Empty/unseeded customer store must not break operator preflight or backup drill.
     let clean_state = AppState::init(StorageBackend::Memory, false).expect("init unseeded store");
@@ -1752,6 +1860,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
     assert_eq!(st_op_on_console, StatusCode::UNAUTHORIZED);
 
     // Stage a widening revision (otlp_enabled: true) and verify step-up works strictly inside Operator plane.
+    narrow_operator_baseline(&operator_app, op_tok).await;
     let (st, staged): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
@@ -2397,11 +2506,10 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         .await;
         assert_eq!(st, StatusCode::OK);
     }
-    assert!(
-        state.operator_audit_entries().await.len()
-            <= state.limits.server.operator.max_audit_entries
-    );
-    assert!(state.verify_operator_audit_chain().await);
+    let rotated = state
+        .operator_audit_entries()
+        .expect("rotated ledger still verifies");
+    assert!(rotated.len() <= state.limits.server.operator.max_audit_entries);
 
     // Drive operator GitOps binding, operator step-up challenge, and console state on disk.
     let bind_resp = operator_app

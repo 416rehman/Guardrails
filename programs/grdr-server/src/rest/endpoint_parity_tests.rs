@@ -61,7 +61,7 @@ async fn every_manifest_endpoint_is_mounted_on_the_router() {
     let mut unmounted = Vec::new();
     for endpoint in endpoints {
         let uri = sample_path(&endpoint.path);
-        for plane in endpoint.all_planes() {
+        for &plane in &endpoint.planes {
             let (app, token) = match plane {
                 EndpointPlane::Operator => (&operator, "op-tok"),
                 EndpointPlane::Public | EndpointPlane::Console | EndpointPlane::Device => {

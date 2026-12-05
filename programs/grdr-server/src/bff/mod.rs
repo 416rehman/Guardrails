@@ -34,7 +34,7 @@ use crate::store::kv::DurableKv;
 const CSRF_HEADER: &str = "x-grdr-csrf";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CONSOLE_REALM: &str = "bff.console.v1";
-const OPERATOR_REALM: &str = "bff.operator.v1";
+const OPERATOR_REALM: &str = grdr_ports::operator_namespaces::BFF_OPERATOR_REALM;
 const CONSOLE_COOKIE: &str = "__Host-grdr_console_session";
 const OPERATOR_COOKIE: &str = "__Host-grdr_operator_session";
 pub(crate) const OPERATOR_TENANT: &str = "operator-realm";

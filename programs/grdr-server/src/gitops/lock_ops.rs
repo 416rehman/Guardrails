@@ -18,7 +18,7 @@ use crate::store::AppState;
 use crate::store::kv::{Expect, etag_mismatch};
 
 use super::binding::{
-    AuditRealm, append_operator_audit_entry, apply_packs_to_store, failed_precondition,
+    PackChange, append_operator_audit_entry, apply_packs_to_store, failed_precondition,
     invalid_arg, require_operator_plane, validate_binding_request,
 };
 use super::diff::compute_policy_diff;
@@ -203,6 +203,7 @@ impl GitopsStore {
             ));
         };
         let now = Timestamp::now().as_second();
+        let _policy = self.lock_policy_writes().await;
         let _gate = self.op_kv.lock().await;
         let mut op = self.load_open_operation(operation_id, now)?;
         let version = op.version;
@@ -341,45 +342,44 @@ impl GitopsStore {
                 let existing = self.load_binding()?.ok_or_else(|| {
                     failed_precondition("GITOPS_NOT_LOCKED", "The GitOps binding no longer exists.")
                 })?;
-                let loaded_version = existing.version;
-                let prev_binding = existing.value.clone();
+                apply_packs_to_store(
+                    app_state,
+                    candidates,
+                    Some(&op.effective_hash_before),
+                    PackChange::Operator {
+                        operators: &approvers.join(","),
+                        operator_summary: &format!("GitOps EditAnyway bypass: {}", op.reason),
+                        tenant_summary: "Policy packs edited outside the GitOps source with two-operator approval",
+                        bypass: true,
+                    },
+                )
+                .await?;
                 let mut binding = existing.value;
                 binding.drift_status = DriftStatus::Drifted;
                 binding.actual_effective_hash = diff.effective_hash_after;
                 binding.updated_at = Timestamp::now().to_string();
-                binding.edit_anyway_approvers = approvers.clone();
-                binding.version = self.op_kv.put(
+                binding.edit_anyway_approvers = approvers;
+                match self.op_kv.put(
                     NS_BINDING,
                     BINDING_KEY,
-                    Expect::Version(loaded_version),
+                    Expect::Version(existing.version),
                     &binding,
-                )?;
-                if let Err(err) = apply_packs_to_store(
-                    app_state,
-                    candidates,
-                    Some(&op.effective_hash_before),
-                    AuditRealm::Operator,
-                    &approvers.join(","),
-                    &format!("GitOps EditAnyway bypass: {}", op.reason),
-                )
-                .await
-                {
-                    let _ = self.op_kv.put(
-                        NS_BINDING,
-                        BINDING_KEY,
-                        Expect::Version(binding.version),
-                        &prev_binding,
-                    );
-                    return Err(err);
+                ) {
+                    Ok(version) => {
+                        binding.version = version;
+                        Ok(binding)
+                    }
+                    Err(err) => {
+                        tracing::error!(error = ?err, "GitOps binding update failed after an EditAnyway was applied");
+                        self.mark_binding_drifted(app_state).await;
+                        Err(err.into())
+                    }
                 }
-                Ok(binding)
             }
             LockChange::ReplaceBinding { binding: request } => {
                 let existing = self.load_binding()?.ok_or_else(|| {
                     failed_precondition("GITOPS_NOT_LOCKED", "The GitOps binding no longer exists.")
                 })?;
-                let loaded_version = existing.version;
-                let prev_binding = existing.value.clone();
                 let mut next = self
                     .binding_from_request(
                         app_state,
@@ -389,29 +389,28 @@ impl GitopsStore {
                     )
                     .await?;
                 next.edit_anyway_approvers = approvers.clone();
-                next.version = self.op_kv.put(
-                    NS_BINDING,
-                    BINDING_KEY,
-                    Expect::Version(loaded_version),
-                    &next,
-                )?;
-                if let Err(err) = append_operator_audit_entry(
+                let intent = append_operator_audit_entry(
                     app_state,
                     &approvers.join(","),
                     "policy.gitops.binding.changed",
                     &format!("GitOps binding changed to {:?}: {}", next.source, op.reason),
                 )
-                .await
-                {
-                    let _ = self.op_kv.put(
-                        NS_BINDING,
-                        BINDING_KEY,
-                        Expect::Version(next.version),
-                        &prev_binding,
-                    );
-                    return Err(err);
+                .await?;
+                match self.op_kv.put(
+                    NS_BINDING,
+                    BINDING_KEY,
+                    Expect::Version(existing.version),
+                    &next,
+                ) {
+                    Ok(version) => {
+                        next.version = version;
+                        Ok(next)
+                    }
+                    Err(err) => {
+                        app_state.record_operator_abort(&intent).await;
+                        Err(err.into())
+                    }
                 }
-                Ok(next)
             }
         }
     }

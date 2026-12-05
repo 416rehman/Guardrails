@@ -115,6 +115,7 @@ pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {
                     | "operator:read"
                     | "operator:write"
                     | "operator:backup"
+                    | "operator:audit:read"
                     | "operator:step-up"
             ),
             AuthPlane::Device => false,

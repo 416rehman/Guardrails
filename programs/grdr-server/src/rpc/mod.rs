@@ -6,6 +6,7 @@ pub mod device_keys;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
 pub mod operator;
+pub mod operator_audit;
 pub mod overview;
 pub mod policy;
 pub mod response;
@@ -42,7 +43,8 @@ use crate::store::AppState;
 const MAX_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
-const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
+/// Every service in the operator proto package is served on the operator plane only (`D-70`).
+const OPERATOR_PACKAGE_PREFIX: &str = "grdr.operator.";
 pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
 
 pub struct PageParams<'a> {
@@ -185,13 +187,14 @@ fn authorize_descriptor(
     desc: &grdr_proto::common::MethodDescriptor,
     auth: &AuthContext,
 ) -> Result<(), ApiError> {
-    if desc.service == OPERATOR_SVC && auth.plane != AuthPlane::Operator {
+    let operator_service = desc.service.starts_with(OPERATOR_PACKAGE_PREFIX);
+    if operator_service && auth.plane != AuthPlane::Operator {
         return Err(permission_denied_err(
             "OperatorService requires the dedicated Operator Plane listener and realm (D-70).",
             "Send operator RPCs to --operator-bind with --operator-token.",
         ));
     }
-    if auth.plane == AuthPlane::Operator && desc.service != OPERATOR_SVC {
+    if auth.plane == AuthPlane::Operator && !operator_service {
         return Err(permission_denied_err(
             "Operator Plane cannot access tenant content or policy APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",

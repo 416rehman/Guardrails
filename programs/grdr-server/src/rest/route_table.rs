@@ -103,7 +103,7 @@ fn handler_for(endpoint: &EndpointSpec, plane: EndpointPlane) -> Option<MethodRo
         ("policy_change_action", _) => post(gitops::dispatch_change_action),
         ("get_gitops_binding", _) => get(gitops::get_binding),
         ("get_operator_gitops_binding", _) => get(gitops_operator::get_binding),
-        ("get_gitops_bundle", _) => get(gitops_operator::export_bundle),
+        ("get_gitops_bundle", _) => get(gitops::export_bundle),
         ("upsert_gitops_binding", _) => put(gitops_operator::upsert_binding),
         ("reconcile_gitops_binding", _) => post(gitops_operator::reconcile_bundle),
         ("request_edit_anyway", _) => post(gitops_operator::request_edit_anyway),

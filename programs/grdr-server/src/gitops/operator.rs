@@ -52,20 +52,6 @@ pub(crate) async fn get_binding(
     }
 }
 
-pub(crate) async fn export_bundle(
-    State(state): State<AppState>,
-    Extension(gitops): Extension<GitopsStore>,
-    Extension(auth): Extension<AuthContext>,
-) -> Response {
-    if let Err(err) = authorize_rest(&auth, OPERATOR_READ) {
-        return api_error_json_response(&err);
-    }
-    match gitops.export_bundle(&state, &auth).await {
-        Ok(bundle) => (StatusCode::OK, Json(bundle)).into_response(),
-        Err(err) => api_error_json_response(&err),
-    }
-}
-
 fn binding_response(binding: super::types::GitopsBinding) -> Response {
     let version = binding.version;
     with_etag(

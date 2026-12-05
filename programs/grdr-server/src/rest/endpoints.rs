@@ -79,6 +79,10 @@ pub enum EndpointPlane {
     Operator,
 }
 
+fn console_only() -> Vec<EndpointPlane> {
+    vec![EndpointPlane::Console]
+}
+
 // grdr:allow-s4 deserialized REST endpoint manifest schema flags
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,9 +91,7 @@ pub struct EndpointSpec {
     pub method: EndpointMethod,
     pub path: String,
     pub summary: String,
-    #[serde(default)]
-    pub plane: EndpointPlane,
-    #[serde(default)]
+    #[serde(default = "console_only")]
     pub planes: Vec<EndpointPlane>,
     #[serde(default)]
     pub route: Option<String>,
@@ -203,19 +205,47 @@ impl EndpointSpec {
     }
 
     pub fn has_plane(&self, plane: EndpointPlane) -> bool {
-        if self.planes.is_empty() {
-            self.plane == plane
-        } else {
-            self.planes.contains(&plane)
+        self.planes.contains(&plane)
+    }
+
+    /// The plane an endpoint is served on when it has exactly one.
+    pub fn sole_plane(&self) -> Option<EndpointPlane> {
+        match self.planes.as_slice() {
+            [plane] => Some(*plane),
+            _ => None,
         }
     }
 
-    pub fn all_planes(&self) -> Vec<EndpointPlane> {
+    fn validate_planes(&self) -> Result<(), EndpointManifestError> {
+        let invalid = |why: &str| {
+            Err(EndpointManifestError(format!(
+                "endpoint `{}` {why}",
+                self.operation_id
+            )))
+        };
         if self.planes.is_empty() {
-            vec![self.plane]
-        } else {
-            self.planes.clone()
+            return invalid("declares an empty planes list");
         }
+        for (i, plane) in self.planes.iter().enumerate() {
+            if self
+                .planes
+                .iter()
+                .skip(i.saturating_add(1))
+                .any(|p| p == plane)
+            {
+                return invalid("lists a plane more than once");
+            }
+        }
+        let shared = self.planes.len() > 1;
+        if shared
+            && self
+                .planes
+                .iter()
+                .any(|p| matches!(p, EndpointPlane::Public | EndpointPlane::Device))
+        {
+            return invalid("shares a public or device route with another plane");
+        }
+        Ok(())
     }
 
     fn literal_weight(&self) -> usize {
@@ -239,15 +269,7 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
         for binding in &endpoint.terraform {
             binding.validate(&endpoint.operation_id)?;
         }
-        if endpoint.planes.contains(&EndpointPlane::Operator)
-            && endpoint.planes.len() > 1
-            && !endpoint.planes.contains(&EndpointPlane::Console)
-        {
-            return Err(EndpointManifestError(format!(
-                "endpoint `{}` declares unsupported multi-plane list",
-                endpoint.operation_id
-            )));
-        }
+        endpoint.validate_planes()?;
     }
     Ok(manifest.endpoints)
 }
@@ -428,5 +450,21 @@ mod tests {
     fn path_parameters_are_listed_in_order() {
         let spec = find_endpoint(&Method::POST, "/v1/webhook-endpoints/w1:rotate-key");
         assert_eq!(spec.map(|e| e.path_parameters()), Some(vec!["id"]));
+    }
+
+    #[test]
+    fn planes_default_to_console_and_must_be_distinct() {
+        let with = |planes: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s"{planes}}}]}}"#
+            )
+        };
+        let parsed = parse_manifest(&with("")).unwrap();
+        assert_eq!(parsed[0].planes, vec![EndpointPlane::Console]);
+        assert!(parse_manifest(&with(r#","planes":["console","operator"]"#)).is_ok());
+        assert!(parse_manifest(&with(r#","planes":[]"#)).is_err());
+        assert!(parse_manifest(&with(r#","planes":["operator","operator"]"#)).is_err());
+        assert!(parse_manifest(&with(r#","planes":["public","console"]"#)).is_err());
+        assert!(parse_manifest(&with(r#","plane":"operator""#)).is_err());
     }
 }

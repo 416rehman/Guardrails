@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_comply::{PrivacyCeilingProfile, RetentionPreset};
+use grdr_comply::RetentionPreset;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_proto::api::operator::{ConfigDiffEntry, ConfigRevisionEntry, OperatorRuntimeConfig};
@@ -150,18 +150,10 @@ pub(crate) fn parse_op_preset(raw: &str) -> Result<RetentionPreset, CodedError> 
     }
 }
 
-pub(crate) fn profile_str(p: PrivacyCeilingProfile) -> &'static str {
-    match p {
-        PrivacyCeilingProfile::Standard => "standard",
-        PrivacyCeilingProfile::WorksCouncil => "works-council",
-    }
-}
-
 fn capture_rank(level: &str) -> u8 {
     match level.trim() {
         "metadata-only" => 0,
-        "metrics-only" | "metadata-and-signals" => 1,
-        "redacted-excerpt" => 2,
+        "metadata-and-signals" => 1,
         _ => 2,
     }
 }

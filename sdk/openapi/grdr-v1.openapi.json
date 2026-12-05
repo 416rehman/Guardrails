@@ -2218,7 +2218,6 @@
       "get": {
         "summary": "Export the signed policy bundle for Git or Terraform",
         "operationId": "get_gitops_bundle",
-        "x-grdr-plane": "operator",
         "responses": {
           "200": {
             "description": "Success",
@@ -3562,6 +3561,13 @@
       "method": "AdvanceProviderRing",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
       "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.operator.v1alpha1.OperatorPlaneService",
+      "method": "ListOperatorAudit",
+      "connectPath": "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+      "idempotency": "NoSideEffects",
       "mcpExposed": false
     }
   ],

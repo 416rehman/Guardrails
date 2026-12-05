@@ -8,6 +8,7 @@ const USER_SVC: &str = "grdr.api.tenancy.v1alpha1.UserService";
 const RESPONSE_SVC: &str = "grdr.api.response.v1alpha1.ResponseService";
 const SURFACES_SVC: &str = "grdr.api.surfaces.v1alpha1.SurfaceService";
 const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
+const OPERATOR_PLANE_SVC: &str = "grdr.operator.v1alpha1.OperatorPlaneService";
 
 macro_rules! ext_rpc {
     ($svc:expr, $name:literal, $path:literal, $idem:expr, $scope:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr) => {
@@ -456,6 +457,18 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         AuditClass::Mutation,
         RateClass::Bulk,
         ConfirmClass::Consequence,
+        false,
+        None
+    ),
+    ext_rpc!(
+        OPERATOR_PLANE_SVC,
+        "ListOperatorAudit",
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        IdempotencyLevel::NoSideEffects,
+        "operator:audit:read",
+        AuditClass::SensitiveRead,
+        RateClass::Standard,
+        ConfirmClass::None,
         false,
         None
     ),

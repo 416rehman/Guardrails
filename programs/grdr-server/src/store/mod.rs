@@ -17,6 +17,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod operator_ceiling;
 mod operator_realm;
 mod overview;
 mod persistence;
@@ -124,11 +125,9 @@ use grdr_core::policy;
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
-use grdr_ports::{ErasureReceipt, ProfileKind};
+use grdr_ports::{ErasureReceipt, LakeManifest, ProfileKind};
 #[cfg(test)]
-use grdr_ports::{
-    LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult,
-};
+use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
@@ -137,6 +136,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
+pub(crate) use operator_realm::OperatorAuditRecord;
 use persistence::EmbeddedStorage;
 #[cfg(test)]
 pub use profile::{
@@ -180,6 +180,9 @@ pub struct AppState {
     pub kv: kv::DurableKv,
     pub operator_kv: kv::DurableKv,
     pub(crate) operator_realm: Arc<operator_realm::OperatorRealmStore>,
+    /// Serialises every change to the policy packs and the GitOps binding across the console and
+    /// operator planes, so a rollout and a new lock can never interleave.
+    pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -319,8 +322,12 @@ impl AppState {
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
         let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
             &operator_kv,
+            &signing_key,
             limits.server.operator.max_audit_entries,
         )?);
+        let (_, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.operator_ceiling =
+            operator_ceiling::OperatorCeiling::from_snapshot(&governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
@@ -335,6 +342,7 @@ impl AppState {
             kv,
             operator_kv,
             operator_realm,
+            policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -474,7 +482,6 @@ impl AppState {
             .erase_lake_session(root_session_id, reason, now_ms)
     }
 
-    #[cfg(test)]
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
         self.disk_storage("Lake manifest")?.lake_manifest()
     }

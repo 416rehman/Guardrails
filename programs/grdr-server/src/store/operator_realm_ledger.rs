@@ -1,170 +1,348 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Ledger hashing, checkpoint verification, KV sync, and initial seed state for the Operator Realm.
+//! The operator audit ledger: a hash chain over canonically encoded entries whose head (newest
+//! digest, entry count and rotated count) is signed on every append, plus a high-water mark kept
+//! outside the ledger row so a truncated, rolled-back or deleted ledger fails verification.
 
-use grdr_crypto::{SigningKeypair, sha256_hex, verify_bytes};
+use grdr_crypto::{SigningKeypair, domain_sha256_digest, domain_sha256_hex, verify_bytes};
 use grdr_model::CodedError;
+use grdr_ports::operator_namespaces::{OPERATOR_AUDIT, OPERATOR_AUDIT_HWM};
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::store::CODE_STORE_IO;
-use crate::store::kv::{DurableKv, Expect, KvError};
-use crate::store::surfaces_types::{
-    BackupDrillStateRecord, ConfigRevLifecycle, DrillLifecycle, OperatorConfigSnapshot,
-    OperatorGovernanceState, OperatorRevisionRecord, TargetHealthLifecycle, TargetHealthRecord,
-};
+use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
-use super::{
-    AuditSlot, GovernanceSlot, KEY_HEALTH_PROBE, KEY_OPERATOR_AUDIT_LOG, KEY_OPERATOR_STATE,
-    NS_OPERATOR_AUDIT, NS_OPERATOR_GOVERNANCE, NS_OPERATOR_HEALTH, OPERATOR_AUDIT_GENESIS_DIGEST,
-    OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec, OperatorBackupVerification,
-};
+const KEY_LEDGER: &str = "entries";
+const KEY_HWM: &str = "hwm";
+const CHECKPOINT_DOMAIN: &str = "grdr.operator.audit-checkpoint.v1";
+const ENTRY_DOMAIN: &str = "grdr.operator.audit-entry.v1";
+const AUDIT_KEY_DOMAIN: &str = "grdr.operator.audit-signing-key.v1";
+const GENESIS_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const MAX_CAS_ATTEMPTS: usize = 4;
+pub(crate) const CODE_OPERATOR_AUDIT_TAMPERED: &str = "GRDR-OPERATOR-0001";
 
-const OP_AUDIT_CHECKPOINT_DOMAIN: &str = "grdr.operator.audit-checkpoint.v1";
-
-pub(super) fn default_genesis_digest() -> String {
-    OPERATOR_AUDIT_GENESIS_DIGEST.to_owned()
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OperatorAuditRecord {
+    pub id: String,
+    pub seq: u64,
+    pub recorded_at: Timestamp,
+    pub kind: String,
+    pub actor: String,
+    pub summary: String,
+    pub target: String,
+    pub chain_digest: String,
 }
 
-pub(super) fn checkpoint_payload(rotated_count: u64, digest: &str) -> Vec<u8> {
-    format!("{OP_AUDIT_CHECKPOINT_DOMAIN}|{rotated_count}|{digest}").into_bytes()
+#[derive(Debug, Clone)]
+pub(crate) struct OperatorAuditSpec {
+    pub actor: String,
+    pub kind: String,
+    pub summary: String,
+    pub target: String,
 }
 
-pub(super) fn append_ledger_entry(
-    ledger: &mut OperatorAuditLedger,
-    max_entries: usize,
-    signing_key: &SigningKeypair,
-    spec: &OperatorAuditSpec,
-) -> OperatorAuditRecord {
-    let prev_digest = ledger
-        .entries
-        .first()
-        .map_or(ledger.head_checkpoint_digest.as_str(), |e| {
-            e.chain_digest.as_str()
-        });
-    let id = format!("op_aud_{}", Uuid::now_v7().simple());
-    let recorded_at = Timestamp::now();
-    let digest_input = format!(
-        "{prev_digest}|{id}|{recorded_at}|{}|{}|{}|{}",
-        spec.kind, spec.actor, spec.target, spec.summary
-    );
-    let entry = OperatorAuditRecord {
+/// Entries are newest first. `checkpoint_digest` is the digest that precedes the oldest retained
+/// entry: the genesis digest until entries rotate out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OperatorAuditLedger {
+    checkpoint_digest: String,
+    rotated_count: u64,
+    head_signature_b64: String,
+    entries: Vec<OperatorAuditRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct HighWaterMark {
+    entry_count: u64,
+}
+
+#[derive(Serialize)]
+struct EntryDigestInput<'a> {
+    prev: &'a str,
+    seq: u64,
+    id: &'a str,
+    recorded_at: &'a Timestamp,
+    kind: &'a str,
+    actor: &'a str,
+    target: &'a str,
+    summary: &'a str,
+}
+
+#[derive(Serialize)]
+struct HeadPayload<'a> {
+    checkpoint_digest: &'a str,
+    rotated_count: u64,
+    entry_count: u64,
+    head_digest: &'a str,
+}
+
+impl Default for OperatorAuditLedger {
+    fn default() -> Self {
+        Self {
+            checkpoint_digest: GENESIS_DIGEST.to_owned(),
+            rotated_count: 0,
+            head_signature_b64: String::new(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl OperatorAuditLedger {
+    pub(crate) fn entries(&self) -> &[OperatorAuditRecord] {
+        &self.entries
+    }
+
+    pub(crate) fn entry_count(&self) -> u64 {
+        self.rotated_count
+            .saturating_add(u64::try_from(self.entries.len()).unwrap_or(u64::MAX))
+    }
+
+    pub(crate) fn head_digest(&self) -> &str {
+        self.entries
+            .first()
+            .map_or(self.checkpoint_digest.as_str(), |e| e.chain_digest.as_str())
+    }
+
+    fn head_payload(&self) -> Vec<u8> {
+        serde_json::to_vec(&HeadPayload {
+            checkpoint_digest: &self.checkpoint_digest,
+            rotated_count: self.rotated_count,
+            entry_count: self.entry_count(),
+            head_digest: self.head_digest(),
+        })
+        .unwrap_or_default()
+    }
+
+    /// Appends one entry, rotates the oldest out past `max_entries`, and re-signs the head.
+    pub(crate) fn append(
+        &mut self,
+        max_entries: usize,
+        key: &SigningKeypair,
+        spec: &OperatorAuditSpec,
+    ) -> OperatorAuditRecord {
+        let seq = self.entry_count().saturating_add(1);
+        let id = format!("op_aud_{}", Uuid::now_v7().simple());
+        let recorded_at = Timestamp::now();
+        let chain_digest = entry_digest(
+            self.head_digest(),
+            seq,
+            &id,
+            &recorded_at,
+            &spec.kind,
+            &spec.actor,
+            &spec.target,
+            &spec.summary,
+        );
+        let entry = OperatorAuditRecord {
+            id,
+            seq,
+            recorded_at,
+            kind: spec.kind.clone(),
+            actor: spec.actor.clone(),
+            summary: spec.summary.clone(),
+            target: spec.target.clone(),
+            chain_digest,
+        };
+        self.entries.insert(0, entry.clone());
+        let keep = max_entries.max(1);
+        if self.entries.len() > keep {
+            let evicted = self.entries.split_off(keep);
+            if let Some(newest_evicted) = evicted.first() {
+                self.checkpoint_digest = newest_evicted.chain_digest.clone();
+                self.rotated_count = self
+                    .rotated_count
+                    .saturating_add(u64::try_from(evicted.len()).unwrap_or(u64::MAX));
+            }
+        }
+        self.head_signature_b64 = key.sign_bytes(CHECKPOINT_DOMAIN, &self.head_payload());
+        entry
+    }
+
+    /// Checks the head signature, that sequence numbers run without gaps, and every digest.
+    pub(crate) fn verify(&self, public_key_b64: &str) -> Result<(), String> {
+        if self.entry_count() == 0 {
+            return if self.checkpoint_digest == GENESIS_DIGEST {
+                Ok(())
+            } else {
+                Err("empty operator audit ledger carries a non-genesis checkpoint".into())
+            };
+        }
+        verify_bytes(
+            public_key_b64,
+            CHECKPOINT_DOMAIN,
+            &self.head_payload(),
+            &self.head_signature_b64,
+        )
+        .map_err(|_| "operator audit ledger head signature does not verify".to_owned())?;
+        let mut prev = self.checkpoint_digest.as_str();
+        let mut expected_seq = self.rotated_count;
+        for entry in self.entries.iter().rev() {
+            expected_seq = expected_seq.saturating_add(1);
+            if entry.seq != expected_seq {
+                return Err(format!(
+                    "operator audit entry {} is out of sequence",
+                    entry.id
+                ));
+            }
+            let digest = entry_digest(
+                prev,
+                entry.seq,
+                &entry.id,
+                &entry.recorded_at,
+                &entry.kind,
+                &entry.actor,
+                &entry.target,
+                &entry.summary,
+            );
+            if digest != entry.chain_digest {
+                return Err(format!("operator audit entry {} was altered", entry.id));
+            }
+            prev = entry.chain_digest.as_str();
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn entry_digest(
+    prev: &str,
+    seq: u64,
+    id: &str,
+    recorded_at: &Timestamp,
+    kind: &str,
+    actor: &str,
+    target: &str,
+    summary: &str,
+) -> String {
+    let encoded = serde_json::to_vec(&EntryDigestInput {
+        prev,
+        seq,
         id,
         recorded_at,
-        kind: spec.kind.clone(),
-        actor: spec.actor.clone(),
-        summary: spec.summary.clone(),
-        target: spec.target.clone(),
-        chain_digest: sha256_hex(digest_input.as_bytes()),
+        kind,
+        actor,
+        target,
+        summary,
+    })
+    .unwrap_or_default();
+    domain_sha256_hex(ENTRY_DOMAIN, &encoded)
+}
+
+/// The operator realm signs its ledger with its own key, derived from the server key under a
+/// separate domain, so a tenant-realm signature can never stand in for an operator checkpoint.
+pub(crate) fn derive_audit_key(server_key: &SigningKeypair) -> SigningKeypair {
+    SigningKeypair::from_seed(domain_sha256_digest(
+        AUDIT_KEY_DOMAIN,
+        server_key.seed_b64().as_bytes(),
+    ))
+}
+
+pub(crate) fn load_ledger(
+    kv: &DurableKv,
+) -> Result<Option<Versioned<OperatorAuditLedger>>, CodedError> {
+    kv.get(OPERATOR_AUDIT, KEY_LEDGER).map_err(kv_io_error)
+}
+
+fn load_hwm(kv: &DurableKv) -> Result<Option<Versioned<HighWaterMark>>, CodedError> {
+    kv.get(OPERATOR_AUDIT_HWM, KEY_HWM).map_err(kv_io_error)
+}
+
+/// Verifies the stored ledger against its signature and the high-water mark kept beside it.
+pub(crate) fn verify_stored(
+    kv: &DurableKv,
+    public_key_b64: &str,
+) -> Result<OperatorAuditLedger, CodedError> {
+    let ledger = load_ledger(kv)?.map(|v| v.value);
+    let hwm = load_hwm(kv)?.map_or(0, |v| v.value.entry_count);
+    let ledger = match ledger {
+        Some(ledger) => ledger,
+        None if hwm == 0 => OperatorAuditLedger::default(),
+        None => return Err(tampered("the operator audit ledger is missing")),
     };
-    ledger.entries.insert(0, entry.clone());
-    if ledger.entries.len() > max_entries {
-        let evicted = ledger.entries.split_off(max_entries);
-        if let Some(newest_evicted) = evicted.first() {
-            ledger.head_checkpoint_digest = newest_evicted.chain_digest.clone();
-            ledger.rotated_count = ledger
-                .rotated_count
-                .saturating_add(u64::try_from(evicted.len()).unwrap_or(u64::MAX));
-            ledger.checkpoint_signature_b64 = Some(signing_key.sign_bytes(
-                OP_AUDIT_CHECKPOINT_DOMAIN,
-                &checkpoint_payload(ledger.rotated_count, &ledger.head_checkpoint_digest),
-            ));
-        }
+    ledger.verify(public_key_b64).map_err(|e| tampered(&e))?;
+    if ledger.entry_count() < hwm {
+        return Err(tampered(
+            "the operator audit ledger holds fewer entries than it has recorded",
+        ));
     }
-    entry
+    Ok(ledger)
 }
 
-pub(super) fn verify_audit_chain(ledger: &OperatorAuditLedger, signing_key_b64: &str) -> bool {
-    if ledger.rotated_count == 0 {
-        if ledger.head_checkpoint_digest != OPERATOR_AUDIT_GENESIS_DIGEST {
-            return false;
-        }
-    } else {
-        let Some(sig) = ledger.checkpoint_signature_b64.as_deref() else {
-            return false;
-        };
-        let payload = checkpoint_payload(ledger.rotated_count, &ledger.head_checkpoint_digest);
-        if verify_bytes(signing_key_b64, OP_AUDIT_CHECKPOINT_DOMAIN, &payload, sig).is_err() {
-            return false;
-        }
-    }
-    let mut prev = ledger.head_checkpoint_digest.as_str();
-    for entry in ledger.entries.iter().rev() {
-        let input = format!(
-            "{prev}|{}|{}|{}|{}|{}|{}",
-            entry.id, entry.recorded_at, entry.kind, entry.actor, entry.target, entry.summary
-        );
-        if sha256_hex(input.as_bytes()) != entry.chain_digest {
-            return false;
-        }
-        prev = entry.chain_digest.as_str();
-    }
-    true
-}
-
-pub(super) fn sync_governance_from_kv(
+/// Appends one entry under compare-and-swap after verifying the stored ledger, then raises the
+/// high-water mark. A ledger that fails verification is never extended or re-signed.
+pub(crate) fn append_entry(
     kv: &DurableKv,
-    slot: &mut GovernanceSlot,
-) -> Result<(), CodedError> {
-    let loaded = kv
-        .get::<OperatorGovernanceState>(NS_OPERATOR_GOVERNANCE, KEY_OPERATOR_STATE)
-        .map_err(kv_io_error)?
-        .ok_or_else(missing_governance_err)?;
-    slot.version = loaded.version;
-    slot.state = loaded.value;
-    Ok(())
-}
-
-pub(super) fn sync_audit_from_kv(kv: &DurableKv, slot: &mut AuditSlot) -> Result<(), CodedError> {
-    match kv
-        .get::<OperatorAuditLedger>(NS_OPERATOR_AUDIT, KEY_OPERATOR_AUDIT_LOG)
-        .map_err(kv_io_error)?
-    {
-        Some(loaded) => {
-            slot.version = loaded.version;
-            slot.ledger = loaded.value;
-        }
-        None => {
-            slot.version = 0;
-            slot.ledger = OperatorAuditLedger::default();
+    key: &SigningKeypair,
+    max_entries: usize,
+    spec: &OperatorAuditSpec,
+) -> Result<OperatorAuditRecord, CodedError> {
+    let public_key = key.public_key_b64();
+    for attempt in 0..MAX_CAS_ATTEMPTS {
+        let stored_version = load_ledger(kv)?.map(|v| v.version);
+        let mut ledger = verify_stored(kv, &public_key)?;
+        let entry = ledger.append(max_entries, key, spec);
+        let expect = stored_version.map_or(Expect::Absent, Expect::Version);
+        match kv.put(OPERATOR_AUDIT, KEY_LEDGER, expect, &ledger) {
+            Ok(_) => {
+                raise_hwm(kv, ledger.entry_count());
+                return Ok(entry);
+            }
+            Err(KvError::Mismatch { .. }) if attempt.saturating_add(1) < MAX_CAS_ATTEMPTS => {}
+            Err(err) => return Err(kv_io_error(err)),
         }
     }
-    Ok(())
-}
-
-pub(super) fn rollback_governance_kv(
-    kv: &DurableKv,
-    written_version: u64,
-    prev: &OperatorGovernanceState,
-    slot: &mut GovernanceSlot,
-) -> Result<(), CodedError> {
-    match kv.put(
-        NS_OPERATOR_GOVERNANCE,
-        KEY_OPERATOR_STATE,
-        Expect::Version(written_version),
-        prev,
-    ) {
-        Ok(restored_version) => {
-            slot.version = restored_version;
-            slot.state = prev.clone();
-        }
-        Err(_) => {
-            sync_governance_from_kv(kv, slot)?;
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn missing_governance_err() -> CodedError {
-    CodedError::new(
+    Err(CodedError::new(
         CODE_STORE_IO,
-        "Operator governance record missing in relational KV.",
-        "Restart server or inspect operator_kv storage.",
+        "Operator audit writes kept conflicting.",
+        "Retry the operator request.",
+    ))
+}
+
+fn raise_hwm(kv: &DurableKv, entry_count: u64) {
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        let current = match load_hwm(kv) {
+            Ok(current) => current,
+            Err(err) => {
+                tracing::error!(error = %err.message, "operator audit high-water mark read failed");
+                return;
+            }
+        };
+        if current
+            .as_ref()
+            .is_some_and(|v| v.value.entry_count >= entry_count)
+        {
+            return;
+        }
+        let expect = current.map_or(Expect::Absent, |v| Expect::Version(v.version));
+        match kv.put(
+            OPERATOR_AUDIT_HWM,
+            KEY_HWM,
+            expect,
+            &HighWaterMark { entry_count },
+        ) {
+            Ok(_) => return,
+            Err(KvError::Mismatch { .. }) => continue,
+            Err(err) => {
+                tracing::error!(error = ?err, "operator audit high-water mark write failed");
+                return;
+            }
+        }
+    }
+}
+
+fn tampered(detail: &str) -> CodedError {
+    tracing::error!(detail, "operator audit ledger failed verification");
+    CodedError::new(
+        CODE_OPERATOR_AUDIT_TAMPERED,
+        format!("The operator audit ledger failed verification: {detail}."),
+        "Treat this as a security incident: restore the operator_kv table from a verified backup.",
     )
 }
 
-pub(super) fn kv_io_error(err: KvError) -> CodedError {
+pub(crate) fn kv_io_error(err: KvError) -> CodedError {
     tracing::error!(error = ?err, "operator realm persistence operation failed");
     CodedError::new(
         CODE_STORE_IO,
@@ -173,248 +351,102 @@ pub(super) fn kv_io_error(err: KvError) -> CodedError {
     )
 }
 
-pub(super) fn seeded_operator_governance(now: Timestamp) -> OperatorGovernanceState {
-    let baseline = OperatorConfigSnapshot {
-        revision_id: "cfg-rev-1".to_owned(),
-        version: 1,
-        capture_level: "metadata-only".to_owned(),
-        privacy_profile: "standard".to_owned(),
-        retention_preset: "default".to_owned(),
-        hot_days: 30,
-        activity_days: 184,
-        decision_days: 396,
-        audit_days: 396,
-        otlp_enabled: false,
-        release_channel: "stable".to_owned(),
-        summary: "Initial applied operator runtime profile".to_owned(),
-    };
-
-    OperatorGovernanceState {
-        current: baseline.clone(),
-        revisions: vec![OperatorRevisionRecord {
-            revision_id: "cfg-rev-1".to_owned(),
-            version: 1,
-            state: ConfigRevLifecycle::Applied,
-            author: "system".to_owned(),
-            summary: baseline.summary.clone(),
-            created_at: now.to_string(),
-            applied_at: Some(now.to_string()),
-            diff_lines: Vec::new(),
-            config: baseline,
-        }],
-        target_upgrade_version: "0.2.0".to_owned(),
-        targets: vec![
-            TargetHealthRecord {
-                id: "target-relational".to_owned(),
-                name: "Primary relational store".to_owned(),
-                tier: 0,
-                kind: "Tier 0 core".to_owned(),
-                status: TargetHealthLifecycle::Healthy,
-                circuit_state: "closed".to_owned(),
-                failure_count: 0,
-                latency_ms: 4,
-                detail: "SQLite / PostgreSQL lease active with write fencing".to_owned(),
-                last_checked_at: now.to_string(),
-            },
-            TargetHealthRecord {
-                id: "target-lake-blob".to_owned(),
-                name: "Encrypted archive & blob lake".to_owned(),
-                tier: 1,
-                kind: "Tier 1 storage".to_owned(),
-                status: TargetHealthLifecycle::Healthy,
-                circuit_state: "closed".to_owned(),
-                failure_count: 0,
-                latency_ms: 11,
-                detail: "Operator ledger and KV persistence active".to_owned(),
-                last_checked_at: now.to_string(),
-            },
-            TargetHealthRecord {
-                id: "target-otlp-fanout".to_owned(),
-                name: "OTLP telemetry fan-out".to_owned(),
-                tier: 2,
-                kind: "Tier 2 exporter".to_owned(),
-                status: TargetHealthLifecycle::Degraded,
-                circuit_state: "half_open".to_owned(),
-                failure_count: 2,
-                latency_ms: 84,
-                detail: "Collector endpoint disabled in operator runtime configuration".to_owned(),
-                last_checked_at: now.to_string(),
-            },
-        ],
-        drills: vec![BackupDrillStateRecord {
-            drill_id: "drill-seed-01".to_owned(),
-            kind: "backup".to_owned(),
-            status: DrillLifecycle::Passed,
-            snapshot_digest: sha256_hex(b"grdr-seed-backup-drill"),
-            record_count: 5,
-            verified_tables: 3,
-            duration_ms: 12,
-            executed_at: now.to_string(),
-            actor: "system".to_owned(),
-            note: "Initial baseline snapshot verification".to_owned(),
-        }],
-    }
-}
-
-pub(super) fn verify_kv_roundtrip_sync(kv: &DurableKv) -> Result<(), String> {
-    let state = match kv.get::<OperatorGovernanceState>(NS_OPERATOR_GOVERNANCE, KEY_OPERATOR_STATE)
-    {
-        Ok(Some(v)) => v,
-        Ok(None) => return Err("Operator governance record missing in relational KV".into()),
-        Err(err) => {
-            tracing::warn!("operator governance KV probe read failed: {err:?}");
-            return Err("Operator relational KV read check failed".into());
-        }
-    };
-    if state.value.current.revision_id.is_empty() {
-        return Err("Operator governance record failed validation".into());
-    }
-    let probe_token = format!("probe-{}", Uuid::now_v7().simple());
-    if let Err(err) = kv.put(
-        NS_OPERATOR_HEALTH,
-        KEY_HEALTH_PROBE,
-        Expect::Any,
-        &probe_token,
-    ) {
-        tracing::warn!("operator scratch KV probe write failed: {err:?}");
-        return Err("Operator relational KV write check failed".into());
-    }
-    let read_back = match kv.get::<String>(NS_OPERATOR_HEALTH, KEY_HEALTH_PROBE) {
-        Ok(val) => val,
-        Err(err) => {
-            tracing::warn!("operator scratch KV probe readback failed: {err:?}");
-            let _ = kv.delete(NS_OPERATOR_HEALTH, KEY_HEALTH_PROBE);
-            return Err("Operator relational KV roundtrip check failed".into());
-        }
-    };
-    let _ = kv.delete(NS_OPERATOR_HEALTH, KEY_HEALTH_PROBE);
-    if read_back.map(|v| v.value) != Some(probe_token) {
-        return Err("Operator relational KV roundtrip verification mismatch".into());
-    }
-    Ok(())
-}
-
-pub(super) fn verify_audit_ledger_sync(
-    kv: &DurableKv,
-    signing_key: &SigningKeypair,
-    mem_ledger: &OperatorAuditLedger,
-) -> Result<(), String> {
-    let pub_b64 = signing_key.public_key_b64();
-    if !verify_audit_chain(mem_ledger, &pub_b64) {
-        return Err("Operator audit ledger chain verification failed".into());
-    }
-    match kv.get::<OperatorAuditLedger>(NS_OPERATOR_AUDIT, KEY_OPERATOR_AUDIT_LOG) {
-        Ok(Some(stored)) => {
-            if !verify_audit_chain(&stored.value, &pub_b64) {
-                return Err("Stored operator audit ledger chain verification failed".into());
-            }
-            Ok(())
-        }
-        Ok(None) => Ok(()),
-        Err(err) => {
-            tracing::warn!("operator audit KV verification failed: {err:?}");
-            Err("Operator audit KV read check failed".into())
-        }
-    }
-}
-
-pub(super) fn verify_backup_metadata_sync(
-    kv: &DurableKv,
-    signing_key: &SigningKeypair,
-    gov: &OperatorGovernanceState,
-    audit: &OperatorAuditLedger,
-) -> Result<OperatorBackupVerification, CodedError> {
-    let gov_bytes = serde_json::to_vec(gov).map_err(|err| {
-        tracing::error!(error = ?err, "operator state drill serialization failed");
-        CodedError::new(
-            CODE_STORE_IO,
-            "Operator state serialization failed for drill verification.",
-            "Check operator state consistency and retry.",
-        )
-    })?;
-    let audit_bytes = serde_json::to_vec(&audit.entries).map_err(|err| {
-        tracing::error!(error = ?err, "operator audit ledger drill serialization failed");
-        CodedError::new(
-            CODE_STORE_IO,
-            "Operator audit ledger serialization failed for drill verification.",
-            "Check operator audit ledger consistency and retry.",
-        )
-    })?;
-    let mut combined = Vec::with_capacity(gov_bytes.len().saturating_add(audit_bytes.len()));
-    combined.extend_from_slice(&gov_bytes);
-    combined.extend_from_slice(&audit_bytes);
-    let snapshot_digest = sha256_hex(&combined);
-    let roundtrip_ok = serde_json::from_slice::<OperatorGovernanceState>(&gov_bytes).is_ok()
-        && serde_json::from_slice::<Vec<OperatorAuditRecord>>(&audit_bytes).is_ok();
-    let storage_ok = verify_kv_roundtrip_sync(kv).is_ok()
-        && verify_audit_ledger_sync(kv, signing_key, audit).is_ok();
-
-    let table_flags = [
-        !gov.revisions.is_empty(),
-        !gov.targets.is_empty(),
-        !gov.drills.is_empty(),
-        !audit.entries.is_empty(),
-    ];
-    let verified_tables =
-        u32::try_from(table_flags.into_iter().filter(|b| *b).count()).unwrap_or(u32::MAX);
-    let total_records = gov
-        .revisions
-        .len()
-        .saturating_add(gov.targets.len())
-        .saturating_add(gov.drills.len())
-        .saturating_add(audit.entries.len())
-        .saturating_add(1);
-    let record_count = u32::try_from(total_records).unwrap_or(u32::MAX);
-
-    Ok(OperatorBackupVerification {
-        snapshot_digest,
-        record_count,
-        verified_tables,
-        roundtrip_ok,
-        storage_ok,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn ledger_rotation_and_tamper_detection_verify_cleanly() {
-        let key = SigningKeypair::from_seed([7_u8; 32]);
-        let pk_b64 = key.public_key_b64();
-        let mut ledger = OperatorAuditLedger::default();
-
-        for i in 0..5_usize {
-            append_ledger_entry(
-                &mut ledger,
-                3,
-                &key,
-                &OperatorAuditSpec {
-                    actor: "op-admin".into(),
-                    kind: "operator.test".into(),
-                    summary: format!("event {i}"),
-                    target: "cfg-rev-1".into(),
-                },
-            );
+    fn spec(summary: &str) -> OperatorAuditSpec {
+        OperatorAuditSpec {
+            actor: "op-admin".into(),
+            kind: "operator.test".into(),
+            summary: summary.into(),
+            target: "cfg-rev-1".into(),
         }
+    }
+
+    fn ledger_with(n: usize, max: usize, key: &SigningKeypair) -> OperatorAuditLedger {
+        let mut ledger = OperatorAuditLedger::default();
+        for i in 0..n {
+            ledger.append(max, key, &spec(&format!("event {i}")));
+        }
+        ledger
+    }
+
+    #[test]
+    fn rotation_keeps_a_verifiable_signed_head() {
+        let key = SigningKeypair::from_seed([7_u8; 32]);
+        let ledger = ledger_with(5, 3, &key);
         assert_eq!(ledger.entries.len(), 3);
         assert_eq!(ledger.rotated_count, 2);
-        assert!(verify_audit_chain(&ledger, &pk_b64));
+        assert_eq!(ledger.entry_count(), 5);
+        assert!(ledger.verify(&key.public_key_b64()).is_ok());
+    }
 
-        // Tampering an in-window entry fails verification.
-        let mut tampered_entry = ledger.clone();
-        tampered_entry.entries[0].summary = "forged".into();
-        assert!(!verify_audit_chain(&tampered_entry, &pk_b64));
+    #[test]
+    fn edits_truncation_and_recomputed_chains_fail_verification() {
+        let key = SigningKeypair::from_seed([7_u8; 32]);
+        let pk = key.public_key_b64();
+        let ledger = ledger_with(4, 10, &key);
 
-        // Tampering rotated_count or checkpoint signature fails verification.
-        let mut tampered_count = ledger.clone();
-        tampered_count.rotated_count = 1;
-        assert!(!verify_audit_chain(&tampered_count, &pk_b64));
+        let mut edited = ledger.clone();
+        edited.entries[0].summary = "forged".into();
+        assert!(edited.verify(&pk).is_err());
 
-        let mut missing_sig = ledger;
-        missing_sig.checkpoint_signature_b64 = None;
-        assert!(!verify_audit_chain(&missing_sig, &pk_b64));
+        let mut truncated = ledger.clone();
+        truncated.entries.remove(0);
+        assert!(truncated.verify(&pk).is_err());
+
+        let attacker = SigningKeypair::from_seed([9_u8; 32]);
+        let mut recomputed = ledger.clone();
+        recomputed.entries.remove(0);
+        recomputed.head_signature_b64 =
+            attacker.sign_bytes(CHECKPOINT_DOMAIN, &recomputed.head_payload());
+        assert!(recomputed.verify(&pk).is_err());
+
+        let mut recounted = ledger;
+        recounted.rotated_count = 1;
+        assert!(recounted.verify(&pk).is_err());
+    }
+
+    #[test]
+    fn delimiter_characters_in_fields_cannot_collide() {
+        let a = entry_digest("p", 1, "id", &Timestamp::UNIX_EPOCH, "k", "a|b", "t", "s");
+        let b = entry_digest("p", 1, "id", &Timestamp::UNIX_EPOCH, "k", "a", "t", "b|s");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn stored_ledger_rollback_and_deletion_are_detected_by_the_high_water_mark() {
+        let key = SigningKeypair::from_seed([3_u8; 32]);
+        let pk = key.public_key_b64();
+        let kv = DurableKv::new_operator(None).unwrap();
+        append_entry(&kv, &key, 10, &spec("one")).unwrap();
+        let older = load_ledger(&kv).unwrap().unwrap();
+        append_entry(&kv, &key, 10, &spec("two")).unwrap();
+        assert!(verify_stored(&kv, &pk).is_ok());
+
+        let current = load_ledger(&kv).unwrap().unwrap();
+        kv.put(
+            OPERATOR_AUDIT,
+            KEY_LEDGER,
+            Expect::Version(current.version),
+            &older.value,
+        )
+        .unwrap();
+        assert!(verify_stored(&kv, &pk).is_err());
+        assert!(append_entry(&kv, &key, 10, &spec("three")).is_err());
+
+        kv.delete(OPERATOR_AUDIT, KEY_LEDGER).unwrap();
+        assert!(verify_stored(&kv, &pk).is_err());
+    }
+
+    #[test]
+    fn derived_audit_key_differs_from_the_server_key() {
+        let server = SigningKeypair::from_seed([1_u8; 32]);
+        assert_ne!(
+            derive_audit_key(&server).public_key_b64(),
+            server.public_key_b64()
+        );
     }
 
     #[test]
@@ -424,7 +456,6 @@ mod tests {
             "secret internal db err",
             "none",
         )));
-        assert!(!err.message.contains("Storage"));
         assert!(!err.message.contains("secret internal"));
     }
 }

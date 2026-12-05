@@ -344,6 +344,7 @@ fn discover_and_copy_org_kv_exclude_operator_kv_and_legacy_operator_namespaces()
         packs_copied: 0,
         users_copied: 0,
         kv_entries_copied: 0,
+        operator_kv_entries_copied: 0,
         blobs_copied: 0,
         bus_messages_replayed: 0,
         lake_catalogue_rows_copied: 0,
@@ -359,6 +360,39 @@ fn discover_and_copy_org_kv_exclude_operator_kv_and_legacy_operator_namespaces()
     )
     .unwrap();
     assert_eq!(report.kv_entries_copied, 1);
+
+    // The operator realm travels on its own path: every operator_kv row reaches the
+    // destination's operator_kv and reads back, and none lands in a tenant namespace.
+    use crate::server_migrate::operator::copy_operator_kv;
+    copy_operator_kv(
+        &rel_path,
+        &store,
+        None::<&SqliteRelationalStore>,
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(
+        report.operator_kv_entries_copied, 4,
+        "a dry run counts every operator row"
+    );
+
+    let target = SqliteRelationalStore::open(&dir.join("target.sqlite3")).unwrap();
+    report.operator_kv_entries_copied = 0;
+    copy_operator_kv(&rel_path, &store, Some(&target), &mut report).unwrap();
+    assert_eq!(report.operator_kv_entries_copied, 4);
+    for (ns, key) in [
+        ("operator.governance", "state"),
+        ("operator.audit", "ledger"),
+        ("bff.operator.v1", "sess-1"),
+        ("gitops.binding", "binding"),
+    ] {
+        assert_eq!(
+            target.get_operator_kv(ns, key).unwrap(),
+            store.get_operator_kv(ns, key).unwrap(),
+            "{ns}/{key} survives the migration"
+        );
+        assert!(target.list_kv(&read_ctx, ns).unwrap().is_empty());
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

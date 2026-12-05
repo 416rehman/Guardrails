@@ -63,9 +63,10 @@ pub async fn enforce_gitops_lock_middleware(
         );
         return encode_connect_error(WireEncoding::Json, "gitops-lock", &err);
     };
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return encode_connect_error(WireEncoding::Json, "gitops-lock", &err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return encode_connect_error(WireEncoding::Json, "gitops-lock", &err),
+    };
     next.run(request).await
 }
 
@@ -258,6 +259,20 @@ pub(crate) async fn get_binding(
                 status.version,
             )
         }
+        Err(err) => api_error_json_response(&err),
+    }
+}
+
+pub(crate) async fn export_bundle(
+    State(state): State<AppState>,
+    Extension(gitops): Extension<GitopsStore>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+        return api_error_json_response(&err);
+    }
+    match gitops.export_bundle(&state).await {
+        Ok(bundle) => (StatusCode::OK, Json(bundle)).into_response(),
         Err(err) => api_error_json_response(&err),
     }
 }

@@ -15,6 +15,7 @@ pub mod events;
 pub mod fs;
 pub mod hunt_sql;
 pub mod jobs;
+pub mod operator_namespaces;
 pub mod relational;
 pub mod schema_migration;
 mod schema_steps;
