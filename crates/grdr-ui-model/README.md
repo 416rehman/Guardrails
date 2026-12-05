@@ -14,7 +14,7 @@ The desktop app ([`desktop/grdr-desktop`](../../desktop/grdr-desktop/)), the tra
 - `reduce`: takes the current state and an `Intent` (a user action) and returns the new state plus the effects to run.
 - Paging for long lists (`PagingStore`).
 
-Strings come from [`grdr-strings`](../grdr-strings/) by key; no sentence is written here.
+Strings come from [`grdr-strings`](../grdr-strings/) by key: view-state labels and banners, hook-health lines and the read-only refusals are tokens too. Only the fixture text of `AppVm::demo()` (behind the `demo` feature, for tests and previews) is written here.
 
 ## Use it
 
