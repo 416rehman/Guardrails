@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_strings::MessageKey;
 use grdr_ui_model::pack_display_name;
 use grdr_ui_model::{Intent, RulePreset};
 use rune::{El, Tx, col, icon, row, spacer, text};
@@ -11,8 +12,9 @@ use crate::kit::{
     ChipSurface, DesktopApp, ledger_header, mode_pill, mode_segmented, primary_button, quoted_box,
     secondary_button,
 };
-use crate::theme::{StudioTheme, space};
+use crate::theme::{StudioTheme, icon_size, radius, space};
 use crate::viz::attention_card;
+use crate::words::{tr, tr_with};
 
 #[must_use]
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
@@ -26,10 +28,15 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         None => None,
     };
 
-    let mut preset_builder =
-        SegmentedControl::new(&["Recommended", "Stricter", "Watch only"], preset_idx)
-            .label("Policy preset")
-            .fit();
+    let preset_names = [
+        tr(MessageKey::UiPresetRecommended),
+        tr(MessageKey::UiPresetStricter),
+        tr(MessageKey::UiPresetWatchOnly),
+    ];
+    let preset_refs: Vec<&str> = preset_names.iter().map(String::as_str).collect();
+    let mut preset_builder = SegmentedControl::new(&preset_refs, preset_idx)
+        .label(tr(MessageKey::DesktopRulesPresetLabel))
+        .fit();
     if read_only || !reported {
         for idx in 0..3 {
             preset_builder = preset_builder.segment_state(idx, State::Disabled);
@@ -48,7 +55,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
 
     let mut rules_col = col().w_full().gap(space::xs());
     if !reported {
-        rules_col = rules_col.child(ledger_header("Rules", "Not reported", t));
+        rules_col = rules_col.child(ledger_header(
+            &tr(MessageKey::NavRules),
+            &tr(MessageKey::CommonStateNotReported),
+            t,
+        ));
     }
 
     if !reported {
@@ -56,9 +67,9 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             vm.view_state,
             grdr_ui_model::ViewState::Unreachable | grdr_ui_model::ViewState::Loading
         ) {
-            "No rules are shown while the service is unreachable."
+            tr(MessageKey::DesktopRulesUnreachable)
         } else {
-            "The service has not reported its rules, so none can be shown or changed."
+            tr(MessageKey::DesktopRulesNotReportedReason)
         };
         rules_col = rules_col
             .child(
@@ -70,7 +81,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             )
             .child(secondary_button(
                 "rules-run-diagnostics",
-                "Run diagnostics",
+                &tr(MessageKey::DesktopActionRunDiagnostics),
                 t,
                 |s| s.dispatch(Intent::TriggerDiagnostics),
             ));
@@ -89,9 +100,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             .filter(|rule| rule.pack_id == pack_id)
             .collect();
         let count_label = if in_pack.len() == 1 {
-            "1 rule".to_owned()
+            tr(MessageKey::DesktopRulesCountOne)
         } else {
-            format!("{} rules", in_pack.len())
+            tr_with(
+                MessageKey::DesktopRulesCountMany,
+                &[("count", &in_pack.len().to_string())],
+            )
         };
         rules_col = rules_col.child(ledger_header(&pack_display_name(pack_id), &count_label, t));
         for rule in in_pack {
@@ -114,8 +128,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                     row()
                         .gap(space::xs())
                         .center_y()
-                        .child(icon(&icons::LOCK, 11.0).color(t.c.ink_muted))
-                        .child(text("Floor locked").font(t.caption).color(t.c.ink_muted)),
+                        .child(icon(&icons::LOCK, icon_size::sm()).color(t.c.ink_muted))
+                        .child(
+                            text(tr(MessageKey::DesktopRulesFloorLocked))
+                                .font(t.caption)
+                                .color(t.c.ink_muted),
+                        ),
                 );
             }
 
@@ -138,7 +156,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .w_full()
                         .gap(space::md())
                         .center_y()
-                        .child(icon(&icons::SHIELD_CHECK, 12.0).color(t.c.ink_muted))
+                        .child(icon(&icons::SHIELD_CHECK, icon_size::sm()).color(t.c.ink_muted))
                         .child(
                             text(&rule.effective_note)
                                 .font(t.caption)
@@ -155,7 +173,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .key(rule.id.as_str())
                         .w_full()
                         .continuous_corners()
-                        .radius(10.0)
+                        .radius(radius::lg())
                         .fill(t.c.recessed)
                         .border(1.0, t.c.border_subtle)
                         .child(rule_row.px(space::md())),
@@ -170,9 +188,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .key("screen-rules")
         .w_full()
         .gap(space::md())
-        .child(text("Rules").font(t.display_headline).color(t.c.ink_primary))
         .child(
-            text("Tightening a rule applies locally right away. Relaxing a rule opens a native confirmation prompt.")
+            text(tr(MessageKey::NavRules))
+                .font(t.display_headline)
+                .color(t.c.ink_primary),
+        )
+        .child(
+            text(tr(MessageKey::DesktopRulesIntro))
                 .font(t.body)
                 .color(t.c.ink_secondary)
                 .wrap()
@@ -188,7 +210,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         root = root.child(
             attention_card(
                 "rules-widening-card",
-                12.0,
+                radius::lg(),
                 t,
                 row()
                     .w_full()
@@ -209,7 +231,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                     )
                     .child(secondary_button(
                         "rules-widen-cancel",
-                        "Keep stricter mode",
+                        &tr(MessageKey::DesktopActionKeepStricter),
                         t,
                         |s| {
                             s.dispatch(Intent::DismissWidening);
@@ -217,7 +239,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                     ))
                     .child(primary_button(
                         "rules-widen-confirm",
-                        "Confirm step-up",
+                        &tr(MessageKey::DesktopActionConfirmStepUp),
                         t,
                         |s| {
                             s.dispatch(Intent::ConfirmWidening);

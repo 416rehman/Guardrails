@@ -180,6 +180,23 @@ pub fn resolve_endpoint(
     })
 }
 
+/// The Protected-profile Unix socket path of `service` on `platform`: the one value the installer
+/// units, the daemon's adopted-listener check and every client agree on. `None` on Windows, which
+/// uses named pipes.
+pub fn protected_unix_socket_path(
+    service: EndpointServiceKind,
+    platform: PlatformKind,
+) -> Option<PathBuf> {
+    resolve_endpoint(
+        service,
+        Profile::Protected,
+        &EndpointOverrides::default(),
+        platform,
+    )
+    .ok()
+    .and_then(|resolved| resolved.unix_path)
+}
+
 fn unreachable_windows_unix_branch(suffix: &str) -> Result<PathBuf, Refusal> {
     let _ = suffix;
     Err(Refusal::PolicyProfileMismatch(Evidence::ProfileRejected {
@@ -198,6 +215,22 @@ const fn service_endpoint_slug(service: EndpointServiceKind) -> &'static str {
         EndpointServiceKind::SensorIngest => "sensor-ingest",
         EndpointServiceKind::Unspecified => "grdr",
     }
+}
+
+const NAMED_ENDPOINT_SERVICES: [EndpointServiceKind; 6] = [
+    EndpointServiceKind::Decide,
+    EndpointServiceKind::Local,
+    EndpointServiceKind::ProviderEngine,
+    EndpointServiceKind::ProviderUplink,
+    EndpointServiceKind::ProviderUpdater,
+    EndpointServiceKind::SensorIngest,
+];
+
+/// The service whose socket file name is `<slug>.sock`; `None` for an unknown slug.
+pub fn endpoint_service_from_slug(slug: &str) -> Option<EndpointServiceKind> {
+    NAMED_ENDPOINT_SERVICES
+        .into_iter()
+        .find(|service| service_endpoint_slug(*service) == slug)
 }
 
 fn resolve_windows_pipe_name(
