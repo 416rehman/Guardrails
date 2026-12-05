@@ -743,8 +743,12 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
         "the decision is operator state"
     );
     assert!(
-        !stored(&server.state.kv),
-        "the decision never reaches tenant_kv"
+        server
+            .state
+            .kv
+            .get::<Value>(SERVER_TLS_ROTATION, "switch")
+            .is_err(),
+        "the tenant realm cannot reach the decision"
     );
 }
 

@@ -392,9 +392,26 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             1,
             100_000,
         ),
+        (
+            "server.operator.audit_archive_segment_entries",
+            u64::try_from(s.operator.audit_archive_segment_entries).unwrap_or(u64::MAX),
+            1,
+            100_000,
+        ),
+        (
+            "server.operator.ceiling_refresh_interval_ms",
+            s.operator.ceiling_refresh_interval_ms,
+            100,
+            60_000,
+        ),
     ] {
         ensure_range(k, v, min, max)?;
     }
+    ensure_le(
+        "server.operator.audit_archive_segment_entries",
+        u64::try_from(s.operator.audit_archive_segment_entries).unwrap_or(u64::MAX),
+        u64::try_from(s.operator.max_audit_entries).unwrap_or(u64::MAX),
+    )?;
     Ok(())
 }
 

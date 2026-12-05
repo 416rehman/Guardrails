@@ -396,6 +396,9 @@ async fn removing_the_lock_takes_two_operators_and_leaves_an_audit_entry() {
 
 fn ci_signed(exported: &Value, version: u64) -> Value {
     let mut bundle: GitopsBundle = serde_json::from_value(exported.clone()).unwrap();
+    bundle.repo_url = "https://git.example/security-policy".into();
+    bundle.commit = "c0ffee".into();
+    bundle.source_ref = "main".into();
     let key = ci_key();
     for pack in &mut bundle.packs {
         key.sign_pack(pack).unwrap();
@@ -419,15 +422,24 @@ async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
         send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
     assert_eq!(st_export, StatusCode::OK, "{exported}");
     assert_eq!(exported["version"], 1);
+    for operator_field in ["repoUrl", "commit", "sourceRef"] {
+        assert_eq!(
+            exported[operator_field], "",
+            "the console export leaked operator field `{operator_field}`"
+        );
+    }
 
     // The server signs its own export, but the server key is not a configured signer.
+    let mut server_signed = exported.clone();
+    server_signed["repoUrl"] = json!("https://git.example/security-policy");
+    server_signed["commit"] = json!("c0ffee");
     let (st_self, self_signed) = send_req(
         &op_app,
         "POST",
         "/v1/gitops-binding:reconcile",
         "op-alice",
         Some("idem-r1"),
-        Some(json!({ "bundle": exported.clone() })),
+        Some(json!({ "bundle": server_signed })),
     )
     .await;
     assert_eq!(st_self, StatusCode::FORBIDDEN);
@@ -487,6 +499,13 @@ async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
             guard.audit.iter().any(|a| a.kind == "policy.gitops.applied"
                 && a.actor == super::binding_verify::OPERATOR_GITOPS_ACTOR),
             "a reconcile is visible in the tenant audit"
+        );
+        assert!(
+            !guard
+                .audit
+                .iter()
+                .any(|a| a.summary.contains("git.example") || a.summary.contains("c0ffee")),
+            "the tenant audit never names the operator's repository or commit"
         );
         assert!(
             !guard

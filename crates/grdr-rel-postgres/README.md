@@ -16,6 +16,7 @@ lease expires. Per-destination cursors track acknowledged stream sequences.
 - `PostgresLogBus`: implements `BusPort` on PostgreSQL tables, used by the `ha` profile.
 - Its own PostgreSQL wire client with SCRAM (password-safe login) authentication, TLS through rustls (`PostgresSslMode`), connection pooling and versioned migrations.
 - Row-level security statements that keep one organisation's rows apart from another's.
+- Row-level security on `operator_kv`: only a transaction that declares the operator realm sees or changes the Operator Plane's records, so no tenant query can read them.
 - `GRDR-PG-NNNN` error codes.
 
 ## Use it

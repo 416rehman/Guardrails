@@ -17,7 +17,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
-mod operator_ceiling;
+pub(crate) mod operator_ceiling;
 mod operator_realm;
 mod overview;
 mod persistence;
@@ -329,7 +329,7 @@ impl AppState {
         let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
             &operator_kv,
             &signing_key,
-            limits.server.operator.max_audit_entries,
+            &limits.server.operator,
         )?);
         let (_, governance) = operator_realm.snapshot_governance(&operator_kv)?;
         data.operator_ceiling =

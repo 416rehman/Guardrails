@@ -142,3 +142,42 @@ async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
     assert_ne!(status, StatusCode::OK, "the former writer's view is stale");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
+async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+    use grdr_model::IdentityMode;
+
+    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
+    let dir = std::env::temp_dir().join(format!("grdr-ceiling-ha-{}", uuid::Uuid::now_v7()));
+    let (writer, _) = replica(&dsn, &dir, "a");
+    let (other, _) = replica(&dsn, &dir, "b");
+    other.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+    let operator = AuthContext {
+        principal_id: "op-admin".into(),
+        tenant_id: "operator-realm".into(),
+        plane: AuthPlane::Operator,
+        scopes: vec!["operator:write".into()],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+    let mut works_council: StageConfigRevisionRequest =
+        serde_json::from_value(stage("Works council ceiling")).unwrap();
+    works_council.privacy_profile = "works-council".into();
+    let (staged, _) = writer
+        .stage_config_revision(works_council, &operator, None)
+        .await
+        .unwrap();
+    writer
+        .apply_config_revision(&staged.revision_id, &operator, None)
+        .await
+        .unwrap();
+
+    other.sync_operator_ceiling().await.unwrap();
+    assert_eq!(
+        other.inner.read().await.effective_privacy().identity_mode,
+        IdentityMode::Pseudonymous,
+        "the replica that did not serve the apply enforces the ceiling"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

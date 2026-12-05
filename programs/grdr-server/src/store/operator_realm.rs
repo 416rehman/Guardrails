@@ -8,6 +8,8 @@
 //! governance record. If the governance write does not land, an abort entry names the intent, so
 //! no change is ever stored without an audit record.
 
+#[path = "operator_realm_archive.rs"]
+mod archive;
 #[path = "operator_realm_ledger.rs"]
 mod ledger;
 #[path = "operator_realm_seed.rs"]
@@ -18,7 +20,8 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::operator_namespaces::OPERATOR_GOVERNANCE;
 use grdr_proto::common::RevisionMeta;
-use jiff::Timestamp;
+use grdr_schema::limits::ServerOperatorLimits;
+use jiff::{SignedDuration, Timestamp};
 use tokio::sync::Mutex;
 
 use crate::connect_error::ApiError;
@@ -27,7 +30,7 @@ use super::AppState;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
 use super::surfaces_types::OperatorGovernanceState;
 
-pub(crate) use ledger::{OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec};
+pub(crate) use ledger::{OperatorAuditRecord, OperatorAuditSpec};
 
 const KEY_OPERATOR_STATE: &str = "state";
 const MAX_CAS_ATTEMPTS: usize = 4;
@@ -41,7 +44,15 @@ pub(crate) struct OperatorPrecondition<'a> {
 pub(crate) struct OperatorRealmStore {
     audit_key: SigningKeypair,
     max_audit_entries: usize,
+    audit_segment_entries: usize,
     gate: Mutex<()>,
+}
+
+/// The outcome of one governance change and the governance version it was stored at.
+pub(crate) struct Mutated<R> {
+    pub outcome: R,
+    pub governance: OperatorGovernanceState,
+    pub version: u64,
 }
 
 impl OperatorRealmStore {
@@ -50,7 +61,7 @@ impl OperatorRealmStore {
     pub(crate) fn load_or_init(
         kv: &DurableKv,
         server_key: &SigningKeypair,
-        max_audit_entries: usize,
+        limits: &ServerOperatorLimits,
     ) -> Result<Self, CodedError> {
         if load_governance(kv)?.is_none() {
             let initial = seed::seeded_operator_governance(Timestamp::now())?;
@@ -66,10 +77,11 @@ impl OperatorRealmStore {
         }
         let store = Self {
             audit_key: ledger::derive_audit_key(server_key),
-            max_audit_entries: max_audit_entries.max(1),
+            max_audit_entries: limits.max_audit_entries.max(1),
+            audit_segment_entries: limits.audit_archive_segment_entries.max(1),
             gate: Mutex::new(()),
         };
-        if let Err(err) = store.verified_ledger(kv) {
+        if let Err(err) = store.verified_history(kv) {
             tracing::error!(code = %err.code, "operator audit ledger failed verification at start");
         }
         Ok(store)
@@ -83,11 +95,13 @@ impl OperatorRealmStore {
         Ok((loaded.version, loaded.value))
     }
 
-    pub(crate) fn verified_ledger(
+    /// Every retained operator audit entry, newest first, after verifying the ledger row and
+    /// the archive behind it.
+    pub(crate) fn verified_history(
         &self,
         kv: &DurableKv,
-    ) -> Result<OperatorAuditLedger, CodedError> {
-        ledger::verify_stored(kv, &self.audit_key.public_key_b64())
+    ) -> Result<Vec<OperatorAuditRecord>, CodedError> {
+        ledger::verified_history(kv, &self.audit_key.public_key_b64())
     }
 
     /// Applies one governance change, audited write-ahead, under compare-and-swap. `If-Match`
@@ -97,7 +111,7 @@ impl OperatorRealmStore {
         kv: &DurableKv,
         precondition: Option<OperatorPrecondition<'_>>,
         mut mutate: F,
-    ) -> Result<(R, OperatorGovernanceState), ApiError>
+    ) -> Result<Mutated<R>, ApiError>
     where
         F: FnMut(&mut OperatorGovernanceState) -> Result<(R, OperatorAuditSpec), ApiError>,
     {
@@ -117,7 +131,13 @@ impl OperatorRealmStore {
                 Expect::Version(loaded.version),
                 &candidate,
             ) {
-                Ok(_) => return Ok((outcome, candidate)),
+                Ok(version) => {
+                    return Ok(Mutated {
+                        outcome,
+                        governance: candidate,
+                        version,
+                    });
+                }
                 Err(err) => {
                     self.append_abort(kv, &intent);
                     match err {
@@ -146,6 +166,20 @@ impl OperatorRealmStore {
         self.append(kv, spec)
     }
 
+    /// Records an entry from a blocking context, such as a background check on a worker thread.
+    /// The append is compare-and-swap on the ledger row, so it is safe without the process gate.
+    pub(crate) fn record_audit_blocking(
+        &self,
+        kv: &DurableKv,
+        spec: &OperatorAuditSpec,
+    ) -> Result<OperatorAuditRecord, CodedError> {
+        self.append(kv, spec)
+    }
+
+    pub(crate) fn record_abort_blocking(&self, kv: &DurableKv, intent: &OperatorAuditRecord) {
+        self.append_abort(kv, intent);
+    }
+
     /// Records that an audited change did not land. A failure here is logged: the intent entry
     /// stays, which over-reports rather than hides a change.
     pub(crate) async fn record_abort(&self, kv: &DurableKv, intent: &OperatorAuditRecord) {
@@ -158,7 +192,12 @@ impl OperatorRealmStore {
         kv: &DurableKv,
         spec: &OperatorAuditSpec,
     ) -> Result<OperatorAuditRecord, CodedError> {
-        ledger::append_entry(kv, &self.audit_key, self.max_audit_entries, spec)
+        let policy = ledger::LedgerPolicy {
+            max_entries: self.max_audit_entries,
+            segment_entries: self.audit_segment_entries,
+            retention: audit_retention(kv)?,
+        };
+        ledger::append_entry(kv, &self.audit_key, &policy, spec)
     }
 
     fn append_abort(&self, kv: &DurableKv, intent: &OperatorAuditRecord) {
@@ -183,6 +222,13 @@ fn load_governance(
 ) -> Result<Option<Versioned<OperatorGovernanceState>>, CodedError> {
     kv.get(OPERATOR_GOVERNANCE, KEY_OPERATOR_STATE)
         .map_err(ledger::kv_io_error)
+}
+
+/// Archived operator audit entries are kept for the applied configuration's `audit_days`. With
+/// no applied configuration, or a retention of zero days, nothing leaves the archive.
+fn audit_retention(kv: &DurableKv) -> Result<Option<SignedDuration>, CodedError> {
+    let days = load_governance(kv)?.map_or(0, |g| g.value.current.audit_days);
+    Ok((days > 0).then(|| SignedDuration::from_hours(i64::from(days).saturating_mul(24))))
 }
 
 fn missing_governance_err() -> CodedError {
@@ -229,10 +275,6 @@ impl AppState {
 
     /// The verified operator audit ledger, newest entry first.
     pub(crate) fn operator_audit_entries(&self) -> Result<Vec<OperatorAuditRecord>, CodedError> {
-        Ok(self
-            .operator_realm
-            .verified_ledger(&self.operator_kv)?
-            .entries()
-            .to_vec())
+        self.operator_realm.verified_history(&self.operator_kv)
     }
 }

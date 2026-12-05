@@ -270,6 +270,9 @@ pub(crate) async fn start_runtime_services(
     tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
         state.clone(),
     ));
+    tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
+        state.clone(),
+    ));
     start_ingest_workers(state)
 }
 

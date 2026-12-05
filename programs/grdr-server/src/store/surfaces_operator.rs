@@ -17,7 +17,6 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
 use super::AppState;
-use super::operator_ceiling::OperatorCeiling;
 use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
 use super::surfaces_comply_helpers::profile_str;
 use super::surfaces_operator_helpers::{
@@ -26,7 +25,6 @@ use super::surfaces_operator_helpers::{
 };
 use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
 use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
-use grdr_proto::common::CollectionKind;
 
 pub(crate) enum OperatorView {
     Configuration,
@@ -72,29 +70,6 @@ fn prune_revisions(revisions: &mut Vec<OperatorRevisionRecord>, max_keep: usize)
 }
 
 impl AppState {
-    /// Loads the applied operator revision as the tenant-plane ceiling. Tenant collections whose
-    /// effective view it narrows or widens get a new revision so cached reads refresh; nothing is
-    /// written to tenant rows or the tenant audit log.
-    pub(crate) async fn refresh_operator_ceiling(&self, current: &OperatorConfigSnapshot) {
-        let ceiling = OperatorCeiling::from_snapshot(current);
-        let changed = {
-            let mut guard = self.inner.write().await;
-            let changed = guard.operator_ceiling != ceiling;
-            guard.operator_ceiling = ceiling;
-            changed
-        };
-        if changed {
-            for kind in [
-                CollectionKind::PrivacyConfig,
-                CollectionKind::ComplianceWorkspace,
-                CollectionKind::Users,
-                CollectionKind::ConnectConfig,
-            ] {
-                self.bump_revision(kind);
-            }
-        }
-    }
-
     pub(crate) async fn get_operator_state(
         &self,
         view: OperatorView,
@@ -127,7 +102,7 @@ impl AppState {
         req: StageConfigRevisionRequest,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<ConfigRevisionEntry, ApiError> {
+    ) -> Result<(ConfigRevisionEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let capture = match req.capture_level.trim().to_ascii_lowercase().as_str() {
             "metadata-only" => "metadata-only".to_owned(),
@@ -251,7 +226,12 @@ impl AppState {
                 Ok((revision_to_proto(&entry), spec))
             })
             .await
-            .map(|(entry, _)| entry)
+            .map(|m| {
+                (
+                    m.outcome,
+                    operator_state_revision(&auth.tenant_id, m.version),
+                )
+            })
     }
 
     pub async fn apply_config_revision(
@@ -259,7 +239,7 @@ impl AppState {
         revision_id: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let target_id = revision_id.trim();
         if target_id.is_empty() {
@@ -275,7 +255,7 @@ impl AppState {
             if_match,
         });
 
-        let (applied_record, governance) = self
+        let mutated = self
             .operator_realm
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
                 let idx = op
@@ -334,10 +314,12 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&governance.current).await;
+        self.refresh_operator_ceiling(&mutated.governance.current)
+            .await;
         Ok((
-            config_to_proto(&applied_record.config),
-            revision_to_proto(&applied_record),
+            config_to_proto(&mutated.outcome.config),
+            revision_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
         ))
     }
 
@@ -347,7 +329,7 @@ impl AppState {
         reason: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let reason_clean = validate_operator_text_len(
             &sanitize_inert_text(reason.trim()),
@@ -368,7 +350,7 @@ impl AppState {
             tenant_id: &auth.tenant_id,
             if_match,
         });
-        let (restored_record, governance) = self
+        let mutated = self
             .operator_realm
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
                 let restore_idx = if let Some(tid) = explicit_target {
@@ -446,10 +428,12 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&governance.current).await;
+        self.refresh_operator_ceiling(&mutated.governance.current)
+            .await;
         Ok((
-            config_to_proto(&restored_record.config),
-            revision_to_proto(&restored_record),
+            config_to_proto(&mutated.outcome.config),
+            revision_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
         ))
     }
 }

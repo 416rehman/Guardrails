@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_ports::{
-    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, SQLITE_OPERATOR_KV_SQL,
-    STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
-    STEP_OPERATOR_KV,
+    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL,
+    SQLITE_OPERATOR_KV_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
+    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM,
 };
 
 const CORE_TABLES_SQL: &str = r#"
@@ -299,6 +299,17 @@ CREATE TABLE IF NOT EXISTS operator_kv (
 );
 "#;
 
+/// Only a transaction that declared the operator realm (`SET LOCAL grdr.realm = 'operator'`)
+/// sees or changes a row, so a tenant query, which sets only its organisation, reads nothing.
+const OPERATOR_KV_REALM_POSTGRES_SQL: &str = r#"
+ALTER TABLE operator_kv ENABLE ROW LEVEL SECURITY;
+ALTER TABLE operator_kv FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_kv_realm_rls ON operator_kv;
+CREATE POLICY operator_kv_realm_rls ON operator_kv FOR ALL
+    USING (current_setting('grdr.realm', true) = 'operator')
+    WITH CHECK (current_setting('grdr.realm', true) = 'operator');
+"#;
+
 pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_CORE_TABLES,
@@ -319,6 +330,10 @@ pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_OPERATOR_KV,
         sql: OPERATOR_KV_POSTGRES_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV_REALM,
+        sql: OPERATOR_KV_REALM_POSTGRES_SQL,
     },
 ];
 
@@ -342,5 +357,9 @@ pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_OPERATOR_KV,
         sql: SQLITE_OPERATOR_KV_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV_REALM,
+        sql: SQLITE_NO_OP_SQL,
     },
 ];

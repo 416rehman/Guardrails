@@ -287,6 +287,12 @@ impl PostgresSqlRegistry {
     }
 }
 
+/// Declares the operator realm for one transaction: the only way past the `operator_kv` row
+/// policy. Tenant transactions never set it.
+pub fn operator_realm_statements() -> Vec<String> {
+    vec!["SET LOCAL grdr.realm = 'operator'".to_owned()]
+}
+
 pub fn rls_write_statements(ctx: &SingleCtx) -> Result<Vec<String>, CodedError> {
     let org = sanitize_rls_token(ctx.organisation_id().as_str())?;
     Ok(vec![

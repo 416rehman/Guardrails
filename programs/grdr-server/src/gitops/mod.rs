@@ -6,6 +6,7 @@ pub mod binding_verify;
 pub mod diff;
 mod diff_classify;
 pub mod lifecycle;
+mod lock_apply;
 pub mod lock_ops;
 pub mod operations;
 pub mod operator;

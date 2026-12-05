@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use grdr_model::CodedError;
 use grdr_ports::{EntityKind, EntitySearchHit, MigrationRecord, TenantCtx};
 
-use crate::dialect::{PostgresSqlRegistry, PostgresStatementId};
+use crate::dialect::{PostgresSqlRegistry, PostgresStatementId, operator_realm_statements};
 use crate::store::{PostgresRelationalStore, decode_json};
 use crate::wire::WireStatement;
 use crate::wire_codec::format_pg_text_array;
@@ -107,7 +107,7 @@ pub(crate) fn wire_list_operator_kv(
 ) -> Result<Vec<(String, String)>, CodedError> {
     wire_list_kv_rows(
         store,
-        &[],
+        &operator_realm_statements(),
         PostgresStatementId::ListOperatorKv,
         vec![Some(namespace.to_string())],
     )

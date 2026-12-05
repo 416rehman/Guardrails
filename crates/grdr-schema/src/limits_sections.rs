@@ -397,6 +397,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_backup_drills",
             "max_operator_note_chars",
             "max_audit_entries",
+            "audit_archive_segment_entries",
+            "ceiling_refresh_interval_ms",
         ],
     ),
     (

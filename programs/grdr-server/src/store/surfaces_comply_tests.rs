@@ -1036,7 +1036,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
 
     let wc_rev = state
@@ -1053,7 +1054,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     state
         .apply_config_revision(&wc_rev.revision_id, &dpo_a, None)
         .await

@@ -468,6 +468,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
             max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
             max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
+            audit_archive_segment_entries: req_usize(sections, o, "audit_archive_segment_entries")?,
+            ceiling_refresh_interval_ms: req_u64(sections, o, "ceiling_refresh_interval_ms")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,

@@ -2488,7 +2488,11 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         state.limits.server.operator.max_backup_drills
     );
 
-    // Exceed max_audit_entries so rotation checkpoint signing activates and verifies cleanly.
+    // Exceed max_audit_entries so entries move to the archive and the whole history verifies.
+    let recorded_before = state
+        .operator_audit_entries()
+        .expect("verified ledger")
+        .len();
     for i in 0..420_usize {
         let (st, _): (_, StageConfigRevisionResponse) = post_json(
             &operator_app,
@@ -2509,8 +2513,13 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     }
     let rotated = state
         .operator_audit_entries()
-        .expect("rotated ledger still verifies");
-    assert!(rotated.len() <= state.limits.server.operator.max_audit_entries);
+        .expect("archived ledger still verifies");
+    assert_eq!(
+        rotated.len(),
+        recorded_before + 420,
+        "no operator audit entry is dropped"
+    );
+    assert!(rotated.len() > state.limits.server.operator.max_audit_entries);
 
     // Drive operator GitOps binding, operator step-up challenge, and console state on disk.
     let bind_resp = operator_app

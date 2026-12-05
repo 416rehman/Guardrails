@@ -95,6 +95,9 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
 - Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm.
+- Every replica enforces the privacy limits an operator applies: each one re-reads the applied Operator configuration every `server.operator.ceiling_refresh_interval_ms` (2 seconds by default, in [`contracts/limits.toml`](../../contracts/limits.toml)), so a narrower ceiling applied on one server reaches the others without a restart.
+- Every Operator change is recorded in the Operator audit trail before it takes effect, including the changes the server makes on its own, such as switching to a confirmed certificate. No entry is dropped: older entries move to a chained archive and leave it only after the applied configuration's audit retention (`audit_days`). `ListOperatorAudit` returns the whole retained history, and a missing or altered entry fails verification.
+- Operator changes return the new ETag, so a client can chain `If-Match` without reading the state again.
 
 ## Device enrollment and reporting
 
