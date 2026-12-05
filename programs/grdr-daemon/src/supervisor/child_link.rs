@@ -8,6 +8,7 @@
 //! supervision (design 11 section 1: heartbeats bypass credit). Callers wait only on their own
 //! reply.
 
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -57,6 +58,9 @@ pub(crate) enum LinkFault {
     UnexpectedFrame,
     /// A heartbeat went unanswered or a request stayed in flight past its budget.
     Unresponsive,
+    /// The child process ended on its own.
+    Exited(ExitStatus),
+    /// Supervision closed the link to stop or replace the child.
     Closed,
 }
 
@@ -143,6 +147,7 @@ impl LinkFault {
     pub(crate) fn reason(self, role: ChildRole) -> String {
         let what = match self {
             Self::Unresponsive => return CHILD_UNRESPONSIVE.to_string(),
+            Self::Exited(status) => return format!("{}-exited:{status}", role.label()),
             Self::SendFailed => "pipe-send-failed",
             Self::ReplyFailed => "reply-timeout-or-eof",
             Self::StreamDesync => "stream-desync",
@@ -198,6 +203,11 @@ impl LinkShared {
             LinkPhase::Faulted(fault) => Some(fault),
             LinkPhase::Idle | LinkPhase::InFlight { .. } => None,
         }
+    }
+
+    /// The fault that ended the link, reported to every request it refuses.
+    fn final_fault(&self) -> LinkFault {
+        self.fault().unwrap_or(LinkFault::Closed)
     }
 
     fn set_fault(&self, fault: LinkFault) {
@@ -337,9 +347,10 @@ impl ChildLink {
         }
     }
 
-    /// Refuses every later request; the I/O thread ends once the child's pipe closes.
-    pub(crate) fn close(&self) {
-        self.shared.set_fault(LinkFault::Closed);
+    /// Refuses every later request with `cause`, unless the link already faulted; the I/O thread
+    /// ends once the child's pipe closes.
+    pub(crate) fn close(&self, cause: LinkFault) {
+        self.shared.set_fault(cause);
     }
 
     pub(crate) fn forward_to_engine(
@@ -448,7 +459,7 @@ impl ChildLink {
             self.shared.release_pending();
             return Err(match err {
                 TrySendError::Full(_) => busy,
-                TrySendError::Disconnected(_) => LinkFault::Closed.error(self.role),
+                TrySendError::Disconnected(_) => self.shared.final_fault().error(self.role),
             });
         }
         match reply_rx.recv_timeout(self.budget.caller_wait()) {
@@ -457,7 +468,7 @@ impl ChildLink {
                 role: self.role.name(),
                 reason: format!("{}-reply-wait-timeout", self.role.label()),
             }),
-            Err(RecvTimeoutError::Disconnected) => Err(LinkFault::Closed.error(self.role)),
+            Err(RecvTimeoutError::Disconnected) => Err(self.shared.final_fault().error(self.role)),
         }
     }
 }
@@ -499,11 +510,12 @@ fn run_io_loop<S: FrameStream>(
         }
     }
     *shared.heartbeat() = HeartbeatSlot::Empty;
+    let fault = shared.final_fault();
     while let Ok(queued) = rx.try_recv() {
         if let Queued::Op(op) = queued {
             shared.release_pending();
             if let Some(reply) = op.reply {
-                let _ = reply.try_send(Err(LinkFault::Closed.error(role)));
+                let _ = reply.try_send(Err(fault.error(role)));
             }
         }
     }

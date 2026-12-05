@@ -23,7 +23,7 @@ use grdr_wire::peer_auth::{
 use jiff::Timestamp;
 use thiserror::Error;
 
-use self::child_link::{ChildLink, LinkBudget, LinkHealth};
+use self::child_link::{ChildLink, LinkBudget, LinkFault, LinkHealth};
 use crate::child_loop::{PreparedChild, build_child_command};
 use crate::ladder_codec::{load_ladder_state, persist_ladder_state};
 use crate::uplink_transport::TransportLease;
@@ -271,8 +271,9 @@ impl SupervisedChild {
     /// on the child.
     pub fn heartbeat_tick(&mut self, seq: u64, mono_ms: u64, epoch: u64, now: Timestamp) -> bool {
         if let Ok(Some(status)) = self.child.try_wait() {
-            self.unhealthy_reason = Some(format!("child-exited:{status}"));
-            self.link.close();
+            let exited = LinkFault::Exited(status);
+            self.unhealthy_reason = Some(exited.reason(self.role));
+            self.link.close(exited);
             return false;
         }
         let acked = match self.link.health(Instant::now()) {
@@ -317,7 +318,7 @@ impl SupervisedChild {
     }
 
     pub fn kill_and_wait(&mut self) {
-        self.link.close();
+        self.link.close(LinkFault::Closed);
         if let Err(err) = self.child.kill() {
             let still_running = self.child.try_wait().ok().flatten().is_none();
             if still_running {
@@ -357,6 +358,7 @@ impl SupervisedChild {
                     .unwrap_or(child_link::CHILD_UNRESPONSIVE)
                     .to_string(),
             );
+            self.link.close(LinkFault::Unresponsive);
             self.kill_and_wait();
             return false;
         }
