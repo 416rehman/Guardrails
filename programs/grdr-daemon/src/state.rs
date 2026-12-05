@@ -161,6 +161,7 @@ impl DaemonState {
 
         let derived_id = derive_device_id(&signing_key);
         let last_checkin_server_s = snap.as_ref().and_then(|s| s.last_checkin_server_s);
+        let last_state_reset_id = snap.as_ref().and_then(|s| s.last_state_reset_id.clone());
         let persisted_pins = snap
             .as_ref()
             .map(|s| s.operator_pins.clone())
@@ -303,6 +304,7 @@ impl DaemonState {
             fleet_pinned_keys: Vec::new(),
             kill_switch,
             last_checkin_server_s,
+            last_state_reset_id,
             last_refusal: None,
             server_pins: Default::default(),
             data_dir,

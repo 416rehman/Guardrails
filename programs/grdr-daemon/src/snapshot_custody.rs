@@ -107,21 +107,25 @@ pub(crate) fn open_daemon_snapshot_store(
     let store = open_store(data_dir, signing_key, sealing_key, read_only).map_err(classify)?;
     if first_start {
         store
-            .save_snapshot(&first_start_snapshot(signing_key))
+            .save_snapshot(&first_start_snapshot(signing_key, None))
             .map_err(FirstStart)?;
     }
     Ok(store)
 }
 
-/// Seals an empty snapshot in a store whose saved state the caller has moved aside, raising the
-/// store epoch to at least `min_epoch`.
+/// Seals an empty snapshot that records `reset_id` in a store whose saved state the caller has
+/// moved aside, raising the store epoch to at least `min_epoch`.
 pub(crate) fn seal_fresh_daemon_state(
     store: &LocalStore,
     signing_key: &SigningKeypair,
     min_epoch: u64,
+    reset_id: &str,
 ) -> Result<(), StoreError> {
     store.raise_epoch_to(min_epoch)?;
-    store.save_snapshot(&first_start_snapshot(signing_key))
+    store.save_snapshot(&first_start_snapshot(
+        signing_key,
+        Some(reset_id.to_owned()),
+    ))
 }
 
 /// Names the first file still on disk that the daemon writes only after its first sealed snapshot
@@ -194,7 +198,10 @@ pub(crate) fn open_store(
     )
 }
 
-fn first_start_snapshot(signing_key: &SigningKeypair) -> PersistedDaemonSnapshot {
+fn first_start_snapshot(
+    signing_key: &SigningKeypair,
+    last_state_reset_id: Option<String>,
+) -> PersistedDaemonSnapshot {
     PersistedDaemonSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         device_id: derive_device_id(signing_key),
@@ -212,6 +219,7 @@ fn first_start_snapshot(signing_key: &SigningKeypair) -> PersistedDaemonSnapshot
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
         last_checkin_server_s: None,
+        last_state_reset_id,
     }
 }
 

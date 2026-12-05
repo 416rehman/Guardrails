@@ -302,6 +302,7 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
         pending_attempts: vec![],
         pending_receipts: vec![],
         last_checkin_server_s: None,
+        last_state_reset_id: None,
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
@@ -902,6 +903,7 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
         last_checkin_server_s: None,
+        last_state_reset_id: None,
     };
     let sealed_v3 = PersistedDaemonSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_store_local::{CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK};
+use grdr_store_local::{
+    CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION,
+};
 
 use super::*;
+use crate::snapshot_custody::open_daemon_snapshot_store;
 use crate::snapshot_custody::tests::{
     Dirs, assert_planted_trust_absent, assert_planted_trust_loaded, assert_recovery,
     planted_trust_snapshot, seal_planted_trust,
@@ -189,8 +192,10 @@ fn a_retried_reset_keeps_the_original_files_in_the_backup() {
     let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
     assert_healthy_fresh(&dirs.start());
 
-    // A power loss after the fresh state was sealed, before the reset was marked done.
+    // A power loss after the old files moved, before the fresh state was sealed.
     std::fs::remove_file(backup_dir.join(RESET_DONE_FILE)).unwrap();
+    std::fs::remove_file(dirs.snapshot_path()).unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
     write_request(&dirs, &request_bytes);
     assert_healthy_fresh(&dirs.start());
     assert!(
@@ -220,6 +225,51 @@ fn a_request_left_after_its_reset_finished_keeps_the_state_saved_since() {
         std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap(),
         backed_up
     );
+}
+
+fn saved_reset_id(dirs: &Dirs, signing_key: &SigningKeypair) -> Option<String> {
+    last_reset_id(&dirs.data, signing_key, KeyFileScope::User)
+}
+
+#[test]
+fn a_replayed_request_is_refused_after_its_backup_folder_is_deleted() {
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    let state = dirs.start();
+    assert_healthy_fresh(&state);
+    let consumed = saved_reset_id(&dirs, &device_key).unwrap();
+    assert!(backup_dir.ends_with(format!("{BACKUP_DIR_PREFIX}{consumed}")));
+
+    // Every later save keeps the consumed id.
+    crate::receipt_audit::persist_snapshot(&mut state.inner.lock().unwrap()).unwrap();
+    drop(state);
+    assert_eq!(saved_reset_id(&dirs, &device_key), Some(consumed.clone()));
+    open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &device_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap()
+    .save_snapshot(&PersistedDaemonSnapshot {
+        last_state_reset_id: Some(consumed),
+        ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
+    })
+    .unwrap();
+
+    std::fs::remove_dir_all(&backup_dir).unwrap();
+    write_request(&dirs, &request_bytes);
+    assert_planted_trust_loaded(&dirs.start());
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
+
+    let newer_backup = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert!(newer_backup.join(RESET_DONE_FILE).is_file());
+    assert!(newer_backup.join(SNAPSHOT_FILE_NAME).is_file());
 }
 
 #[test]

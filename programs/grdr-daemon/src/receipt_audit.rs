@@ -75,6 +75,7 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
         last_checkin_server_s: guard.last_checkin_server_s,
+        last_state_reset_id: guard.last_state_reset_id.clone(),
     };
     guard
         .local_store

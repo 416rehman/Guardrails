@@ -148,7 +148,21 @@ fn apply_requested_state_reset(
         remove_request(&request_path)?;
         return Ok(None);
     }
-    let marked_done = reset_daemon_state(data_dir, state_dir, signing_key, key_scope, &backup_dir)?;
+    // The sealed state names the last reset carried out, so a replayed request is refused even
+    // after its backup folder is deleted.
+    if last_reset_id(data_dir, signing_key, key_scope).is_some_and(|last| request_id <= last) {
+        remove_request(&request_path)?;
+        tracing::warn!("ignored and removed a reset request that was already carried out");
+        return Ok(None);
+    }
+    let marked_done = reset_daemon_state(
+        data_dir,
+        state_dir,
+        signing_key,
+        key_scope,
+        &backup_dir,
+        &request_id,
+    )?;
     match remove_request(&request_path) {
         Ok(()) => {}
         // The fresh state is sealed and the marker stops a repeat, so the reset itself succeeded.
@@ -158,6 +172,21 @@ fn apply_requested_state_reset(
         Err(detail) => return Err(detail),
     }
     Ok(Some(backup_dir))
+}
+
+/// The id of the last reset recorded in the sealed state. State that cannot be opened records
+/// none, so resetting it relies on the request age limit alone.
+fn last_reset_id(
+    data_dir: &Path,
+    signing_key: &SigningKeypair,
+    key_scope: KeyFileScope,
+) -> Option<String> {
+    let sealing_key = resolve_sealing_key(data_dir, signing_key, key_scope, false).ok()??;
+    open_store(data_dir, signing_key, Some(sealing_key), true)
+        .ok()?
+        .load_snapshot()
+        .ok()??
+        .last_state_reset_id
 }
 
 fn unix_now_s() -> u64 {
@@ -244,6 +273,7 @@ fn reset_daemon_state(
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
     backup_dir: &Path,
+    request_id: &str,
 ) -> Result<bool, String> {
     // The next start advances the store epoch and must land above the last signed checkpoint.
     let checkpoint_path = state_dir.join(AUDIT_CHECKPOINT_FILE);
@@ -270,7 +300,7 @@ fn reset_daemon_state(
     if move_checkpoint {
         move_aside(&checkpoint_path, backup_dir)?;
     }
-    seal_fresh_daemon_state(&store, signing_key, min_epoch)
+    seal_fresh_daemon_state(&store, signing_key, min_epoch, request_id)
         .map_err(|e| format!("seal fresh daemon state: {e}"))?;
     // The fresh state is sealed, so a marker that cannot be written must not fail the reset: the
     // marker only covers a crash before the request is removed.

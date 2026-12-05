@@ -103,6 +103,9 @@ pub struct PersistedDaemonSnapshot {
     /// Server time of the newest accepted check-in reply, kept so a restart cannot replay older ones.
     #[serde(default)]
     pub last_checkin_server_s: Option<i64>,
+    /// Id of the last `grdr-daemon --reset-state` request carried out, so it cannot be replayed.
+    #[serde(default)]
+    pub last_state_reset_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,6 +387,7 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
             pending_attempts: s.pending_attempts.clone(),
             pending_receipts: s.pending_receipts.clone(),
             last_checkin_server_s: None,
+            last_state_reset_id: None,
         }
     }
 }
@@ -489,6 +493,7 @@ mod tests {
             pending_attempts: vec![],
             pending_receipts: vec![receipt.clone()],
             last_checkin_server_s: Some(1_760_000_000),
+            last_state_reset_id: None,
         };
         store.save_snapshot(&snapshot).unwrap();
         store.append_receipt_wal(&receipt).unwrap();
@@ -534,6 +539,7 @@ mod tests {
             pending_attempts: vec![],
             pending_receipts: vec![],
             last_checkin_server_s: None,
+            last_state_reset_id: None,
         }
     }
 

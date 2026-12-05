@@ -130,6 +130,7 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
         last_checkin_server_s: None,
+        last_state_reset_id: None,
     }
 }
 
