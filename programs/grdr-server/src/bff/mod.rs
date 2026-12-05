@@ -66,6 +66,7 @@ pub(super) enum BrowserPlane {
     Operator,
 }
 
+#[derive(Clone)]
 pub(crate) struct Bff {
     app: AppState,
     kv: DurableKv,
@@ -299,6 +300,20 @@ impl Bff {
 
     pub(crate) fn origin(&self) -> &Url {
         &self.origin
+    }
+
+    /// This realm on `port`. A realm origin is an http(s) URL with a host, which always takes
+    /// a port.
+    pub(super) fn on_port(&self, port: u16) -> Self {
+        let mut moved = self.clone();
+        if moved.origin.set_port(Some(port)).is_ok() {
+            moved.origin_text = moved.origin.origin().ascii_serialization();
+            moved.authority = moved
+                .origin_text
+                .split_once("://")
+                .map_or_else(String::new, |(_, authority)| authority.to_owned());
+        }
+        moved
     }
 
     fn cookie_header(

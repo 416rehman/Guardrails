@@ -12,6 +12,12 @@ use tokio::process::Command;
 use url::Url;
 
 const PUBLIC_ORIGIN: &str = "https://console.example.invalid";
+/// A non-loopback address this host does not own (RFC 5737 TEST-NET-1), for Operator checks
+/// that need a network listen. Every case puts the Console, bound first, on a loopback port
+/// the test holds, so a check that ran after bind would log a bind failure on every host.
+const UNBINDABLE_NETWORK_ADDRESS: &str = "192.0.2.1:0";
+/// Refused by the console URL check, which runs after the credential check and before bind.
+const PLAIN_HTTP_CONSOLE_URL: &str = "http://console.example.invalid";
 
 fn server_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_grdr-server"));
@@ -45,6 +51,13 @@ fn server_command() -> Command {
         "GRDR_OPERATOR_TLS_KEY_FILE",
         "GRDR_OPERATOR_HOST",
         "GRDR_OPERATOR_CLIENT_CA_FILE",
+        "GRDR_OUTBOX_DESTINATIONS_FILE",
+        "GRDR_VPA_INSTANCES_FILE",
+        "GRDR_CHAT_CALLBACKS_FILE",
+        "GRDR_POLLER_SOURCES_FILE",
+        "GRDR_OPENBAO_URL",
+        "GRDR_OPENBAO_TOKEN",
+        "GRDR_OPENBAO_KV_MOUNT",
     ] {
         command.env_remove(key);
     }
@@ -88,17 +101,7 @@ async fn first_start_prints_one_redeemable_console_link_on_the_configured_listen
         .env("GRDR_CONFIG", &config)
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let mut link = tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(line) = lines.next_line().await.unwrap() {
-            if let Some((_, link)) = line.split_once("seconds: http://") {
-                return Url::parse(&format!("http://{link}")).unwrap();
-            }
-        }
-        panic!("server exited without a Console link")
-    })
-    .await
-    .unwrap();
+    let (mut link, mut lines) = console_link(&mut child).await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     assert_eq!(link.host_str(), Some("127.0.0.1"));
     assert!(link.port().is_some_and(|port| port != 0 && port != 8787));
@@ -175,6 +178,84 @@ async fn first_start_prints_one_redeemable_console_link_on_the_configured_listen
     }
 }
 
+/// The one-time Console link the server prints, and the rest of its stderr.
+async fn console_link(
+    child: &mut tokio::process::Child,
+) -> Option<(
+    Url,
+    tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
+)> {
+    let mut lines = BufReader::new(child.stderr.take()?).lines();
+    let link = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some((_, link)) = line.split_once("seconds: http://") {
+                return Url::parse(&format!("http://{link}")).ok();
+            }
+        }
+        None
+    })
+    .await
+    .ok()??;
+    Some((link, lines))
+}
+
+#[tokio::test]
+async fn a_port_zero_start_issues_and_links_on_the_bound_port() {
+    let mut child = server("127.0.0.1:0", "127.0.0.1:0")
+        .env("RUST_LOG", "grdr_server=info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut logs = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (link, _lines) = console_link(&mut child).await.unwrap();
+    let bound = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Ok(Some(line)) = logs.next_line().await {
+            if line.contains("listeners ready") {
+                return line
+                    .split_whitespace()
+                    .find_map(|field| field.strip_prefix("bind="))
+                    .map(str::to_owned);
+            }
+        }
+        None
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!bound.ends_with(":0"), "bound={bound}");
+    assert_eq!(
+        format!("{}:{}", link.host_str().unwrap(), link.port().unwrap()),
+        bound
+    );
+    let origin = link.origin().ascii_serialization();
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let fetch = |path: &str| {
+        let request = http.get(link.join(path).unwrap());
+        async move {
+            request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let discovery = fetch("/.well-known/openid-configuration").await;
+    assert_eq!(discovery["issuer"], origin);
+    let resource = fetch("/.well-known/oauth-protected-resource").await;
+    assert_eq!(resource["authorization_servers"][0], origin);
+    assert_eq!(resource["resource"], format!("{origin}/mcp"));
+    child.kill().await.unwrap();
+}
+
 fn private_test_base_dir() -> std::path::PathBuf {
     #[cfg(unix)]
     {
@@ -209,7 +290,7 @@ fn private_test_base_dir() -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
+async fn network_listeners_check_credentials_before_binding() {
     use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 
     let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
@@ -237,36 +318,98 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
     };
     let (console_cert, console_key) = issue_single_san("console", "console.example.invalid");
     let (operator_cert, operator_key) = issue_single_san("operator", "operator.localhost");
+    let browser_auth = dir.join("browser-auth.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &browser_auth,
+        br#"{"operator":{"origin":"https://operator.localhost","bootstrap":true}}"#,
+    )
+    .unwrap();
+    let browser_auth = browser_auth.to_str().unwrap();
+    let console_bootstrap = dir.join("console-bootstrap.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &console_bootstrap,
+        br#"{"console":{"origin":"https://console.example.invalid","bootstrap":true}}"#,
+    )
+    .unwrap();
+    let console_bootstrap = console_bootstrap.to_str().unwrap();
+    let console_without_sign_in = dir.join("console-without-sign-in.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &console_without_sign_in,
+        format!(r#"{{"console":{{"origin":{PUBLIC_ORIGIN:?}}}}}"#).as_bytes(),
+    )
+    .unwrap();
+    let console_without_sign_in = console_without_sign_in.to_str().unwrap();
+    let held_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_listen = held_listener.local_addr().unwrap().to_string();
+    let console_tls = [
+        "--tls-cert-file",
+        console_cert.to_str().unwrap(),
+        "--tls-key-file",
+        console_key.to_str().unwrap(),
+    ];
+    let operator_tls = [
+        "--operator-tls-cert-file",
+        operator_cert.to_str().unwrap(),
+        "--operator-tls-key-file",
+        operator_key.to_str().unwrap(),
+        "--operator-host",
+        "operator.localhost",
+    ];
     struct CredCase<'a> {
         bind: &'a str,
         operator_bind: &'a str,
-        cert_arg: &'a str,
-        cert_path: &'a std::path::Path,
-        key_arg: &'a str,
-        key_path: &'a std::path::Path,
-        extra: &'a [&'a str],
+        args: Vec<&'a str>,
         expected: &'a str,
+        absent: &'a str,
     }
     let cases = [
         CredCase {
-            bind: "0.0.0.0:0",
+            bind: &held_listen,
             operator_bind: "127.0.0.1:0",
-            cert_arg: "--tls-cert-file",
-            cert_path: &console_cert,
-            key_arg: "--tls-key-file",
-            key_path: &console_key,
-            extra: &[],
+            args: console_tls.to_vec(),
             expected: "--api-token",
+            absent: "--operator-token",
         },
         CredCase {
-            bind: "127.0.0.1:0",
-            operator_bind: "0.0.0.0:0",
-            cert_arg: "--operator-tls-cert-file",
-            cert_path: &operator_cert,
-            key_arg: "--operator-tls-key-file",
-            key_path: &operator_key,
-            extra: &["--operator-host", "operator.localhost"],
+            bind: &held_listen,
+            operator_bind: UNBINDABLE_NETWORK_ADDRESS,
+            args: operator_tls.to_vec(),
             expected: "--operator-token",
+            absent: "--api-token",
+        },
+        CredCase {
+            bind: &held_listen,
+            operator_bind: UNBINDABLE_NETWORK_ADDRESS,
+            args: [
+                operator_tls.as_slice(),
+                &[
+                    "--browser-auth-file",
+                    browser_auth,
+                    "--console-url",
+                    PLAIN_HTTP_CONSOLE_URL,
+                ],
+            ]
+            .concat(),
+            expected: "Invalid console URL",
+            absent: "--operator-token",
+        },
+        CredCase {
+            bind: &held_listen,
+            operator_bind: "127.0.0.1:0",
+            args: [
+                console_tls.as_slice(),
+                &["--browser-auth-file", console_bootstrap],
+            ]
+            .concat(),
+            expected: "Invalid or unavailable browser sign-in configuration",
+            absent: "--api-token",
+        },
+        CredCase {
+            bind: &held_listen,
+            operator_bind: "127.0.0.1:0",
+            args: vec!["--browser-auth-file", console_without_sign_in],
+            expected: "set the Console browser origin to plain HTTP",
+            absent: "Failed generating the Console launch link",
         },
     ];
     for case in &cases {
@@ -275,11 +418,7 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
             server(case.bind, case.operator_bind)
                 .env("RUST_LOG", "error")
                 .args(["--public-url", PUBLIC_ORIGIN])
-                .arg(case.cert_arg)
-                .arg(case.cert_path)
-                .arg(case.key_arg)
-                .arg(case.key_path)
-                .args(case.extra)
+                .args(&case.args)
                 .stdout(Stdio::piped())
                 .output(),
         )
@@ -287,15 +426,118 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
         .unwrap()
         .unwrap();
         assert!(!output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(
-            stdout.contains(case.expected) || stderr.contains(case.expected),
-            "expected `{}` in stdout/stderr; stdout={stdout}; stderr={stderr}",
+            logs.contains(case.expected),
+            "expected `{}`; logs={logs}",
             case.expected
         );
-        assert!(!stderr.contains("Open the Console once"));
+        for absent in [
+            case.absent,
+            "Failed binding a listener",
+            "Failed resolving a listen address",
+            "Open the Console once",
+        ] {
+            assert!(!logs.contains(absent), "unexpected `{absent}`; logs={logs}");
+        }
     }
+    drop(held_listener);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn integration_files_and_the_management_listen_are_checked_before_binding() {
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+    let malformed = dir.join("malformed.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&malformed, b"not json").unwrap();
+    let registry_source = dir.join("sources.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &registry_source,
+        br#"[{"organisation_id":"org-default","source_id":"registry","kind":"mcp_registry",
+            "endpoint_url":"https://registry.example.invalid","interval_secs":300}]"#,
+    )
+    .unwrap();
+    let malformed = malformed.to_str().unwrap();
+    let registry_source = registry_source.to_str().unwrap();
+    let held_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_listen = held_listener.local_addr().unwrap().to_string();
+    let outbox = "Invalid outbox delivery settings";
+    /// The environment, the arguments and the refusal a start logs.
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
+    let cases: [Case; 7] = [
+        (
+            &[("GRDR_OUTBOX_DESTINATIONS_FILE", malformed)],
+            &["--ephemeral-outbox"],
+            outbox,
+        ),
+        // Delivery is disabled, but the pollers deliver through the same worker.
+        (
+            &[
+                ("GRDR_OUTBOX_DESTINATIONS_FILE", malformed),
+                ("GRDR_POLLER_SOURCES_FILE", registry_source),
+            ],
+            &[],
+            outbox,
+        ),
+        (
+            &[("GRDR_OPENBAO_URL", "https://openbao.example.invalid")],
+            &["--ephemeral-outbox"],
+            "GRDR_OPENBAO_TOKEN is not",
+        ),
+        (
+            &[("GRDR_VPA_INSTANCES_FILE", malformed)],
+            &[],
+            "Invalid vendor hook instances file",
+        ),
+        (
+            &[("GRDR_CHAT_CALLBACKS_FILE", malformed)],
+            &[],
+            "Invalid chat callback instances file",
+        ),
+        (
+            &[("GRDR_POLLER_SOURCES_FILE", malformed)],
+            &[],
+            "Invalid poller sources file",
+        ),
+        (
+            &[],
+            &["--management-bind", "not-a-host.invalid:9000"],
+            "Failed resolving a listen address",
+        ),
+    ];
+    for (envs, args, expected) in &cases {
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            server(&held_listen, "127.0.0.1:0")
+                .envs(envs.iter().copied())
+                .env("RUST_LOG", "error")
+                .args(*args)
+                .stdout(Stdio::piped())
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!output.status.success());
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            logs.contains(expected),
+            "expected `{expected}`; logs={logs}"
+        );
+        for absent in ["Failed binding a listener", "Open the Console once"] {
+            assert!(!logs.contains(absent), "unexpected `{absent}`; logs={logs}");
+        }
+    }
+    drop(held_listener);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

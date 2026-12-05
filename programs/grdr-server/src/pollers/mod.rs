@@ -48,7 +48,11 @@ pub struct Poller {
 }
 
 impl Poller {
-    pub fn new(state: &AppState, sources: Vec<PollerSourceSpec>) -> Result<Self, CodedError> {
+    pub fn new(
+        state: &AppState,
+        worker: Arc<OutboxWorker>,
+        sources: Vec<PollerSourceSpec>,
+    ) -> Result<Self, CodedError> {
         let tuning = tuning()?;
         let sources = sources
             .into_iter()
@@ -56,7 +60,7 @@ impl Poller {
             .collect::<Result<Vec<_>, CodedError>>()?;
         Ok(Self {
             state: state.clone(),
-            worker: OutboxWorker::for_app_state(state)?,
+            worker,
             sources,
             schedules: BTreeMap::new(),
             budgets: BTreeMap::new(),
@@ -166,19 +170,29 @@ impl Poller {
 }
 
 impl AppState {
-    /// Starts reading the sources named by the operator's poller sources file, if any.
-    pub fn start_pollers(&self) -> Result<usize, CodedError> {
+    /// The sources named by the operator's poller sources file, refused on a shared server.
+    pub fn declared_poller_sources(&self) -> Result<Vec<PollerSourceSpec>, CodedError> {
         let sources = declared_sources()?;
+        if !sources.is_empty() && self.outbox_mode() == crate::store::OutboxMode::Shared {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_INVALID_INPUT,
+                "Scheduled integration sources require a single server.",
+                "Remove the shared server's poller sources file or run the sources on an Embedded server.",
+            ));
+        }
+        Ok(sources)
+    }
+
+    /// Starts reading the sources the operator declared, through the worker built at start.
+    pub fn start_pollers(
+        &self,
+        worker: Option<Arc<OutboxWorker>>,
+        sources: Vec<PollerSourceSpec>,
+    ) -> Result<usize, CodedError> {
         let count = sources.len();
         if count > 0 {
-            if self.outbox_mode() == crate::store::OutboxMode::Shared {
-                return Err(CodedError::new(
-                    grdr_model::error::CODE_INVALID_INPUT,
-                    "Scheduled integration sources require a single server.",
-                    "Remove the shared server's poller sources file or run the sources on an Embedded server.",
-                ));
-            }
-            Poller::new(self, sources)?.spawn();
+            let worker = worker.map_or_else(|| OutboxWorker::for_app_state(self), Ok)?;
+            Poller::new(self, worker, sources)?.spawn();
         }
         Ok(count)
     }

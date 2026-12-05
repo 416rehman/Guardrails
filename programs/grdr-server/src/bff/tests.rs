@@ -374,6 +374,57 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once_bound() {
+    let app = app();
+    let planned: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let bound: std::net::SocketAddr = "127.0.0.1:41234".parse().unwrap();
+    let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-bff-port-zero-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(&auth_path, r#"{"console":{"origin":"http://127.0.0.1:0"}}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(
+        super::config::load(
+            &app,
+            Some(&auth_path),
+            grdr_ports::ProfileKind::Embedded,
+            planned,
+            op_addr,
+            true,
+        ),
+        Err(Error::Invalid)
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let mut local = super::config::load(
+        &app,
+        None,
+        grdr_ports::ProfileKind::Embedded,
+        planned,
+        op_addr,
+        true,
+    )
+    .unwrap();
+    assert!(local.console_takes_launch(planned));
+    local.move_local_console(bound.port());
+    let console = local.console.as_deref().unwrap();
+    assert_eq!(console.origin().as_str(), "http://127.0.0.1:41234/");
+    assert_eq!(console.authority, "127.0.0.1:41234");
+    assert!(crate::console_launch::launch_reaches(
+        console.origin(),
+        bound
+    ));
+}
+
 #[tokio::test]
 async fn a_session_and_its_revocation_survive_reopening_the_embedded_store() {
     let dir = std::env::temp_dir().join(format!("grdr-bff-{}", uuid::Uuid::now_v7()));

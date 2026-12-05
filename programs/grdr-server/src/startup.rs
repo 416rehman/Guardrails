@@ -8,7 +8,6 @@ use std::process::ExitCode;
 
 use axum::Router;
 use grdr_crypto::{FipsSelfTestReport, FipsStartupMode, FipsTlsPolicy};
-#[cfg(test)]
 use grdr_model::CodedError;
 #[cfg(test)]
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig};
@@ -17,12 +16,24 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::{error, info};
 use zeroize::Zeroizing;
 
-use crate::CODE_BOOT_TRANSPORT;
+use crate::auth::{AuthPlane, ServerSecurityConfig};
+use crate::bff::Bff;
+use crate::bff::config::{Listeners, console_public_url};
+use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::pollers::PollerSourceSpec;
 use crate::store::AppState;
+use crate::store::outbox::bootstrap::OutboxInputs;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
+use crate::vpa::{VpaInstanceSpec, declared_instances};
+use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
 
-type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
+/// Which realms offer a browser sign-in.
+#[derive(Clone, Copy)]
+pub(crate) struct SignIn {
+    pub console: bool,
+    pub operator: bool,
+}
 
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
     if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
@@ -88,6 +99,79 @@ fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) 
             key_file,
         } => (Some(cert_file.clone()), Some(key_file.clone())),
     }
+}
+
+/// Whether `plane` has a bearer token or a principal configured.
+pub(crate) fn has_credential(security: &ServerSecurityConfig, plane: AuthPlane) -> bool {
+    let token = match plane {
+        AuthPlane::Console => &security.api_token,
+        AuthPlane::Operator => &security.operator_token,
+        AuthPlane::Device => &security.enroll_token,
+    };
+    token.is_some()
+        || security
+            .principal_token_hashes
+            .values()
+            .any(|id| id.plane == plane)
+}
+
+impl SignIn {
+    pub(crate) fn of(browser: &Listeners) -> Self {
+        Self {
+            console: browser.console.as_deref().is_some_and(Bff::has_sign_in),
+            operator: browser.operator.as_deref().is_some_and(Bff::has_sign_in),
+        }
+    }
+}
+
+/// Refuses a start whose listeners would accept callers with no way to authenticate. Runs
+/// before any port opens, so a refused start never listens.
+pub(crate) fn check_credentials(
+    security: &ServerSecurityConfig,
+    sign_in: SignIn,
+    allows_launch: bool,
+    operator_address: SocketAddr,
+) -> Result<(), ExitCode> {
+    let console_credential = has_credential(security, AuthPlane::Console);
+    let operator_credential = has_credential(security, AuthPlane::Operator);
+    if !console_credential && !sign_in.console && !allows_launch {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !operator_credential && !sign_in.operator && !operator_address.ip().is_loopback() {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !operator_credential && !sign_in.operator {
+        info!(
+            "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
+        );
+    }
+    if security.step_up_public_keys.is_empty() {
+        tracing::warn!(
+            code = crate::step_up::CODE_STEP_UP_KEY,
+            "Step-up approvals require step_up_public_key for each approver in --principals-file."
+        );
+    }
+    Ok(())
+}
+
+/// The Console public origin for `listen`, logging why it is refused.
+pub(crate) fn console_origin(
+    browser: &Listeners,
+    boot: &BootConfig,
+    listen: SocketAddr,
+) -> Result<String, ExitCode> {
+    console_public_url(browser, boot, listen).map_err(|err| {
+        error!(code = %err.code, message = %err.message, "Invalid Console origin");
+        ExitCode::FAILURE
+    })
 }
 
 /// Gates the Console listener's key on the devices that pin it, after reading the switch the
@@ -240,12 +324,74 @@ pub(crate) async fn provision_outbox_secret_from_stdin(state: &AppState, target:
     }
 }
 
-/// Registers startup enrollment bootstrap credentials and starts background feed,
-/// outbox, webhook, and poller workers once listeners are bound.
-pub(crate) async fn start_runtime_services(
+/// Refuses a start whose one-time Console launch link could not be redeemed: the Console
+/// realm must be plain HTTP on the Console listen address. Runs before any port opens.
+pub(crate) fn check_console_launch(
+    browser: &Listeners,
+    console_address: SocketAddr,
+) -> Result<(), ExitCode> {
+    if browser.console_takes_launch(console_address) {
+        return Ok(());
+    }
+    error!(
+        code = CODE_STARTUP_AUTH,
+        "Configure Console OIDC or SAML sign-in or --api-token, or set the Console browser origin to plain HTTP on the Console listen address"
+    );
+    Err(ExitCode::FAILURE)
+}
+
+/// Checks and sets the console URL before any port opens.
+pub(crate) fn set_console_url(
     state: &AppState,
     console_base_url: Option<&str>,
+) -> Result<(), ExitCode> {
+    if let Some(url) = console_base_url
+        && let Err(err) = state.feed.set_console_base_url(url)
+    {
+        error!(code = %err.code, message = %err.message, "Invalid console URL");
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
+/// The operator's integration files, read and checked before any port opens, so a malformed
+/// file refuses the start without listening.
+pub(crate) struct Integrations {
+    outbox: Option<OutboxInputs>,
+    vpa_hooks: Vec<VpaInstanceSpec>,
+    chat_callbacks: Vec<ChatCallbackSpec>,
+    poller_sources: Vec<PollerSourceSpec>,
+}
+
+/// Logs why `step` failed and fails the start.
+fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
+    move |err| {
+        error!(code = %err.code, message = %err.message, "{step}");
+        ExitCode::FAILURE
+    }
+}
+
+pub(crate) fn read_integrations(state: &AppState) -> Result<Integrations, ExitCode> {
+    let poller_sources = state
+        .declared_poller_sources()
+        .map_err(failed("Invalid poller sources file"))?;
+    Ok(Integrations {
+        outbox: state
+            .outbox_inputs(!poller_sources.is_empty())
+            .map_err(failed("Invalid outbox delivery settings"))?,
+        vpa_hooks: declared_instances().map_err(failed("Invalid vendor hook instances file"))?,
+        chat_callbacks: declared_callbacks()
+            .map_err(failed("Invalid chat callback instances file"))?,
+        poller_sources,
+    })
+}
+
+/// Registers the startup enrolment key and starts background feed, outbox, webhook, and
+/// poller workers once listeners are bound, so a start refused at bind writes nothing.
+pub(crate) async fn start_runtime_services(
+    state: &AppState,
     enroll_token: Option<&str>,
+    integrations: Integrations,
 ) -> Result<(), ExitCode> {
     if let Some(token) = enroll_token
         && let Err(err) = state.register_bootstrap_deployment_key(token)
@@ -253,52 +399,32 @@ pub(crate) async fn start_runtime_services(
         error!(code = %err.code, "Failed to register the server enrollment key");
         return Err(ExitCode::FAILURE);
     }
-    if let Some(url) = console_base_url
-        && let Err(err) = state.feed.set_console_base_url(url)
-    {
-        error!(code = %err.code, message = %err.message, "Invalid console URL");
-        return Err(ExitCode::FAILURE);
-    }
-    if let Err(err) = state.start_event_feed().await {
-        error!(code = %err.code, message = %err.message, "Failed starting the event feed");
-        return Err(ExitCode::FAILURE);
-    }
-    if let Err(err) = state.start_outbox_delivery().await {
-        error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
-        return Err(ExitCode::FAILURE);
-    }
+    state
+        .start_event_feed()
+        .await
+        .map_err(failed("Failed starting the event feed"))?;
+    let worker = state
+        .start_outbox_delivery(integrations.outbox)
+        .await
+        .map_err(failed("Failed starting outbox delivery worker"))?;
     tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
         state.clone(),
     ));
-    start_ingest_workers(state)
-}
-
-fn start_ingest_workers(state: &AppState) -> Result<(), ExitCode> {
-    let workers: [(&str, StartWorkerFn, &str); 3] = [
-        (
-            "Vendor hook instances loaded",
-            AppState::start_vpa_hooks,
-            "Failed loading the vendor hook instances",
-        ),
-        (
-            "Chat callback instances loaded",
-            AppState::start_chat_callbacks,
-            "Failed loading the chat callback instances",
-        ),
-        (
-            "Poller sources started",
-            AppState::start_pollers,
-            "Failed starting the pollers",
-        ),
-    ];
-    for (ok_msg, start_fn, err_msg) in workers {
-        match start_fn(state) {
-            Ok(count) => info!(count, "{ok_msg}"),
-            Err(err) => {
-                error!(code = %err.code, message = %err.message, "{err_msg}");
-                return Err(ExitCode::FAILURE);
-            }
-        }
-    }
+    let count = state
+        .start_vpa_hooks(integrations.vpa_hooks)
+        .map_err(failed("Failed loading the vendor hook instances"))?;
+    info!(count, "Vendor hook instances loaded");
+    let count = state
+        .start_chat_callbacks(integrations.chat_callbacks)
+        .map_err(failed("Failed loading the chat callback instances"))?;
+    info!(count, "Chat callback instances loaded");
+    let count = state
+        .start_pollers(worker, integrations.poller_sources)
+        .map_err(failed("Failed starting the pollers"))?;
+    info!(count, "Poller sources started");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "startup_tests.rs"]
+mod tests;

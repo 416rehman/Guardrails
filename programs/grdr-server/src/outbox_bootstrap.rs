@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use grdr_crypto::AeadKey;
 use grdr_egress::OrgEgressSettings;
+use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_jobs::SqliteJobJournal;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
@@ -17,10 +18,10 @@ use zeroize::Zeroizing;
 
 use super::dispatch::OutboxDestinationSpec;
 use super::engine::egress_policy_for;
-use super::secrets::validate_secret_refs;
+use super::secrets::{open_openbao, validate_secret_refs};
 use super::store::OutboxStore;
 use super::tuning::tuning;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, OutboxMode, StorageBackend};
 
 const DESTINATIONS_FILE_ENV: &str = "GRDR_OUTBOX_DESTINATIONS_FILE";
 const OUTBOX_KEY_FILE_ENV: &str = "GRDR_OUTBOX_KEY_FILE";
@@ -56,6 +57,32 @@ struct DestinationsFile {
 pub struct DeclaredOutbox {
     pub organisations: Vec<(OrgId, OrgEgressSettings)>,
     pub destinations: Vec<(OrgId, OutboxDestinationSpec)>,
+}
+
+/// What a delivery worker is built from that needs no socket or store, so a start refuses a bad
+/// setting before any port opens.
+pub struct OutboxInputs {
+    pub(super) shared_key: Option<AeadKey>,
+    pub(super) openbao: Option<Arc<OpenBaoSecretStore>>,
+    pub(super) declared: DeclaredOutbox,
+}
+
+impl OutboxInputs {
+    /// Reads the shared outbox key (shared servers only) and the OpenBao settings, and checks
+    /// `declared`.
+    pub fn read(state: &AppState, declared: DeclaredOutbox) -> Result<Self, CodedError> {
+        let shared_key = (state.outbox_mode() == OutboxMode::Shared)
+            .then(|| read_shared_key(state.outbox_key_file.as_deref()))
+            .transpose()?;
+        for (_, settings) in &declared.organisations {
+            egress_policy_for(settings)?;
+        }
+        Ok(Self {
+            shared_key,
+            openbao: open_openbao()?,
+            declared,
+        })
+    }
 }
 
 pub fn storage_key_for_state(state: &AppState) -> String {
@@ -208,6 +235,7 @@ pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedE
         .into_iter()
         .map(|d| {
             validate_secret_refs(&d.destination)?;
+            d.destination.feed.validate(&d.destination.sink_kind)?;
             Ok((resolve_org_id(&d.organisation_id)?, d.destination))
         })
         .collect::<Result<_, CodedError>>()?;

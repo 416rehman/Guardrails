@@ -456,3 +456,26 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     .await;
     assert_eq!(wrong_scheme.status(), StatusCode::FORBIDDEN);
 }
+
+#[test]
+fn a_launch_link_reaches_only_plain_http_on_the_listen_address() {
+    for (origin, listen, reaches) in [
+        ("http://127.0.0.1:8443", "127.0.0.1:8443", true),
+        ("http://localhost:8443", "127.0.0.1:8443", true),
+        ("http://localhost:8443", "[::1]:8443", true),
+        ("http://[::1]:8443", "[::1]:8443", true),
+        ("http://127.0.0.1:8443", "[::1]:8443", false),
+        ("http://127.0.0.1:0", "127.0.0.1:0", false),
+        ("https://127.0.0.1:8443", "127.0.0.1:8443", false),
+        ("https://console.example.invalid", "127.0.0.1:8443", false),
+        ("http://[::1]:8443", "127.0.0.1:8443", false),
+        ("http://127.0.0.1:9443", "127.0.0.1:8443", false),
+        ("http://192.0.2.1:8443", "192.0.2.1:8443", false),
+    ] {
+        assert_eq!(
+            launch_reaches(&origin.parse().unwrap(), listen.parse().unwrap()),
+            reaches,
+            "{origin} on {listen}"
+        );
+    }
+}

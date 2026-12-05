@@ -75,12 +75,12 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time::Instant;
 
 use self::bootstrap::{
-    DeclaredOutbox, declared_outbox, open_journal_and_store, storage_key_for_state,
+    DeclaredOutbox, OutboxInputs, declared_outbox, open_journal_and_store, storage_key_for_state,
 };
 use self::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary, empty_snapshot,
 };
-use self::engine::{OutboxEngineState, egress_policy_for};
+use self::engine::OutboxEngineState;
 use self::store::OutboxStore;
 use self::tuning::tuning;
 use crate::store::AppState;
@@ -109,13 +109,17 @@ pub struct OutboxWorker {
 
 impl OutboxWorker {
     pub fn for_app_state(state: &AppState) -> Result<Arc<Self>, CodedError> {
-        Self::with_declaration(state, || {
-            if state.outbox_mode() == OutboxMode::Shared {
-                bootstrap::check_shared_serving_config()?;
-                return Ok(DeclaredOutbox::default());
-            }
-            declared_outbox()
-        })
+        Self::with_declaration(state, || Self::serving_declaration(state))
+    }
+
+    /// What a serving process declares: a shared replica reads its delivery settings from
+    /// PostgreSQL, so it refuses a destinations file.
+    pub(crate) fn serving_declaration(state: &AppState) -> Result<DeclaredOutbox, CodedError> {
+        if state.outbox_mode() == OutboxMode::Shared {
+            bootstrap::check_shared_serving_config()?;
+            return Ok(DeclaredOutbox::default());
+        }
+        declared_outbox()
     }
 
     pub(super) async fn apply_shared_declaration(state: &AppState) -> Result<(), CodedError> {
@@ -134,12 +138,20 @@ impl OutboxWorker {
         Ok(())
     }
 
-    /// The worker for `state`, built from `declare` the first time. Declared egress settings
-    /// are checked here but only come into force through `AppState::apply_egress_settings`,
-    /// which audits each change before saving it.
+    /// The worker for `state`, built from `declare` the first time.
     pub(crate) fn with_declaration(
         state: &AppState,
         declare: impl FnOnce() -> Result<DeclaredOutbox, CodedError>,
+    ) -> Result<Arc<Self>, CodedError> {
+        Self::with_inputs(state, || OutboxInputs::read(state, declare()?))
+    }
+
+    /// The worker for `state`, built from `prepare` the first time. Declared egress settings
+    /// are checked here but only come into force through `AppState::apply_egress_settings`,
+    /// which audits each change before saving it.
+    pub(crate) fn with_inputs(
+        state: &AppState,
+        prepare: impl FnOnce() -> Result<OutboxInputs, CodedError>,
     ) -> Result<Arc<Self>, CodedError> {
         let key = storage_key_for_state(state);
         let registry = OUTBOX_WORKERS.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -149,21 +161,19 @@ impl OutboxWorker {
         if let Some(existing) = guard.get(&key) {
             return Ok(Arc::clone(existing));
         }
-        let (journal, store) = if let Some(pg) = state
-            .storage
-            .as_ref()
-            .and_then(|storage| storage.postgres())
-        {
-            let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
-            (
-                journal,
-                OutboxStore::shared(
-                    pg.clone(),
-                    bootstrap::read_shared_key(state.outbox_key_file.as_deref())?,
-                )?,
-            )
-        } else {
-            open_journal_and_store(&state.backend)?
+        let inputs = prepare()?;
+        let (journal, store) = match (
+            state
+                .storage
+                .as_ref()
+                .and_then(|storage| storage.postgres()),
+            inputs.shared_key,
+        ) {
+            (Some(pg), Some(shared_key)) => {
+                let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
+                (journal, OutboxStore::shared(pg.clone(), shared_key)?)
+            }
+            _ => open_journal_and_store(&state.backend)?,
         };
         let mut built = Self::new(
             key.clone(),
@@ -172,14 +182,10 @@ impl OutboxWorker {
             state.signing_key.clone(),
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
-        built.openbao = secrets::open_openbao()?;
-        let declared = declare()?;
-        for (_, settings) in &declared.organisations {
-            egress_policy_for(settings)?;
-        }
-        built.declared_egress = declared.organisations;
+        built.openbao = inputs.openbao;
+        built.declared_egress = inputs.declared.organisations;
         let worker = Arc::new(built);
-        for (org_id, spec) in declared.destinations {
+        for (org_id, spec) in inputs.declared.destinations {
             worker.register_destination(&org_id, spec)?;
         }
         guard.insert(key, Arc::clone(&worker));
