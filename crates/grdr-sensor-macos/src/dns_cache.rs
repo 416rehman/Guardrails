@@ -159,7 +159,7 @@ mod tests {
             ..AGENT
         };
         for scope in [other_pid, other_uid, other_session] {
-            assert_eq!(cache.lookup_ip(scope, ip, 1_001), None, "{scope:?}");
+            assert_eq!(cache.lookup_ip(scope, ip, 1_001), None);
         }
         cache.record_response(other_pid, &response("exfil.example", ip, 300), 1_000);
         assert_eq!(cache.lookup_ip(AGENT, ip, 1_001), Some("api.anthropic.com"));
