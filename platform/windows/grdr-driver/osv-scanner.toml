@@ -1,0 +1,7 @@
+# Scoped ignore for an informational unmaintained notice in this crate's Cargo.lock.
+# No CVSS and no security fix exists; `paste` is a build-time macro dependency of wdk-build.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+ignoreUntil = 2027-06-01
+reason = "Informational unmaintained notice for paste; build-time proc-macro dependency of wdk-build (windows-drivers-rs) with no upstream replacement yet."
