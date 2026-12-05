@@ -10,12 +10,17 @@ const AREAS_PATH = new URL("./verify-areas.json", import.meta.url);
 const CRATE_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const PACKAGE_NAME_RE = /^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/;
 
+// Patterns come from the repository's own verify-areas.json, never from user input.
+function compile(pattern) {
+  return new RegExp(pattern); // nosemgrep
+}
+
 export function loadAreas(text = readFileSync(AREAS_PATH, "utf8")) {
   return JSON.parse(text).areas.map((area) => ({
     ...area,
-    match: new RegExp(area.match),
-    ignore: area.ignore ? new RegExp(area.ignore) : undefined,
-    onlyWhen: Object.entries(area.onlyWhen ?? {}).map(([file, re]) => [file, new RegExp(re)]),
+    match: compile(area.match),
+    ignore: area.ignore ? compile(area.ignore) : undefined,
+    onlyWhen: Object.entries(area.onlyWhen ?? {}).map(([file, re]) => [file, compile(re)]),
   }));
 }
 
@@ -64,12 +69,12 @@ function areaSteps(root, area, files, changedFiles) {
   const captures = new Set(files.map((f) => area.match.exec(f)?.[1] ?? ""));
   const steps = [];
   for (const capture of captures) {
-    const fill = (text) => text.replaceAll("{1}", capture);
+    const fill = (text) => text.split("{1}").join(capture);
     if (area.requires && !existsSync(resolve(root, fill(area.requires)))) continue;
     const pkg = area.package ? packageName(root, fill(area.package)) : undefined;
     const commands = area.commands.map((args) =>
       args.flatMap((arg) => {
-        const filled = fill(arg).replaceAll("{pkg}", pkg ?? "");
+        const filled = fill(arg).split("{pkg}").join(pkg ?? "");
         return posix.basename(filled).includes("*") ? expandFileGlob(root, filled, changedFiles, area.onlyWhen) : [filled];
       }),
     );
