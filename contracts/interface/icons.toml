@@ -569,7 +569,7 @@ display_name = "Guardrails ADR"
 vendor = "Loonaro"
 kind = "platform"
 aliases = ["grdr", "guardrails-adr"]
-simple_icon = "guardrails-mark"
+simple_icon = "brand-mark"
 lucide = "shield"
 tone = "primary"
 

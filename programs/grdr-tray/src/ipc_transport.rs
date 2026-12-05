@@ -29,36 +29,6 @@ use crate::ipc::TrayError;
 const MAX_CREDIT_SKIPS: usize = 8;
 
 #[must_use]
-pub fn default_data_dir(profile: Profile) -> PathBuf {
-    if profile != Profile::Protected
-        && let Ok(env_dir) = std::env::var("GRDR_STATE_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        return PathBuf::from(env_dir);
-    }
-    #[cfg(windows)]
-    {
-        if profile != Profile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local).join("Guardrails").join("data");
-        }
-        PathBuf::from(r"C:\ProgramData\Guardrails\data")
-    }
-    #[cfg(not(windows))]
-    {
-        if profile != Profile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home).join(".local/state/guardrails/data");
-        }
-        PathBuf::from("/var/lib/guardrails")
-    }
-}
-
-#[must_use]
 pub fn current_os_kind() -> OsKind {
     OsKind::from_os_str(std::env::consts::OS)
 }
@@ -79,33 +49,38 @@ pub fn current_platform() -> PlatformKind {
     }
 }
 
+/// The profile of the running install. Without the brand manifest there are no names to probe,
+/// so the tray assumes the protected install and its stricter peer checks.
 #[must_use]
 pub fn detect_profile(explicit: Option<Profile>) -> Profile {
     if let Some(p) = explicit {
         return p;
     }
+    let Some(protected) = grdr_wire::data_dirs::data_dirs(Profile::Protected) else {
+        return Profile::Protected;
+    };
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+        let Ok(names) = grdr_schema::brand::windows_service_names() else {
+            return Profile::Protected;
+        };
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
             .into_iter()
             .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
+            || trusted_protected_dir_exists(&protected.data_dir)
         {
             return Profile::Protected;
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
-        if trusted_protected_dir_exists(Path::new("/Library/Application Support/grdr"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
+        let Some(names) = grdr_wire::data_dirs::brand_data_dirs() else {
             return Profile::Protected;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if trusted_protected_dir_exists(Path::new("/run/guardrails"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
+        };
+        let run_dir = PathBuf::from("/run").join(&names.namespace);
+        if trusted_protected_dir_exists(&run_dir)
+            || trusted_protected_dir_exists(&protected.data_dir)
         {
             return Profile::Protected;
         }
@@ -190,7 +165,12 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let scm_names = grdr_schema::brand::windows_service_names()
+        .map_err(|e| TrayError::DaemonIpc(e.to_string()))?;
+    #[cfg(windows)]
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| TrayError::DaemonIpc(format!("daemon offline: {e}")))?;
@@ -212,7 +192,7 @@ pub fn send_local_command(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| TrayError::DaemonIpc(format!("read Windows peer claims: {e}")))?;

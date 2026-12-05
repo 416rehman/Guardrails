@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import type { LocalFloorEvaluator } from "./client.ts";
 import type { DecideInput, DecisionReceipt, Verdict } from "./types.ts";
-import { GuardrailsError, parseVerdict } from "./types.ts";
+import { GrdrError, parseVerdict } from "./types.ts";
 
 export interface WasmEvaluatorExports {
   memory?: WebAssembly.Memory;
@@ -27,7 +27,7 @@ export async function loadZeroImportWasmModule(wasmPath: string): Promise<WebAss
   const compiled = await WebAssembly.compile(bytes);
   const imports = WebAssembly.Module.imports(compiled);
   if (imports.length > 0) {
-    throw new GuardrailsError(
+    throw new GrdrError(
       `grdr-wasm core module must have zero host imports, found: ${imports.map((i) => i.name).join(", ")}`,
     );
   }
@@ -47,7 +47,7 @@ export function createWasmFloorEvaluator(
     !exportsObj.grdr_result_ptr ||
     !exportsObj.grdr_result_len
   ) {
-    throw new GuardrailsError("WASM module missing required Guardrails C-ABI exports");
+    throw new GrdrError("WASM module missing required Guardrails C-ABI exports");
   }
   const memory = exportsObj.memory;
   const alloc = exportsObj.grdr_alloc;
@@ -63,7 +63,7 @@ export function createWasmFloorEvaluator(
     const reqBytes = encoder.encode(reqJson);
     const ptr = alloc(reqBytes.length);
     if (ptr === 0) {
-      throw new GuardrailsError("WASM input exceeds allocation budget");
+      throw new GrdrError("WASM input exceeds allocation budget");
     }
     try {
       new Uint8Array(memory.buffer, ptr, reqBytes.length).set(reqBytes);
@@ -78,7 +78,7 @@ export function createWasmFloorEvaluator(
         error?: string;
       };
       if (rc !== 0) {
-        throw new GuardrailsError(parsed.error ?? `WASM evaluation failed (rc=${rc})`);
+        throw new GrdrError(parsed.error ?? `WASM evaluation failed (rc=${rc})`);
       }
       const verdict: Verdict = parseVerdict(parsed.verdict ?? "block");
       return {

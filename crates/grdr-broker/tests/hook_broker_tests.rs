@@ -285,10 +285,8 @@ fn fanout_merges_conservatively_clamps_model_backed_and_reevaluates_modify() {
         }),
     });
 
-    let brand = BrokerBrand::from_brand_toml_str(
-        "[identity]\nproduct_name = \"Contoso Guard\"\nshort_name = \"Contoso\"\n[display]\nname = \"Contoso Guard\"\n",
-    )
-    .unwrap();
+    let brand =
+        BrokerBrand::from_brand_toml_str(&shipped_brand_named("Contoso Guard").unwrap()).unwrap();
     let mut broker = HookBrokerEngine::new(vec![allow_prov, ml_deny_prov], brand).unwrap();
     let mut engine = CorePolicyAdapter::default();
     engine.load_packs(vec![essentials_pack()]).unwrap();
@@ -586,10 +584,9 @@ fn broker_rejects_ssrf_endpoints_short_circuits_core_deny_and_handles_panics_and
     assert!(ProviderManifest::from_yaml_str(
         "schema: grdr.hook-broker.provider/v1alpha1\nid: p.pipe\nendpoint: \\\\.\\pipe\\grdr_prov\ncapabilities:\n  timeout_ms: 100\n"
     ).is_ok());
-    let esc_brand = BrokerBrand::from_brand_toml_str(
-        "[identity]\nproduct_name = \"Escaped \\\"Brand\\\"\"\n[display]\nname = \"Escaped \\\"Brand\\\"\"\n",
-    )
-    .unwrap();
+    let esc_brand =
+        BrokerBrand::from_brand_toml_str(&shipped_brand_named(r#"Escaped \"Brand\""#).unwrap())
+            .unwrap();
     assert_eq!(esc_brand.product_name, "Escaped \"Brand\"");
 
     // 3. Engine evaluated first: core Deny short-circuits before MetadataOnly or ArgumentPreview provider is called,
@@ -806,7 +803,7 @@ capabilities:
     let brand_path = root.join("brand.toml");
     fs::write(
         &brand_path,
-        "[identity]\nproduct_name = \"Guardrails Broker\"\nshort_name = \"GRDR\"\nnamespace = \"grdr\"\n",
+        shipped_brand_named("Guardrails Broker").unwrap(),
     )
     .unwrap();
     let brand = BrokerBrand::from_brand_toml_file(&brand_path, &TestLocalFs).unwrap();
@@ -1459,4 +1456,15 @@ capabilities:
     );
     assert_eq!(foreign_dir.len(), 1);
     assert_eq!(foreign_dir[0].command, "/tmp/evil/grdr-hook --strict");
+}
+
+/// The shipped brand manifest with its product name replaced (`name` is TOML string content).
+fn shipped_brand_named(name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let shipped = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(grdr_schema::brand::MANIFEST_PATH),
+    )?;
+    let product = &grdr_schema::brand::embedded()?.identity.product_name;
+    Ok(shipped.replace(&format!("\"{product}\""), &format!("\"{name}\"")))
 }

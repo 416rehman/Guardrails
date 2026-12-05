@@ -109,7 +109,7 @@ impl PostgresConfig {
         if config.ssl_mode != PostgresSslMode::VerifyFull {
             return Err(CodedError::new(
                 CODE_PG_CONFIG,
-                "Guardrails requires sslmode=verify-full for PostgreSQL startup and migrations.",
+                "The server requires sslmode=verify-full for PostgreSQL startup and migrations.",
                 "Use a PostgreSQL certificate valid for the DSN host and configure its CA.",
             ));
         }

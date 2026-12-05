@@ -21,7 +21,7 @@ from .types import (
     DecideInput,
     DecisionReceipt,
     FailurePolicy,
-    GuardrailsError,
+    GrdrError,
     Verdict,
 )
 
@@ -66,8 +66,8 @@ class ClientConfig:
         )
 
 
-class GuardrailsClient:
-    """Thread-safe Guardrails ADR runtime enforcement client."""
+class GrdrClient:
+    """Thread-safe runtime enforcement client."""
 
     def __init__(
         self,
@@ -76,7 +76,7 @@ class GuardrailsClient:
     ) -> None:
         self.config = config or ClientConfig.from_env()
         if not self.config.endpoint.strip():
-            raise GuardrailsError("endpoint required: set GRDR_ENDPOINT or pass ClientConfig(endpoint=...)")
+            raise GrdrError("endpoint required: set GRDR_ENDPOINT or pass ClientConfig(endpoint=...)")
         self._local_floor = local_floor
         self._declarations: list[AgentDeclaration] = []
 
@@ -180,7 +180,7 @@ class GuardrailsClient:
             response = self._http_post(AGENT_ENDPOINTS["guard"], attempt.to_wire_dict())
             raw_receipt = response.get("receipt", response)
             if not isinstance(raw_receipt, dict):
-                raise GuardrailsError("invalid receipt payload from guard endpoint")
+                raise GrdrError("invalid receipt payload from guard endpoint")
             return DecisionReceipt.from_wire_dict(raw_receipt)
         except (urllib_error.URLError, TimeoutError, OSError) as exc:
             return self._handle_unreachable(attempt, exc)
@@ -202,12 +202,12 @@ class GuardrailsClient:
                 raw = resp.read().decode("utf-8")
                 parsed = json.loads(raw) if raw else {}
                 if not isinstance(parsed, dict):
-                    raise GuardrailsError("expected JSON object response")
+                    raise GrdrError("expected JSON object response")
                 return parsed
         except urllib_error.HTTPError as exc:
             if 300 <= exc.code < 500:
                 detail = exc.read().decode("utf-8", errors="replace")
-                raise GuardrailsError(f"gateway rejected request ({exc.code}): {detail}") from exc
+                raise GrdrError(f"gateway rejected request ({exc.code}): {detail}") from exc
             raise
 
     def _handle_unreachable(self, attempt: DecideInput, exc: Exception) -> DecisionReceipt:
@@ -244,7 +244,7 @@ class GuardrailsClient:
 
 @dataclass
 class SessionHandle:
-    client: GuardrailsClient
+    client: GrdrClient
     agent_name: str
     session_id: str
 
@@ -270,14 +270,14 @@ class SessionHandle:
         )
 
 
-_default_client_instance: GuardrailsClient | None = None
+_default_client_instance: GrdrClient | None = None
 
 
-def _default_client() -> GuardrailsClient:
+def _default_client() -> GrdrClient:
     """Builds the environment-configured client on first use, so importing needs no endpoint."""
     global _default_client_instance
     if _default_client_instance is None:
-        _default_client_instance = GuardrailsClient()
+        _default_client_instance = GrdrClient()
     return _default_client_instance
 
 

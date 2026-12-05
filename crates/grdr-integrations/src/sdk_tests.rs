@@ -13,7 +13,7 @@ use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, AssuranceLevel, ControlPoint, FindingClass, Mode,
     OnFailure, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, Verdict,
 };
-use grdr_schema::brand::DataClass;
+use grdr_schema::DataClass;
 use jiff::Timestamp;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -184,9 +184,7 @@ fn notifications_paging_filter_inertness_buttons_and_ticketing_work() {
         external_state: "open".to_owned(),
         last_synced_digest: String::new(),
     };
-    assert!(
-        apply_ticket_sync(&mut link, SyncOrigin::Guardrails, "triaging", "org-a").expect("sync")
-    );
+    assert!(apply_ticket_sync(&mut link, SyncOrigin::Local, "triaging", "org-a").expect("sync"));
     assert!(
         !apply_ticket_sync(&mut link, SyncOrigin::ExternalVendor, "triaging", "org-a")
             .expect("no echo")

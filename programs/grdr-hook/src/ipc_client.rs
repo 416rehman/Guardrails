@@ -31,7 +31,7 @@ use crate::floor_fallback::{
 use crate::handover::active_handover_remaining_ms_for_profile;
 use crate::ipc_transport::{
     TimeoutConfigurableStream, boot_mono_ms, client_identity_policy, extract_server_claims,
-    probe_guardrails_scm, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
+    probe_product_services, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
     verify_unix_server_path_pre,
 };
 use crate::json_lexer::bounded_utf8_prefix;
@@ -55,7 +55,9 @@ enum RoundError {
 
 #[must_use]
 pub fn is_protected_profile_active() -> bool {
-    let brand = crate::brand::HookBrandConfig::embedded();
+    let Ok(brand) = crate::brand::HookBrandConfig::embedded() else {
+        return true;
+    };
     #[cfg(target_os = "windows")]
     {
         let names = brand.windows_scm_services();
@@ -281,7 +283,7 @@ fn try_single_decide_round(
     let deadline = IpcDeadline::from_millis_capped(rem_connect_ms, 2_000);
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    let pre_scm = probe_guardrails_scm();
+    let pre_scm = probe_product_services();
     let link = connector
         .connect(
             addr,

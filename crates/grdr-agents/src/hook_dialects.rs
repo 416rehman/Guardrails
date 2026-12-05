@@ -238,7 +238,7 @@ impl HookDialectTable {
                 format!("`{}`", manifest.hook.dialect)
             };
             format!(
-                "{CODE_NO_HOOK_FORMAT}: agent `{}` has no hook format: its catalogue entry names hook format {declared}, which packs/catalogue/hook-dialects.yaml does not declare, so Guardrails cannot answer its hook calls",
+                "{CODE_NO_HOOK_FORMAT}: agent `{}` has no hook format: its catalogue entry names hook format {declared}, which packs/catalogue/hook-dialects.yaml does not declare, so the product cannot answer its hook calls",
                 manifest.id
             )
         })

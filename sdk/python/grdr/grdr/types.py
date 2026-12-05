@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
-"""Typed data structures and failure modes for the Guardrails Agent SDK."""
+"""Typed data structures and failure modes for the Agent SDK."""
 
 from __future__ import annotations
 
@@ -44,11 +44,11 @@ class FailurePolicy(str, Enum):
         raise ValueError(f"invalid GRDR_ON_UNREACHABLE mode: {value}")
 
 
-class GuardrailsError(Exception):
-    """Base error raised by the Guardrails Agent SDK."""
+class GrdrError(Exception):
+    """Base error raised by the Agent SDK."""
 
 
-class ApprovalRequired(GuardrailsError):
+class ApprovalRequired(GrdrError):
     """Raised when an action returns verdict 'ask' and caller gating is active."""
 
     def __init__(self, receipt: DecisionReceipt) -> None:
@@ -56,7 +56,7 @@ class ApprovalRequired(GuardrailsError):
         super().__init__(f"Approval required ({receipt.rule_id or 'policy'}): {receipt.reason}")
 
 
-class ActionBlocked(GuardrailsError):
+class ActionBlocked(GrdrError):
     """Raised when an action returns verdict 'block'."""
 
     def __init__(self, receipt: DecisionReceipt) -> None:

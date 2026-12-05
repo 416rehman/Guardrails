@@ -17,7 +17,7 @@ cedar-policy = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
 grdr-model = { workspace = true }
-grdr-schema = { workspace = true }
+grdr-schema = { workspace = true, features = ["cedar"] }
 idna = { workspace = true }
 ipnet = { workspace = true }
 jiff = { workspace = true }

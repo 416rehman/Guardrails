@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
-"""Guardrails ADR Control-Plane REST /v1 API SDK transport.
+"""Control-plane REST /v1 API SDK transport.
 
 The operation methods come from `_generated.py`, produced from the server's OpenAPI document.
 """

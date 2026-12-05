@@ -64,7 +64,7 @@ pub(crate) fn parse_account_info(payload: &[u8]) -> Result<JetStreamAccountRepor
                 "JetStream is not available to this account ({}): {}",
                 err.code, err.description
             ),
-            "Enable JetStream for the account Guardrails connects as.",
+            "Enable JetStream for the account the server connects as.",
         ));
     }
     let limits = info.limits.ok_or_else(|| {
@@ -77,7 +77,7 @@ pub(crate) fn parse_account_info(payload: &[u8]) -> Result<JetStreamAccountRepor
     if limits.max_storage == 0 {
         return Err(CodedError::new(
             CODE_NATS_WIRE,
-            "The JetStream account has no file storage; Guardrails streams are file-backed.",
+            "The JetStream account has no file storage; the server streams are file-backed.",
             "Give the account a max_storage limit above zero, or -1 for unlimited.",
         ));
     }

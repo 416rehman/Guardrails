@@ -2266,6 +2266,7 @@ dependencies = [
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
+ "grdr-schema",
  "grdr-strings",
  "grdr-wire",
  "jiff 1.1.0",
@@ -2506,6 +2507,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-sensor-linux",
  "grdr-sensor-macos",
  "grdr-sensor-windows",
@@ -2604,6 +2606,7 @@ dependencies = [
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.1.0",
  "serde",
  "serde_json",
@@ -2620,6 +2623,7 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-os-clock",
  "grdr-peer-os",
+ "grdr-schema",
  "grdr-wire",
  "jiff 1.1.0",
  "thiserror 2.0.21",
@@ -2719,6 +2723,7 @@ name = "grdr-interface-gen"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-schema",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2828,6 +2833,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-strings",
  "grdr-wire",
  "jiff 1.1.0",
@@ -3085,6 +3091,7 @@ dependencies = [
  "grdr-os-clock",
  "grdr-peer-os",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-sensor-linux",
  "grdr-sensor-macos",
  "grdr-sensor-windows",
@@ -3138,6 +3145,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -3428,6 +3436,7 @@ dependencies = [
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.1.0",
  "serde",
  "serde_json",

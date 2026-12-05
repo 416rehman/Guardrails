@@ -165,7 +165,7 @@ pub fn validate_bundle(bundle: &InterfaceBundle, repo_root: &Path) -> Result<(),
 fn validate_brand_alignment(bundle: &InterfaceBundle) -> Result<(), GenError> {
     if bundle.brand.product_name != bundle.vocabulary.brand_name {
         return Err(GenError::Validation {
-            file: "contracts/interface/brand/brand.toml".to_owned(),
+            file: grdr_schema::brand::MANIFEST_PATH.to_owned(),
             detail: format!(
                 "brand product_name '{}' mismatches vocabulary '{}'",
                 bundle.brand.product_name, bundle.vocabulary.brand_name
@@ -176,7 +176,7 @@ fn validate_brand_alignment(bundle: &InterfaceBundle) -> Result<(), GenError> {
         || bundle.brand.font_mono != bundle.tokens.base.typography.mono
     {
         return Err(GenError::Validation {
-            file: "contracts/interface/brand/brand.toml".to_owned(),
+            file: grdr_schema::brand::MANIFEST_PATH.to_owned(),
             detail: "brand typography tokens drift from contracts/interface/tokens.json".to_owned(),
         });
     }
@@ -207,7 +207,7 @@ fn validate_brand_alignment(bundle: &InterfaceBundle) -> Result<(), GenError> {
             && !actual.eq_ignore_ascii_case(expected)
         {
             return Err(GenError::Validation {
-                file: "contracts/interface/brand/brand.toml".to_owned(),
+                file: grdr_schema::brand::MANIFEST_PATH.to_owned(),
                 detail: format!("brand.{field} '{actual}' drifts from tokens.json '{expected}'"),
             });
         }

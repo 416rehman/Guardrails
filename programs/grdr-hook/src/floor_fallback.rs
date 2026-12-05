@@ -123,7 +123,8 @@ pub fn evaluate_signed_floor_fallback(
         &input.target,
     );
     if let Some(rule) = matched {
-        let product = &crate::brand::HookBrandConfig::embedded().product_name;
+        let product = crate::brand::HookBrandConfig::embedded()
+            .map_or("", |brand| brand.product_name.as_str());
         let wire_verdict = match rule.verdict {
             FastVerdict::Allow => WireVerdict::Allow,
             FastVerdict::StepUp => WireVerdict::Ask,

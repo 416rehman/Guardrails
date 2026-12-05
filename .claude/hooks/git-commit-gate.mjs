@@ -14,6 +14,8 @@ import { evaluateSecurityAuditFiles } from "./security-audit-check.mjs";
 import { gitOptionalBuffer, gitOptionalLine, parseRequiredNameStatusZ, printableText, resolveRepoRoot } from "./security-audit-git.mjs";
 import { evaluateVisualAuditFiles } from "./visual-audit-check.mjs";
 import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-context.mjs";
+import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScanCandidate, isScannedSource, loadBrandScan, validateBrandLiterals } from "../../scripts/brand-literals.mjs";
+import { parseSimpleToml } from "../../scripts/toml-parse.mjs";
 
 const ZERO_OID_RE = /^0+$/;
 const CHERRY_PICK_TRAILER_RE = /\n?\(cherry picked from commit [0-9a-f]{7,64}\)\s*$/i;
@@ -44,9 +46,14 @@ function stripCommitMessageComments(msgPath, rootDir) {
   return (stripped ?? raw).toString("utf8").replace(/\r?\n$/, "");
 }
 
+// The committed blob of `path`: the index for a staged commit, else the commit's tree.
+function committedSpec(scope, path) {
+  return scope.source === "staged" ? `:${path}` : `${scope.treeOrHeadRef ?? "HEAD"}:${path}`;
+}
+
 // A folder CLAUDE.md lands on the dev-meta lane only because it can hold nothing but its import.
 function folderClaudeFindings(scope, nonDeleted) {
-  const spec = (path) => (scope.source === "staged" ? `:${path}` : `${scope.treeOrHeadRef ?? "HEAD"}:${path}`);
+  const spec = (path) => committedSpec(scope, path);
   return nonDeleted
     .filter(isFolderClaudeFile)
     .filter((path) => !isImportOnly(gitOptionalBuffer(["cat-file", "blob", spec(path)], scope.rootDir) ?? ""))
@@ -63,6 +70,7 @@ function evaluateCommitScopeGate(scope, env = process.env) {
   findings.push(...evaluateEngineeringScope(scope));
   findings.push(...evaluateUiFilesForScope(scope));
   findings.push(...folderClaudeFindings(scope, nonDeleted));
+  findings.push(...brandLiteralFindings(scope, nonDeleted));
   if (shouldEnforcePerMrAuditStamps(scope.rootDir, env)) {
     findings.push(...evaluateVisualAuditFiles(nonDeleted, scope.rootDir));
     findings.push(
@@ -75,6 +83,28 @@ function evaluateCommitScopeGate(scope, env = process.env) {
     );
   }
   return findings;
+}
+
+// ARCH-009 on the committed blobs of the committed source files, with the committed literal list
+// and allow-list; scripts/check-architecture.mjs also finds stale allow-list entries, which needs
+// the whole tree. A commit with source to scan fails when the literal list is missing or unreadable.
+function brandLiteralFindings(scope, files) {
+  const candidates = files.filter(isScanCandidate);
+  if (candidates.length === 0) return [];
+  const read = (path) => gitOptionalBuffer(["cat-file", "blob", committedSpec(scope, path)], scope.rootDir)?.toString("utf8");
+  let scan;
+  try {
+    const literals = read(BRAND_LITERALS_FILE);
+    const allow = read(BRAND_ALLOW_FILE);
+    scan = loadBrandScan(literals === undefined ? undefined : JSON.parse(literals), allow === undefined ? {} : parseSimpleToml(allow));
+  } catch (err) {
+    return [err instanceof Error ? err.message : String(err)];
+  }
+  const sources = candidates
+    .filter((file) => isScannedSource(file, scan))
+    .map((file) => ({ file, content: read(file) ?? "" }));
+  if (sources.length === 0) return [];
+  return validateBrandLiterals(sources, scan, { stale: false });
 }
 
 function collectStagedGateScope(rootDir, subcommand) {

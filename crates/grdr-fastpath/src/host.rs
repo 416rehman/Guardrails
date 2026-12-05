@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! `#![no_std]` OEM host capability profile, label bundle gating, and brand manifest parser.
+//! `#![no_std]` OEM host capability profile and label bundle gating.
 
 use crate::binary::{BinaryFloorHit, BinaryFloorTable, FastpathError};
 use crate::{FastActionClass, FastVerdict};
-
-pub const EMBEDDED_BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostCapabilityState {
@@ -69,17 +67,6 @@ pub struct FastpathInterestView<'a> {
     pub net_domains: &'a [&'a str],
     pub label_mask: u16,
     pub expected_bundle_tag: [u8; 32],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FastpathBrandManifest<'a> {
-    pub schema: &'a str,
-    pub namespace: &'a str,
-    pub product_name: &'a str,
-    pub short_name: &'a str,
-    pub publisher: &'a str,
-    pub domain: &'a str,
-    pub copyright_holder: &'a str,
 }
 
 impl HostRuleRequirements {
@@ -169,26 +156,6 @@ impl HostProfile {
     }
 }
 
-impl FastpathBrandManifest<'static> {
-    pub fn embedded() -> Self {
-        Self::from_toml(EMBEDDED_BRAND_TOML)
-    }
-}
-
-impl<'a> FastpathBrandManifest<'a> {
-    pub fn from_toml(toml_raw: &'a str) -> Self {
-        Self {
-            schema: find_toml_str(toml_raw, "schema").unwrap_or(""),
-            namespace: find_toml_str(toml_raw, "namespace").unwrap_or(""),
-            product_name: find_toml_str(toml_raw, "product_name").unwrap_or(""),
-            short_name: find_toml_str(toml_raw, "short_name").unwrap_or(""),
-            publisher: find_toml_str(toml_raw, "publisher").unwrap_or(""),
-            domain: find_toml_str(toml_raw, "domain").unwrap_or(""),
-            copyright_holder: find_toml_str(toml_raw, "copyright_holder").unwrap_or(""),
-        }
-    }
-}
-
 pub fn evaluate_floor_with_host<'a>(
     table_bytes: &'a [u8],
     interest: &FastpathInterestView<'_>,
@@ -245,22 +212,4 @@ pub fn evaluate_floor_with_host<'a>(
 
 pub fn is_protected_verdict(verdict: FastVerdict) -> bool {
     matches!(verdict, FastVerdict::StepUp | FastVerdict::Deny)
-}
-
-fn find_toml_str<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') || trimmed.is_empty() {
-            continue;
-        }
-        if let Some((lhs, rhs)) = trimmed.split_once('=')
-            && lhs.trim() == key
-        {
-            let val = rhs.trim();
-            if let Some(inner) = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
-                return Some(inner);
-            }
-        }
-    }
-    None
 }

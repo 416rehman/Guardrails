@@ -237,7 +237,7 @@ pub fn evaluate_ptrace(
         return apply_mode(
             view.mode(),
             HookDecision::TamperDeny,
-            HookAuditReason::SelfProtectGuardrailsPid,
+            HookAuditReason::SelfProtectProductPid,
         );
     }
     if is_escaped_suspect(lineage) {

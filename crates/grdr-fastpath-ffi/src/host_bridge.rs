@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_fastpath::{
-    AssuranceVerdict, BinaryFloorHit, FastActionClass, FastVerdict, FastpathBrandManifest,
-    FastpathInterestView, HostCapabilityState, HostEvalOutcome, HostProfile, HostRuleRequirements,
-    LabelBundleState, evaluate_failsafe, evaluate_floor_with_host,
+    AssuranceVerdict, BinaryFloorHit, FastActionClass, FastVerdict, FastpathInterestView,
+    HostCapabilityState, HostEvalOutcome, HostProfile, HostRuleRequirements, LabelBundleState,
+    evaluate_failsafe, evaluate_floor_with_host,
 };
 
 use crate::{GrdrFastStatus, GrdrFastVerdict};
@@ -150,10 +150,6 @@ pub fn assess_host_profile_mask_c(profile: GrdrFpHostProfileC, req_mask: u8) -> 
         AssuranceVerdict::Evaluable => GrdrFastStatus::Ok,
         AssuranceVerdict::NotEvaluable(_) => GrdrFastStatus::ErrNotEvaluable,
     }
-}
-
-pub fn embedded_brand_manifest() -> FastpathBrandManifest<'static> {
-    FastpathBrandManifest::embedded()
 }
 
 fn decode_cap_state(raw: u8) -> HostCapabilityState {

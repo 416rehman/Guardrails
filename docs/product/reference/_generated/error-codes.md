@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (599 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (608 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -89,6 +89,13 @@ Generated automatically from `contracts/codes/registry.toml` (599 registered cod
 | `GRDR-BLOB-0005` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BOOT-0001` | `grdr-server` | `programs/grdr-server/src/main.rs` |
 | `GRDR-BOOT-0003` | `grdr` | `programs/grdr/src/server_init.rs` |
+| `GRDR-BRAND-0001` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0002` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0003` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0004` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0005` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0006` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0007` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
 | `GRDR-BRK-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0003` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -403,6 +410,8 @@ Generated automatically from `contracts/codes/registry.toml` (599 registered cod
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |

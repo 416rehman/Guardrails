@@ -8,7 +8,7 @@ use grdr_integrations::mailer::{
 };
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_schema::brand::DataClass;
+use grdr_schema::DataClass;
 use grdr_strings::{Locale, MessageKey, lookup};
 
 use super::alert::alert_for;

@@ -27,7 +27,7 @@ pub enum HookAuditReason {
     ExplicitExpectationAllow = 2,
     ExplicitExpectationDeny = 3,
     ExpectationExpired = 4,
-    SelfProtectGuardrailsPid = 5,
+    SelfProtectProductPid = 5,
     SelfProtectControlPath = 6,
     BpfTamperBlocked = 7,
     KernelModuleBlocked = 8,
@@ -356,10 +356,7 @@ mod tests {
         assert_eq!(tamper_file.decision, HookDecision::TamperDeny);
 
         let tamper_ptrace = policy.evaluate_ptrace(Some(&managed), 90, 777, 400);
-        assert_eq!(
-            tamper_ptrace.reason,
-            HookAuditReason::SelfProtectGuardrailsPid
-        );
+        assert_eq!(tamper_ptrace.reason, HookAuditReason::SelfProtectProductPid);
         assert_eq!(tamper_ptrace.verdict, RingEventVerdict::Denied);
 
         let escaped = sample_lineage(LineageState::EscapedSuspect);

@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 import {
   ActionBlocked,
   ApprovalRequired,
-  GuardrailsClient,
-  GuardrailsError,
+  GrdrClient,
+  GrdrError,
   canonicalDeclarationJson,
   claudeAgentSdkHook,
   langGraphToolMiddleware,
@@ -126,7 +126,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     const fixture = JSON.parse(fixtureRaw) as AgentDeclaration;
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "grdr-ts-decl-"));
     try {
-      const client = new GuardrailsClient({ endpoint, declarationDir: tmpDir });
+      const client = new GrdrClient({ endpoint, declarationDir: tmpDir });
       const canonical = client.declare(fixture);
       assert.deepEqual(JSON.parse(canonical), fixture);
       assert.equal(canonical, canonicalDeclarationJson(fixture));
@@ -141,7 +141,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     const fixture = JSON.parse(
       fs.readFileSync(path.join(CONFORMANCE_DIR, "guard-vectors.json"), "utf8"),
     ) as GuardFixture;
-    const client = new GuardrailsClient({ endpoint });
+    const client = new GrdrClient({ endpoint });
     for (const vec of fixture.vectors.slice(0, 4)) {
       const receipt = await client.decide({
         agent_name: vec.agent_name,
@@ -180,7 +180,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
   });
 
   it("supports GRDR_ON_UNREACHABLE policies and framework middleware", async () => {
-    const failOpenClient = new GuardrailsClient({
+    const failOpenClient = new GrdrClient({
       endpoint: "http://127.0.0.1:1",
       timeoutMs: 150,
       onUnreachable: "fail_open",
@@ -193,7 +193,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     assert.equal(openRes.verdict, "allow");
     assert.equal(openRes.degraded, true);
 
-    const floorClient = new GuardrailsClient(
+    const floorClient = new GrdrClient(
       {
         endpoint: "http://127.0.0.1:1",
         timeoutMs: 150,
@@ -220,7 +220,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
       "block",
     );
 
-    const client = new GuardrailsClient({ endpoint });
+    const client = new GrdrClient({ endpoint });
     const lgMiddleware = langGraphToolMiddleware(client, {
       agentName: "lg-ts",
       actionClassMap: { read_file: "file.read" },
@@ -259,7 +259,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
 
     assert.equal(parseVerdict("modify"), "modify");
     for (const tok of ["reject-401", "redirect-302"]) {
-      const guarded = new GuardrailsClient({
+      const guarded = new GrdrClient({
         endpoint,
         token: tok,
         onUnreachable: "fail_open",
@@ -271,7 +271,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
             action_class: "file.read",
             target: "README.md",
           }),
-        GuardrailsError,
+        GrdrError,
       );
     }
   });
@@ -307,7 +307,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
           target: "README.md",
         }),
       (err: unknown) =>
-        err instanceof GuardrailsError &&
+        err instanceof GrdrError &&
         err.message.includes("WASM input exceeds allocation budget"),
     );
     assert.deepEqual(Array.from(bytes.subarray(0, 4)), [0xaa, 0xbb, 0xcc, 0xdd]);

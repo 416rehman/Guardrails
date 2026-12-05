@@ -2,9 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Brand identity and OS path resolution loaded dynamically from `contracts/interface/brand/brand.toml`.
-
-const BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
+//! The daemon's names from the brand manifest, and the host name it reports.
 
 pub(crate) struct BrandIdentity {
     pub(crate) short_name: &'static str,
@@ -13,10 +11,11 @@ pub(crate) struct BrandIdentity {
 }
 
 pub(crate) fn brand_identity() -> Result<BrandIdentity, String> {
+    let brand = grdr_schema::brand::embedded().map_err(|err| err.to_string())?;
     Ok(BrandIdentity {
-        short_name: require_toml_value("identity", "short_name")?,
+        short_name: &brand.identity.short_name,
         #[cfg(windows)]
-        windows_daemon_service: require_toml_value("os_identity", "windows_daemon_service")?,
+        windows_daemon_service: &brand.os_identity.windows_daemon_service,
     })
 }
 
@@ -37,38 +36,4 @@ pub(crate) fn platform_hostname() -> String {
         }
     }
     std::env::consts::OS.to_owned()
-}
-
-fn require_toml_value(section: &str, key: &str) -> Result<&'static str, String> {
-    read_toml_value(section, key)
-        .filter(|val| !val.trim().is_empty())
-        .ok_or_else(|| format!("missing `{section}.{key}` in embedded brand.toml"))
-}
-
-fn read_toml_value(section: &str, key: &str) -> Option<&'static str> {
-    let mut current_section = "";
-    for raw_line in BRAND_TOML.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            current_section = sec.trim();
-            continue;
-        }
-        if current_section != section {
-            continue;
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-        if lhs.trim() != key {
-            continue;
-        }
-        let val = rhs.trim();
-        if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            return Some(inner);
-        }
-    }
-    None
 }

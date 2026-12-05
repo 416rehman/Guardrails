@@ -19,7 +19,7 @@ from grdr import (
     ClientConfig,
     DecideInput,
     FailurePolicy,
-    GuardrailsClient,
+    GrdrClient,
     McpServerDeclaration,
     ToolDeclaration,
     Verdict,
@@ -142,7 +142,7 @@ class PythonAgentSdkTests(unittest.TestCase):
             uncovered_hosted_tools=fixture["uncovered_hosted_tools"],
         )
         with tempfile.TemporaryDirectory() as tmpdir:
-            client = GuardrailsClient(
+            client = GrdrClient(
                 ClientConfig(endpoint=self.endpoint, declaration_dir=tmpdir)
             )
             canonical = client.declare(decl)
@@ -153,7 +153,7 @@ class PythonAgentSdkTests(unittest.TestCase):
 
     def test_guard_vectors_and_exceptions(self) -> None:
         vectors = json.loads((CONFORMANCE_DIR / "guard-vectors.json").read_text(encoding="utf-8"))["vectors"]
-        client = GuardrailsClient(ClientConfig(endpoint=self.endpoint))
+        client = GrdrClient(ClientConfig(endpoint=self.endpoint))
         for vec in vectors[:4]:
             rcpt = client.decide(
                 DecideInput(
@@ -189,7 +189,7 @@ class PythonAgentSdkTests(unittest.TestCase):
             )
 
     def test_unreachable_policies_and_local_floor(self) -> None:
-        closed_client = GuardrailsClient(
+        closed_client = GrdrClient(
             ClientConfig(
                 endpoint="http://127.0.0.1:1",
                 timeout_seconds=0.2,
@@ -202,7 +202,7 @@ class PythonAgentSdkTests(unittest.TestCase):
         self.assertEqual(rcpt_closed.verdict, Verdict.BLOCK)
         self.assertTrue(rcpt_closed.degraded)
 
-        open_client = GuardrailsClient(
+        open_client = GrdrClient(
             ClientConfig(
                 endpoint="http://127.0.0.1:1",
                 timeout_seconds=0.2,
@@ -215,7 +215,7 @@ class PythonAgentSdkTests(unittest.TestCase):
         self.assertEqual(rcpt_open.verdict, Verdict.ALLOW)
         self.assertTrue(rcpt_open.degraded)
 
-        floor_client = GuardrailsClient(
+        floor_client = GrdrClient(
             ClientConfig(
                 endpoint="http://127.0.0.1:1",
                 timeout_seconds=0.2,
@@ -240,7 +240,7 @@ class PythonAgentSdkTests(unittest.TestCase):
 
     def test_framework_middlewares_and_guard_decorator(self) -> None:
         _MockGatewayHandler.ingested.clear()
-        client = GuardrailsClient(ClientConfig(endpoint=self.endpoint))
+        client = GrdrClient(ClientConfig(endpoint=self.endpoint))
 
         @client.guard(
             agent_name="research-orchestrator",
@@ -296,19 +296,19 @@ class PythonAgentSdkTests(unittest.TestCase):
         os.environ.pop("GRDR_ON_UNREACHABLE", None)
 
     def test_http_4xx_and_redirects_fail_instead_of_fail_open_and_support_modify(self) -> None:
-        from grdr import GuardrailsError
+        from grdr import GrdrError
 
         self.assertEqual(Verdict.parse("modify"), Verdict.MODIFY)
 
         for tok in ("reject-401", "redirect-302"):
-            fail_open_with_bad_auth = GuardrailsClient(
+            fail_open_with_bad_auth = GrdrClient(
                 ClientConfig(
                     endpoint=self.endpoint,
                     token=tok,
                     on_unreachable=FailurePolicy.FAIL_OPEN,
                 )
             )
-            with self.assertRaises(GuardrailsError):
+            with self.assertRaises(GrdrError):
                 fail_open_with_bad_auth.decide(
                     DecideInput(agent_name="a", action_class="file.read", target="README.md")
                 )

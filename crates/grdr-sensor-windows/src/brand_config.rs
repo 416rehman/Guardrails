@@ -91,48 +91,48 @@ impl WindowsBrandConfig {
     }
 
     fn build(env: impl Fn(&str) -> Option<String>) -> Result<Self, WindowsSensorError> {
-        let display =
-            grdr_schema::load_embedded_brand_display().map_err(WindowsSensorError::Containment)?;
-        let windows =
-            grdr_schema::load_embedded_brand_windows().map_err(WindowsSensorError::Containment)?;
-        let ns_cap = capitalize_ascii(&display.namespace);
-        let default_amsi_pipe = format!(r"\\.\pipe\{}-amsi-eval", display.namespace);
-        let default_wsl_pipe = format!(r"\\.\pipe\{}-wsl-enroll", display.namespace);
+        let brand = grdr_schema::brand::embedded()
+            .map_err(|err| WindowsSensorError::Containment(err.to_string()))?;
+        let identity = &brand.identity;
+        let windows = &brand.os_identity;
+        let ns_cap = capitalize_ascii(&identity.namespace);
+        let default_amsi_pipe = format!(r"\\.\pipe\{}-amsi-eval", identity.namespace);
+        let default_wsl_pipe = format!(r"\\.\pipe\{}-wsl-enroll", identity.namespace);
 
-        let wsl_vsock_port = windows.wsl_vsock_port.parse::<u32>().map_err(|_| {
+        let wsl_vsock_port = windows.windows_wsl_vsock_port.parse::<u32>().map_err(|_| {
             WindowsSensorError::Enroll(format!(
                 "invalid WSL vsock port `{}`",
-                windows.wsl_vsock_port
+                windows.windows_wsl_vsock_port
             ))
         })?;
 
         Ok(Self {
-            wfp_provider_name: display.product_name.clone(),
+            wfp_provider_name: identity.product_name.clone(),
             wfp_provider_description: format!(
                 "{} network containment provider",
-                display.product_name
+                identity.product_name
             ),
-            wfp_sublayer_name: format!("{} Session Containment", display.short_name),
+            wfp_sublayer_name: format!("{} Session Containment", identity.short_name),
             wfp_sublayer_description: format!(
                 "Dedicated high-weight {} containment sublayer",
-                display.short_name
+                identity.short_name
             ),
-            wfp_rule_description: format!("{} session containment rule", display.short_name),
-            amsi_display_name: format!("{} AMSI Provider", display.product_name),
+            wfp_rule_description: format!("{} session containment rule", identity.short_name),
+            amsi_display_name: format!("{} AMSI Provider", identity.product_name),
             amsi_pipe_name: env(ENV_AMSI_PIPE_NAME).unwrap_or(default_amsi_pipe),
             amsi_lineage_map_name: format!(r"Global\{ns_cap}AmsiLineageBitmapV1"),
             wsl_enroll_pipe_name: env(ENV_WSL_ENROLL_PIPE_NAME).unwrap_or(default_wsl_pipe),
-            wsl_guest_layout: WslGuestLayout::parse(&windows.wsl_guest_path)?,
-            wsl_guest_install_dir: windows.wsl_guest_install_dir,
+            wsl_guest_layout: WslGuestLayout::parse(&windows.windows_wsl_guest_path)?,
+            wsl_guest_install_dir: windows.windows_wsl_guest_install_dir.clone(),
             driver_altitude: resolve_driver_altitude(
                 env(ENV_DRIVER_ALTITUDE),
-                &windows.driver_altitude,
+                &windows.windows_driver_altitude,
             )?,
-            namespace: display.namespace,
-            product_name: display.product_name,
-            short_name: display.short_name,
-            windows_program_dir: display.windows_program_dir,
-            daemon_service_name: windows.daemon_service,
+            namespace: identity.namespace.clone(),
+            product_name: identity.product_name.clone(),
+            short_name: identity.short_name.clone(),
+            windows_program_dir: windows.windows_program_dir.clone(),
+            daemon_service_name: windows.windows_daemon_service.clone(),
             wsl_vsock_port,
         })
     }

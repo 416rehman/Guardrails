@@ -45,7 +45,11 @@ pub fn detect_active_profile(explicit: Option<Profile>) -> Profile {
     }
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+        let Ok(service_names) = grdr_schema::brand::windows_service_names() else {
+            return Profile::Protected;
+        };
+        let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&service_refs)
             .into_iter()
             .any(|probe| probe.is_some())
             || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
@@ -214,7 +218,10 @@ pub fn send_local_command(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let service_names = grdr_schema::brand::windows_service_names()
+        .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+    let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&service_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| ApproveError::DaemonIpc(format!("local daemon unreachable: {e}")))?;
@@ -237,7 +244,7 @@ pub fn send_local_command(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &service_refs,
             &pre_scm,
         )
         .map_err(|e| ApproveError::DaemonIpc(format!("read Windows peer claims: {e}")))?;

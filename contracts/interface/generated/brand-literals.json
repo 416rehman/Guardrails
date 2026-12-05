@@ -1,0 +1,146 @@
+{
+  "schema": "grdr.brand-literals.v1",
+  "literals": [
+    {
+      "value": "Agent detection and response for autonomous software engineering",
+      "key": "display.tagline"
+    },
+    {
+      "value": "Open-source agent detection and response platform",
+      "key": "identity.description"
+    },
+    {
+      "value": "7E9B4C2A-31F5-4D88-9E12-6A4B8C0D5101",
+      "key": "os_identity.windows_msi_upgrade_code"
+    },
+    {
+      "value": "/mnt/wsl/grdr-guest/grdr-wsl-guest",
+      "key": "os_identity.windows_wsl_guest_path"
+    },
+    {
+      "value": "Agent Activity Protection Active",
+      "key": "display.privacy_notice_title"
+    },
+    {
+      "value": "https://status.guardrailshq.com",
+      "key": "links.status"
+    },
+    {
+      "value": "https://docs.guardrailshq.com",
+      "key": "links.docs"
+    },
+    {
+      "value": "com.guardrailshq.grdr.daemon",
+      "key": "os_identity.macos_daemon_label"
+    },
+    {
+      "value": "com.guardrailshq.grdr.netext",
+      "key": "os_identity.macos_netext_bundle_id"
+    },
+    {
+      "value": "com.guardrailshq.grdr.server",
+      "key": "os_identity.macos_server_label"
+    },
+    {
+      "value": "com.guardrailshq.grdr.agent",
+      "key": "os_identity.macos_agent_label"
+    },
+    {
+      "value": "com.guardrailshq.grdr.esext",
+      "key": "os_identity.macos_esext_bundle_id"
+    },
+    {
+      "value": "The Guardrails ADR Authors",
+      "key": "legal.copyright_holder"
+    },
+    {
+      "value": "security@guardrailshq.com",
+      "key": "addresses.security"
+    },
+    {
+      "value": "conduct@guardrailshq.com",
+      "key": "addresses.conduct"
+    },
+    {
+      "value": "https://guardrailshq.com",
+      "key": "links.homepage"
+    },
+    {
+      "value": "privacy@guardrailshq.com",
+      "key": "addresses.privacy"
+    },
+    {
+      "value": "support@guardrailshq.com",
+      "key": "addresses.support"
+    },
+    {
+      "value": "updates.guardrailshq.com",
+      "key": "hosts.updates"
+    },
+    {
+      "value": "status.guardrailshq.com",
+      "key": "hosts.status"
+    },
+    {
+      "value": "enrol.guardrailshq.com",
+      "key": "hosts.enrol"
+    },
+    {
+      "value": "legal@guardrailshq.com",
+      "key": "addresses.legal"
+    },
+    {
+      "value": "com.guardrailshq.grdr",
+      "key": "os_identity.macos_bundle_id"
+    },
+    {
+      "value": "docs.guardrailshq.com",
+      "key": "hosts.docs"
+    },
+    {
+      "value": "app.guardrailshq.com",
+      "key": "hosts.console_default"
+    },
+    {
+      "value": "Guardrails ADR.app",
+      "key": "os_identity.app_bundle_name"
+    },
+    {
+      "value": "com.guardrailshq",
+      "key": "identity.domain (reversed)"
+    },
+    {
+      "value": "guardrailshq.com",
+      "key": "identity.domain"
+    },
+    {
+      "value": "Guardrails ADR",
+      "key": "display.name"
+    },
+    {
+      "value": "Guardrails",
+      "key": "identity.short_name"
+    },
+    {
+      "value": "Loonaro",
+      "key": "display.vendor"
+    }
+  ],
+  "generated": [
+    "crates/grdr-strings/src/generated.rs",
+    "crates/grdr-messages/src/generated.rs",
+    "web/packages/tokens/src/tokens.css",
+    "web/packages/tokens/src/index.ts",
+    "web/packages/ui/src/generated-brand.ts",
+    "web/packages/i18n/src/generated.ts",
+    "contracts/interface/generated/rune-theme.json",
+    "contracts/interface/generated/routes.json",
+    "contracts/interface/generated/cli-contract.json",
+    "contracts/interface/generated/shortcuts.json",
+    "contracts/interface/generated/notifications.json",
+    "contracts/interface/generated/ansi-palette.json",
+    "contracts/interface/generated/email-tokens.css",
+    "contracts/interface/generated/brand-assets.json",
+    "contracts/interface/generated/brand-literals.json"
+  ]
+}

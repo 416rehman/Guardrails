@@ -21,10 +21,9 @@ use crate::ipc_transport::{
     current_os_kind, detect_agent_caller, detect_hostname, detect_profile, resolve_approver_binary,
 };
 
-const BRAND_MARK_PNG: &[u8] =
-    include_bytes!("../../../contracts/interface/brand/guardrails-mark.png");
-const HERO_WAVE_LIGHT_PNG: &[u8] = include_bytes!("../assets/hero-wave-light.png");
-const HERO_WAVE_DARK_PNG: &[u8] = include_bytes!("../assets/hero-wave-dark.png");
+const BRAND_MARK_PNG: &[u8] = include_bytes!(env!("GRDR_BRAND_MARK_PNG"));
+const HERO_WAVE_LIGHT_PNG: &[u8] = include_bytes!(env!("GRDR_BRAND_HERO_LIGHT_PNG"));
+const HERO_WAVE_DARK_PNG: &[u8] = include_bytes!(env!("GRDR_BRAND_HERO_DARK_PNG"));
 
 pub struct DesktopApp {
     pub vm: AppVm,

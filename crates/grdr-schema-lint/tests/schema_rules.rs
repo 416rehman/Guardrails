@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use grdr_proto::descriptor::{DescriptorSet, FieldLabel, FieldType, load_embedded_descriptor_set};
-use grdr_schema::{DataClass, SchemaKind, parse_brand_identity_toml, schema_base_uri, schema_for};
+use grdr_schema::{BrandManifest, DataClass, SchemaKind, schema_base_uri, schema_for};
 use grdr_schema_lint::{
     CaptureConfig, CaptureLevelRow, EnumValueSnapshot, FieldSnapshot, LintError, ReclassKind,
     ReclassificationEntry, check_descriptor_set, compare_schemas_sl12, parse_capture_toml,
@@ -227,13 +227,15 @@ fn descriptor_checks_enforce_sl01_sl04_sl05_sl06_and_sl07() -> TestRes {
 
 #[test]
 fn dynamic_brand_namespace_resolves_custom_options_package_and_uris() -> TestRes {
-    let (mut set, mut disk_paths, foreign_toml, _brand_toml, surfaces_toml, _) = live_inputs()?;
-    let custom_brand = r#"
-[identity]
-namespace = "acme"
-domain = "acme.example"
-"#;
-    let parsed_brand = parse_brand_identity_toml(custom_brand);
+    let (mut set, mut disk_paths, foreign_toml, brand_toml, surfaces_toml, _) = live_inputs()?;
+    let shipped = BrandManifest::parse_source(&brand_toml)?;
+    let custom_brand = &brand_toml
+        .replace(
+            &format!("namespace = \"{}\"", shipped.identity.namespace),
+            "namespace = \"acme\"",
+        )
+        .replace(&shipped.identity.domain, "acme.example");
+    let parsed_brand = BrandManifest::parse_source(custom_brand)?.identity;
     check_eq(parsed_brand.namespace.as_str(), "acme", "namespace")?;
     check_eq(parsed_brand.domain.as_str(), "acme.example", "domain")?;
     check_eq(DataClass::Identifier.wire_name(), "identifier", "wire_name")?;

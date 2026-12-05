@@ -7,7 +7,6 @@ use axum::response::{IntoResponse, Response};
 use grdr_crypto::sha256_hex;
 use grdr_proto::common::{ALL_METHODS, SURFACES_AND_OPERATOR_METHODS};
 use grdr_proto::descriptor::load_embedded_descriptor_set;
-use grdr_schema::{brand_identity, load_embedded_brand_display};
 use serde_json::{Map, Value, json};
 
 use crate::aip::pagination::PageBounds;
@@ -16,7 +15,7 @@ use crate::store::AppState;
 use super::endpoints::{EndpointManifestError, EndpointPlane, EndpointSpec, rest_endpoints};
 use super::idempotency::idempotency_error_response;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BrandInfo {
     pub product_name: String,
     pub short_name: String,
@@ -26,16 +25,14 @@ pub struct BrandInfo {
 
 impl BrandInfo {
     pub fn embedded() -> Self {
-        let (product_name, short_name) = load_embedded_brand_display()
-            .map(|display| (display.product_name, display.short_name))
-            .unwrap_or_default();
-        let identity = brand_identity();
-        Self {
-            product_name,
-            short_name,
-            namespace: identity.namespace,
-            domain: identity.domain,
-        }
+        grdr_schema::brand::embedded()
+            .map(|brand| Self {
+                product_name: brand.identity.product_name.clone(),
+                short_name: brand.identity.short_name.clone(),
+                namespace: brand.identity.namespace.clone(),
+                domain: brand.identity.domain.clone(),
+            })
+            .unwrap_or_default()
     }
 }
 

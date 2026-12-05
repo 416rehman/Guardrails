@@ -250,12 +250,12 @@ pub fn evaluate_ipc_edge(
         return match mode {
             EnforcementMode::Enforce => HookEvalOutcome {
                 decision: HookDecision::TamperDeny,
-                reason: HookAuditReason::SelfProtectGuardrailsPid,
+                reason: HookAuditReason::SelfProtectProductPid,
                 verdict: RingEventVerdict::Denied,
             },
             EnforcementMode::Observe | EnforcementMode::DegradedTracepoint => HookEvalOutcome {
                 decision: HookDecision::Observe,
-                reason: HookAuditReason::SelfProtectGuardrailsPid,
+                reason: HookAuditReason::SelfProtectProductPid,
                 verdict: RingEventVerdict::AuditOnly,
             },
         };
@@ -507,7 +507,7 @@ mod tests {
             false,
         );
         assert_eq!(self_kill.decision, HookDecision::TamperDeny);
-        assert_eq!(self_kill.reason, HookAuditReason::SelfProtectGuardrailsPid);
+        assert_eq!(self_kill.reason, HookAuditReason::SelfProtectProductPid);
 
         let docker_escape = evaluate_ipc_edge(
             EnforcementMode::Enforce,

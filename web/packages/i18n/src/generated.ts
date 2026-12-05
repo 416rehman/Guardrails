@@ -130,7 +130,7 @@ export const HARNESS_CATALOG_ICONS = [
   { id: "meta", displayName: "Meta Llama", vendor: "Meta", kind: "provider", aliases: ["llama", "meta-ai"], simpleIcon: "metaai", lucide: "layers", tone: "accent" },
   { id: "mistral", displayName: "Mistral AI", vendor: "Mistral", kind: "provider", aliases: ["mistral-ai"], simpleIcon: "mistralai", lucide: "layers", tone: "ask" },
   { id: "openai", displayName: "OpenAI", vendor: "OpenAI", kind: "provider", aliases: ["gpt"], simpleIcon: "", lucide: "key-round", tone: "accent" },
-  { id: "guardrails", displayName: "Guardrails ADR", vendor: "Loonaro", kind: "platform", aliases: ["grdr", "guardrails-adr"], simpleIcon: "guardrails-mark", lucide: "shield", tone: "primary" },
+  { id: "guardrails", displayName: "Guardrails ADR", vendor: "Loonaro", kind: "platform", aliases: ["grdr", "guardrails-adr"], simpleIcon: "brand-mark", lucide: "shield", tone: "primary" },
   { id: "kong", displayName: "Kong AI Gateway", vendor: "Kong", kind: "gateway", aliases: ["kong-gateway"], simpleIcon: "kong", lucide: "server", tone: "allow" },
   { id: "mcp", displayName: "Model Context Protocol", vendor: "MCP", kind: "gateway", aliases: ["mcp-server"], simpleIcon: "modelcontextprotocol", lucide: "plug", tone: "primary" },
   { id: "litellm", displayName: "LiteLLM", vendor: "BerriAI", kind: "gateway", aliases: ["litellm-proxy"], simpleIcon: "", lucide: "layers", tone: "accent" },

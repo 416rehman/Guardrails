@@ -41,15 +41,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let catalogue_path = repo_root.join("packs/catalogue/catalogue.yaml");
     let overrides_path = manifest_dir.join("data/macos_sandbox_overrides.toml");
-    let brand_path = repo_root.join("contracts/interface/brand/brand.toml");
 
     println!("cargo:rerun-if-changed={}", catalogue_path.display());
     println!("cargo:rerun-if-changed={}", overrides_path.display());
-    println!("cargo:rerun-if-changed={}", brand_path.display());
 
     let catalogue_raw = fs::read_to_string(&catalogue_path)?;
     let overrides_raw = fs::read_to_string(&overrides_path)?;
-    let brand_raw = fs::read_to_string(&brand_path)?;
 
     let overrides = parse_sandbox_overrides(&overrides_raw)?;
     let mut agents = parse_catalogue_yaml(&catalogue_raw)?;
@@ -67,9 +64,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let generated_cat = render_catalogue_rs(&agents);
     fs::write(out_dir.join("generated_catalogue.rs"), generated_cat)?;
-
-    let generated_brand = render_brand_rs(&brand_raw)?;
-    fs::write(out_dir.join("generated_brand.rs"), generated_brand)?;
 
     Ok(())
 }
@@ -368,63 +362,6 @@ fn render_str_slice(items: &[String]) -> String {
     }
     s.push(']');
     s
-}
-
-fn render_brand_rs(raw: &str) -> Result<String, Box<dyn Error>> {
-    let mut section = String::new();
-    let mut vals: BTreeMap<(String, String), String> = BTreeMap::new();
-    for raw_line in raw.lines() {
-        let stripped = strip_comment_quote_aware(raw_line).trim();
-        if stripped.is_empty() {
-            continue;
-        }
-        if let Some(sec) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = sec.trim().to_string();
-            continue;
-        }
-        if let Some((k, v)) = stripped.split_once('=') {
-            vals.insert(
-                (section.clone(), k.trim().to_string()),
-                unquote_scalar(v.trim()),
-            );
-        }
-    }
-
-    let req = |sec: &str, key: &str| -> Result<String, Box<dyn Error>> {
-        vals.get(&(sec.to_string(), key.to_string()))
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .ok_or_else(|| format!("brand.toml missing required {sec}.{key}").into())
-    };
-
-    let app_bundle_name = req("os_identity", "app_bundle_name")?;
-    let macos_bundle_id = req("os_identity", "macos_bundle_id")?;
-    let macos_daemon_label = req("os_identity", "macos_daemon_label")?;
-    let macos_netext_bundle_id = req("os_identity", "macos_netext_bundle_id")?;
-    let macos_esext_bundle_id = req("os_identity", "macos_esext_bundle_id")?;
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "pub(crate) const BRAND_APP_BUNDLE_NAME: &str = {app_bundle_name:?};"
-    );
-    let _ = writeln!(
-        out,
-        "pub(crate) const BRAND_MACOS_BUNDLE_ID: &str = {macos_bundle_id:?};"
-    );
-    let _ = writeln!(
-        out,
-        "pub(crate) const BRAND_MACOS_DAEMON_LABEL: &str = {macos_daemon_label:?};"
-    );
-    let _ = writeln!(
-        out,
-        "pub(crate) const BRAND_MACOS_NETEXT_BUNDLE_ID: &str = {macos_netext_bundle_id:?};"
-    );
-    let _ = writeln!(
-        out,
-        "pub(crate) const BRAND_MACOS_ESEXT_BUNDLE_ID: &str = {macos_esext_bundle_id:?};"
-    );
-    Ok(out)
 }
 
 fn strip_comment_quote_aware(line: &str) -> &str {

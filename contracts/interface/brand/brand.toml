@@ -2,6 +2,7 @@
 # Class A: protocol and binary namespace (must stay constant across white-label builds).
 # Class B: domain-bound identities (value when on_domain = true inherits under identity.domain).
 # Class C: replaceable display strings, tokens, links, and logos.
+# Where source, releases and packages are fetched from is distribution config (deploy/release/dist.toml).
 schema = "grdr.brand.v1alpha1"
 
 [identity]
@@ -12,19 +13,9 @@ publisher = "Loonaro"
 domain = "guardrailshq.com"
 description = "Open-source agent detection and response platform"
 
-[repository]
-github_owner = "416rehman"
-github_repo = "Guardrails"
-full = "416rehman/Guardrails"
-content_repo = "416rehman/Guardrails-packs"
-contrib_repo = "416rehman/Guardrails-contrib"
-container_registry = "ghcr.io/416rehman"
-
 [hosts]
 product = { value = "guardrailshq.com", on_domain = true }
 updates = { value = "updates.guardrailshq.com", on_domain = true }
-releases = { value = "github.com/416rehman/Guardrails/releases", on_domain = false }
-pages = { value = "416rehman.github.io/Guardrails", on_domain = false }
 enrol = { value = "enrol.guardrailshq.com", on_domain = true }
 docs = { value = "docs.guardrailshq.com", on_domain = true }
 status = { value = "status.guardrailshq.com", on_domain = true }
@@ -73,8 +64,6 @@ privacy_notice_title = "Agent Activity Protection Active"
 homepage = "https://guardrailshq.com"
 docs = "https://docs.guardrailshq.com"
 status = "https://status.guardrailshq.com"
-security_policy = "https://github.com/416rehman/Guardrails/blob/main/SECURITY.md"
-source = "https://github.com/416rehman/Guardrails"
 
 [assets]
 logo_light = "contracts/interface/brand/guardrails-mark.png"
