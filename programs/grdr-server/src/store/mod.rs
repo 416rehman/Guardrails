@@ -17,6 +17,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod operations;
 mod overview;
 mod persistence;
 mod policy_ops;

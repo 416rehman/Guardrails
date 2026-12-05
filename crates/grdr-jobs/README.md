@@ -4,11 +4,11 @@ A durable to-do list for background work such as delivering an export or a notif
 
 ## Who uses it
 
-The server's outbox, which delivers exports, notifications and other outgoing messages.
+The server's outbox, which delivers exports, notifications and other outgoing messages, and its operations API, which shows and cancels long-running work.
 
 ## What it offers
 
-`SqliteJobJournal` implements `JobPort` from [`grdr-ports`](../grdr-ports/): add a job, claim it for a worker with a time-limited lease, record each completed step, and let another worker claim it once the lease expires. State lives in a SQLite file.
+`SqliteJobJournal` implements `JobPort` from [`grdr-ports`](../grdr-ports/): add a job, claim it for a worker with a time-limited lease, record each completed step, list an organisation's jobs newest first, and let another worker claim it once the lease expires. State lives in a SQLite file.
 
 ## Use it
 

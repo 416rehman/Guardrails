@@ -72,7 +72,7 @@ Terminate external edge TLS at a reverse proxy or load balancer only on private/
 
 The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
 
-The server also accepts `--memory`, `--demo-seed`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`.
+The server also accepts `--memory`, `--demo-seed`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
@@ -95,6 +95,17 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
 - Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm.
+
+## Calling the API
+
+Every API method declares its rate class, idempotency, etag and audit class, and the server applies them the same way to every call:
+
+- **Rate limits.** Each signed-in principal of an organisation has its own budget per rate class (`interactive`, `standard`, `critical`, `bulk`) for each `server.rest.rate_limit_window_secs` window, set in `[server.rpc]` of [`contracts/limits.toml`](../../contracts/limits.toml). Responses carry `RateLimit-Policy` and `RateLimit` headers; a call over budget gets `resource_exhausted` (HTTP 429, `GRDR-API-0020`) with `Retry-After`. Health checks and device ingest are never throttled.
+- **Safe retries.** Send an `Idempotency-Key` header on a change. A retry with the same key and the same request within 24 hours returns the first response, marked `Idempotent-Replay: true`, and does nothing twice. The same key with a different request is refused with `IDEMPOTENCY_KEY_REUSED` (`GRDR-API-0021`).
+- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written.
+- **Dry runs.** Send `Grdr-Validate-Only: true` on a change to check your credentials, scope, confirmation, quota, `If-Match` and the request itself without changing anything. The method's own checks run only on the real call.
+- **Access history.** Reading sensitive data (users, sessions, audit exports and the like) writes an `audit.access` record naming who read what before the data is returned; if the record cannot be written, the read is refused.
+- **Long-running work.** `OperationsService` lists the organisation's background operations newest first, returns one, waits for one to finish (`WaitOperation`, up to `server.rpc.operation_wait_max_ms`), and cancels one that has not finished.
 
 ## Device enrollment and reporting
 

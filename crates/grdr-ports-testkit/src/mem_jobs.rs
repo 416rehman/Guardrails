@@ -289,6 +289,25 @@ impl JobPort for MemoryJobJournal {
         Ok(None)
     }
 
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError> {
+        let g = lock_jobs(&self.inner)?;
+        let mut jobs: Vec<JobRecord> = g
+            .jobs
+            .values()
+            .filter(|job| ctx.contains(&job.organisation_id))
+            .filter(|job| before_id.is_none_or(|before| job.id.as_str() < before))
+            .cloned()
+            .collect();
+        jobs.sort_by(|a, b| b.id.cmp(&a.id));
+        jobs.truncate(limit);
+        Ok(jobs)
+    }
+
     fn reschedule(
         &self,
         ctx: &SingleCtx,

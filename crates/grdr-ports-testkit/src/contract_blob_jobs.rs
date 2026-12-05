@@ -220,7 +220,57 @@ pub fn assert_job_port_contract(jobs: &impl JobPort) -> Result<(), String> {
         return Err("expected job readable via get_job".into());
     }
 
+    assert_job_listing_contract(jobs, &ctx_a, &job_a.id, &job_b.id)?;
     assert_lease_fencing_contract(jobs)
+}
+
+/// Lists newest first, pages with `before_id`, and never shows another organisation's job.
+fn assert_job_listing_contract(
+    jobs: &impl JobPort,
+    ctx_a: &SingleCtx,
+    first_a: &str,
+    only_b: &str,
+) -> Result<(), String> {
+    let read_a = TenantCtx::Single(ctx_a.clone());
+    let req = JobEnqueueRequest {
+        kind: "retention".into(),
+        idempotency_key: "daily-2026-11-25".into(),
+        payload_json: "{}".into(),
+        not_before_ms: 1_000,
+    };
+    let second_a = match jobs.enqueue(ctx_a, &req).map_err(|e| e.to_string())? {
+        JobEnqueueOutcome::Enqueued(j) | JobEnqueueOutcome::AlreadyExists(j) => j.id,
+    };
+    let listed: Vec<String> = jobs
+        .list_jobs(&read_a, None, 10)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    if listed != [second_a.clone(), first_a.to_string()] {
+        return Err(format!("expected org A jobs newest first, got {listed:?}"));
+    }
+    if listed.iter().any(|id| id == only_b) {
+        return Err("org A listing must not include org B's job".into());
+    }
+    let first_page = jobs
+        .list_jobs(&read_a, None, 1)
+        .map_err(|e| e.to_string())?;
+    if first_page.len() != 1 {
+        return Err("list_jobs must honour its limit".into());
+    }
+    let next: Vec<String> = jobs
+        .list_jobs(&read_a, Some(&second_a), 10)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    if next != [first_a.to_string()] {
+        return Err(format!(
+            "expected the page after {second_a} to hold {first_a}, got {next:?}"
+        ));
+    }
+    Ok(())
 }
 
 fn assert_lease_fencing_contract(jobs: &impl JobPort) -> Result<(), String> {

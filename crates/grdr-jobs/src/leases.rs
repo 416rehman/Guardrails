@@ -101,6 +101,16 @@ impl JobPort for SqliteJobJournal {
         self.get_job_impl(ctx, job_id)
     }
 
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError> {
+        let conn = self.lock_conn()?;
+        crate::row_codec::list_jobs_newest_first(&conn, ctx, before_id, limit)
+    }
+
     fn reschedule(
         &self,
         ctx: &SingleCtx,

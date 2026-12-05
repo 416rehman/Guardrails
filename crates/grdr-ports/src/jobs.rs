@@ -183,6 +183,15 @@ pub trait JobPort {
 
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError>;
 
+    /// The organisation's jobs newest first: at most `limit` of them, all older than
+    /// `before_id` when one is named. Job ids sort in the order the jobs were added.
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError>;
+
     /// Requeues a leased job with a new payload and schedule, keeping its claim count.
     #[allow(clippy::too_many_arguments)]
     fn reschedule(

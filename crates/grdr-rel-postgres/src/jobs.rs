@@ -303,6 +303,30 @@ impl JobPort for PostgresRelationalStore {
         )
     }
 
+    fn list_jobs(
+        &self,
+        ctx: &TenantCtx,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<JobRecord>, CodedError> {
+        let ctx = ctx.as_single()?;
+        self.statement_rows(
+            &job_scope(ctx)?,
+            "SELECT to_jsonb(j)::text FROM grdr_job j
+             WHERE organisation_id = $1 AND ($2::text IS NULL OR id < $2::text)
+             ORDER BY id DESC LIMIT $3::bigint",
+            vec![
+                Some(ctx.organisation_id().as_str().into()),
+                before_id.map(str::to_string),
+                Some(limit.to_string()),
+            ],
+        )?
+        .iter()
+        .filter_map(|row| row.first().and_then(Option::as_deref))
+        .map(decode_json)
+        .collect()
+    }
+
     fn reschedule(
         &self,
         ctx: &SingleCtx,

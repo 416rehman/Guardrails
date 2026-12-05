@@ -40,6 +40,9 @@ GRDR-API-0010 = { owner = "grdr-server", file = "programs/grdr-server/src/connec
 GRDR-API-0011 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0012 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0015 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
+GRDR-API-0020 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
+GRDR-API-0021 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
+GRDR-API-0022 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0099 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0401 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-API-0404 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }

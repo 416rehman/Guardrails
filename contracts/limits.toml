@@ -330,6 +330,18 @@ cancelled_operations_per_tenant = 1000
 managed_resources_per_collection = 10000
 mcp_proposals_per_tenant = 1000
 
+# Calls one principal of one organisation may make to the methods of each rate class per
+# server.rest.rate_limit_window_secs (design/23 section 12). Health checks and ingest are never
+# throttled (D-68).
+[server.rpc]
+interactive_per_window = 1200
+standard_per_window = 600
+critical_per_window = 120
+bulk_per_window = 60
+# The longest one OperationsService/WaitOperation call waits, and how often it rereads the job.
+operation_wait_max_ms = 30000
+operation_wait_poll_ms = 250
+
 [server.mcp]
 read_limit_per_min = 60
 propose_limit_per_hour = 10

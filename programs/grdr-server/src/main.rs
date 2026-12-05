@@ -31,6 +31,8 @@ mod pollers;
 mod principals;
 mod routes;
 mod rpc;
+#[cfg(test)]
+mod rpc_contract_tests;
 mod shutdown;
 mod startup;
 mod step_up;
@@ -57,7 +59,7 @@ use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
+use crate::auth::{AuthPlane, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
 use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::Transport;
@@ -130,8 +132,10 @@ struct Args {
     #[arg(long, env = "GRDR_TRUSTED_PROXIES", value_delimiter = ',')]
     trusted_proxies: Vec<String>,
 
-    #[arg(long, env = "GRDR_MAX_BODY_BYTES", default_value_t = DEFAULT_MAX_BODY_BYTES)]
-    max_body_bytes: usize,
+    /// Largest request body the API listeners read; `server.rest.max_body_bytes` in
+    /// `contracts/limits.toml` when unset.
+    #[arg(long, env = "GRDR_MAX_BODY_BYTES")]
+    max_body_bytes: Option<usize>,
 }
 
 fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
@@ -318,7 +322,10 @@ async fn main() -> ExitCode {
         cors_origins: args.cors_origins,
         operator_cors_origins: args.operator_cors_origins,
         trusted_proxies: args.trusted_proxies,
-        max_body_bytes: args.max_body_bytes.max(16 * 1024),
+        max_body_bytes: args
+            .max_body_bytes
+            .unwrap_or(state.limits.server.rest.max_body_bytes)
+            .max(16 * 1024),
         principal_tokens: std::collections::BTreeMap::new(),
         principal_token_hashes: principals.by_token_sha256,
         step_up_public_keys: principals.step_up_public_keys,
