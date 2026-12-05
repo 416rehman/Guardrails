@@ -40,6 +40,15 @@ pub struct EngineForwardFrame {
     pub device_id: String,
     #[prost(string, repeated, tag = "14")]
     pub eligible_grant_ids: Vec<String>,
+    /// `Restricted`: caller working directory, used to resolve relative targets.
+    #[prost(string, tag = "15")]
+    pub cwd: String,
+    /// `Restricted`: bounded raw hook payload sample, as the hook sent it.
+    #[prost(bytes = "vec", tag = "16")]
+    pub raw_payload: Vec<u8>,
+    /// SHA-256 of the whole hook payload, so a sampled payload stays attributable.
+    #[prost(string, tag = "17")]
+    pub sha256: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

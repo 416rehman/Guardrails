@@ -121,13 +121,18 @@ pub(crate) fn build_attempt(
 ) -> Result<ActionAttempt, EngineError> {
     let action_class = decode_action_class(fwd.action_class)?;
     let control_point = decode_control_point(fwd.control_point)?;
-    let resolved_target = grdr_wire::messages::decision_target(
+    let decision_target = grdr_wire::messages::decision_target(
         action_class,
         &fwd.target,
         &fwd.command_line,
         &fwd.summary,
-    )
-    .to_owned();
+    );
+    let resolved_target = if is_path_class(action_class) {
+        grdr_model::eval::resolve_against_cwd(&fwd.cwd, decision_target)
+            .unwrap_or_else(|| decision_target.to_owned())
+    } else {
+        decision_target.to_owned()
+    };
     let summary = if !fwd.summary.trim().is_empty() {
         fwd.summary.clone()
     } else if !fwd.tool_name.trim().is_empty() {
@@ -162,6 +167,16 @@ pub(crate) fn build_attempt(
         provenance: ProvenanceSource::from_verified_source(control_point),
         ..ActionAttempt::default()
     })
+}
+
+const fn is_path_class(action_class: ActionClass) -> bool {
+    matches!(
+        action_class,
+        ActionClass::FileRead
+            | ActionClass::FileWrite
+            | ActionClass::FileDelete
+            | ActionClass::ConfigChange
+    )
 }
 
 pub(crate) const fn map_verdict_to_wire(verdict: Verdict) -> WireVerdict {

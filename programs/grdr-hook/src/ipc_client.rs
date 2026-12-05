@@ -34,10 +34,10 @@ use crate::ipc_transport::{
     probe_guardrails_scm, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
     verify_unix_server_path_pre,
 };
-use crate::json_lexer::bounded_utf8_prefix;
 use crate::json_scan::ScannedHookInput;
 
 pub const DEFAULT_ACK_TIMEOUT_MS: u64 = 250;
+const CODE_HOOK_REQUEST_TOO_LARGE: &str = "GRDR-HOOK-0006";
 pub const MAX_VERDICT_BUDGET_MS: u64 = 1800;
 const HANDOVER_RETRY_SLEEP_MS: u64 = 20;
 const MAX_CREDIT_FRAMES_PER_WAIT: usize = 16;
@@ -388,6 +388,9 @@ fn validate_verdict_id(
     Ok(verdict)
 }
 
+/// Sends every field whole: a request that does not fit the daemon's frame is refused, never
+/// trimmed, because a trimmed command or path could be judged on what it no longer says.
+/// `raw_payload` is the scanner's declared bounded sample, attributable through `sha256`.
 fn build_bounded_decide_request(
     input: &ScannedHookInput,
     req_id: &str,
@@ -395,13 +398,6 @@ fn build_bounded_decide_request(
     now_mono: u64,
     frame_cap: usize,
 ) -> Result<WireFrame, RoundError> {
-    let field_cap = frame_cap.saturating_div(6).max(256);
-    let target = bounded_utf8_prefix(input.target.as_bytes(), field_cap);
-    let command_line = bounded_utf8_prefix(input.command_line.as_bytes(), field_cap);
-    let cwd = bounded_utf8_prefix(input.cwd.as_bytes(), field_cap);
-    let summary = bounded_utf8_prefix(input.tool_name.as_bytes(), field_cap);
-    let raw_payload = bounded_utf8_prefix(input.raw_payload.as_bytes(), field_cap);
-
     let frame = WireFrame::with_payload(
         1,
         1,
@@ -413,18 +409,21 @@ fn build_bounded_decide_request(
                 .unwrap_or(WireControlPoint::Hook as i32),
             action_class: WireActionClass::from_fast(input.action_class) as i32,
             session_id: input.session_id.clone(),
-            target,
-            summary,
-            command_line,
-            cwd,
+            target: input.target.clone(),
+            summary: input.tool_name.clone(),
+            command_line: input.command_line.clone(),
+            cwd: input.cwd.clone(),
             sha256: input.payload_sha256.clone(),
             emitted_mono_ms: now_mono,
             tool_name: input.tool_name.clone(),
-            raw_payload: raw_payload.into_bytes(),
+            raw_payload: input.raw_payload.clone().into_bytes(),
         }),
     );
-    encode_proto_payload(&frame, frame_cap)
-        .map_err(|err| RoundError::FailClosed(format!("request-frame-too-large: {err}")))?;
+    encode_proto_payload(&frame, frame_cap).map_err(|_| {
+        RoundError::FailClosed(format!(
+            "{CODE_HOOK_REQUEST_TOO_LARGE}: the action's command or path is larger than the {frame_cap}-byte decision limit; refused rather than shortened"
+        ))
+    })?;
     Ok(frame)
 }
 
@@ -447,4 +446,52 @@ fn recv_non_credit_frame<S: grdr_wire::peer_auth::FrameStream + TimeoutConfigura
         return Ok(frame);
     }
     Err("daemon-recv-credit-flood".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json_scan::scan_hook_json;
+
+    const FRAME_CAP: usize = 1_048_576;
+
+    fn bash_input(command: &str) -> ScannedHookInput {
+        let raw = format!(
+            r#"{{"tool_name":"Bash","cwd":"/work/repo","tool_input":{{"command":"{command}"}}}}"#
+        );
+        scan_hook_json(raw.as_bytes(), "claude").expect("valid hook json")
+    }
+
+    fn sent_request(frame: &WireFrame) -> &DecideRequestFrame {
+        match frame.payload.as_ref() {
+            Some(WirePayload::DecideRequest(req)) => req,
+            other => panic!("expected DecideRequest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn long_command_past_the_old_field_share_is_sent_whole() {
+        let command = format!("echo {}", "a".repeat(FRAME_CAP / 6 + 4096));
+        let input = bash_input(&command);
+        let frame = build_bounded_decide_request(&input, "req-1", 1, 5, FRAME_CAP)
+            .unwrap_or_else(|_| panic!("a command that fits the frame must be sent"));
+        let req = sent_request(&frame);
+        assert_eq!(req.command_line, command);
+        assert_eq!(req.target, command);
+        assert_eq!(req.cwd, "/work/repo");
+        assert_eq!(req.sha256, input.payload_sha256);
+    }
+
+    #[test]
+    fn command_that_cannot_fit_the_frame_is_refused_with_a_code() {
+        let command = format!("echo {}", "a".repeat(FRAME_CAP / 2 + 1));
+        let input = bash_input(&command);
+        match build_bounded_decide_request(&input, "req-2", 1, 5, FRAME_CAP) {
+            Err(RoundError::FailClosed(reason)) => {
+                assert!(reason.starts_with(CODE_HOOK_REQUEST_TOO_LARGE), "{reason}");
+            }
+            Ok(_) => panic!("an oversized request must not be trimmed and sent"),
+            Err(_) => panic!("an oversized request must fail closed"),
+        }
+    }
 }

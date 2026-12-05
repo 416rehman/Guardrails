@@ -148,6 +148,7 @@ GRDR-DAEM-0013 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/super
 GRDR-DAEM-0014 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DAEM-0015 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/child_loop/pinned_binary.rs" }
 GRDR-DAEM-0016 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
+GRDR-DAEM-0017 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -280,6 +281,7 @@ GRDR-HOOK-0002 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan
 GRDR-HOOK-0003 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0004 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0005 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
+GRDR-HOOK-0006 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_client.rs" }
 GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }

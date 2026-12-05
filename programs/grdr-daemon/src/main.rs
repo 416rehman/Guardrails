@@ -79,8 +79,8 @@ use thiserror::Error;
 
 use crate::brand::{BrandIdentity, brand_identity};
 use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
-    supervise_children,
+    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, resolve_engine_bin,
+    retire_slot, supervise_children,
 };
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
@@ -100,6 +100,10 @@ pub(crate) enum DaemonError {
     InitFailed(String),
     #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
     RuntimeFailed(String),
+    #[error(
+        "GRDR-DAEM-0017: the Protected profile needs its policy engine, and no verified grdr-engine was found beside the daemon"
+    )]
+    EngineMissing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -252,6 +256,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
     let cli_pinned_keys =
         pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
+    let engine_bin = resolve_engine_bin(args.engine_bin.clone(), profile)?;
 
     let defaults = data_dirs(profile).ok_or_else(|| {
         DaemonError::InitFailed("brand manifest names no data directory".to_string())
@@ -312,11 +317,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let infer_bin = args.infer_bin.clone().or_else(|| {
         is_protected
             .then(|| discover_trusted_sibling("grdr-infer", is_protected))
-            .flatten()
-    });
-    let engine_bin = args.engine_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-engine", is_protected))
             .flatten()
     });
     let updater_bin = args.updater_bin.clone().or_else(|| {

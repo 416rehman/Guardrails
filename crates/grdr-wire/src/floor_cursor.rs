@@ -157,11 +157,12 @@ pub(crate) fn decode_floor_rule(cursor: &mut Cursor<'_>) -> Result<FloorRuleReco
     let match_kind = decode_match_kind(cursor.read_u8()?)?;
     let rule_id = cursor.read_nonempty_string(MAX_RULE_ID_LEN, true)?;
     let pattern = match match_kind {
-        FloorMatchKind::Any => {
+        FloorMatchKind::Any | FloorMatchKind::OnEngineLoss => {
             let pat = cursor.read_optional_string(MAX_PATTERN_LEN, true)?;
             if !pat.is_empty() {
                 return Err(FloorBinError::MalformedField {
-                    detail: "Any floor rule must carry empty pattern".to_string(),
+                    detail: "Any and on-engine-loss floor rules must carry empty pattern"
+                        .to_string(),
                 });
             }
             pat
@@ -207,6 +208,7 @@ fn decode_match_kind(raw: u8) -> Result<FloorMatchKind, FloorBinError> {
         0 => Ok(FloorMatchKind::Contains),
         1 => Ok(FloorMatchKind::Prefix),
         2 => Ok(FloorMatchKind::Any),
+        3 => Ok(FloorMatchKind::OnEngineLoss),
         other => Err(FloorBinError::MalformedField {
             detail: format!("unknown floor match kind {other}"),
         }),

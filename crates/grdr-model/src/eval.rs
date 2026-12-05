@@ -246,6 +246,33 @@ fn split_lexical_root(slash: &str) -> Option<(String, &str)> {
     Some((String::new(), slash))
 }
 
+/// Resolves a relative path `target` against the caller's absolute working directory, keeping
+/// the directory's separator style. `None` when `target` is already rooted or `cwd` is not
+/// absolute, so the caller keeps the target as given.
+pub fn resolve_against_cwd(cwd: &str, target: &str) -> Option<String> {
+    let target_slash = target.trim().replace('\\', "/");
+    let (target_root, _) = split_lexical_root(&target_slash)?;
+    if target_slash.is_empty() || !target_root.is_empty() {
+        return None;
+    }
+    let cwd = cwd.trim();
+    let cwd_slash = cwd.replace('\\', "/");
+    let (cwd_root, _) = split_lexical_root(&cwd_slash)?;
+    // `~` is not a resolved directory and `C:` alone is drive-relative.
+    if cwd_root.is_empty() || cwd_root.starts_with('~') || cwd_root.ends_with(':') {
+        return None;
+    }
+    let joined = normalize_lexical_grant_path(&format!(
+        "{}/{target_slash}",
+        cwd_slash.trim_end_matches('/')
+    ))?;
+    Some(if cwd.contains('\\') && !cwd.contains('/') {
+        joined.replace('/', "\\")
+    } else {
+        joined
+    })
+}
+
 pub(crate) fn normalize_lexical_grant_path(path: &str) -> Option<String> {
     let slash = path.replace('\\', "/");
     let (root, body) = split_lexical_root(&slash)?;
@@ -389,5 +416,28 @@ mod tests {
         tampered.rules[0].mode = Mode::Off;
         let tampered_json = serde_json::to_string(&tampered).unwrap();
         assert!(parse_verified_policy_pack_json(&tampered_json, &keys).is_err());
+    }
+
+    #[test]
+    fn resolve_against_cwd_joins_relative_targets_only() {
+        assert_eq!(
+            resolve_against_cwd("/work/repo", "../.ssh/id_rsa").as_deref(),
+            Some("/work/.ssh/id_rsa")
+        );
+        assert_eq!(
+            resolve_against_cwd("/work/repo", "./src/main.rs").as_deref(),
+            Some("/work/repo/src/main.rs")
+        );
+        assert_eq!(
+            resolve_against_cwd(r"C:\Users\dev\repo", r"..\.aws\credentials").as_deref(),
+            Some(r"C:\Users\dev\.aws\credentials")
+        );
+        assert_eq!(resolve_against_cwd("/work/repo", "/etc/passwd"), None);
+        assert_eq!(resolve_against_cwd("/work/repo", "~/.ssh/id_rsa"), None);
+        assert_eq!(resolve_against_cwd("", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("repo", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("~/repo", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("C:", "src/main.rs"), None);
+        assert_eq!(resolve_against_cwd("/", "../../etc/passwd"), None);
     }
 }

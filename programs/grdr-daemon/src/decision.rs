@@ -9,7 +9,7 @@ use grdr_wire::messages::{
     WireControlPoint, WireVerdict,
 };
 
-use crate::decision_outcome::resolve_outcome;
+use crate::decision_outcome::{EngineMiss, resolve_outcome};
 use crate::dir_guard::default_principal;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
 use crate::receipt_audit::{
@@ -126,7 +126,7 @@ impl DaemonState {
             .iter()
             .any(|id| id.starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX));
         let engine_outcome = if pre_kill_reason.is_some() || pre_frozen {
-            Err("kill-switch".to_string())
+            Err(EngineMiss::Lost("kill-switch".to_string()))
         } else {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
             let fwd = EngineForwardFrame {
@@ -144,6 +144,9 @@ impl DaemonState {
                 tool_name: req.tool_name.clone(),
                 device_id,
                 eligible_grant_ids,
+                cwd: req.cwd.clone(),
+                raw_payload: req.raw_payload.clone(),
+                sha256: req.sha256.clone(),
             };
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -316,11 +319,22 @@ fn stage_grant_spends(data: &mut DaemonData, used_ids: &[String]) -> bool {
 fn forward_to_engine_slot(
     slot_mutex: &Mutex<ChildSlot>,
     fwd: EngineForwardFrame,
-) -> Result<EngineResultFrame, String> {
-    crate::child_loop::live_link(slot_mutex)
-        .ok_or_else(|| "overload".to_string())?
+) -> Result<EngineResultFrame, EngineMiss> {
+    let link = {
+        let slot = slot_mutex
+            .lock()
+            .map_err(|_| EngineMiss::Lost("engine slot lock poisoned".to_string()))?;
+        if slot.spec.is_none() && slot.child.is_none() {
+            return Err(EngineMiss::NotDeployed);
+        }
+        slot.child
+            .as_ref()
+            .filter(|child| child.is_healthy())
+            .map(|child| child.link().clone())
+    };
+    link.ok_or_else(|| EngineMiss::Lost("overload".to_string()))?
         .forward_to_engine(fwd)
-        .map_err(|e| e.to_string())
+        .map_err(|e| EngineMiss::Lost(e.to_string()))
 }
 
 #[cfg(test)]
@@ -350,6 +364,53 @@ mod tests {
     use crate::decision_outcome::EngineOutcome;
     use grdr_model::InstallProfile;
     use grdr_wire::messages::WireActionClass;
+
+    #[test]
+    fn decide_uses_class_verdict_only_when_a_deployed_engine_is_lost() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-engine-loss-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state =
+            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
+                .unwrap();
+        let req = DecideRequestFrame {
+            request_id: "engine-loss-1".to_owned(),
+            agent: "claude-code".to_owned(),
+            session_id: "sess-engine-loss".to_owned(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::Exec as i32,
+            target: "ls -la".to_owned(),
+            command_line: "ls -la".to_owned(),
+            ..Default::default()
+        };
+        let not_deployed = state.decide_request(&req, None).unwrap();
+        assert_eq!(not_deployed.verdict, WireVerdict::Allow as i32);
+        assert_eq!(not_deployed.rule_id, "FLOOR-OVERLOAD-ALLOW");
+
+        state.engine.lock().unwrap().spec = Some(crate::supervisor::RestartSpec {
+            role: crate::supervisor::ChildRole::Engine,
+            bin_path: base.join("grdr-engine"),
+            extra_args: Vec::new(),
+            work_dir: base.join("engine-work"),
+            ladder_path: base.join("engine-ladder.bin"),
+            protected_profile: false,
+            uplink_origin: None,
+        });
+        let lost = state
+            .decide_request(
+                &DecideRequestFrame {
+                    request_id: "engine-loss-2".to_owned(),
+                    ..req
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(lost.verdict, WireVerdict::Block as i32);
+        assert_eq!(lost.rule_id, "essentials.hook-bypass");
+        assert!(lost.floor_fallback);
+        assert_eq!(lost.degraded_reason, "overload");
+    }
 
     #[test]
     fn commit_outcome_and_queue_writes_no_ask_receipt_when_queueing_fails() {

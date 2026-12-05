@@ -10,7 +10,7 @@ The daemon, the hook, the engine, the proxy, the uplink, the updater and the oth
 
 - **Frames** (`frame`, `messages`): length-prefixed, versioned messages with size caps, replay detection and timestamp expiry.
 - **Peer checks** (`peer_auth`, `peer_policy`, `peer_types`): decides whether a connecting process is allowed to talk, based on what the operating system says about it (owner, privilege, path).
-- **Floor file** (`floor_bin`): reads the signed binary rule table that [`grdr-fastpath`](../grdr-fastpath/) evaluates.
+- **Floor file** (`floor_bin`): reads the signed binary rule table that [`grdr-fastpath`](../grdr-fastpath/) evaluates. Rules match a target by substring, prefix or any target; `OnEngineLoss` records carry a class verdict that applies only while the policy engine cannot answer.
 - **Dialer** (`dialer`, `endpoint`): in isolated network mode, checks an outbound destination against an allow-list before a connection is opened.
 - **Limits** (`limits`): the frame, credit and deadline limits, read from the embedded operating limits.
 - `GRDR-WIRE-NNNN` error codes.

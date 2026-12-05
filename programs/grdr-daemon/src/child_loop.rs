@@ -4,7 +4,7 @@
 
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +14,7 @@ use grdr_os_service::ladder::{LadderAction, LadderRung};
 use grdr_peer_os::fs_open::create_private_dir_all;
 use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
 use grdr_store_local::fs_hardening::redact_path_label;
+use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
@@ -296,6 +297,19 @@ pub(crate) fn kill_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
 
 pub(crate) fn retire_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
     kill_slot_inner(slot_mutex, true);
+}
+
+/// The Protected profile never serves without a verified engine (D-15).
+pub(crate) fn resolve_engine_bin(
+    cli_engine_bin: Option<PathBuf>,
+    profile: Profile,
+) -> Result<Option<PathBuf>, DaemonError> {
+    if profile != Profile::Protected {
+        return Ok(cli_engine_bin);
+    }
+    crate::runtime_loops::discover_trusted_sibling("grdr-engine", true)
+        .map(Some)
+        .ok_or(DaemonError::EngineMissing)
 }
 
 pub(crate) fn build_engine_args(

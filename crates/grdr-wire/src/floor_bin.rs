@@ -66,6 +66,8 @@ pub enum FloorMatchKind {
     Contains = 0,
     Prefix = 1,
     Any = 2,
+    /// Class-level verdict that applies only while the policy engine cannot answer.
+    OnEngineLoss = 3,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,7 +172,20 @@ impl FloorRuleRecord {
             FloorMatchKind::Any => true,
             FloorMatchKind::Contains => ascii_contains_icase(target, &self.pattern),
             FloorMatchKind::Prefix => ascii_starts_with_icase(target, &self.pattern),
+            FloorMatchKind::OnEngineLoss => false,
         }
+    }
+
+    /// Whether this class-level directive covers `action` from `agent` while the engine is lost.
+    #[must_use]
+    pub fn applies_on_engine_loss(&self, action: FastActionClass, agent: &str) -> bool {
+        self.match_kind == FloorMatchKind::OnEngineLoss
+            && self.action_class == action
+            && (self.agents.is_empty()
+                || self
+                    .agents
+                    .iter()
+                    .any(|pat| pat.eq_ignore_ascii_case(agent)))
     }
 }
 
@@ -245,7 +260,7 @@ pub fn encode_signed_floor_table(
 
 fn encode_floor_rule(body: &mut Vec<u8>, rule: &FloorRuleRecord) -> Result<(), FloorBinError> {
     let pattern_ok = match rule.match_kind {
-        FloorMatchKind::Any => rule.pattern.is_empty(),
+        FloorMatchKind::Any | FloorMatchKind::OnEngineLoss => rule.pattern.is_empty(),
         FloorMatchKind::Contains | FloorMatchKind::Prefix => {
             !rule.pattern.is_empty() && rule.pattern.len() <= MAX_PATTERN_LEN
         }

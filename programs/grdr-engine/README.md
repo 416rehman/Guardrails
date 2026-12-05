@@ -10,6 +10,7 @@ Only the daemon. You do not start it yourself except to test.
 
 - Reads framed messages from standard input and writes answers to standard output, over pipes the daemon created.
 - Runs the policy engine ([`grdr-core`](../../crates/grdr-core/)) with the loaded packs, Grants and kill switch.
+- Resolves a relative file path against the working directory the daemon forwards, so path rules see where the file really is.
 - Keeps session state, such as what a session already read, in a bounded least-recently-used table (`--max-sessions`).
 - Holds no signing keys. It returns unsigned results and records, and the daemon signs and stores them.
 

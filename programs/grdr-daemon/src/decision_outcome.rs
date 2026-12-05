@@ -12,9 +12,18 @@ use jiff::Timestamp;
 use crate::approval_ops::available_step_up;
 use crate::decision::{ApprovalRequirement, DecisionFreeze};
 use crate::dir_guard::scrub_p8_text;
+use crate::floor_compiler::EngineAnswer;
 use crate::grant_ops::verify_matching_active_grant;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
 use crate::types::DecisionOrigin;
+
+/// Why the engine gave no result for a decision.
+pub(crate) enum EngineMiss {
+    /// No engine is deployed on this install.
+    NotDeployed,
+    /// The deployed engine is down, restarting, over its queue cap or bypassed.
+    Lost(String),
+}
 
 pub(crate) struct EngineOutcome {
     pub(crate) verdict: WireVerdict,
@@ -32,7 +41,7 @@ pub(crate) fn resolve_outcome(
     guard: &mut DaemonData,
     req: &DecideRequestFrame,
     freeze: Option<DecisionFreeze>,
-    engine_outcome: Result<EngineResultFrame, String>,
+    engine_outcome: Result<EngineResultFrame, EngineMiss>,
     now: Timestamp,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
@@ -150,12 +159,17 @@ pub(crate) fn resolve_outcome(
                 approval: approval.filter(|_| verdict == WireVerdict::Ask),
             }
         }
-        Err(err_reason) => {
+        Err(miss) => {
+            let (engine, err_reason) = match miss {
+                EngineMiss::NotDeployed => (EngineAnswer::NotDeployed, "no engine deployed".into()),
+                EngineMiss::Lost(reason) => (EngineAnswer::Lost, reason),
+            };
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
                 &req.agent,
                 &req.target,
                 &req.command_line,
+                engine,
             );
             let verdict = match fast_v {
                 FastVerdict::Allow => WireVerdict::Allow,

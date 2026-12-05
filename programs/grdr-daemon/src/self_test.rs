@@ -109,6 +109,7 @@ pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Resul
         &req.agent,
         &req.target,
         &req.command_line,
+        crate::floor_compiler::EngineAnswer::NotDeployed,
     );
     if v != FastVerdict::Deny {
         return Err(DaemonError::RuntimeFailed(
