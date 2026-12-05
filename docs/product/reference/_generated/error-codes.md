@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (593 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (600 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -204,10 +204,15 @@ Generated automatically from `contracts/codes/registry.toml` (593 registered cod
 | `GRDR-ENGINE-0005` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
-| `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_state.rs` |
+| `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_credential.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
 | `GRDR-ENROL-0004` | `grdr-server` | `programs/grdr-server/src/store/device_credentials.rs` |
 | `GRDR-ENROL-0005` | `grdr-server` | `programs/grdr-server/src/store/device_credentials.rs` |
+| `GRDR-ENROL-0006` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
+| `GRDR-ENROL-0007` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
+| `GRDR-ENROL-0008` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
+| `GRDR-ENROL-0009` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
+| `GRDR-ENROL-0010` | `grdr-server` | `programs/grdr-server/src/store/device_admission.rs` |
 | `GRDR-EXP-0001` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0002` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
@@ -565,6 +570,8 @@ Generated automatically from `contracts/codes/registry.toml` (593 registered cod
 | `GRDR-UPLINK-0013` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0014` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0015` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+| `GRDR-UPLINK-0016` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+| `GRDR-UPLINK-0017` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-WIN-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_discovery.rs` |
 | `GRDR-WIN-0002` | `grdr-agents` | `crates/grdr-agents/src/windows_process_parse.rs` |
 | `GRDR-WINSENS-0001` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |

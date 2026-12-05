@@ -12,17 +12,19 @@ use std::process::ExitCode;
 use certs::{TlsCertFiles, absolute, mounted_identity, read_ca, setup_failure};
 use clap::{Args, ValueEnum};
 use grdr_model::CodedError;
+use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, sync_parent_dir};
 use grdr_ports::server_boot::TlsCaKeys;
 use grdr_server_config::render::{
     InstalledDefaults, RenderApiBoot, RenderBootConfig, RenderOperatorBoot, RenderServerBoot,
     RenderTlsBoot, is_unconfigured_defaults, read_installed_defaults,
 };
+use grdr_server_config::state_layout::{SIGNING_KEY_FILE, load_or_create_deployment_id};
 use grdr_server_config::{
     BOOT_CONFIG_PATH_ENV, BootFileKind, BootSettings, CODE_BOOT_CONFIG_UNREADABLE,
     check_distinct_tls_hosts, check_listeners_distinct,
 };
-use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile};
+use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose,
@@ -31,10 +33,13 @@ use time::{Duration, OffsetDateTime};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use crate::enrol_tls::https_origin;
+use crate::enrol_tls::{OriginTrust, https_origin};
 use crate::fs_safe::{
     atomic_write_bytes, ensure_private_target_dir, secure_remove_dir_tree_nofollow,
 };
+
+/// The private CA certificate `--tls private-ca` writes beside the server's certificates.
+const PRIVATE_CA_FILE: &str = "ca.pem";
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum TlsMode {
@@ -102,7 +107,11 @@ pub fn run(args: &InitArgs) -> ExitCode {
 }
 
 fn initialise(args: &InitArgs) -> Result<(PathBuf, PathBuf), String> {
-    let origin = https_origin(&args.server_origin).map_err(|err| err.to_string())?;
+    let trust = match (args.tls, args.ca_file.as_ref()) {
+        (TlsMode::PrivateCa, _) | (TlsMode::Mounted, Some(_)) => OriginTrust::PinnedRoots,
+        (TlsMode::Mounted, None) => OriginTrust::PublicRoots,
+    };
+    let origin = https_origin(&args.server_origin, trust).map_err(|err| err.to_string())?;
     let console_host = origin.host_str().ok_or("missing console host")?.to_owned();
     let operator_host = args.operator_host.to_string();
     check_distinct_tls_hosts(&console_host, &operator_host).map_err(|err| err.to_string())?;
@@ -280,22 +289,14 @@ fn write_installation(
     let (enrol_token_file, enrol_token) = write_token(material, "enrol-token")?;
     let enrol_path = material.join("enrol.toml");
     let public_url = origin.origin().ascii_serialization();
-    let enrol_bytes = Zeroizing::new(
-        toml::to_string(&EnrolmentFile {
-            version: ENROLMENT_FILE_VERSION,
-            server_origin: public_url.clone(),
-            token: enrol_token.to_string(),
-            server_tls_anchors: ca,
-        })
-        .map_err(|_| "cannot encode enrolment file")?,
-    );
+    let enrol_bytes = signed_enrolment_file(data, &public_url, &enrol_token, ca)?;
     let max_credential_bytes = limits.enrolment_credential_max_bytes;
     if u64::try_from(enrol_bytes.len()).map_err(|err| err.to_string())? > max_credential_bytes {
         return Err("enrolment file exceeds the size limit".into());
     }
     write(&enrol_path, enrol_bytes.as_bytes(), true)?;
     let ca_file = match args.tls {
-        TlsMode::PrivateCa => None,
+        TlsMode::PrivateCa => Some(material.join(PRIVATE_CA_FILE)),
         TlsMode::Mounted => args.ca_file.as_deref().map(absolute).transpose()?,
     };
     let boot = RenderBootConfig {
@@ -341,6 +342,38 @@ fn write_installation(
     Ok(enrol_path)
 }
 
+/// `enrol.toml`: the enrolment key and the server's identity, signed with the fleet key the
+/// server will load from `data`, so a joining machine pins that key before it asks the server.
+fn signed_enrolment_file(
+    data: &Path,
+    public_url: &str,
+    token: &str,
+    tls_anchors: Option<String>,
+) -> Result<Zeroizing<String>, String> {
+    let fleet_key = grdr_crypto::load_or_create_keypair(&data.join(SIGNING_KEY_FILE))
+        .map_err(|_| "cannot create the server signing key")?;
+    let server = ServerIdentity {
+        server_origin: public_url.to_owned(),
+        deployment_id: load_or_create_deployment_id(data)?,
+        fleet_key: fleet_key.public_info_for(&KeyPurpose::fleet_delegable()),
+        server_tls_anchors: tls_anchors,
+        server_spki_pins: Vec::new(),
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+    };
+    let file = EnrolmentFile {
+        version: ENROLMENT_FILE_VERSION,
+        token: token.to_owned(),
+        signature: server
+            .sign(&fleet_key)
+            .map_err(|_| "cannot sign the enrolment file")?,
+        server,
+    };
+    toml::to_string(&file)
+        .map(Zeroizing::new)
+        .map_err(|_| "cannot encode enrolment file".into())
+}
+
 fn private_ca(
     material: &Path,
     ca_keys: &dyn TlsCaKeys,
@@ -363,7 +396,7 @@ fn private_ca(
     let issuer = CertifiedIssuer::self_signed(params, ca_key)
         .map_err(|_| setup_failure("failed to self-sign CA certificate"))?;
     let ca_pem = issuer.pem();
-    write(&material.join("ca.pem"), ca_pem.as_bytes(), false)?;
+    write(&material.join(PRIVATE_CA_FILE), ca_pem.as_bytes(), false)?;
     let console = issue_leaf(material, "console", console_host, &issuer, now, leaf_days)?;
     let operator = issue_leaf(material, "operator", operator_host, &issuer, now, leaf_days)?;
     Ok((console, operator, ca_pem))
@@ -483,15 +516,27 @@ mod tests {
         assert_ne!(file.token, console_token);
         assert_ne!(file.token, operator_token);
         assert!(!text.contains(&file.token));
-        assert_eq!(file.server_origin, "https://guardrails.example:8443");
+        let identity = file.verified_identity().expect("signed by its fleet key");
+        assert_eq!(identity.server_origin, "https://guardrails.example:8443");
+        let fleet_key =
+            grdr_crypto::load_or_create_keypair(&data_dir.join(SIGNING_KEY_FILE)).expect("key");
+        assert_eq!(
+            identity.fleet_key.public_key_b64,
+            fleet_key.public_key_b64()
+        );
+        assert_eq!(
+            identity.deployment_id,
+            load_or_create_deployment_id(&data_dir).expect("deployment id")
+        );
         assert_eq!(
             boot.public_origin("0.0.0.0:8443".parse().expect("bind"))
                 .expect("public origin")
                 .as_str(),
-            file.server_origin.as_str()
+            identity.server_origin.as_str()
         );
         assert!(
-            file.server_tls_anchors
+            identity
+                .server_tls_anchors
                 .as_ref()
                 .is_some_and(|pem| pem.contains("BEGIN CERTIFICATE"))
         );
@@ -585,12 +630,14 @@ mod tests {
             "--server-origin",
             "https://127.0.0.1:8443",
             "--operator-host",
-            "localhost",
+            "ops.guardrails.example",
+            "--tls",
+            "mounted",
         ])
         .expect("loopback init args");
         assert!(
             initialise(&loopback_cmd.args)
-                .expect_err("loopback origin rejected")
+                .expect_err("loopback origin without a pinned root")
                 .contains("loopback")
         );
         assert!(

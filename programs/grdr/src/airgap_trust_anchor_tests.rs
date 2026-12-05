@@ -104,27 +104,8 @@ fn a_bundle_carrying_a_threshold_signed_root_moves_the_pin_without_root_flag() {
     let _ = fs::remove_dir_all(&base);
 }
 
-fn join(base: &Path, state: &Path, project_root_fingerprint: Option<&str>) {
-    let enrol_file = base.join(format!("enrol-{}.json", uuid::Uuid::now_v7().simple()));
-    let mut doc = serde_json::json!({
-        "token": format!("enrol-token-{}", uuid::Uuid::now_v7().simple()),
-        "server_url": "https://server.airgap.test:8443",
-    });
-    if let Some(fp) = project_root_fingerprint {
-        doc["project_root_fingerprint"] = serde_json::Value::from(fp);
-    }
-    fs::write(&enrol_file, serde_json::to_vec(&doc).unwrap()).unwrap();
-    execute_join(&JoinOptions {
-        server: "https://server.airgap.test:8443".into(),
-        enrol_file: Some(enrol_file),
-        readers: Vec::new(),
-        packs_dir: None,
-        backfill: false,
-        network_mode: NetworkMode::Isolated,
-        allow_patterns: vec![".airgap.test".into()],
-        state_dir: Some(state.to_path_buf()),
-    })
-    .unwrap();
+fn join(_base: &Path, state: &Path, project_root_fingerprint: Option<&str>) {
+    crate::enrol_state::write_enrolled_record_for_tests(state, project_root_fingerprint, None);
 }
 
 #[test]

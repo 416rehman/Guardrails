@@ -126,6 +126,8 @@ pub enum LocalCommandKind {
     GetApproval = 15,
     AnswerApproval = 16,
     PrepareQueuedApproval = 17,
+    Join = 18,
+    Leave = 19,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

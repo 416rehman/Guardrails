@@ -144,6 +144,43 @@ pub fn validate_x509_ca_der_at(
     Ok(summary)
 }
 
+/// The DER `SubjectPublicKeyInfo` of a certificate: the bytes an SPKI pin hashes (RFC 7469).
+pub fn x509_spki_der(der: &[u8]) -> Result<&[u8], &'static str> {
+    let (cert_tag, cert_val, _, _) = read_der_tlv(der)?;
+    if cert_tag != 0x30 {
+        return Err("Outer certificate is not a SEQUENCE.");
+    }
+    let (tbs_tag, tbs_val, _, _) = read_der_tlv(cert_val)?;
+    if tbs_tag != 0x30 {
+        return Err("TBSCertificate is not a SEQUENCE.");
+    }
+    let (first_tag, _, _, after_first) = read_der_tlv(tbs_val)?;
+    let mut cursor = if first_tag == 0xA0 {
+        after_first
+    } else {
+        tbs_val
+    };
+    for expected in [0x02u8, 0x30, 0x30, 0x30, 0x30] {
+        let (tag, _, _, rest) = read_der_tlv(cursor)?;
+        if tag != expected {
+            return Err("Unexpected TBSCertificate field before the SPKI.");
+        }
+        cursor = rest;
+    }
+    let (spki_tag, _, spki_full, _) = read_der_tlv(cursor)?;
+    if spki_tag != 0x30 {
+        return Err("Invalid TBSCertificate SPKI tag.");
+    }
+    Ok(spki_full)
+}
+
+/// The hex SHA-256 of a certificate's `SubjectPublicKeyInfo`, the form SPKI pins take.
+pub fn x509_spki_sha256_hex(der: &[u8]) -> Result<String, &'static str> {
+    Ok(grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(
+        x509_spki_der(der)?,
+    )))
+}
+
 pub fn parse_x509_der_meta(der: &[u8]) -> Result<X509CaMeta<'_>, &'static str> {
     let (cert_tag, cert_val, _, cert_trail) = read_der_tlv(der)?;
     if cert_tag != 0x30 || !cert_trail.is_empty() {

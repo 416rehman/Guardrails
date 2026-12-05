@@ -16,8 +16,8 @@ use reqwest::Client;
 use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 
 use crate::allowlist::{
-    AllowEntry, PrivateAddressPolicy, ValidatedProxyHost, parse_https_target, parse_proxy_host,
-    validate_private_server_origin,
+    AllowEntry, ParsedHttpsTarget, PrivateAddressPolicy, ValidatedProxyHost, parse_https_target,
+    parse_proxy_host,
 };
 use crate::dialer_ladder::{insert_ladder_probe, push_channel_for_rung};
 use crate::dialer_policy::{
@@ -25,6 +25,7 @@ use crate::dialer_policy::{
     resolve_active_proxy, validate_candidate_ips,
 };
 use crate::error::{UplinkError, UplinkHealthCondition};
+use crate::private_origin::PrivateServerOrigins;
 use crate::tls_pin::{
     ClientIdentity, TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy,
     apply_tls_options_to_builder, same_host,
@@ -51,7 +52,7 @@ pub struct Dialer {
     network_mode: NetworkMode,
     proxy: ProxySelection,
     private_policy: PrivateAddressPolicy,
-    allowed_private_server_origins: Vec<AllowEntry>,
+    allowed_private_server_origins: PrivateServerOrigins,
     tls_pins: TlsPinPolicy,
     tls_options: TlsTransportOptions,
     proxy_resolver: Option<Arc<dyn ProxyResolver>>,
@@ -68,7 +69,7 @@ impl std::fmt::Debug for Dialer {
             .field("private_policy", &self.private_policy)
             .field(
                 "allowed_private_server_origins",
-                &self.allowed_private_server_origins.len(),
+                &self.allowed_private_server_origins.entries().len(),
             )
             .field("tls_pins", &self.tls_pins)
             .field("tls_options", &self.tls_options)
@@ -86,7 +87,7 @@ impl Dialer {
             network_mode,
             proxy,
             private_policy: PrivateAddressPolicy::BlockPrivateAndLinkLocal,
-            allowed_private_server_origins: Vec::new(),
+            allowed_private_server_origins: PrivateServerOrigins::default(),
             tls_pins: TlsPinPolicy::default(),
             tls_options: TlsTransportOptions::default(),
             proxy_resolver: None,
@@ -137,11 +138,16 @@ impl Dialer {
         mut self,
         origins: Vec<AllowEntry>,
     ) -> Result<Self, UplinkError> {
-        for entry in &origins {
-            validate_private_server_origin(entry)?;
-        }
-        self.allowed_private_server_origins = origins;
+        self.allowed_private_server_origins = PrivateServerOrigins::configured(origins)?;
         Ok(self)
+    }
+
+    /// Permit exactly the origin of a server whose TLS chains to an administrator-pinned root,
+    /// loopback included, so a pinned self-hosted server on the same machine stays reachable.
+    #[must_use]
+    pub fn with_pinned_server_origin(mut self, target: &ParsedHttpsTarget) -> Self {
+        self.allowed_private_server_origins = PrivateServerOrigins::pinned(target);
+        self
     }
 
     /// Attach an explicit [`ProxyResolver`] port overriding OS proxy discovery.

@@ -301,7 +301,7 @@ pub(crate) fn handle_local_reload(
             ..
         }) => {
             if !ev.degraded_reason.is_empty() && ev.checkin_blob.is_empty() {
-                crate::uplink::record_worker_refusal(state, &ev.degraded_reason);
+                crate::uplink::record_worker_refusal(state, &ev.error_code);
                 return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&ev.degraded_reason));
             }
             if !ev.checkin_blob.is_empty()

@@ -27,7 +27,9 @@ cargo run -p grdr-uplink -- herd-sim --devices 1000000 --cells 100 --duration-se
 
 ## Managed endpoint setup
 
-Provision the daemon's enrolment record with the fleet's HTTPS origin, deployment ID and public verification key. For first enrolment, place `uplink-config.json` in the daemon's private data directory with `server_url`, `deployment_id` and `enroll_token`. The origin and deployment ID must match the enrolment record. The daemon gives the uplink a short-lived transport key over the inherited channel. The uplink presents the secret only after verifying that the fleet requires enrolment. Once the device checks in, remove the file. Later reports use the device credential.
+Run `grdr join <server>` with the `enrol.toml` from the console (`--enrol-file`), or the enrolment key in `GRDR_ENROL_KEY` or a `--key-file`. The command proves the key to the server, and the service writes the enrolment record and a private `uplink-config.json` with the server origin, deployment ID and key, then starts the uplink. The service deletes `uplink-config.json` when the join settles, is rolled back or is cancelled, and at start when no join is running. The daemon gives the uplink a short-lived transport key over the inherited channel. The uplink presents the key only after the server says the device is not enrolled yet. When the first check-in verifies, the join is complete; if the server refuses the key or the join times out, the service restores the previous record and deletes the key. Later reports use the device credential.
+
+When the server's TLS root or certificate key is pinned, the uplink also admits that server's own private or loopback address, and nothing wider. Through an HTTPS proxy, the uplink still checks the server's certificate against the pinned root and SPKI pins. The check-in reply tells the service whether the machine is admitted or waits for approval. HTTP 4xx answers other than 408 and 429 are final refusals (`GRDR-UPLINK-0016`) and are not retried.
 
 ## Related
 

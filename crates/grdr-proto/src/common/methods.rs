@@ -313,6 +313,42 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
     ),
     rpc!(
         INVENTORY_SVC,
+        "ListDeviceAdmissions",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+        IdempotencyLevel::NoSideEffects,
+        "inventory:read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "ApproveDeviceAdmission",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+        IdempotencyLevel::Unknown,
+        "keys:write",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Consequence,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "ReleaseDevice",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
+        IdempotencyLevel::Unknown,
+        "keys:write",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Consequence,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
         "DeviceCheckin",
         "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
         IdempotencyLevel::Unknown,

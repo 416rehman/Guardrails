@@ -77,6 +77,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "credential_file_max_bytes",
             "audit_scan_max_bytes",
             "verify_timeout_ms",
+            "join_timeout_ms",
+            "join_checkin_interval_ms",
         ],
     ),
     (

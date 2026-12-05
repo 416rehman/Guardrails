@@ -184,9 +184,7 @@ pub(crate) fn post_checkin(
             pool.post_bounded_json(client, &target, &directive.request_json, &request, &auth)?;
         return Ok((headers, body, request));
     }
-    Err(UplinkError::Transport {
-        detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
-    })
+    Err(UplinkError::from_status(status))
 }
 
 fn enrolment_destination_matches(configured_url: Option<&str>, checkin_url: &str) -> bool {
@@ -413,6 +411,7 @@ mod tests {
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             )],
             tls_pins: Vec::new(),
+            enrolment: None,
         };
         let checkin_bytes =
             serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");
@@ -506,6 +505,7 @@ mod tests {
             device_public_key: None,
             last_refusal: None,
             server_tls: None,
+            leaving: false,
         })
         .expect("req json");
 

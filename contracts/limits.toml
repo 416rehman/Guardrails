@@ -56,6 +56,10 @@ record_max_bytes = 65536
 credential_file_max_bytes = 65536
 audit_scan_max_bytes = 16777216
 verify_timeout_ms = 15000
+# How long the service waits for the server to admit a joining machine before it stays standalone.
+join_timeout_ms = 30000
+# How often the service checks in while a join waits for admission.
+join_checkin_interval_ms = 2000
 
 [endpoint.prompts]
 median_per_dev_day = 3

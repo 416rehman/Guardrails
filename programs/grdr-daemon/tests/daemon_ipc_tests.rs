@@ -11,7 +11,9 @@ use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
-use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
+use grdr_model::enrolment::{
+    CaptureLevel, DeviceAdmission, DeviceLifecycleState, ENROLMENT_RECORD_FILE, LOCAL_ORG_ID,
+};
 use grdr_model::{
     ActionClass, ApprovalGrade, ApprovalState, Grant, GrantScope, InstallProfile, KillSwitchState,
     LocalApproval, Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, verify_receipt,
@@ -1423,12 +1425,12 @@ fn enrolled_record_json() -> Result<String, serde_json::Error> {
         server_url: FLEET_SERVER.to_owned(),
         profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
-        local_org_alias: "org_local_standalone".to_owned(),
+        local_org_alias: LOCAL_ORG_ID.to_owned(),
         server_org_id: "org_test".to_owned(),
         readers: Vec::new(),
         locked_rules: Vec::new(),
+        admission: DeviceAdmission::Admitted,
         backfill_audit: false,
-        enrolled_user: None,
         history_preserved_entries: 0,
         joined_at: Timestamp::UNIX_EPOCH,
         project_root_fingerprint: None,
@@ -1441,7 +1443,7 @@ fn standalone_record_json() -> Result<String, serde_json::Error> {
     record_json(&DeviceLifecycleState::Standalone {
         profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
-        local_org_id: "org_local_standalone".to_owned(),
+        local_org_id: LOCAL_ORG_ID.to_owned(),
         history_preserved_entries: 0,
         updated_at: Timestamp::UNIX_EPOCH,
     })

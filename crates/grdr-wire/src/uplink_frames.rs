@@ -40,4 +40,12 @@ pub struct UplinkEventFrame {
     /// Base64 JSON of the response key certificate that vouches for the signature.
     #[prost(string, tag = "9")]
     pub checkin_response_cert_b64: String,
+    /// The `GRDR-<AREA>-<NNNN>` code of the failure `degraded_reason` describes, empty when the
+    /// event reports no failure. Readers decide on the code, never on the text.
+    #[prost(string, tag = "10")]
+    pub error_code: String,
+    /// The failure is one a retry cannot fix: the server refused the request, or its reply failed
+    /// the pinned fleet trust.
+    #[prost(bool, tag = "11")]
+    pub refusal_final: bool,
 }

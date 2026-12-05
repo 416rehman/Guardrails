@@ -312,6 +312,8 @@ impl DaemonState {
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
             endpoint_gaps: Vec::new(),
+            join: None,
+            server_enrolment: crate::types::ServerEnrolment::default(),
         };
         let grants = std::mem::take(&mut data.grants);
         data.grants = grants

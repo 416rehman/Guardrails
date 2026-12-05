@@ -352,7 +352,17 @@ async fn fips_provider_filters_unapproved_algorithms_and_enrolment_rejects_non_c
     ));
     let non_ca = format!("-----BEGIN CERTIFICATE-----\n{leaf_b64}\n-----END CERTIFICATE-----\n");
     assert!(matches!(
-        verify_enrolment(target, "enrol-tok", Some(&non_ca), Duration::from_secs(2)).await,
+        verify_enrolment(
+            target,
+            "enrol-tok",
+            crate::EnrolmentTlsTrust {
+                anchors: Some(&non_ca),
+                spki_pins: &[],
+            },
+            Duration::from_secs(2),
+            64 * 1024
+        )
+        .await,
         Err(EgressError::Settings(_))
     ));
 }

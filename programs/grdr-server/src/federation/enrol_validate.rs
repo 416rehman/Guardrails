@@ -3,6 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Extension, State};
+use grdr_model::enrolment_join::JoinCommand;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthContext;
@@ -129,31 +130,77 @@ pub async fn check_golden_image_prepare(
     }))
 }
 
+/// An Intune script must join with the one `grdr join` command line the console renders
+/// ([`JoinCommand::powershell`]) and must not carry the enrolment key as an argument.
 fn validate_intune_script(body: &str) -> Result<Vec<String>, FedError> {
-    let mut has_profile = false;
-    let mut has_token = false;
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim().trim_start_matches('$').to_ascii_lowercase();
-            let val = v.trim().trim_matches(['"', '\'']);
-            if key == "install_profile" && matches!(val, "protected" | "user" | "standard") {
-                has_profile = true;
-            }
-            if key == "enrollment_token" && !val.is_empty() {
-                has_token = true;
-            }
-        }
-    }
-    if !has_profile || !has_token {
+    let lowered = body.to_ascii_lowercase();
+    if lowered.contains("enrollment_token") || lowered.contains(" --key") {
         return Err(api_bad_request(
-            "Intune script requires structured install_profile and non-empty enrollment_token assignments",
+            "Intune script passes the enrolment key on a command line; carry it in the enrolment file",
         ));
     }
-    Ok(vec![
-        "intune_ps_install_profile".to_string(),
-        "intune_enrollment_token".to_string(),
-    ])
+    let joins = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("& "))
+        .filter_map(parse_powershell_join)
+        .count();
+    if joins != 1 {
+        return Err(api_bad_request(
+            "Intune script must run exactly one `grdr join <server> --enrol-file <file>` as the console renders it",
+        ));
+    }
+    Ok(vec!["intune_join_command".to_string()])
+}
+
+/// The join command `line` names, when the line is exactly its PowerShell rendering.
+fn parse_powershell_join(line: &str) -> Option<()> {
+    let words = powershell_words(line.strip_prefix("& ")?)?;
+    let [program, verb, server_url, flag, enrol_file] = words.as_slice() else {
+        return None;
+    };
+    if verb != "join" || flag != JoinCommand::ENROL_FILE_FLAG {
+        return None;
+    }
+    let rendered = JoinCommand {
+        program,
+        server_url,
+        enrol_file,
+    }
+    .powershell();
+    (rendered == line).then_some(())
+}
+
+/// Splits PowerShell words quoted as `'literal'` (`''` escapes a quote) or `"expandable"`
+/// (`` ` `` escapes the next character); any unquoted word is refused.
+fn powershell_words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if(|c| *c == ' ').is_some() {}
+        let Some(quote) = chars.next() else {
+            return Some(words);
+        };
+        let mut word = String::new();
+        match quote {
+            '\'' => loop {
+                match chars.next()? {
+                    '\'' if chars.next_if_eq(&'\'').is_some() => word.push('\''),
+                    '\'' => break,
+                    c => word.push(c),
+                }
+            },
+            '"' => loop {
+                match chars.next()? {
+                    '`' => word.push(chars.next()?),
+                    '"' => break,
+                    c => word.push(c),
+                }
+            },
+            _ => return None,
+        }
+        words.push(word);
+    }
 }
 
 fn validate_xml_plist(
@@ -285,4 +332,38 @@ fn is_windows_os(os: &str) -> bool {
         || lower.starts_with("win32")
         || lower.starts_with("win10")
         || lower.starts_with("win11")
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::MdmFormat;
+
+    use super::validate_intune_script;
+    use crate::store::connect_mdm_scripts::{ScriptMaterial, render_join_script};
+
+    #[test]
+    fn the_rendered_intune_script_validates_and_an_inline_key_does_not() {
+        let material = ScriptMaterial {
+            origin: "https://grdr.example.test",
+            enrol_file: "version = 2
+",
+            key_in_file: true,
+        };
+        let script = render_join_script(MdmFormat::IntuneWin32, &material)
+            .expect("render")
+            .expect("script")
+            .payload;
+        assert!(validate_intune_script(&script).is_ok());
+        let inline = script.replace("'--enrol-file'", "'--key' 'secret'");
+        assert!(validate_intune_script(&inline).is_err());
+        let legacy = "$install_profile = \"standard\"
+$enrollment_token = \"grdr_wk_x\"
+";
+        assert!(validate_intune_script(legacy).is_err());
+        let doubled = format!(
+            "{script}
+{script}"
+        );
+        assert!(validate_intune_script(&doubled).is_err());
+    }
 }

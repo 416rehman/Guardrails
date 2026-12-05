@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
+use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::{AuditEntry, CodedError, Device, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,6 @@ pub struct AdmitDeploymentKeyRequest {
     pub hostname: String,
     pub boot_id: String,
     pub public_key_b64: String,
-    pub approve_admission: Option<bool>,
     /// The person the device is enrolled for. Only an admission by a principal who may write
     /// identities binds it; the device's own check-ins never do.
     #[serde(default)]
@@ -123,7 +123,15 @@ pub async fn admit_deployment_key(
     let (deployment_key, rollback) = st
         .app
         .admit_endpoint(&req.deployment_key_id, &req.device_id, &trusted_key, |dk| {
-            deployment_profile_from_str(&dk.install_profile).map(|_| ())
+            let profile = deployment_profile_from_str(&dk.install_profile)?;
+            // The key's policy decides admission; a user-profile machine always waits.
+            Ok(
+                if dk.requires_approval || profile != InstallProfile::Protected {
+                    DeviceAdmission::Pending
+                } else {
+                    DeviceAdmission::Admitted
+                },
+            )
         })
         .map_err(|err| {
             if err.code == grdr_model::error::CODE_NOT_FOUND {
@@ -141,12 +149,12 @@ pub async fn admit_deployment_key(
     let profile = deployment_profile_from_str(&deployment_key.install_profile)
         .map_err(|err| api_bad_request(&err.message))?;
     let essentials_locked = profile == InstallProfile::Protected;
-    let initial_state =
-        if req.approve_admission == Some(true) && profile == InstallProfile::Protected {
-            ServerEnrolmentState::Admitted
-        } else {
-            ServerEnrolmentState::Pending
-        };
+    let initial_state = if !deployment_key.requires_approval && profile == InstallProfile::Protected
+    {
+        ServerEnrolmentState::Admitted
+    } else {
+        ServerEnrolmentState::Pending
+    };
     let cert = (initial_state == ServerEnrolmentState::Admitted).then(|| BootKeyCertificate {
         device_id: req.device_id.clone(),
         boot_id: req.boot_id.clone(),

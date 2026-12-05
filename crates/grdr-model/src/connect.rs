@@ -30,6 +30,12 @@ pub struct DeploymentKey {
     pub created_at: String,
     pub expires_at: String,
     pub created_by: String,
+    /// An administrator approves each machine that joins with this key.
+    #[serde(default)]
+    pub requires_approval: bool,
+    /// Who can read the activity of machines that join with this key.
+    #[serde(default)]
+    pub readers: Vec<String>,
 }
 
 impl DeploymentKey {
@@ -54,6 +60,10 @@ pub struct CreateDeploymentKeyRequest {
     pub install_profile: String,
     pub max_uses: u32,
     pub ttl_days: u32,
+    #[serde(default)]
+    pub requires_approval: bool,
+    #[serde(default)]
+    pub readers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +101,10 @@ pub struct MdmRenderRequest {
     pub deployment_key_id: Option<String>,
     pub include_browser_extension: bool,
     pub update_authority: String,
+    /// The plaintext enrolment key the rendered script carries; it must belong to
+    /// `deployment_key_id`. Without it the script reads the key from the MDM's secret channel.
+    #[serde(default, skip_serializing)]
+    pub enrolment_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +223,8 @@ mod tests {
             created_at: "2026-11-01T00:00:00Z".into(),
             expires_at: expires_at.into(),
             created_by: "secops@acme.dev".into(),
+            requires_approval: false,
+            readers: Vec::new(),
         }
     }
 

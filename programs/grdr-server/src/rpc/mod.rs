@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub mod activity;
+pub mod device_admission;
 pub mod device_keys;
 pub mod inventory;
 pub(crate) mod inventory_checkin;

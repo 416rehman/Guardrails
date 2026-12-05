@@ -346,14 +346,21 @@ pub(crate) fn local_caller_access(
         uid: peer.uid(),
         win_elevated_admin,
     };
-    if is_privileged_local_caller_with_context(
-        &claims,
-        expected_win_sid.as_deref(),
-        my_uid,
-        agent_lineage,
-    ) {
+    access_for_claims(&claims, expected_win_sid.as_deref(), my_uid, agent_lineage)
+}
+
+/// The access a local caller gets: privileged administrators get everything, a protected-profile
+/// caller outside any agent's process tree may step up, everyone else reads status. A caller an
+/// agent started never gets more than read access.
+pub(crate) fn access_for_claims(
+    claims: &LocalCallerClaims<'_>,
+    expected_win_sid: Option<&str>,
+    my_uid: u32,
+    agent_lineage: bool,
+) -> LocalAccess {
+    if is_privileged_local_caller_with_context(claims, expected_win_sid, my_uid, agent_lineage) {
         LocalAccess::Privileged
-    } else if peer.profile() == Profile::Protected && !agent_lineage {
+    } else if claims.profile == Profile::Protected && !agent_lineage {
         LocalAccess::StepUp
     } else {
         LocalAccess::ReadOnly

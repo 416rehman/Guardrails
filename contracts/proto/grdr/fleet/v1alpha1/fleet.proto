@@ -177,7 +177,8 @@ message PendingCommandsResponse {
   reserved 900 to 999;
 }
 
-// Device enrolment endpoint.
+// Device enrolment endpoint. Not served: a device enrols with its first
+// DeviceCheckin carrying the enrolment key (ADR-0058).
 service EnrolService {
   // Enrols a device and issues initial organisation binding and trust certificates.
   rpc Enrol(EnrolRequest) returns (EnrolResponse);

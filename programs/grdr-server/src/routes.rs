@@ -96,8 +96,8 @@ pub fn build_console_router_with_federation(
     let verify_limiter = rest::rate_limit::TenantRateLimiter::new(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
     );
-    let verify_state = auth::EnrolmentVerifyState {
-        expected: security.enroll_token.clone(),
+    let verify_state = crate::enrolment_verify::EnrolmentVerifyState {
+        app: state.clone(),
         limiter: verify_limiter,
         rate_per_min_per_ip: state.limits.server.enrolment.verify_rate_per_min_per_ip,
         window_secs: i64::try_from(state.limits.server.rest.rate_limit_window_secs)
@@ -106,7 +106,7 @@ pub fn build_console_router_with_federation(
     let enrolment_verify = Router::new()
         .route(
             ENROLMENT_VERIFY_PATH,
-            post(auth::verify_enrolment_credential),
+            post(crate::enrolment_verify::verify_enrolment_credential),
         )
         .with_state(verify_state);
 
@@ -114,6 +114,18 @@ pub fn build_console_router_with_federation(
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
             post(rpc::device_keys::revoke_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+            post(rpc::device_admission::list_device_admissions),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+            post(rpc::device_admission::approve_device_admission),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
+            post(rpc::device_admission::release_device),
         )
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",

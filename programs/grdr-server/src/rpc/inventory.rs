@@ -328,13 +328,18 @@ pub async fn create_deployment_key(
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
             let out = state
-                .create_deployment_key(ModelCreateKeyReq {
-                    label: req.label,
-                    wave: req.wave,
-                    install_profile: req.install_profile,
-                    max_uses: req.max_uses,
-                    ttl_days: req.ttl_days,
-                })
+                .create_deployment_key(
+                    &auth.tenant_id,
+                    ModelCreateKeyReq {
+                        label: req.label,
+                        wave: req.wave,
+                        install_profile: req.install_profile,
+                        max_uses: req.max_uses,
+                        ttl_days: req.ttl_days,
+                        requires_approval: req.requires_approval,
+                        readers: req.readers,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -395,6 +400,7 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                     deployment_key_id: req.deployment_key_id,
                     include_browser_extension: req.include_browser_extension,
                     update_authority: req.update_authority,
+                    enrolment_key: Some(req.enrolment_key).filter(|key| !key.is_empty()),
                 })
                 .await?;
             Ok((mdm_render_to_proto(&rendered), None))

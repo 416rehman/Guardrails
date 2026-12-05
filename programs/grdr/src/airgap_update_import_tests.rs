@@ -185,29 +185,12 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
     let _ = fs::remove_dir_all(&work);
 }
 
-fn enrol(state_dir: &Path, work: &Path, project_root_fingerprint: &str) {
-    let enrol_file = work.join(format!("enrol-{}.json", uuid::Uuid::now_v7().simple()));
-    fs::write(
-        &enrol_file,
-        serde_json::to_vec(&serde_json::json!({
-            "token": format!("enrol-token-{}", uuid::Uuid::now_v7().simple()),
-            "server_url": "https://server.airgap.test:8443",
-            "project_root_fingerprint": project_root_fingerprint,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    crate::enrol::execute_join(&crate::enrol::JoinOptions {
-        server: "https://server.airgap.test:8443".into(),
-        enrol_file: Some(enrol_file),
-        readers: Vec::new(),
-        packs_dir: None,
-        backfill: false,
-        network_mode: NetworkMode::Isolated,
-        allow_patterns: vec![".airgap.test".into()],
-        state_dir: Some(state_dir.to_path_buf()),
-    })
-    .unwrap();
+fn enrol(state_dir: &Path, _work: &Path, project_root_fingerprint: &str) {
+    crate::enrol_state::write_enrolled_record_for_tests(
+        state_dir,
+        Some(project_root_fingerprint),
+        None,
+    );
 }
 
 #[test]

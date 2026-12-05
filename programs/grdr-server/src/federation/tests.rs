@@ -1540,13 +1540,18 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dev_kp_m1 = SigningKeypair::generate().expect("dev kp m1");
     let dev_kp_m2 = SigningKeypair::generate().expect("dev kp m2");
     let user_key = state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "UserProfile".into(),
-            wave: "w1".into(),
-            install_profile: "user".into(),
-            max_uses: 2,
-            ttl_days: 7,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "UserProfile".into(),
+                wave: "w1".into(),
+                install_profile: "user".into(),
+                max_uses: 2,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .expect("user key");
 
@@ -1561,8 +1566,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_user_1",
             "hostname": "laptop-u1",
             "boot_id": "boot_u1",
-            "public_key_b64": dev_kp.public_key_b64(),
-            "approve_admission": true
+            "public_key_b64": dev_kp.public_key_b64()
         })),
     )
     .await;
@@ -1606,13 +1610,18 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     assert_eq!(st_key_reuse, StatusCode::FORBIDDEN);
 
     let prot_key = state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "Protected-1".into(),
-            wave: "w1".into(),
-            install_profile: "protected".into(),
-            max_uses: 1,
-            ttl_days: 7,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "Protected-1".into(),
+                wave: "w1".into(),
+                install_profile: "protected".into(),
+                max_uses: 1,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .expect("prot key");
     let (st_admit1, admit1) = send_json(
@@ -1626,8 +1635,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_m1",
             "hostname": "host-1",
             "boot_id": "boot_1",
-            "public_key_b64": dev_kp_m1.public_key_b64(),
-            "approve_admission": true
+            "public_key_b64": dev_kp_m1.public_key_b64()
         })),
     )
     .await;
@@ -2405,13 +2413,18 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     let tok = Some("console-secret");
 
     let key = state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "Fed-Auth".into(),
-            wave: "w1".into(),
-            install_profile: "protected".into(),
-            max_uses: 2,
-            ttl_days: 7,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "Fed-Auth".into(),
+                wave: "w1".into(),
+                install_profile: "protected".into(),
+                max_uses: 2,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .expect("deployment key");
     let dev_kp = SigningKeypair::generate().expect("dev kp");
@@ -2445,8 +2458,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
             "device_id": "dev-fed-auth-1",
             "hostname": "fed-host-1",
             "boot_id": "boot-fed-1",
-            "public_key_b64": dev_kp.public_key_b64(),
-            "approve_admission": true,
+            "public_key_b64": dev_kp.public_key_b64()
         })),
     )
     .await;
@@ -2484,8 +2496,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
             "device_id": "dev-fed-rollback",
             "hostname": "fed-rollback",
             "boot_id": "boot-rb",
-            "public_key_b64": fail_kp.public_key_b64(),
-            "approve_admission": true,
+            "public_key_b64": fail_kp.public_key_b64()
         })),
     )
     .await;

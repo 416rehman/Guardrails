@@ -19,6 +19,9 @@ mod decision_outcome;
 mod dir_guard;
 mod engine_findings;
 mod engine_snapshot;
+mod enrol_files;
+mod enrol_join;
+mod enrol_settle;
 mod enrolment_record;
 mod fleet_trust;
 mod floor_compiler;
@@ -301,6 +304,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         },
     )
     .map_err(DaemonError::InitFailed)?;
+    enrol_join::resume_at_boot(&state);
     uplink
         .start(&state, &cli_pinned_keys)
         .map_err(DaemonError::InitFailed)?;
@@ -435,6 +439,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             }
         }
         uplink.follow_record(&state);
+        enrol_settle::drive(&state);
         match uplink.effective_deployment_id() {
             Ok(dep_id) => {
                 reconcile_updater_child(

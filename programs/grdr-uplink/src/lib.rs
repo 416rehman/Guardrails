@@ -19,6 +19,7 @@ pub mod error;
 pub mod herd_sim;
 pub mod herd_wheel;
 pub mod lanes;
+pub mod private_origin;
 mod proxy_os;
 mod proxy_pac;
 mod proxy_pac_script;
