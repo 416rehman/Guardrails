@@ -223,14 +223,28 @@ impl LocalStore {
             .current_epoch()?
             .checked_add(1)
             .ok_or_else(|| StoreError::Codec("epoch counter overflow".to_string()))?;
+        self.write_epoch(next)?;
+        Ok(next)
+    }
+
+    /// Raises the epoch counter to `floor` when it is lower; never lowers it.
+    pub fn raise_epoch_to(&self, floor: u64) -> Result<u64, StoreError> {
+        let current = self.current_epoch()?;
+        if current >= floor {
+            return Ok(current);
+        }
+        self.write_epoch(floor)?;
+        Ok(floor)
+    }
+
+    fn write_epoch(&self, value: u64) -> Result<(), StoreError> {
         let path = self.root_dir.join(EPOCH_FILE);
-        atomic_write_private(&path, format!("{next}\n").as_bytes()).map_err(|detail| {
+        atomic_write_private(&path, format!("{value}\n").as_bytes()).map_err(|detail| {
             StoreError::Io {
                 path: redact_path_label(&path),
                 detail,
             }
-        })?;
-        Ok(next)
+        })
     }
 
     pub fn load_snapshot(&self) -> Result<Option<PersistedDaemonSnapshot>, StoreError> {
@@ -640,6 +654,76 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interrupted_save_is_finished_on_load_not_reported_as_tamper() {
+        let root =
+            std::env::temp_dir().join(format!("grdr-store-local-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let snap_path = root.join("snapshot-store").join(SNAPSHOT_FILE);
+        let hwm_path = root.join("daemon-snapshot-hwm.sig");
+        let mut key_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        let store = LocalStore::open_sealed(
+            root.join("snapshot-store"),
+            SnapshotSealConfig {
+                sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
+                signing_key: grdr_crypto::SigningKeypair::generate().unwrap(),
+                hwm_path: hwm_path.clone(),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        let save = |device_id: &str| {
+            store
+                .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, device_id))
+                .unwrap();
+        };
+        let loaded_device = || store.load_snapshot().unwrap().unwrap().device_id;
+
+        // The first save stopped after state.json and before its mark.
+        save("dev-gen1");
+        let hwm_gen1 = fs::read(&hwm_path).unwrap();
+        fs::remove_file(&hwm_path).unwrap();
+        assert_eq!(loaded_device(), "dev-gen1");
+        assert_eq!(fs::read(&hwm_path).unwrap(), hwm_gen1);
+
+        // A later save stopped between the same two writes.
+        save("dev-gen2");
+        let hwm_gen2 = fs::read(&hwm_path).unwrap();
+        fs::write(&hwm_path, &hwm_gen1).unwrap();
+        assert_eq!(loaded_device(), "dev-gen2");
+        assert_eq!(fs::read(&hwm_path).unwrap(), hwm_gen2);
+        assert_eq!(store.snapshot_generation(), 2);
+
+        // Two generations ahead is not an interrupted save.
+        save("dev-gen3");
+        fs::write(&hwm_path, &hwm_gen1).unwrap();
+        let err = store.load_snapshot().unwrap_err();
+        assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
+
+        // A snapshot one generation ahead whose seal does not open is never accepted.
+        let mut relabelled: serde_json::Value =
+            serde_json::from_slice(&fs::read(&snap_path).unwrap()).unwrap();
+        relabelled["generation"] = serde_json::json!(2);
+        fs::write(&snap_path, serde_json::to_vec(&relabelled).unwrap()).unwrap();
+        let err = store.load_snapshot().unwrap_err();
+        assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
+        assert_eq!(fs::read(&hwm_path).unwrap(), hwm_gen1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn raise_epoch_never_lowers_the_counter() {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-store-local-epoch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = LocalStore::open(dir.clone()).unwrap();
+        assert_eq!(store.raise_epoch_to(5).unwrap(), 5);
+        assert_eq!(store.raise_epoch_to(3).unwrap(), 5);
+        assert_eq!(store.advance_epoch().unwrap(), 6);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

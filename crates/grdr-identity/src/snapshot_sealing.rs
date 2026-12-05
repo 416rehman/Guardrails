@@ -29,18 +29,10 @@ pub enum SealingKeyCustody {
     SealedKeyFile,
 }
 
-/// Whether the resolver found the key from an earlier run or created it on this call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SealingKeyOrigin {
-    Existing,
-    Created,
-}
-
 #[derive(Clone)]
 pub struct SnapshotSealingKey {
     pub key: AeadKey,
     pub custody: SealingKeyCustody,
-    pub origin: SealingKeyOrigin,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,7 +48,6 @@ impl std::fmt::Debug for SnapshotSealingKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SnapshotSealingKey")
             .field("custody", &self.custody)
-            .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
 }
@@ -87,7 +78,6 @@ pub fn resolve_snapshot_sealing_key(
         return Ok(Some(SnapshotSealingKey {
             key: file_key,
             custody: SealingKeyCustody::SealedKeyFile,
-            origin: SealingKeyOrigin::Existing,
         }));
     }
 
@@ -101,11 +91,10 @@ pub fn resolve_snapshot_sealing_key(
         return Ok(Some(os_key));
     }
 
-    let (fallback_key, origin) = create_or_read_fallback_key(req.fallback_key_path, req.key_scope)?;
+    let fallback_key = create_or_read_fallback_key(req.fallback_key_path, req.key_scope)?;
     Ok(Some(SnapshotSealingKey {
         key: fallback_key,
         custody: SealingKeyCustody::SealedKeyFile,
-        origin,
     }))
 }
 
@@ -128,17 +117,14 @@ fn read_fallback_key(path: &Path, scope: KeyFileScope) -> Result<AeadKey, Identi
     aead_from_slice(&raw)
 }
 
-fn create_or_read_fallback_key(
-    path: &Path,
-    scope: KeyFileScope,
-) -> Result<(AeadKey, SealingKeyOrigin), IdentityError> {
+fn create_or_read_fallback_key(path: &Path, scope: KeyFileScope) -> Result<AeadKey, IdentityError> {
     let raw = generate_key_bytes()?;
     let created = write_private_key_bytes_no_clobber(path, &*raw, scope)
         .map_err(|e| IdentityError::SecretStore(format!("persist snapshot sealing key: {e}")))?;
     if created {
-        return Ok((aead_from_slice(&*raw)?, SealingKeyOrigin::Created));
+        return aead_from_slice(&*raw);
     }
-    Ok((read_fallback_key(path, scope)?, SealingKeyOrigin::Existing))
+    read_fallback_key(path, scope)
 }
 
 fn load_existing_persistent_os_key(
@@ -157,7 +143,6 @@ fn load_existing_persistent_os_key(
             Some(secret) => Ok(Some(SnapshotSealingKey {
                 key: aead_from_slice(&secret)?,
                 custody: SealingKeyCustody::OsKeystore(SecretStoreKind::Win32Dpapi),
-                origin: SealingKeyOrigin::Existing,
             })),
             None => Ok(None),
         }
@@ -173,16 +158,12 @@ fn load_existing_persistent_os_key(
             Ok(Some(secret)) => Ok(Some(SnapshotSealingKey {
                 key: aead_from_slice(&secret)?,
                 custody: SealingKeyCustody::OsKeystore(SecretStoreKind::MacOsKeychain),
-                origin: SealingKeyOrigin::Existing,
             })),
             Ok(None) => Ok(None),
-            Err(err) => {
-                if !req.create_if_missing && !fallback_exists {
-                    Err(err)
-                } else {
-                    Ok(None)
-                }
-            }
+            // A Keychain that cannot be read may still hold the key, so only a fallback file in
+            // use makes the error harmless; creating a second key would split custody.
+            Err(_) if fallback_exists => Ok(None),
+            Err(err) => Err(err),
         }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -221,7 +202,6 @@ fn create_persistent_os_key(
         Ok(()) => Ok(Some(SnapshotSealingKey {
             key: aead_from_slice(&*raw)?,
             custody: SealingKeyCustody::OsKeystore(kind),
-            origin: SealingKeyOrigin::Created,
         })),
         Err(err) => {
             if strict_os_store {
@@ -305,7 +285,6 @@ mod tests {
         })
         .unwrap()
         .expect("sealing key created");
-        assert_eq!(created.origin, SealingKeyOrigin::Created);
         #[cfg(windows)]
         assert_eq!(
             created.custody,
@@ -324,7 +303,6 @@ mod tests {
         .unwrap()
         .expect("sealing key reloaded");
         assert_eq!(reloaded.custody, created.custody);
-        assert_eq!(reloaded.origin, SealingKeyOrigin::Existing);
 
         let tok = grdr_crypto::seal_token(&created.key, "test.seal.v1", b"aad", b"hello").unwrap();
         let plain = grdr_crypto::open_token(&reloaded.key, "test.seal.v1", b"aad", &tok).unwrap();

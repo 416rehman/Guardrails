@@ -50,6 +50,7 @@ mod sensor_loop;
 mod snapshot_custody;
 mod state;
 mod state_health;
+mod state_reset;
 mod status_projection;
 mod supervisor;
 mod types;
@@ -159,6 +160,9 @@ struct Args {
     spki_pin: Vec<String>,
     #[arg(long)]
     self_test: bool,
+    /// Move the saved daemon state aside and seal an empty one; run with the service stopped.
+    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
+    reset_state: bool,
 }
 
 fn main() -> ExitCode {
@@ -169,14 +173,13 @@ fn main() -> ExitCode {
     let args = Args::parse();
 
     let res = if let Some(path) = &args.enrol_approver {
-        let profile = match args.profile {
-            CliProfile::Protected => grdr_model::InstallProfile::Protected,
-            CliProfile::User => grdr_model::InstallProfile::User,
-        };
+        let (profile, _) = profiles(args.profile);
         approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
             .map_err(DaemonError::InitFailed)
     } else if args.self_test {
         run_self_test(&args)
+    } else if args.reset_state {
+        run_state_reset(&args)
     } else {
         launch_daemon(args)
     };
@@ -205,6 +208,41 @@ fn run_self_test(args: &Args) -> Result<(), DaemonError> {
         return run_readonly_self_test(existing_data, &state_dir);
     }
     run_ephemeral_self_test(args.state_dir.as_deref())
+}
+
+fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
+    let (install_profile, profile) = profiles(args.profile);
+    let (data_dir, state_dir) = resolve_dirs(args, profile)?;
+    let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
+    let backup_dir = state_reset::reset_daemon_state(&data_dir, &state_dir, key_scope)
+        .map_err(DaemonError::InitFailed)?;
+    println!(
+        "Reset the daemon state. The previous files are in {}. Start the daemon service again.",
+        backup_dir.display()
+    );
+    Ok(())
+}
+
+const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
+    match profile {
+        CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
+        CliProfile::User => (InstallProfile::User, Profile::User),
+    }
+}
+
+fn resolve_dirs(args: &Args, profile: Profile) -> Result<(PathBuf, PathBuf), DaemonError> {
+    let defaults = data_dirs(profile).ok_or_else(|| {
+        DaemonError::InitFailed("brand manifest names no data directory".to_string())
+    })?;
+    let (data_dir, default_state_dir) = match args.data_dir.clone() {
+        Some(dir) => {
+            let under = DataDirs::under(dir);
+            (under.data_dir, under.state_dir)
+        }
+        None => (defaults.data_dir, defaults.state_dir),
+    };
+    let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
+    Ok((data_dir, state_dir))
 }
 
 fn has_protected_override(args: &Args) -> bool {
@@ -241,10 +279,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
     install_signal_handlers().map_err(|e| DaemonError::InitFailed(e.to_string()))?;
 
-    let (install_profile, profile) = match args.profile {
-        CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
-        CliProfile::User => (InstallProfile::User, Profile::User),
-    };
+    let (install_profile, profile) = profiles(args.profile);
     if profile == Profile::Protected && has_protected_override(args) {
         return Err(DaemonError::InitFailed(
             "Protected profile prohibits CLI binary, server, or endpoint overrides".to_string(),
@@ -253,17 +288,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let cli_pinned_keys =
         pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
 
-    let defaults = data_dirs(profile).ok_or_else(|| {
-        DaemonError::InitFailed("brand manifest names no data directory".to_string())
-    })?;
-    let (data_dir, default_state_dir) = match args.data_dir.clone() {
-        Some(dir) => {
-            let under = DataDirs::under(dir);
-            (under.data_dir, under.state_dir)
-        }
-        None => (defaults.data_dir, defaults.state_dir),
-    };
-    let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
+    let (data_dir, state_dir) = resolve_dirs(args, profile)?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
     let state = DaemonState::initialize_with_keystore(
         data_dir.clone(),

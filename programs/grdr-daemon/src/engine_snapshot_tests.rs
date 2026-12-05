@@ -25,11 +25,11 @@ impl Dirs {
     }
 
     fn snapshot_path(&self) -> PathBuf {
-        engine_state_dir(&self.state).join(SNAPSHOT_FILE_NAME)
+        engine_state_dir(&self.state).join(ENGINE_SNAPSHOT_FILE)
     }
 
     fn hwm_path(&self) -> PathBuf {
-        self.data.join(SNAPSHOT_HWM_FILE_NAME)
+        self.data.join(ENGINE_SNAPSHOT_HWM_FILE)
     }
 
     fn persist(&self, key: &SigningKeypair, epoch: u64, body: &[u8]) {
@@ -59,6 +59,7 @@ fn first_run_without_engine_snapshot_or_hwm_loads_nothing() {
 fn older_engine_snapshot_replayed_after_hwm_deleted_is_refused() {
     let dirs = Dirs::create();
     let key = SigningKeypair::generate().unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"first"}"#);
     dirs.persist(&key, 1, br#"{"baseline":"old"}"#);
     let old_snapshot = std::fs::read(dirs.snapshot_path()).unwrap();
     dirs.persist(&key, 2, br#"{"baseline":"new"}"#);
@@ -76,11 +77,29 @@ fn older_engine_snapshot_replayed_after_hwm_deleted_is_refused() {
 }
 
 #[test]
-fn current_engine_snapshot_without_hwm_is_refused() {
+fn first_engine_snapshot_whose_hwm_write_was_interrupted_loads() {
     let dirs = Dirs::create();
     let key = SigningKeypair::generate().unwrap();
     dirs.persist(&key, 1, br#"{"baseline":"only"}"#);
     std::fs::remove_file(dirs.hwm_path()).unwrap();
-    let err = dirs.load(&key).unwrap_err();
-    assert!(err.contains("without its signed HWM"), "{err}");
+    assert_eq!(
+        dirs.load(&key).unwrap(),
+        Some(serde_json::json!({"baseline": "only"}))
+    );
+    dirs.persist(&key, 2, br#"{"baseline":"next"}"#);
+    assert_eq!(
+        dirs.load(&key).unwrap(),
+        Some(serde_json::json!({"baseline": "next"}))
+    );
+}
+
+#[test]
+fn first_engine_snapshot_without_hwm_must_still_open() {
+    let dirs = Dirs::create();
+    let key = SigningKeypair::generate().unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"only"}"#);
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let other_key = SigningKeypair::generate().unwrap();
+    let err = dirs.load(&other_key).unwrap_err();
+    assert!(err.contains("decrypt engine.snapshot failed"), "{err}");
 }

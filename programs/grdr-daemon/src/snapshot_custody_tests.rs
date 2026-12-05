@@ -19,14 +19,14 @@ const PLANTED_PACK_ID: &str = "pack-planted";
 const PLANTED_GRANT_ID: &str = "gr-planted";
 const PLANTED_REVOKED_ID: &str = "gr-planted-revoked";
 
-struct Dirs {
+pub(crate) struct Dirs {
     root: PathBuf,
-    data: PathBuf,
-    state: PathBuf,
+    pub(crate) data: PathBuf,
+    pub(crate) state: PathBuf,
 }
 
 impl Dirs {
-    fn create() -> Self {
+    pub(crate) fn create() -> Self {
         let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
             "grdr-snapshot-custody-{}",
             uuid::Uuid::now_v7().simple()
@@ -38,21 +38,34 @@ impl Dirs {
         }
     }
 
-    fn start(&self) -> DaemonState {
+    pub(crate) fn try_start(&self) -> Result<DaemonState, String> {
         DaemonState::initialize_unprivileged_for_test(
             self.data.clone(),
             self.state.clone(),
             InstallProfile::User,
         )
-        .unwrap()
     }
 
-    fn snapshot_path(&self) -> PathBuf {
+    pub(crate) fn start(&self) -> DaemonState {
+        self.try_start().unwrap()
+    }
+
+    pub(crate) fn snapshot_path(&self) -> PathBuf {
         self.data.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME)
     }
 
-    fn hwm_path(&self) -> PathBuf {
+    pub(crate) fn hwm_path(&self) -> PathBuf {
         self.data.join(SNAPSHOT_HWM_FILE)
+    }
+
+    fn remove_sealing_key(&self) {
+        let _ = std::fs::remove_dir_all(self.data.join(SNAPSHOT_KEYSTORE_DIR));
+        let _ = std::fs::remove_file(self.data.join(SNAPSHOT_FALLBACK_KEY_FILE));
+    }
+
+    fn has_sealing_key(&self) -> bool {
+        self.data.join(SNAPSHOT_KEYSTORE_DIR).exists()
+            || self.data.join(SNAPSHOT_FALLBACK_KEY_FILE).exists()
     }
 }
 
@@ -77,7 +90,7 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
         scope: GrantScope::Session,
         grade: ApprovalGrade::G0,
         granted_at: now,
-        expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
+        expires_at: now.checked_add(jiff::SignedDuration::from_secs(3600)).ok(),
         remaining_uses: None,
         note: String::new(),
         key_id: None,
@@ -158,19 +171,25 @@ fn assert_planted_trust_loaded(state: &DaemonState) {
     assert!(matches!(guard.kill_switch, KillSwitchState::Killed { .. }));
 }
 
-fn assert_recovery(state: &DaemonState, snapshot_code: &str) {
+pub(crate) fn assert_recovery(state: &DaemonState, snapshot_code: &str) {
     let reason = state.health_summary().degraded_reason;
     assert!(reason.contains(CODE_DAEM_SAFE_RECOVERY), "{reason}");
     assert!(reason.contains(snapshot_code), "{reason}");
     assert!(state.inner.lock().unwrap().lifecycle.is_recovery());
 }
 
-fn seal_planted_trust(dirs: &Dirs) -> SigningKeypair {
+pub(crate) fn seal_planted_trust(dirs: &Dirs) -> SigningKeypair {
     let signing_key = dirs.start().inner.lock().unwrap().signing_key.clone();
-    open_daemon_snapshot_store(&dirs.data, &signing_key, KeyFileScope::User, false)
-        .unwrap()
-        .save_snapshot(&planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION))
-        .unwrap();
+    open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &signing_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap()
+    .save_snapshot(&planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION))
+    .unwrap();
     signing_key
 }
 
@@ -221,7 +240,73 @@ fn deleting_snapshot_and_hwm_beside_the_sealing_key_enters_safe_recovery() {
         "recovery must not reseed the HWM"
     );
 
-    let err =
-        open_daemon_snapshot_store(&dirs.data, &signing_key, KeyFileScope::User, true).unwrap_err();
+    let err = open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &signing_key,
+        KeyFileScope::User,
+        true,
+    )
+    .unwrap_err();
     assert_eq!(err.code(), CODE_STORE_ROLLBACK);
+}
+
+#[test]
+fn deleting_state_and_sealing_key_on_a_device_that_ran_enters_safe_recovery() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    std::fs::remove_file(dirs.snapshot_path()).unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    dirs.remove_sealing_key();
+
+    let wiped = dirs.start();
+    assert_recovery(&wiped, CODE_STORE_ROLLBACK);
+    assert_planted_trust_absent(&wiped);
+    drop(wiped);
+    assert!(!dirs.has_sealing_key(), "recovery must not create a key");
+    assert!(!dirs.snapshot_path().exists());
+}
+
+#[test]
+fn failed_first_start_leaves_sealed_state_so_the_retry_is_healthy() {
+    let dirs = Dirs::create();
+    let engine_dir = crate::engine_snapshot::engine_state_dir(&dirs.state);
+    crate::dir_guard::ensure_dir_secure(&dirs.state, true).unwrap();
+    crate::dir_guard::ensure_dir_secure(&engine_dir, false).unwrap();
+    let stale = engine_dir.join(crate::engine_snapshot::ENGINE_SNAPSHOT_FILE);
+    std::fs::write(&stale, b"left by an earlier install").unwrap();
+
+    assert!(
+        dirs.try_start().is_err(),
+        "a stale engine snapshot fails start"
+    );
+    assert!(dirs.snapshot_path().is_file(), "first start sealed state");
+    assert!(dirs.hwm_path().is_file(), "first start wrote its HWM");
+
+    std::fs::remove_file(&stale).unwrap();
+    let retried = dirs.start();
+    let guard = retried.inner.lock().unwrap();
+    assert_eq!(guard.lifecycle, crate::types::DaemonLifecycle::Healthy);
+}
+
+#[test]
+fn first_start_interrupted_after_key_creation_reuses_the_key() {
+    let dirs = Dirs::create();
+    crate::dir_guard::ensure_dir_secure(&dirs.data, false).unwrap();
+    let signing_key = grdr_crypto::load_or_create_keypair_with_scope(
+        &dirs.data.join(DAEMON_SIGNING_KEY_FILE),
+        KeyFileScope::User,
+    )
+    .unwrap();
+    let created = resolve_sealing_key(&dirs.data, &signing_key, KeyFileScope::User, true)
+        .unwrap()
+        .expect("key created");
+
+    let started = dirs.start();
+    assert!(!started.inner.lock().unwrap().lifecycle.is_recovery());
+    let reloaded = resolve_sealing_key(&dirs.data, &signing_key, KeyFileScope::User, false)
+        .unwrap()
+        .expect("key kept");
+    let token = grdr_crypto::seal_token(&created, "test.seal.v1", b"aad", b"same key").unwrap();
+    assert!(grdr_crypto::open_token(&reloaded, "test.seal.v1", b"aad", &token).is_ok());
 }

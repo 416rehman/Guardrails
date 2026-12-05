@@ -205,35 +205,18 @@ pub(crate) fn save_sealed_snapshot(
     let envelope = SealedSnapshotEnvelope {
         format: SEALED_SNAPSHOT_FORMAT.to_owned(),
         schema_version: SNAPSHOT_SCHEMA_VERSION,
-        key_id: key_id.clone(),
+        key_id,
         generation: next_gen,
         sealed_payload,
     };
     let envelope_bytes =
         serde_json::to_vec_pretty(&envelope).map_err(|e| StoreError::Codec(e.to_string()))?;
-    let snapshot_sha256 = sha256_hex(&envelope_bytes);
-    let hwm_payload =
-        hwm_signing_payload(&key_id, next_gen, SNAPSHOT_SCHEMA_VERSION, &snapshot_sha256);
-    let hwm = SnapshotHwm {
-        key_id,
-        generation: next_gen,
-        schema_version: SNAPSHOT_SCHEMA_VERSION,
-        snapshot_sha256,
-        signature: cfg
-            .signing_key
-            .sign_bytes(SNAPSHOT_HWM_DOMAIN, hwm_payload.as_bytes()),
-    };
-    let hwm_bytes =
-        serde_json::to_vec_pretty(&hwm).map_err(|e| StoreError::Codec(e.to_string()))?;
 
     atomic_write_private(snapshot_path, &envelope_bytes).map_err(|detail| StoreError::Io {
         path: redact_path_label(snapshot_path),
         detail,
     })?;
-    atomic_write_private(&cfg.hwm_path, &hwm_bytes).map_err(|detail| StoreError::Io {
-        path: redact_path_label(&cfg.hwm_path),
-        detail,
-    })?;
+    write_hwm(cfg, next_gen, &envelope_bytes)?;
     gen_tracker.store(next_gen, Ordering::Release);
     Ok(())
 }
@@ -268,21 +251,37 @@ fn open_verified_envelope(
             "snapshot generation must be >= 1".to_owned(),
         ));
     }
-    let hwm = hwm_opt.ok_or_else(|| {
-        StoreError::Rollback("signed high-water mark missing for sealed snapshot".to_owned())
-    })?;
-    if envelope.generation < hwm.generation {
-        return Err(StoreError::Rollback(format!(
-            "snapshot generation {} is older than high-water mark {}",
-            envelope.generation, hwm.generation
-        )));
-    }
-    let actual_sha256 = sha256_hex(raw_bytes);
-    if actual_sha256 != hwm.snapshot_sha256 {
-        return Err(StoreError::SealInvalid(
-            "snapshot digest mismatch against signed high-water mark".to_owned(),
-        ));
-    }
+    let hwm_behind = match hwm_opt {
+        Some(hwm) if envelope.generation == hwm.generation => {
+            if sha256_hex(raw_bytes) != hwm.snapshot_sha256 {
+                return Err(StoreError::SealInvalid(
+                    "snapshot digest mismatch against signed high-water mark".to_owned(),
+                ));
+            }
+            false
+        }
+        Some(hwm) if envelope.generation < hwm.generation => {
+            return Err(StoreError::Rollback(format!(
+                "snapshot generation {} is older than high-water mark {}",
+                envelope.generation, hwm.generation
+            )));
+        }
+        // A save writes the snapshot before its mark, so a crash between the two leaves the
+        // snapshot exactly one generation ahead; the seal still has to open below.
+        Some(hwm) if hwm.generation.checked_add(1) == Some(envelope.generation) => true,
+        None if envelope.generation == 1 => true,
+        Some(hwm) => {
+            return Err(StoreError::SealInvalid(format!(
+                "snapshot generation {} is ahead of high-water mark {}",
+                envelope.generation, hwm.generation
+            )));
+        }
+        None => {
+            return Err(StoreError::Rollback(
+                "signed high-water mark missing for sealed snapshot".to_owned(),
+            ));
+        }
+    };
 
     let sealing_key = cfg
         .sealing_key
@@ -310,8 +309,41 @@ fn open_verified_envelope(
             snap.schema_version, envelope.schema_version
         )));
     }
+    if hwm_behind && !cfg.read_only {
+        write_hwm(cfg, envelope.generation, raw_bytes)?;
+    }
     gen_tracker.store(envelope.generation, Ordering::Release);
     Ok(snap)
+}
+
+fn write_hwm(
+    cfg: &SnapshotSealConfig,
+    generation: u64,
+    envelope_bytes: &[u8],
+) -> Result<(), StoreError> {
+    let key_id = cfg.signing_key.key_id().to_owned();
+    let snapshot_sha256 = sha256_hex(envelope_bytes);
+    let payload = hwm_signing_payload(
+        &key_id,
+        generation,
+        SNAPSHOT_SCHEMA_VERSION,
+        &snapshot_sha256,
+    );
+    let hwm = SnapshotHwm {
+        key_id,
+        generation,
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        snapshot_sha256,
+        signature: cfg
+            .signing_key
+            .sign_bytes(SNAPSHOT_HWM_DOMAIN, payload.as_bytes()),
+    };
+    let hwm_bytes =
+        serde_json::to_vec_pretty(&hwm).map_err(|e| StoreError::Codec(e.to_string()))?;
+    atomic_write_private(&cfg.hwm_path, &hwm_bytes).map_err(|detail| StoreError::Io {
+        path: redact_path_label(&cfg.hwm_path),
+        detail,
+    })
 }
 
 fn looks_like_sealed_envelope(value: &serde_json::Value) -> bool {

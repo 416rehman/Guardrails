@@ -88,8 +88,7 @@ pub use secret_store::{
     SecretStore, SecretStoreKind,
 };
 pub use snapshot_sealing::{
-    SealingKeyCustody, SealingKeyOrigin, SnapshotSealingKey, SnapshotSealingRequest,
-    resolve_snapshot_sealing_key,
+    SealingKeyCustody, SnapshotSealingKey, SnapshotSealingRequest, resolve_snapshot_sealing_key,
 };
 pub use spiffe::{
     AgentLifecycle, AttestationEvidence, ContainmentMode, IdentityProof, LocalAttestation,

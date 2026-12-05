@@ -28,8 +28,8 @@ use crate::state::DaemonState;
 use crate::supervisor::child_link::ChildLink;
 
 const ENGINE_STATE_SUBDIR: &str = "engine-state";
-const SNAPSHOT_FILE_NAME: &str = "engine.snapshot";
-const SNAPSHOT_HWM_FILE_NAME: &str = "engine-snapshot-hwm.sig";
+pub(crate) const ENGINE_SNAPSHOT_FILE: &str = "engine.snapshot";
+pub(crate) const ENGINE_SNAPSHOT_HWM_FILE: &str = "engine-snapshot-hwm.sig";
 const COMPILED_DOWN_FILE_NAME: &str = "compiled-down.json";
 const SNAPSHOT_AEAD_DOMAIN: &str = "grdr.daemon.engine-snapshot.v2";
 const SNAPSHOT_HWM_DOMAIN: &str = "grdr.daemon.engine-snapshot-hwm.v1";
@@ -105,7 +105,7 @@ pub(crate) fn persist_encrypted_engine_snapshot(
     let body = format!("{SNAPSHOT_FILE_PREFIX}{epoch}:{next_seq}:{token}");
     let snapshot_sha256 = sha256_hex(body.as_bytes());
 
-    let snap_path = eng_dir.join(SNAPSHOT_FILE_NAME);
+    let snap_path = eng_dir.join(ENGINE_SNAPSHOT_FILE);
     atomic_write_private_in_verified_dir(&snap_path, body.as_bytes())?;
 
     let hwm_msg = format!("{device_id}\0{epoch}\0{next_seq}\0{snapshot_sha256}");
@@ -117,7 +117,7 @@ pub(crate) fn persist_encrypted_engine_snapshot(
         signature: signing_key.sign_bytes(SNAPSHOT_HWM_DOMAIN, hwm_msg.as_bytes()),
     };
     let hwm_json = serde_json::to_vec(&hwm).map_err(|e| format!("serialize snapshot HWM: {e}"))?;
-    atomic_write_private_in_verified_dir(&data_dir.join(SNAPSHOT_HWM_FILE_NAME), &hwm_json)
+    atomic_write_private_in_verified_dir(&data_dir.join(ENGINE_SNAPSHOT_HWM_FILE), &hwm_json)
 }
 
 pub(crate) fn load_encrypted_engine_snapshot(
@@ -131,7 +131,7 @@ pub(crate) fn load_encrypted_engine_snapshot(
     verify_private_dir_if_exists(&eng_dir)?;
 
     let hwm_opt = read_and_verify_hwm(data_dir, signing_key, device_id)?;
-    let snap_path = eng_dir.join(SNAPSHOT_FILE_NAME);
+    let snap_path = eng_dir.join(ENGINE_SNAPSHOT_FILE);
     check_no_ancestor_symlinks(&snap_path).map_err(|e| {
         format!(
             "unsafe snapshot path {}: {e}",
@@ -164,22 +164,34 @@ pub(crate) fn load_encrypted_engine_snapshot(
         }
     }
 
-    let Some(hwm) = hwm_opt else {
-        return Err(
-            "GRDR-DAEM-0001: engine.snapshot present without its signed HWM (rollback refused)"
-                .to_owned(),
-        );
-    };
     let raw = read_verified_private_text(&snap_path, MAX_SNAPSHOT_FILE_BYTES)?;
     let (epoch, seq, token) = parse_snapshot_wire_line(&raw)?;
-    if epoch < hwm.epoch || (epoch == hwm.epoch && seq < hwm.seq) {
-        return Err(format!(
-            "GRDR-DAEM-0001: engine.snapshot rollback rejected ({epoch}:{seq} < {}:{})",
-            hwm.epoch, hwm.seq
-        ));
-    }
-    if epoch == hwm.epoch && seq == hwm.seq && sha256_hex(raw.as_bytes()) != hwm.snapshot_sha256 {
-        return Err("GRDR-DAEM-0001: engine.snapshot hash mismatch against signed HWM".to_owned());
+    match hwm_opt {
+        Some(hwm) => {
+            if epoch < hwm.epoch || (epoch == hwm.epoch && seq < hwm.seq) {
+                return Err(format!(
+                    "GRDR-DAEM-0001: engine.snapshot rollback rejected ({epoch}:{seq} < {}:{})",
+                    hwm.epoch, hwm.seq
+                ));
+            }
+            if epoch == hwm.epoch
+                && seq == hwm.seq
+                && sha256_hex(raw.as_bytes()) != hwm.snapshot_sha256
+            {
+                return Err(
+                    "GRDR-DAEM-0001: engine.snapshot hash mismatch against signed HWM".to_owned(),
+                );
+            }
+        }
+        // The first save writes the snapshot before its mark; a crash between the two leaves
+        // sequence 1 alone, which is accepted only if its seal opens below.
+        None if seq == 1 => {}
+        None => {
+            return Err(
+                "GRDR-DAEM-0001: engine.snapshot present without its signed HWM (rollback refused)"
+                    .to_owned(),
+            );
+        }
     }
 
     let aad = format!("{device_id}\0{epoch}\0{seq}");
@@ -413,7 +425,7 @@ fn read_and_verify_hwm(
     signing_key: &SigningKeypair,
     device_id: &str,
 ) -> Result<Option<EngineSnapshotHwm>, String> {
-    let hwm_path = data_dir.join(SNAPSHOT_HWM_FILE_NAME);
+    let hwm_path = data_dir.join(ENGINE_SNAPSHOT_HWM_FILE);
     check_no_ancestor_symlinks(&hwm_path).map_err(|e| e.to_string())?;
     match std::fs::symlink_metadata(&hwm_path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),

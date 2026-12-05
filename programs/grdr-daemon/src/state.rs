@@ -28,6 +28,7 @@ use crate::floor_compiler::CompiledFloorCache;
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{build_bundle_frame, now_wall_checked, persist_snapshot};
 use crate::sensor_ingest::SensorIngestLimiter;
+use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
     DecisionOrigin, FleetEnrollment, UplinkState,
@@ -124,7 +125,7 @@ impl DaemonState {
         ensure_dir_secure(&engine_state_dir, false)?;
 
         let signing_key =
-            load_or_create_keypair_with_scope(&data_dir.join("daemon-signing.key"), key_scope)
+            load_or_create_keypair_with_scope(&data_dir.join(DAEMON_SIGNING_KEY_FILE), key_scope)
                 .map_err(|e| format!("load daemon keypair: {e}"))?;
         let device_keystore = match primary_store {
             Some(primary) => open_device_key_store_with_primary(
@@ -139,6 +140,7 @@ impl DaemonState {
         let (local_store, snap, recovery) =
             crate::snapshot_custody::load_daemon_snapshot_or_recover(
                 &data_dir,
+                &state_dir,
                 &signing_key,
                 key_scope,
             )?;
@@ -146,13 +148,12 @@ impl DaemonState {
             SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
                 .map_err(|e| format!("open spool: {e}"))?;
         let recorder =
-            FlightRecorderDb::open(data_dir.join("recorder.db")).map_err(|e| e.to_string())?;
+            FlightRecorderDb::open(data_dir.join(RECORDER_FILE)).map_err(|e| e.to_string())?;
         let last_recorder_head_seq = recorder
             .head_seq()
             .map_err(|e| format!("query flight recorder head seq: {e}"))?;
 
         let derived_id = derive_device_id(&signing_key);
-        let first_run = snap.is_none() && recovery.is_none();
         let last_checkin_server_s = snap.as_ref().and_then(|s| s.last_checkin_server_s);
         let persisted_pins = snap
             .as_ref()
@@ -174,7 +175,7 @@ impl DaemonState {
 
         let now_ts = now_wall_checked()?;
         let ckpt_opt = match load_and_verify_checkpoint_checked(
-            state_dir.join("audit.checkpoint"),
+            state_dir.join(AUDIT_CHECKPOINT_FILE),
             &signing_key.public_key_b64(),
             &device_id,
             0,
@@ -317,11 +318,6 @@ impl DaemonState {
             .into_iter()
             .filter(|grant| crate::grant_ops::valid_server_grant(&data, grant))
             .collect();
-        // Seal at once: a sealing key with no snapshot beside it reads as deleted state next start.
-        if first_run {
-            persist_snapshot(&mut data)
-                .map_err(|e| format!("GRDR-DAEM-0001: seal the first daemon snapshot: {e}"))?;
-        }
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
             engine: Arc::new(Mutex::new(ChildSlot::empty())),

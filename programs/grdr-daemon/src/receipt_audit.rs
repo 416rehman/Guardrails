@@ -210,7 +210,9 @@ pub(crate) fn persist_checkpoint(
         epoch: guard.epoch,
         recorder_head_seq,
     };
-    let ckpt_path = guard.state_dir.join("audit.checkpoint");
+    let ckpt_path = guard
+        .state_dir
+        .join(crate::snapshot_custody::AUDIT_CHECKPOINT_FILE);
     save_audit_checkpoint(&ckpt_path, &payload, &guard.signing_key).map_err(|e| e.to_string())?;
     Ok(())
 }
