@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (545 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (578 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -216,6 +216,39 @@ Generated automatically from `contracts/codes/registry.toml` (545 registered cod
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0004` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0005` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0006` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0008` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
+| `GRDR-EXT-0101` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0102` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0103` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0104` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0105` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0106` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0107` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0108` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
+| `GRDR-EXT-0201` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
+| `GRDR-EXT-0202` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
+| `GRDR-EXT-0203` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
+| `GRDR-EXT-0301` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0302` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0303` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0304` | `browser-ext` | `platform/browser-ext/src/ui-i18n.ts` |
+| `GRDR-EXT-0305` | `browser-ext` | `platform/browser-ext/src/service-worker-messages.ts` |
+| `GRDR-EXT-0902` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0903` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0904` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0905` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0906` | `browser-ext` | `platform/browser-ext/tests/browser-ext.test.mjs` |
+| `GRDR-EXT-0907` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
+| `GRDR-EXT-0908` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
+| `GRDR-EXT-0909` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
+| `GRDR-EXT-0910` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0911` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
 | `GRDR-FS-0001` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
