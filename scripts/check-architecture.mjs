@@ -355,7 +355,7 @@ function loadExtensionSources() {
 }
 
 function loadRepoSources() {
-  const files = execFileSync("git", ["ls-files", "crates/", "programs/", "desktop/", "platform/"], {
+  const files = execFileSync("git", ["ls-files", "crates/", "programs/", "desktop/", "platform/windows/"], {
     cwd: ROOT,
     encoding: "utf8",
   })

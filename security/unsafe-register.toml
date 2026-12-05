@@ -2617,7 +2617,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_driver_sys.rs"
 symbol = "connect_minifilter_port"
-lines = "42-80"
+lines = "34-72"
 invariant = "Connects to optional minifilter communication port via FilterConnectCommunicationPort checking null/INVALID_HANDLE_VALUE and wraps handle in OwnedHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2626,7 +2626,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_driver_sys.rs"
 symbol = "WinMinifilterPort::send_checked"
-lines = "162-222"
+lines = "169-235"
 invariant = "Sends fixed-header driver wire request via FilterSendMessage and validates exact DriverVerdictReply length, magic, version, message kind, and reply deadline."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -4115,3 +4115,327 @@ lines = "247-267"
 invariant = "Reads Apple kSecAttrTokenID attribute from SecKey CFDictionary and validates CFGetTypeID == CFString::type_id() before wrapping via wrap_under_get_rule."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "check_and_arm_boot_guard"
+lines = "57-84"
+invariant = "Caller passes valid DriverEntry registry_path and driver_object at PASSIVE_LEVEL."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "disarm_boot_guard"
+lines = "86-101"
+invariant = "Called once during GrdrFilterUnload at PASSIVE_LEVEL."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "arm_clean_uptime_timer"
+lines = "103-131"
+invariant = "driver_object is valid for the driver's lifetime until GrdrFilterUnload."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "clean_uptime_dpc_routine"
+lines = "133-155"
+invariant = "IoQueueWorkItem is legal at DISPATCH_LEVEL when work item is non-null."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "clean_uptime_work_item_routine"
+lines = "157-177"
+invariant = "Runs at PASSIVE_LEVEL; updates state machine and writes zero to driver registry key."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "save_registry_path"
+lines = "179-204"
+invariant = "Validates non-null registry_path and bounds copy length to buffer capacity - 1."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "read_boot_counter"
+lines = "206-251"
+invariant = "Opens kernel handle to registry_path and queries bounded stack struct."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/boot_guard.rs"
+symbol = "write_boot_counter"
+lines = "253-284"
+invariant = "Opens kernel handle with KEY_WRITE and writes stack u32 REG_DWORD."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/ffi.rs"
+symbol = "<top-level>"
+lines = "139-159, 161-179, 193-210, 212-217, 219-224, 226-380"
+invariant = "FltOperationRegistration and FltRegistration hold function pointers and null pointers."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "pre_create_callback"
+lines = "35-87"
+invariant = "Checks null pointers, skips kernel-mode requests and untracked host processes first."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "pre_set_info_callback"
+lines = "89-170"
+invariant = "Validates pointers and inspects source + destination paths only for tracked processes."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "process_notify_ex2"
+lines = "172-224"
+invariant = "Handles exit cleanup on null create_info; checks tracked actor on creation."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "wfp_connect_classify"
+lines = "226-277"
+invariant = "Validates classify_out pointer; clears FWPS_RIGHT_ACTION_WRITE on hard block."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "wfp_callout_notify"
+lines = "279-289"
+invariant = "WFP notify callback returns success without reading any of its pointer arguments."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "requestor_process_key"
+lines = "291-303"
+invariant = "FltGetRequestorProcessId and FltGetRequestorProcess accept valid FltCallbackData."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "process_create_time_100ns"
+lines = "305-316"
+invariant = "process pointer is non-null kernel EPROCESS owned by the callback frame."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "resolve_file_path"
+lines = "318-347"
+invariant = "Releases FltFileNameInformation on success; falls back to FileObject.FileName."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "extract_set_info_destination"
+lines = "349-378"
+invariant = "Checks InfoBuffer pointer and Length before reading destination UTF-16 slice."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/hooks.rs"
+symbol = "copy_unicode_string"
+lines = "380-402"
+invariant = "Validates non-null Buffer and bounds unit count to out.len() - 1."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "<top-level>"
+lines = "114-119"
+invariant = "DriverEntry initializes once before callbacks run; concurrent access uses kernel locks."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "runtime"
+lines = "123-130"
+invariant = "Caller only invokes after init_runtime() in DriverEntry."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "DriverRuntime::is_tracked_process"
+lines = "133-145"
+invariant = "Acquires and releases tracked_spin_lock around read-only membership check."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "DriverRuntime::remove_tracked_process"
+lines = "147-158"
+invariant = "Acquires tracked_spin_lock before mutating tracked table on process exit."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "DriverRuntime::with_core_shared"
+lines = "160-177"
+invariant = "Critical region prevents APC suspension while holding shared EX_PUSH_LOCK."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "DriverRuntime::with_core_exclusive"
+lines = "179-198"
+invariant = "Serializes exclusive updates to floor table, tracked table and lifecycle state."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "driver_entry"
+lines = "201-264"
+invariant = "Windows I/O manager invokes DriverEntry once at PASSIVE_LEVEL with valid pointers."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "init_runtime"
+lines = "266-298"
+invariant = "Called exactly once at the start of DriverEntry before any callbacks exist."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/mod.rs"
+symbol = "filter_unload"
+lines = "300-329"
+invariant = "Tears down callbacks in reverse registration order at PASSIVE_LEVEL."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "create_server_port"
+lines = "38-79"
+invariant = "Builds paged LocalSystem-only DACL, creates port with max_connections = 1, frees DACL."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "close_server_port"
+lines = "81-92"
+invariant = "Called once during GrdrFilterUnload after disconnecting client port."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "send_event_sync"
+lines = "94-159"
+invariant = "Acquires rundown protection around FltSendMessage and validates reply layout/deadline."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "build_system_only_sd"
+lines = "161-212"
+invariant = "Checks SeExports and LocalSystem SID pointers before creating ACL in paged pool."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "caller_is_local_system"
+lines = "214-241"
+invariant = "References and dereferences primary token, freeing SeQueryInformationToken pool buffer."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "connect_notify"
+lines = "243-290"
+invariant = "Serializes connection registration with connect_lock and verifies LocalSystem SID."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "disconnect_notify"
+lines = "292-310"
+invariant = "Drains rundown protection before calling FltCloseClientPort."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
+
+[[entry]]
+crate = "grdr-driver"
+file = "platform/windows/grdr-driver/src/kernel/port.rs"
+symbol = "message_notify"
+lines = "312-355"
+invariant = "Validates non-null input/output buffers and lengths before slicing."
+owner = "endpoint"
+verification = ["cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml"]
