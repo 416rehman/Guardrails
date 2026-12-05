@@ -6,7 +6,7 @@ use std::path::Path;
 
 use grdr_crypto::{Sha256Hasher, sha256_hex};
 use grdr_model::CodedError;
-use grdr_ports::operator_namespaces::is_operator_only_namespace;
+use grdr_ports::operator_namespaces::{OPERATOR_ONLY_NAMESPACES, is_operator_only_namespace};
 use grdr_ports::{
     DeviceRepo, FindingRepo, KvSnapshotRepo, OperatorKvRepo, OrgId, PolicyRepo,
     SQLITE_CORE_TABLES_SQL, SessionSummaryRepo, SingleCtx, TenantCtx, UserRepo,
@@ -171,6 +171,33 @@ pub(super) fn ensure_target_org_empty(
             occupied.join(", ")
         ),
         "Migrate into an empty database, or pass --resume to finish a run this tool started.",
+    ))
+}
+
+/// Fails when the target's operator realm already holds rows: a cluster that has started seeds
+/// its own governance and audit chain, and an import must never replace them.
+pub(super) fn ensure_target_operator_empty(
+    dst: &PostgresRelationalStore,
+    rel_path: &Path,
+) -> Result<(), CodedError> {
+    let mut namespaces: BTreeSet<String> = operator_namespaces(rel_path)?.into_iter().collect();
+    namespaces.extend(OPERATOR_ONLY_NAMESPACES.iter().map(|ns| (*ns).to_string()));
+    let mut occupied = Vec::new();
+    for ns in namespaces {
+        if !dst.list_operator_kv(&ns)?.is_empty() {
+            occupied.push(ns);
+        }
+    }
+    if occupied.is_empty() {
+        return Ok(());
+    }
+    Err(CodedError::new(
+        CODE_MIGRATE_TARGET_NOT_EMPTY,
+        format!(
+            "The target database already holds operator realm state ({}).",
+            occupied.join(", ")
+        ),
+        "Migrate into a database no cluster server has started against, or pass --resume to finish a run this tool started.",
     ))
 }
 
@@ -345,7 +372,8 @@ fn json_digests<T: Serialize>(items: &[T]) -> Result<Vec<String>, CodedError> {
 }
 
 /// PostgreSQL keeps values as `JSONB`, which drops whitespace and reorders keys, so values are
-/// digested in a canonical form.
+/// digested in a canonical form. Numbers pass through `serde_json`'s `f64`/`u64` model, which
+/// loses nothing for values the server itself serialised.
 fn kv_digests(entries: &[(String, String)]) -> Vec<String> {
     entries
         .iter()
@@ -359,6 +387,8 @@ fn canonical_json(value: &str) -> String {
         .unwrap_or_else(|_| value.to_string())
 }
 
+/// `cedar-policy-core` turns on `serde_json/preserve_order` workspace-wide, so a parsed object
+/// keeps its input key order and has to be sorted here.
 fn sorted_keys(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => {
@@ -403,5 +433,26 @@ mod tests {
                 "core table `{table}` has no migration copier"
             );
         }
+    }
+
+    #[test]
+    fn kv_parity_ignores_jsonb_key_order_and_whitespace_but_not_values() {
+        let source = kv_digests(&[(
+            "k".into(),
+            r#"{ "b": [1, {"d":2,"c":3}], "a": "x" }"#.into(),
+        )]);
+        let jsonb = kv_digests(&[(
+            "k".into(),
+            r#"{"a": "x", "b": [1, {"c": 3, "d": 2}]}"#.into(),
+        )]);
+        assert_eq!(source, jsonb);
+        let changed = kv_digests(&[(
+            "k".into(),
+            r#"{"a": "x", "b": [1, {"c": 3, "d": 4}]}"#.into(),
+        )]);
+        assert_ne!(source, changed);
+        let big = kv_digests(&[("k".into(), u64::MAX.to_string())]);
+        let near = kv_digests(&[("k".into(), (u64::MAX - 1).to_string())]);
+        assert_ne!(big, near, "integers keep full u64 precision");
     }
 }

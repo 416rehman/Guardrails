@@ -458,8 +458,53 @@ fn migrate_refuses_a_database_that_already_holds_rows() {
 }
 
 #[test]
+fn migrate_refuses_a_cluster_whose_operator_realm_already_started() {
+    let fx = Fixture::new("operator-occupied");
+    let rel = SqliteRelationalStore::open(&fx.src.join("relational.sqlite3")).unwrap();
+    rel.put_operator_kv(
+        "operator.governance",
+        "state",
+        r#"{"rev":1,"owner":"embedded"}"#,
+    )
+    .unwrap();
+    let targets = offline();
+    let live = r#"{"rev":7,"owner":"cluster"}"#;
+    targets
+        .relational
+        .put_operator_kv("operator.governance", "state", live)
+        .unwrap();
+    targets
+        .relational
+        .put_operator_kv("operator.audit", "ledger", r#"{"entries":[1]}"#)
+        .unwrap();
+
+    for resume in [false, true] {
+        let mut opts = fx.opts("ha");
+        opts.resume = resume;
+        let err = migrate_with_targets(&opts, &targets).unwrap_err();
+        assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY, "{err:?}");
+        assert!(err.message.contains("operator.audit"), "{err:?}");
+    }
+    let kept = targets
+        .relational
+        .get_operator_kv("operator.governance", "state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&kept).unwrap(),
+        serde_json::from_str::<serde_json::Value>(live).unwrap()
+    );
+    assert!(!fx.bucket.exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
 fn migrate_failure_mid_copy_leaves_directories_clean_and_blocks_the_cluster_until_resumed() {
     let fx = Fixture::new("partial");
+    SqliteRelationalStore::open(&fx.src.join("relational.sqlite3"))
+        .unwrap()
+        .put_operator_kv("operator.governance", "state", r#"{"rev":1}"#)
+        .unwrap();
     let catalogue = fx.src.join("lake-catalogue.sqlite3");
     let good = std::fs::read(&catalogue).unwrap();
     std::fs::write(&catalogue, vec![0x5a; 8_192]).unwrap();
