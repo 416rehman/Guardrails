@@ -204,25 +204,27 @@ impl AppState {
 
         let now = Timestamp::now();
         let signing_key = match &backend {
-            StorageBackend::Disk(dir) => {
-                load_or_create_keypair(&dir.join("signing.key")).map_err(|e| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        format!("Failed initializing server signing key: {e}"),
-                        "Verify write permissions in --data-dir.",
-                    )
-                })?
-            }
+            StorageBackend::Disk(dir) => load_or_create_keypair(
+                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
+            )
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Failed initializing server signing key: {e}"),
+                    "Verify write permissions in --data-dir.",
+                )
+            })?,
             StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => {
-                load_or_create_keypair(&state_dir.join("signing.key")).map_err(|e| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        format!("Failed initializing server signing key: {e}"),
-                        "Verify write permissions in state directory.",
-                    )
-                })?
-            }
+            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
+                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
+            )
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Failed initializing server signing key: {e}"),
+                    "Verify write permissions in state directory.",
+                )
+            })?,
             StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
                 CodedError::new(
                     CODE_STORE_IO,

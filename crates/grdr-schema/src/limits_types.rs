@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+pub use crate::limits_keys::ServerKeysLimits;
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_tls::ServerTlsLimits;
@@ -336,6 +337,7 @@ pub struct ServerLimits {
     pub preflight: ServerPreflightLimits,
     pub enrolment: ServerEnrolmentLimits,
     pub tls: ServerTlsLimits,
+    pub keys: ServerKeysLimits,
     pub operator: ServerOperatorLimits,
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
@@ -444,6 +446,8 @@ pub struct ServerRelationalLimits {
     pub migration_lock_poll_ms: u64,
     pub sqlite_busy_timeout_ms: u64,
     pub schema_health_interval_ms: u64,
+    pub migration_copy_chunk_bytes: usize,
+    pub migration_bus_batch: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,6 +478,7 @@ pub struct ServerPreflightLimits {
     pub tcp_probe_timeout_ms: u64,
     pub pg_wire_timeout_ms: u64,
     pub probe_http_timeout_s: u64,
+    pub s3_data_probe_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
     pub max_pg_query_rows: usize,

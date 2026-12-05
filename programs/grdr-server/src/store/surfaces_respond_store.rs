@@ -21,7 +21,7 @@ use grdr_model::error::{CODE_CONFLICT, CODE_STORE_CORRUPT, CODE_STORE_IO};
 use crate::store::StorageBackend;
 use crate::store::surfaces_respond::RespondOperationsState;
 
-const RESPOND_STATE_FILENAME: &str = "respond-ops.json";
+const RESPOND_STATE_FILENAME: &str = grdr_server_config::state_layout::RESPOND_FILE;
 const RESPOND_SEAL_DOMAIN: &str = "grdr.respond.ops_state.seal.v1";
 const RESPOND_AEAD_KEY_DOMAIN: &str = "grdr.respond.ops_state.aead.v1";
 const MAX_RESPOND_STATE_BYTES: u64 = 16 * 1024 * 1024;
