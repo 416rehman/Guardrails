@@ -180,3 +180,98 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
     assert!(refused.contains("test-airgap@1.0.0"), "{refused}");
     let _ = fs::remove_dir_all(&work);
 }
+
+fn enrol(state_dir: &Path, work: &Path, project_root_fingerprint: &str) {
+    let enrol_file = work.join(format!("enrol-{}.json", uuid::Uuid::now_v7().simple()));
+    fs::write(
+        &enrol_file,
+        serde_json::to_vec(&serde_json::json!({
+            "token": format!("enrol-token-{}", uuid::Uuid::now_v7().simple()),
+            "server_url": "https://server.airgap.test:8443",
+            "project_root_fingerprint": project_root_fingerprint,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    crate::enrol::execute_join(&crate::enrol::JoinOptions {
+        server: "https://server.airgap.test:8443".into(),
+        enrol_file: Some(enrol_file),
+        readers: Vec::new(),
+        packs_dir: None,
+        backfill: false,
+        network_mode: NetworkMode::Isolated,
+        allow_patterns: vec![".airgap.test".into()],
+        state_dir: Some(state_dir.to_path_buf()),
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_enrolled_site_imports_a_mirror_export_only_under_its_enrolled_root() {
+    let work = crate::fs_safe::private_test_base_dir().join(format!(
+        "grdr-update-import-enrolled-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let origin = crate::airgap::airgap_s31_mirror::signed_origin(&work.join("site"), 2).unwrap();
+    let other = crate::airgap::airgap_s31_mirror::signed_origin(&work.join("other"), 1).unwrap();
+    assert_ne!(origin.root_fingerprint, other.root_fingerprint);
+    run_mirror_sync(&MirrorSyncArgs {
+        from: origin.origin.display().to_string(),
+        http_timeout_secs: None,
+        mirror_dir: origin.mirror.clone(),
+        root: Some(origin.root_path.clone()),
+        expected_root_fingerprint: Some(origin.root_fingerprint.clone()),
+        deployment_root: None,
+        freshness: None,
+        platforms: Vec::new(),
+        all: true,
+        network_mode: NetworkMode::Standard,
+        allow: Vec::new(),
+        json: false,
+    })
+    .unwrap();
+    let content = work.join("content.tar");
+    export(&origin.mirror, &content, MirrorKindCli::Content);
+
+    let import = |name: &str, enrolled_fp: &str, cli_fp: Option<&str>| {
+        let mut opts = options(&work, name, Some(work.join(format!("{name}-mirror"))));
+        enrol(&opts.state_dir, &work, enrolled_fp);
+        opts.root = Some(origin.root_path.clone());
+        opts.expected_fingerprint = cli_fp.map(str::to_owned);
+        let result = run_update_import(UpdateImportArgs {
+            source: content.clone(),
+            options: opts,
+        });
+        (result, work.join(format!("{name}-mirror/tuf/root.json")))
+    };
+
+    // A CLI fingerprint that names the export's root conflicts with the enrolment pin.
+    let (conflict, pinned) = import(
+        "conflict",
+        &other.root_fingerprint,
+        Some(&origin.root_fingerprint),
+    );
+    assert!(
+        matches!(&conflict, Err(AirgapCliError::Update(UpdateError::UnauthorizedRoot(msg)))
+            if msg.contains("conflicts with enrolment project root pin")),
+        "{conflict:?}"
+    );
+    assert!(!pinned.exists());
+
+    // Without a CLI fingerprint the enrolment pin is the expected root, so another root is refused.
+    let (mismatch, pinned) = import("mismatch", &other.root_fingerprint, None);
+    assert!(
+        matches!(
+            &mismatch,
+            Err(AirgapCliError::Update(UpdateError::UnauthorizedRoot(_)))
+        ),
+        "{mismatch:?}"
+    );
+    assert!(!pinned.exists());
+
+    // A site enrolled to the export's root imports it with no fingerprint on the command line.
+    let (accepted, pinned) = import("enrolled", &origin.root_fingerprint, None);
+    accepted.unwrap();
+    assert!(pinned.is_file());
+    let _ = fs::remove_dir_all(&work);
+}

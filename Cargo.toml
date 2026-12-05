@@ -99,6 +99,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1.11", features = ["v7", "serde"] }
 webpki-root-certs = "1.0"
+windows-sys = { version = "0.101", default-features = false }
 x509-parser = "0.18"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 

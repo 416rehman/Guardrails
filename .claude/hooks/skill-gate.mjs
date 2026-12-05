@@ -12,11 +12,16 @@ const GATES_PATH = join(dirname(fileURLToPath(import.meta.url)), "skill-gates.js
 const SKILL_FILE_RE = /(?:^|[\\/])\.claude[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i;
 const ALLOW_AGY = JSON.stringify({ decision: "allow" });
 
+// Patterns come from the repository's own skill-gates.json, never from tool input.
+function compilePatterns(patterns = []) {
+  return patterns.map((p) => new RegExp(p)); // nosemgrep
+}
+
 export function loadGates(text = readFileSync(GATES_PATH, "utf8")) {
   return JSON.parse(text).gates.map((gate) => ({
     skill: gate.skill,
-    paths: gate.paths.map((p) => new RegExp(p)),
-    exclude: (gate.exclude ?? []).map((p) => new RegExp(p)),
+    paths: compilePatterns(gate.paths),
+    exclude: compilePatterns(gate.exclude),
   }));
 }
 
@@ -73,12 +78,13 @@ export function handleClaude(input, gates) {
   if (pending.length === 0) return {};
   for (const skill of pending) mark("claude", sessionId, skill, "reminded");
   const names = pending.join(" and ");
-  return {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      additionalContext: `${relPath} is covered by the ${names} skill${pending.length > 1 ? "s" : ""}. Invoke ${names} (Skill tool, or read .claude/skills/<name>/SKILL.md) before this edit and design the change by it; skip only if it is already loaded in this session.`,
-    },
-  };
+  const files = pending.map((s) => `.claude/skills/${s}/SKILL.md`).join(" and ");
+  const context = [
+    `${relPath} is covered by the ${names} skill${pending.length > 1 ? "s" : ""}.`,
+    `Invoke ${names} (Skill tool, or read ${files}) before this edit and design the change by it;`,
+    "skip only if it is already loaded in this session.",
+  ].join(" ");
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: context } };
 }
 
 export function handleAntigravity(input, gates) {
