@@ -18,7 +18,8 @@ use tracing::{error, info};
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthPlane, ServerSecurityConfig};
-use crate::bff::config::ParsedConfig;
+use crate::bff::Bff;
+use crate::bff::config::{Listeners, console_public_url};
 use crate::store::AppState;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
@@ -26,11 +27,11 @@ use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
 
 type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
 
-/// How the Console admits its first caller: a configured credential, a browser sign-in, or
-/// neither (the embedded loopback launch link).
-pub(crate) struct ConsoleAccess {
-    pub credential: bool,
-    pub sign_in: bool,
+/// Which realms offer a browser sign-in.
+#[derive(Clone, Copy)]
+pub(crate) struct SignIn {
+    pub console: bool,
+    pub operator: bool,
 }
 
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
@@ -99,42 +100,54 @@ fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) 
     }
 }
 
+/// Whether `plane` has a bearer token or a principal configured.
+pub(crate) fn has_credential(security: &ServerSecurityConfig, plane: AuthPlane) -> bool {
+    let token = match plane {
+        AuthPlane::Console => &security.api_token,
+        AuthPlane::Operator => &security.operator_token,
+        AuthPlane::Device => &security.enroll_token,
+    };
+    token.is_some()
+        || security
+            .principal_token_hashes
+            .values()
+            .any(|id| id.plane == plane)
+}
+
+impl SignIn {
+    pub(crate) fn of(browser: &Listeners) -> Self {
+        Self {
+            console: browser.console.as_deref().is_some_and(Bff::has_sign_in),
+            operator: browser.operator.as_deref().is_some_and(Bff::has_sign_in),
+        }
+    }
+}
+
 /// Refuses a start whose listeners would accept callers with no way to authenticate. Runs
 /// before any port opens, so a refused start never listens.
 pub(crate) fn check_credentials(
     security: &ServerSecurityConfig,
-    browser: &ParsedConfig,
+    sign_in: SignIn,
     allows_launch: bool,
     operator_address: SocketAddr,
-) -> Result<ConsoleAccess, ExitCode> {
-    let has_principal = |plane| {
-        security
-            .principal_token_hashes
-            .values()
-            .any(|id| id.plane == plane)
-    };
-    let console = ConsoleAccess {
-        credential: security.api_token.is_some() || has_principal(AuthPlane::Console),
-        sign_in: browser.declares_sign_in(AuthPlane::Console),
-    };
-    let operator_credential =
-        security.operator_token.is_some() || has_principal(AuthPlane::Operator);
-    let operator_sign_in = browser.declares_sign_in(AuthPlane::Operator);
-    if !console.credential && !console.sign_in && !allows_launch {
+) -> Result<(), ExitCode> {
+    let console_credential = has_credential(security, AuthPlane::Console);
+    let operator_credential = has_credential(security, AuthPlane::Operator);
+    if !console_credential && !sign_in.console && !allows_launch {
         error!(
             code = CODE_STARTUP_AUTH,
             "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
         );
         return Err(ExitCode::FAILURE);
     }
-    if !operator_credential && !operator_sign_in && !operator_address.ip().is_loopback() {
+    if !operator_credential && !sign_in.operator && !operator_address.ip().is_loopback() {
         error!(
             code = CODE_STARTUP_AUTH,
             "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
         );
         return Err(ExitCode::FAILURE);
     }
-    if !operator_credential && !operator_sign_in {
+    if !operator_credential && !sign_in.operator {
         info!(
             "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
         );
@@ -145,7 +158,19 @@ pub(crate) fn check_credentials(
             "Step-up approvals require step_up_public_key for each approver in --principals-file."
         );
     }
-    Ok(console)
+    Ok(())
+}
+
+/// The Console public origin for `listen`, logging why it is refused.
+pub(crate) fn console_origin(
+    browser: &Listeners,
+    boot: &BootConfig,
+    listen: SocketAddr,
+) -> Result<String, ExitCode> {
+    console_public_url(browser, boot, listen).map_err(|err| {
+        error!(code = %err.code, message = %err.message, "Invalid Console origin");
+        ExitCode::FAILURE
+    })
 }
 
 /// Gates the Console listener's key on the devices that pin it, after reading the switch the
@@ -360,3 +385,7 @@ fn start_ingest_workers(state: &AppState) -> Result<(), ExitCode> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "startup_tests.rs"]
+mod tests;

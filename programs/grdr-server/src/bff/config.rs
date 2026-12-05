@@ -114,13 +114,17 @@ pub(crate) fn load(
     operator_address: SocketAddr,
     local_launch: bool,
 ) -> Result<Listeners, Error> {
-    read(file)?.build(
+    let mut listeners = read(file)?.build(
         state,
         profile,
         console_address,
         operator_address,
         local_launch,
-    )
+    )?;
+    if local_launch {
+        listeners.attach_local_console(state, profile, console_address)?;
+    }
+    Ok(listeners)
 }
 
 impl ParsedConfig {
@@ -128,16 +132,8 @@ impl ParsedConfig {
         self.inner.console.as_ref().map(|realm| &realm.origin)
     }
 
-    /// Whether the realm for `plane` declares a browser sign-in, read before any listener opens.
-    pub(crate) fn declares_sign_in(&self, plane: AuthPlane) -> bool {
-        let realm = match plane {
-            AuthPlane::Console => self.inner.console.as_ref(),
-            AuthPlane::Operator => self.inner.operator.as_ref(),
-            AuthPlane::Device => None,
-        };
-        realm.is_some_and(|realm| realm.oidc.is_some() || realm.saml.is_some() || realm.bootstrap)
-    }
-
+    /// Builds the configured realms against the planned listen addresses, before any port
+    /// opens. The local launch realm needs the bound port, so `attach_local_console` adds it.
     pub(crate) fn build(
         self,
         state: &AppState,
@@ -147,29 +143,18 @@ impl ParsedConfig {
         local_launch: bool,
     ) -> Result<Listeners, Error> {
         let Config { console, operator } = self.inner;
-        let console_configured = console.is_some();
-        let console = if local_launch && console.is_none() {
-            Url::parse(&format!("http://{console_address}"))
-                .ok()
-                .map(Realm::local)
+        let local = if local_launch && console.is_none() {
+            Some(Realm::local(console_address)?)
         } else {
-            console
+            None
         };
-        if let (Some(console), Some(operator)) = (&console, &operator)
+        if let (Some(console), Some(operator)) = (console.as_ref().or(local.as_ref()), &operator)
             && !distinct(console, operator)
         {
             return Err(Error::Invalid);
         }
         let console = console
-            .map(|realm| {
-                realm.build(
-                    state,
-                    AuthPlane::Console,
-                    profile,
-                    console_address,
-                    console_configured,
-                )
-            })
+            .map(|realm| realm.build(state, AuthPlane::Console, profile, console_address, true))
             .transpose()?;
         let operator = operator
             .map(|realm| realm.build(state, AuthPlane::Operator, profile, operator_address, true))
@@ -178,15 +163,32 @@ impl ParsedConfig {
     }
 }
 
+impl Listeners {
+    /// Adds the embedded launch realm once the Console listener is bound.
+    pub(crate) fn attach_local_console(
+        &mut self,
+        state: &AppState,
+        profile: ProfileKind,
+        console_address: SocketAddr,
+    ) -> Result<(), Error> {
+        if self.console.is_none() {
+            let realm = Realm::local(console_address)?;
+            self.console =
+                Some(realm.build(state, AuthPlane::Console, profile, console_address, false)?);
+        }
+        Ok(())
+    }
+}
+
 impl Realm {
-    fn local(origin: Url) -> Self {
-        Self {
-            origin,
+    fn local(console_address: SocketAddr) -> Result<Self, Error> {
+        Ok(Self {
+            origin: Url::parse(&format!("http://{console_address}")).map_err(|_| Error::Invalid)?,
             session_key_env: None,
             bootstrap: false,
             oidc: None,
             saml: None,
-        }
+        })
     }
 
     fn build(

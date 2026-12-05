@@ -57,7 +57,7 @@ use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::auth::{DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
+use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
 use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::Transport;
@@ -149,6 +149,19 @@ fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
     })
 }
 
+fn invalid_browser_sign_in() -> ExitCode {
+    error!(
+        code = CODE_STARTUP_AUTH,
+        "Invalid or unavailable browser sign-in configuration"
+    );
+    ExitCode::FAILURE
+}
+
+fn federation_failure(err: &grdr_model::CodedError) -> ExitCode {
+    error!(code = %err.code, message = %err.message, "Failed initializing federation state");
+    ExitCode::FAILURE
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -172,13 +185,7 @@ async fn main() -> ExitCode {
     };
     let browser_cfg = match bff::config::read(args.browser_auth_file.as_deref()) {
         Ok(cfg) => cfg,
-        Err(_) => {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Invalid or unavailable browser sign-in configuration"
-            );
-            return ExitCode::FAILURE;
-        }
+        Err(_) => return invalid_browser_sign_in(),
     };
     if !settings.has_public_url()
         && let Some(origin) = browser_cfg.console_origin()
@@ -346,8 +353,8 @@ async fn main() -> ExitCode {
 
     let (console_transport, operator_transport) = match startup::configure_transports(
         &boot,
-        planned.console,
-        planned.operator,
+        planned.console.addr(),
+        planned.operator.addr(),
         &fips_report,
         &tls_policy,
     ) {
@@ -360,17 +367,34 @@ async fn main() -> ExitCode {
 
     let allows_launch =
         profile == ProfileKind::Embedded && matches!(console_transport, Transport::LoopbackHttp);
-    let console_access = match startup::check_credentials(
-        &security,
-        &browser_cfg,
-        allows_launch,
-        planned.operator,
+    let has_console_credential = startup::has_credential(&security, AuthPlane::Console);
+    let local_launch = allows_launch && !has_console_credential;
+    let mut browser = match browser_cfg.build(
+        &state,
+        profile,
+        planned.console.addr(),
+        planned.operator.addr(),
+        local_launch,
     ) {
-        Ok(access) => access,
-        Err(code) => return code,
+        Ok(browser) => browser,
+        Err(_) => return invalid_browser_sign_in(),
+    };
+    let sign_in = startup::SignIn::of(&browser);
+    if let Err(code) =
+        startup::check_credentials(&security, sign_in, allows_launch, planned.operator.addr())
+    {
+        return code;
+    }
+    // Checked before bind; a port-0 listen gets its real origin once bound.
+    if let Err(code) = startup::console_origin(&browser, &boot, planned.console.addr()) {
+        return code;
+    }
+    let federation_limits = match federation::load_limits(args.federation_limits_file.as_deref()) {
+        Ok(limits) => limits,
+        Err(err) => return federation_failure(&err),
     };
 
-    let bound = match listeners::bind(&boot, planned).await {
+    let bound = match listeners::bind(&boot, &planned).await {
         Ok(bound) => bound,
         Err(failure) => {
             error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed binding a listener");
@@ -386,40 +410,23 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let browser = match browser_cfg.build(
-        &state,
-        profile,
-        console_address,
-        operator_address,
-        allows_launch && !console_access.credential,
-    ) {
-        Ok(browser) => browser,
-        Err(_) => {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Invalid or unavailable browser sign-in configuration"
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    let public_origin = match bff::config::console_public_url(&browser, &boot, console_address) {
+    if local_launch
+        && browser
+            .attach_local_console(&state, profile, console_address)
+            .is_err()
+    {
+        return invalid_browser_sign_in();
+    }
+    let public_origin = match startup::console_origin(&browser, &boot, console_address) {
         Ok(origin) => origin,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Invalid Console origin");
-            return ExitCode::FAILURE;
-        }
+        Err(code) => return code,
     };
-    let federation = match federation::FederationState::try_new(
-        state.clone(),
-        public_origin,
-        args.federation_limits_file.as_deref(),
-    ) {
-        Ok(federation) => federation,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed initializing federation state");
-            return ExitCode::FAILURE;
-        }
-    };
+    let federation =
+        match federation::FederationState::try_new(state.clone(), public_origin, federation_limits)
+        {
+            Ok(federation) => federation,
+            Err(err) => return federation_failure(&err),
+        };
     let feed_console_url = args
         .console_url
         .as_deref()
@@ -431,7 +438,7 @@ async fn main() -> ExitCode {
         return code;
     }
 
-    let launch_link = if console_access.credential || console_access.sign_in {
+    let launch_link = if has_console_credential || sign_in.console {
         None
     } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
         console_address,

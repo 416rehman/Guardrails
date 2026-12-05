@@ -13,8 +13,9 @@ use url::Url;
 
 const PUBLIC_ORIGIN: &str = "https://console.example.invalid";
 /// A non-loopback address this host does not own (RFC 5737 TEST-NET-1): binding it fails, so a
-/// credential refusal reported for it proves the server checked before opening any port, and
-/// the test never listens on a real network interface.
+/// credential refusal reported for it proves the server checked before opening any port, a
+/// bind failure proves the credential check let the start through, and the test never listens
+/// on a real network interface.
 const UNBINDABLE_NETWORK_ADDRESS: &str = "192.0.2.1:0";
 
 fn server_command() -> Command {
@@ -213,7 +214,7 @@ fn private_test_base_dir() -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn network_listeners_refuse_missing_credentials_before_binding() {
+async fn network_listeners_check_credentials_before_binding() {
     use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 
     let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
@@ -241,6 +242,20 @@ async fn network_listeners_refuse_missing_credentials_before_binding() {
     };
     let (console_cert, console_key) = issue_single_san("console", "console.example.invalid");
     let (operator_cert, operator_key) = issue_single_san("operator", "operator.localhost");
+    let browser_auth = dir.join("browser-auth.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &browser_auth,
+        br#"{"operator":{"origin":"https://operator.localhost","bootstrap":true}}"#,
+    )
+    .unwrap();
+    let browser_auth = browser_auth.to_str().unwrap();
+    let console_bootstrap = dir.join("console-bootstrap.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &console_bootstrap,
+        br#"{"console":{"origin":"https://console.example.invalid","bootstrap":true}}"#,
+    )
+    .unwrap();
+    let console_bootstrap = console_bootstrap.to_str().unwrap();
     struct CredCase<'a> {
         bind: &'a str,
         operator_bind: &'a str,
@@ -250,6 +265,7 @@ async fn network_listeners_refuse_missing_credentials_before_binding() {
         key_path: &'a std::path::Path,
         extra: &'a [&'a str],
         expected: &'a str,
+        absent: &'a str,
     }
     let cases = [
         CredCase {
@@ -261,6 +277,7 @@ async fn network_listeners_refuse_missing_credentials_before_binding() {
             key_path: &console_key,
             extra: &[],
             expected: "--api-token",
+            absent: "Failed binding a listener",
         },
         CredCase {
             bind: "127.0.0.1:0",
@@ -271,6 +288,34 @@ async fn network_listeners_refuse_missing_credentials_before_binding() {
             key_path: &operator_key,
             extra: &["--operator-host", "operator.localhost"],
             expected: "--operator-token",
+            absent: "Failed binding a listener",
+        },
+        CredCase {
+            bind: "127.0.0.1:0",
+            operator_bind: UNBINDABLE_NETWORK_ADDRESS,
+            cert_arg: "--operator-tls-cert-file",
+            cert_path: &operator_cert,
+            key_arg: "--operator-tls-key-file",
+            key_path: &operator_key,
+            extra: &[
+                "--operator-host",
+                "operator.localhost",
+                "--browser-auth-file",
+                browser_auth,
+            ],
+            expected: "Failed binding a listener",
+            absent: "--operator-token",
+        },
+        CredCase {
+            bind: UNBINDABLE_NETWORK_ADDRESS,
+            operator_bind: "127.0.0.1:0",
+            cert_arg: "--tls-cert-file",
+            cert_path: &console_cert,
+            key_arg: "--tls-key-file",
+            key_path: &console_key,
+            extra: &["--browser-auth-file", console_bootstrap],
+            expected: "Invalid or unavailable browser sign-in configuration",
+            absent: "Failed binding a listener",
         },
     ];
     for case in &cases {
@@ -291,18 +336,23 @@ async fn network_listeners_refuse_missing_credentials_before_binding() {
         .unwrap()
         .unwrap();
         assert!(!output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(
-            stdout.contains(case.expected) || stderr.contains(case.expected),
-            "expected `{}` in stdout/stderr; stdout={stdout}; stderr={stderr}",
+            logs.contains(case.expected),
+            "expected `{}`; logs={logs}",
             case.expected
         );
-        assert!(!stderr.contains("Open the Console once"));
-        assert!(
-            !stderr.contains("Failed binding a listener"),
-            "the refusal must come before any listener binds; stderr={stderr}"
-        );
+        for absent in [
+            case.absent,
+            "Failed resolving a listen address",
+            "Open the Console once",
+        ] {
+            assert!(!logs.contains(absent), "unexpected `{absent}`; logs={logs}");
+        }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
