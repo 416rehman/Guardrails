@@ -1,0 +1,42 @@
+{
+  "rust-analyzer": {
+    "command": "node",
+    "args": [
+      "${CLAUDE_PLUGIN_ROOT}/scripts/rust-analyzer.mjs"
+    ],
+    "extensionToLanguage": {
+      ".rs": "rust"
+    },
+    "workspaceFolder": "${CLAUDE_PROJECT_DIR}",
+    "initializationOptions": {
+      "cargo": {
+        "targetDir": true
+      },
+      "linkedProjects": [
+        "Cargo.toml",
+        "desktop/grdr-desktop/Cargo.toml"
+      ]
+    },
+    "startupTimeout": 120000
+  },
+  "typescript": {
+    "command": "node",
+    "args": [
+      "${CLAUDE_PLUGIN_ROOT}/scripts/pinned-tool.mjs",
+      "typescript-language-server",
+      "--stdio"
+    ],
+    "extensionToLanguage": {
+      ".ts": "typescript",
+      ".tsx": "typescriptreact",
+      ".js": "javascript",
+      ".jsx": "javascriptreact",
+      ".mts": "typescript",
+      ".cts": "typescript",
+      ".mjs": "javascript",
+      ".cjs": "javascript"
+    },
+    "workspaceFolder": "${CLAUDE_PROJECT_DIR}/web",
+    "startupTimeout": 120000
+  }
+}

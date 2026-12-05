@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine_snapshot::{read_verified_private_text, verify_private_dir_if_exists};
 use crate::state::DaemonState;
-use crate::supervisor::SupervisedChild;
+use crate::supervisor::child_link::ChildLink;
 
 const INTEL_PACKS_SUBDIR: &str = "intel-packs";
 const INTEL_PACK_EXTENSION: &str = "json";
@@ -62,7 +62,7 @@ struct SignedOrgIntelPack {
 /// Sends the organisation intel set to a freshly started engine. A refused set never stops the
 /// engine start: the reason is logged and the degraded reason is set until the next start.
 pub(crate) fn sync_org_intel_packs(
-    child: &mut SupervisedChild,
+    child: &ChildLink,
     state: &DaemonState,
     data_dir: &Path,
     trusted_keys: &[TrustedKeyInfo],
@@ -81,7 +81,7 @@ pub(crate) fn sync_org_intel_packs(
 }
 
 fn send_org_intel_packs(
-    child: &mut SupervisedChild,
+    child: &ChildLink,
     data_dir: &Path,
     trusted_keys: &[TrustedKeyInfo],
 ) -> Result<(), String> {

@@ -3,7 +3,7 @@ name: lead-server
 description: "Plans the server platform squad. Use to decompose design 18, 20, 21, 23 and 32 into work items, to write a missing spec into an issue, and to answer a blocked report for grdr-server, grdr-rel-*, grdr-lake, grdr-bus-*, grdr-blob and sdk/. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

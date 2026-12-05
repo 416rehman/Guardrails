@@ -25,7 +25,7 @@ use crate::dir_guard::{ensure_dir_secure, scrub_p8_json_bytes};
 pub(crate) use crate::engine_findings::append_daemon_finding;
 use crate::intel_packs::sync_org_intel_packs;
 use crate::state::DaemonState;
-use crate::supervisor::SupervisedChild;
+use crate::supervisor::child_link::ChildLink;
 
 const ENGINE_STATE_SUBDIR: &str = "engine-state";
 const SNAPSHOT_FILE_NAME: &str = "engine.snapshot";
@@ -191,7 +191,7 @@ pub(crate) fn load_encrypted_engine_snapshot(
 }
 
 pub(crate) fn initialize_engine_child(
-    child: &mut SupervisedChild,
+    child: &ChildLink,
     state: &DaemonState,
 ) -> Result<(), String> {
     let (
@@ -279,7 +279,7 @@ pub(crate) fn initialize_engine_child(
 }
 
 pub(crate) fn export_and_persist_child_snapshot(
-    child: &mut SupervisedChild,
+    child: &ChildLink,
     data_dir: &Path,
     state_dir: &Path,
     signing_key: &SigningKeypair,
@@ -305,12 +305,8 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
         enforce_signatures: true,
     })
     .map_err(|e| format!("encode trust_keys_sync: {e}"))?;
-    let mut slot = state
-        .engine
-        .lock()
-        .map_err(|_| "engine slot lock poisoned".to_string())?;
-    match slot.child.as_mut() {
-        Some(child) => child
+    match crate::child_loop::live_link(&state.engine) {
+        Some(link) => link
             .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
             .map(|_| ())
             .map_err(|e| e.to_string()),

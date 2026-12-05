@@ -279,7 +279,7 @@ export async function runCodexWave({ repoRoot, sinceSha, toRef = "HEAD", force =
       "-o", outFile,
       "-",
     ];
-    await spawnCodexStdin(codex, args, promptText, resolve(repoRoot), { ...env, GH_PROMPT_DISABLED: "1" });
+    await spawnCodexStdin(codex, args, promptText, resolve(repoRoot), { ...env, GH_PROMPT_DISABLED: "1", GRDR_CONTEXT_SUGGEST: "0" });
     const raw = existsSync(outFile) ? readFileSync(outFile, "utf8") : "{}";
     let parsed;
     try {

@@ -3,7 +3,7 @@ name: garden-tests
 description: "Test gardener: tests for surviving mutants, tests that cannot fail, flaky tests, fuzz and Miri triage. Use when the owner or a session asks for a test pass, or on an issue labelled agent:garden-tests; never touches src/."
 model: claude-sonnet-5-5
 effort: high
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill
 disallowedTools: NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-structure

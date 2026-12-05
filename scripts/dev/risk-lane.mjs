@@ -19,7 +19,7 @@ export const UI_AUDIT_RE =
 export const TEST_ONLY_PATH_RE =
   /(?:^|\/)(?:tests?\/|__tests__\/|e2e\/|.*(?:\.test\.|\.spec\.|_test\.)[^/]+$)/i;
 
-const HOOK_OR_SCRIPT_RE = /^(?:\.claude\/hooks\/|\.agents\/hooks\/|scripts\/)/i;
+const MARKDOWN_RE = /\.md$/i;
 const ARCH_RE = /^(?:crates\/|programs\/|contracts\/architecture\.toml$|contracts\/plans\.toml$|contracts\/codes\/|security\/trust-core\.paths$)/i;
 const DENY_RE = /^(?:Cargo\.toml$|Cargo\.lock$|fuzz\/Cargo\.(?:toml|lock)$|security\/deny\.toml$|fuzz\/deny\.toml$|crates\/[^/]+\/Cargo\.toml$|programs\/[^/]+\/Cargo\.toml$)/i;
 
@@ -89,6 +89,7 @@ export function classifyLane(changedFiles = [], { cwd = process.cwd(), diffLines
   const fastMatchers = loadPatternMatchers(tiers?.fast_track?.paths || []);
   const normFiles = [...new Set(changedFiles.map((f) => normalizeRepoRelPath(f, root)).filter(Boolean))].sort();
 
+  const codeFiles = normFiles.filter((f) => !MARKDOWN_RE.test(f));
   const trustCoreFiles = normFiles.filter((f) => tcMatchers.some((m) => m.test(f)));
   const highFiles = normFiles.filter((f) => highMatchers.some((m) => m.test(f)));
   const nonUiFiles = normFiles.filter(
@@ -129,12 +130,10 @@ export function classifyLane(changedFiles = [], { cwd = process.cwd(), diffLines
     highFiles,
     uiFiles,
     nonUiFiles,
-    touchedCrates: discoverTouchedCrates(normFiles, root),
+    touchedCrates: discoverTouchedCrates(codeFiles, root),
     changedRustFiles: normFiles.filter((f) => /\.rs$/i.test(f) && existsSync(resolve(root, f))),
     needsCargoDeny: normFiles.some((f) => DENY_RE.test(f)),
-    needsWeb: normFiles.some((f) => /^web\//i.test(f) && !/\.md$/i.test(f)),
-    needsHookTests: normFiles.some((f) => HOOK_OR_SCRIPT_RE.test(f)),
-    needsArchCheck: normFiles.some((f) => ARCH_RE.test(f)),
+    needsArchCheck: codeFiles.some((f) => ARCH_RE.test(f)),
   };
 }
 

@@ -24,7 +24,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 grdr-sensor-windows = { workspace = true }
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Console",

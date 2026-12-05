@@ -3,7 +3,7 @@ name: garden-intel
 description: "Threat-intelligence gardener: brings OpenSSF malicious-packages, GHSA, KEV and incident write-ups into the mirror pack and detection proposals in Watch. Use when the owner or a session asks for an intelligence sweep, or on an issue labelled agent:garden-intel."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill, WebFetch, WebSearch
 disallowedTools: NotebookEdit, Agent, PowerShell
 skills:
   - grdr-author-detection

@@ -3,7 +3,7 @@ name: persona-contributor
 description: "Persona council seat 7, the open-source contributor. Use to review CONTRIBUTING.md, AGENTS.md, lint messages and the contribution flow against building from the public repository alone."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

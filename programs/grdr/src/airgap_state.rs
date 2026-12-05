@@ -20,7 +20,9 @@ mod semver;
 mod trust_anchor;
 
 pub use semver::parse_bundle_semver;
-pub use trust_anchor::{persist_trust_anchor, resolve_trust_anchor};
+pub use trust_anchor::{
+    ResolvedTrustAnchor, resolve_expected_root_fingerprint, resolve_trust_anchor,
+};
 
 const WATERMARKS_FILE: &str = "airgap-watermarks.json";
 const JOURNAL_KEY_FILE: &str = "airgap-journal.key";
@@ -66,8 +68,11 @@ pub fn validate_incoming_security_floor(
     Ok(())
 }
 
-pub fn commit_airgap_journal(
+/// Records an accepted import. The journal, which names the anchor root, is written before the
+/// pinned root so a crash between the two leaves a state the next import can finish.
+pub fn commit_airgap_state(
     state_dir: &Path,
+    anchor: &ResolvedTrustAnchor,
     journal: &mut AirgapStateJournal,
     bundle_id: &str,
     security_floor: Option<&str>,
@@ -87,6 +92,7 @@ pub fn commit_airgap_journal(
         epoch.security_floor = next_floor;
     }
 
+    journal.anchor_root_fingerprint = Some(anchor.anchor_fingerprint.clone());
     let signed = journal.seal(&signer)?;
     let encoded = serde_json::to_vec_pretty(&signed)
         .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
@@ -95,7 +101,7 @@ pub fn commit_airgap_journal(
     let inst_path = state_dir.join(INSTALLED_MANIFEST_FILE);
     atomic_write_bytes(&inst_path, manifest_sha256.as_bytes(), true)
         .map_err(|e| io_err(&inst_path, &e.to_string()))?;
-    Ok(())
+    trust_anchor::persist_trust_anchor(state_dir, anchor)
 }
 
 fn load_verified_journal(state_dir: &Path) -> Result<Option<AirgapStateJournal>, AirgapCliError> {

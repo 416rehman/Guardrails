@@ -3,7 +3,7 @@ name: product-lead
 description: "Owns scope, personas, support tiers and acceptance criteria. Use when a request, persona finding or scorecard needs a product decision, and to write and ready an item's acceptance criteria."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

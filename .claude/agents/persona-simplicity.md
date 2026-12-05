@@ -3,7 +3,7 @@ name: persona-simplicity
 description: "Persona council seat 8, the simplicity auditor. Use on every design change to find what can be removed and to check the Simple view's terms and the Advanced view's control."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

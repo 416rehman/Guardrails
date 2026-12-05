@@ -10,6 +10,7 @@ use grdr_update::{
 };
 use jiff::Timestamp;
 
+use super::load_airgap_journal;
 use crate::airgap::AirgapCliError;
 use crate::airgap_bundle::root_fingerprint;
 use crate::airgap_verify::{ParsedTarBundle, read_root_metadata_file};
@@ -24,7 +25,18 @@ const PINNED_ROOT_FILE: &str = "project-root.json";
 #[derive(Debug, Clone)]
 pub struct ResolvedTrustAnchor {
     pub root: SignedMetadata<RootMetadata>,
+    /// Fingerprint of the root this site first anchored to, before any rotation.
+    pub anchor_fingerprint: String,
     pub should_persist: bool,
+}
+
+/// The project root fingerprint a first import must match: the enrolment pin when the site is
+/// enrolled, otherwise the one confirmed on the command line. A conflicting CLI value is refused.
+pub fn resolve_expected_root_fingerprint(
+    state_dir: Option<&Path>,
+    cli_fingerprint: Option<&str>,
+) -> Result<Option<String>, AirgapCliError> {
+    pick_expected_fingerprint(cli_fingerprint, enrolment_pin(state_dir)?)
 }
 
 pub fn resolve_trust_anchor(
@@ -34,111 +46,151 @@ pub fn resolve_trust_anchor(
     parsed: &ParsedTarBundle,
     now: Timestamp,
 ) -> Result<ResolvedTrustAnchor, AirgapCliError> {
-    let pinned_path = state_dir.map(|d| d.join(PINNED_ROOT_FILE));
-    let enrolled_pin = match state_dir {
+    let enrolled = enrolment_pin(state_dir)?;
+    let recorded_anchor = match state_dir {
+        Some(dir) => load_airgap_journal(dir)?.anchor_root_fingerprint,
+        None => None,
+    };
+    let pinned_path = match state_dir {
         Some(dir) => {
-            load_enrolment_root_pins(dir)
-                .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
-                .project_root_fingerprint
+            let pp = dir.join(PINNED_ROOT_FILE);
+            path_exists_nofollow(&pp)
+                .map_err(|e| io_err(&pp, &e.to_string()))?
+                .then_some(pp)
         }
         None => None,
     };
-    let mut should_persist = false;
 
-    let pinned_exists = match pinned_path.as_ref() {
-        Some(pp) => path_exists_nofollow(pp).map_err(|e| io_err(pp, &e.to_string()))?,
-        None => false,
-    };
-    let selected = if let Some(ref _pp) = pinned_path
-        && pinned_exists
-    {
-        let pp = _pp;
-        let existing = read_root_metadata_file(pp)?;
-        let (mut active, rotated) = match override_root {
-            Some(root_path) => {
-                let supplied = read_root_metadata_file(root_path)?;
-                reconcile_root(existing, supplied, now)?
-            }
+    if let Some(pp) = pinned_path {
+        let Some(anchor_fingerprint) = recorded_anchor else {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "`{}` has no anchor fingerprint recorded in the state journal",
+                pp.display()
+            ))
+            .into());
+        };
+        if let Some(pin) = enrolled.as_deref()
+            && !constant_time_eq(pin.as_bytes(), anchor_fingerprint.as_bytes())
+        {
+            return Err(anchor_conflict(&anchor_fingerprint, pin));
+        }
+        let existing = read_root_metadata_file(&pp)?;
+        let (mut active, mut rotated) = match override_root {
+            Some(root_path) => reconcile_root(existing, read_root_metadata_file(root_path)?, now)?,
             None => (existing, false),
         };
-        should_persist |= rotated;
+        // A newer root carried by the bundle moves the pin only when the pinned root's
+        // threshold signed it, exactly as for a root passed with --root.
         if let Some(ref emb) = parsed.embedded_root {
             let (next, emb_rotated) = reconcile_root(active, emb.clone(), now)?;
             active = next;
-            should_persist |= emb_rotated;
+            rotated |= emb_rotated;
         }
         verify_root_self(&active, now)?;
         if let Some(expected_fp) = expected_fingerprint {
             check_root_fingerprint(&active.signed, expected_fp)?;
         }
-        active
-    } else {
-        let Some(root_path) = override_root else {
-            return Err(UpdateError::UnauthorizedRoot(
-                "no pinned trust root: pass --root <ceremony 1.root.json> with --expected-fingerprint, or verify against an initialized --state-dir"
-                    .into(),
-            )
-            .into());
-        };
-        if let (Some(cli_fp), Some(enrol_fp)) = (expected_fingerprint, enrolled_pin.as_deref())
-            && !constant_time_eq(cli_fp.as_bytes(), enrol_fp.as_bytes())
-        {
-            return Err(UpdateError::UnauthorizedRoot(format!(
-                "--expected-fingerprint `{cli_fp}` conflicts with enrolment project root pin `{enrol_fp}`"
-            ))
-            .into());
-        }
-        let Some(expected_fp) = enrolled_pin.as_deref().or(expected_fingerprint) else {
-            return Err(UpdateError::UnauthorizedRoot(
-                "bootstrapping from --root requires --expected-fingerprint confirmed from the ceremony transcript or enrolment file"
-                    .into(),
-            )
-            .into());
-        };
-        let initial = read_root_metadata_file(root_path)?;
-        if initial.signed.root_kind != TufRootKind::Project {
-            return Err(UpdateError::UnauthorizedRoot(
-                "trust anchor must be a project root".into(),
-            )
-            .into());
-        }
-        check_root_fingerprint(&initial.signed, expected_fp)?;
-        let active = match parsed.embedded_root.as_ref() {
-            Some(emb) if emb.signed.version > initial.signed.version => {
-                reconcile_root(initial, emb.clone(), now)?.0
-            }
-            _ => {
-                verify_root_self(&initial, now)?;
-                match parsed.embedded_root.as_ref() {
-                    Some(emb) => reconcile_root(initial, emb.clone(), now)?.0,
-                    None => initial,
-                }
-            }
-        };
-        should_persist = state_dir.is_some();
-        active
-    };
+        return Ok(ResolvedTrustAnchor {
+            root: active,
+            anchor_fingerprint,
+            should_persist: rotated,
+        });
+    }
 
+    let Some(root_path) = override_root else {
+        return Err(UpdateError::UnauthorizedRoot(
+            "no pinned trust root: pass --root <ceremony 1.root.json> with --expected-fingerprint, or verify against an initialized --state-dir"
+                .into(),
+        )
+        .into());
+    };
+    let Some(expected_fp) = pick_expected_fingerprint(expected_fingerprint, enrolled)? else {
+        return Err(UpdateError::UnauthorizedRoot(
+            "bootstrapping from --root requires --expected-fingerprint confirmed from the ceremony transcript or enrolment file"
+                .into(),
+        )
+        .into());
+    };
+    if let Some(recorded) = recorded_anchor.as_deref()
+        && !constant_time_eq(recorded.as_bytes(), expected_fp.as_bytes())
+    {
+        return Err(anchor_conflict(recorded, &expected_fp));
+    }
+    let initial = read_root_metadata_file(root_path)?;
+    if initial.signed.root_kind != TufRootKind::Project {
+        return Err(
+            UpdateError::UnauthorizedRoot("trust anchor must be a project root".into()).into(),
+        );
+    }
+    check_root_fingerprint(&initial.signed, &expected_fp)?;
+    let active = match parsed.embedded_root.as_ref() {
+        Some(emb) if emb.signed.version > initial.signed.version => {
+            reconcile_root(initial, emb.clone(), now)?.0
+        }
+        _ => {
+            verify_root_self(&initial, now)?;
+            match parsed.embedded_root.as_ref() {
+                Some(emb) => reconcile_root(initial, emb.clone(), now)?.0,
+                None => initial,
+            }
+        }
+    };
     Ok(ResolvedTrustAnchor {
-        root: selected,
-        should_persist,
+        root: active,
+        anchor_fingerprint: expected_fp,
+        should_persist: state_dir.is_some(),
     })
 }
 
+/// Writes the pinned root, or restores it when a crash removed it after the journal commit.
+/// Callers commit the state journal, which records the anchor fingerprint, first.
 pub fn persist_trust_anchor(
     state_dir: &Path,
     anchor: &ResolvedTrustAnchor,
 ) -> Result<(), AirgapCliError> {
-    if !anchor.should_persist {
+    let pp = state_dir.join(PINNED_ROOT_FILE);
+    let pinned = path_exists_nofollow(&pp).map_err(|e| io_err(&pp, &e.to_string()))?;
+    if pinned && !anchor.should_persist {
         return Ok(());
     }
-    let pp = state_dir.join(PINNED_ROOT_FILE);
     ensure_safe_dir_all(state_dir, true).map_err(|e| io_err(state_dir, &e.to_string()))?;
     reject_symlinks_on_existing_prefixes(&pp).map_err(|e| io_err(&pp, &e.to_string()))?;
     let raw = serde_json::to_vec_pretty(&anchor.root)
         .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
     atomic_write_bytes(&pp, &raw, true).map_err(|e| io_err(&pp, &e.to_string()))?;
     Ok(())
+}
+
+fn enrolment_pin(state_dir: Option<&Path>) -> Result<Option<String>, AirgapCliError> {
+    let Some(dir) = state_dir else {
+        return Ok(None);
+    };
+    Ok(load_enrolment_root_pins(dir)
+        .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
+        .project_root_fingerprint)
+}
+
+fn pick_expected_fingerprint(
+    cli: Option<&str>,
+    enrolled: Option<String>,
+) -> Result<Option<String>, AirgapCliError> {
+    match (cli, enrolled) {
+        (Some(cli), Some(enrol)) if !constant_time_eq(cli.as_bytes(), enrol.as_bytes()) => {
+            Err(UpdateError::UnauthorizedRoot(format!(
+                "--expected-fingerprint `{cli}` conflicts with enrolment project root pin `{enrol}`"
+            ))
+            .into())
+        }
+        (_, Some(enrol)) => Ok(Some(enrol)),
+        (cli, None) => Ok(cli.map(str::to_owned)),
+    }
+}
+
+fn anchor_conflict(anchored: &str, wanted: &str) -> AirgapCliError {
+    UpdateError::UnauthorizedRoot(format!(
+        "this state directory is anchored to project root `{anchored}`, not `{wanted}`; a site never re-anchors to another root"
+    ))
+    .into()
 }
 
 fn reconcile_root(

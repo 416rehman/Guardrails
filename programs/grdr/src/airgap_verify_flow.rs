@@ -11,9 +11,8 @@ use grdr_update::{
 };
 
 use crate::airgap::airgap_state::{
-    checked_now, commit_airgap_journal, load_airgap_journal, persist_trust_anchor,
-    read_installed_channel_manifest_sha, read_installed_channel_version, resolve_trust_anchor,
-    validate_incoming_security_floor,
+    checked_now, commit_airgap_state, load_airgap_journal, read_installed_channel_manifest_sha,
+    read_installed_channel_version, resolve_trust_anchor, validate_incoming_security_floor,
 };
 use crate::airgap::{AirgapCliError, AirgapRootReport};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
@@ -171,9 +170,9 @@ pub fn verify_airgap_tar(
         extract_verified_artifacts(dest, &parsed.artifacts)?;
     }
     if let Some(dir) = req.state_dir {
-        persist_trust_anchor(dir, &resolved_anchor)?;
-        commit_airgap_journal(
+        commit_airgap_state(
             dir,
+            &resolved_anchor,
             &mut journal,
             &outcome.bundle_id,
             security_floor,
