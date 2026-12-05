@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use grdr_crypto::SigningKeypair;
 use grdr_model::api::TrustedKeyInfo;
 use grdr_update::{
     RootKeyRole, RootMetadata, SignedMetadata, TufRole, TufRootKind, roles_to_reset,
@@ -18,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::dsse_guard::decode_ed25519_pubkey_b64_strict;
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_bytes};
+use crate::journal_signer::JournalSigner;
 use crate::limits::limits;
 use crate::signed_state::verify_seal;
 
@@ -45,7 +45,7 @@ struct SignedTufJournal {
 #[allow(dead_code)]
 pub(crate) fn load_or_init_tuf_state(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     cli_project_root: SignedMetadata<RootMetadata>,
     cli_deployment_root: Option<SignedMetadata<RootMetadata>>,
 ) -> Result<TufJournalState, UpdaterError> {
@@ -60,7 +60,7 @@ pub(crate) fn load_or_init_tuf_state(
 
 pub(crate) fn load_or_init_tuf_state_with_id(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     cli_project_root: Option<SignedMetadata<RootMetadata>>,
     cli_deployment_root: Option<SignedMetadata<RootMetadata>>,
     cli_deployment_id: Option<&str>,
@@ -170,7 +170,7 @@ pub(crate) fn load_or_init_tuf_state_with_id(
 
 pub(crate) fn persist_rotated_tuf_journal(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     state: &mut TufJournalState,
     kind: TufRootKind,
     next_root: SignedMetadata<RootMetadata>,
@@ -192,13 +192,13 @@ pub(crate) fn persist_rotated_tuf_journal(
 
 pub(crate) fn persist_tuf_journal(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     state: &TufJournalState,
 ) -> Result<(), UpdaterError> {
     let canonical = serde_json::to_vec(state).map_err(|e| UpdaterError::Io {
         detail: format!("failed to canonicalize TUF journal: {e}"),
     })?;
-    let sig = signer.sign_bytes(TUF_JOURNAL_DOMAIN, &canonical);
+    let sig = signer.sign_bytes(TUF_JOURNAL_DOMAIN, &canonical)?;
     let envelope = SignedTufJournal {
         state: state.clone(),
         key_id: signer.key_id().to_string(),
@@ -212,7 +212,7 @@ pub(crate) fn persist_tuf_journal(
 
 fn load_verified_tuf_journal(
     path: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
 ) -> Result<TufJournalState, UpdaterError> {
     let raw = read_bounded_bytes(path, limits()?.max_tuf_journal_bytes)?;
     let envelope: SignedTufJournal =
@@ -232,7 +232,7 @@ fn load_verified_tuf_journal(
 
 pub(crate) fn verify_tuf_journal_file(
     path: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
 ) -> Result<(), UpdaterError> {
     load_verified_tuf_journal(path, signer).map(drop)
 }
@@ -283,7 +283,7 @@ pub(crate) fn check_persisted_versions(
 
 pub(crate) fn persist_bundle_versions(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     state: &mut TufJournalState,
     kind: TufRootKind,
     versions: (u64, u64, u64, Option<u64>),
@@ -452,7 +452,8 @@ mod tests {
         let dir = crate::fs_safe::private_test_base_dir()
             .join(format!("grdr-journal-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let signer = SigningKeypair::generate().unwrap();
+        let signer =
+            crate::journal_signer::JournalSigner::from(SigningKeypair::generate().unwrap());
         let key = SigningKeypair::generate().unwrap();
         let first = project_root(&key, 1, 86_400);
         load_or_init_tuf_state(&dir, &signer, first.clone(), None).unwrap();
@@ -594,7 +595,8 @@ mod tests {
         std::fs::write(&file_instead_of_dir, b"occupied").unwrap();
 
         let root_kp = SigningKeypair::generate().unwrap();
-        let signer = SigningKeypair::generate().unwrap();
+        let signer =
+            crate::journal_signer::JournalSigner::from(SigningKeypair::generate().unwrap());
         let now = Timestamp::from_second(1_760_000_000).unwrap();
         let exp = Timestamp::from_second(now.as_second().saturating_add(86_400)).unwrap();
         let make_root = |version: u64| {

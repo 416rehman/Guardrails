@@ -135,4 +135,7 @@ pub struct UpdaterEventFrame {
     pub error_code: String,
     #[prost(string, tag = "8")]
     pub detail: String,
+    /// How the journal key that seals the updater's state is held (`KeyCustodyTier` label).
+    #[prost(string, tag = "9")]
+    pub journal_key_custody: String,
 }

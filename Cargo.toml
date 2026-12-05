@@ -47,6 +47,7 @@ grdr-mcp-proto = { version = "0.1.0", path = "crates/grdr-mcp-proto" }
 grdr-messages = { version = "0.1.0", path = "crates/grdr-messages" }
 grdr-model = { version = "0.1.0", path = "crates/grdr-model" }
 grdr-os-clock = { version = "0.1.0", path = "crates/grdr-os-clock" }
+grdr-os-keystore = { version = "0.1.0", path = "crates/grdr-os-keystore" }
 grdr-os-service = { version = "0.1.0", path = "crates/grdr-os-service" }
 grdr-peer-os = { version = "0.1.0", path = "crates/grdr-peer-os" }
 grdr-policy-ref = { version = "0.1.0", path = "crates/grdr-policy-ref" }

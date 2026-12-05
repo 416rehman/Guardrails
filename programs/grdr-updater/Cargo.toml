@@ -15,12 +15,14 @@ default = []
 fips = ["grdr-crypto/fips"]
 
 [dependencies]
+base64 = { workspace = true }
 clap = { workspace = true }
 grdr-compat = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }
+grdr-os-keystore = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-store-local = { workspace = true }
@@ -35,6 +37,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-model = { workspace = true, features = ["testkit"] }
 uuid = { workspace = true }
 

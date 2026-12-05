@@ -26,6 +26,7 @@ use grdr_updater::compat_config::{
     verify_signed_compat_dsse,
 };
 use grdr_updater::error::UpdaterError;
+use grdr_updater::journal_signer::JournalSigner;
 use grdr_updater::slots::UpdateAuthority;
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
 use grdr_wire::messages::UpdaterCommandFrame;
@@ -115,7 +116,7 @@ fn private_test_base_dir() -> std::path::PathBuf {
 fn run_agent_start_revert_test() -> Result<(), Box<dyn Error>> {
     let base = private_test_base_dir().join(format!("grdr-updater-w53-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&base);
-    let signer = SigningKeypair::generate()?;
+    let signer = JournalSigner::from(SigningKeypair::generate()?);
     let now = ts(1_750_000_000);
 
     let g1 = commit_agent_config_generation(&base, &signer, 1, b"agent-cfg-v1")?;
@@ -346,6 +347,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             project_root: None,
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &clock,
     )?;
@@ -502,6 +504,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &clock,
     )?;
@@ -640,6 +643,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: None,
         },
         &clock,
     )?;
@@ -811,7 +815,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
     let now = ts(1_750_000_000);
     let exp = ts(1_780_000_000);
     let clock = ManualClock::new(now, std::time::Duration::from_secs(10));
-    let journal_signer = SigningKeypair::generate().unwrap();
+    let journal_signer = JournalSigner::from(SigningKeypair::generate().unwrap());
     let root_k = SigningKeypair::generate().unwrap();
     let online_v1 = SigningKeypair::generate().unwrap();
     let online_v2 = SigningKeypair::generate().unwrap();

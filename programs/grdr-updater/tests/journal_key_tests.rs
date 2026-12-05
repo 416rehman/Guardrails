@@ -11,6 +11,7 @@ use grdr_updater::journal_key::{
     JournalKeyCreation, JournalKeyLocation, load_file_signer, load_journal_signer,
     resolve_journal_key_location,
 };
+use grdr_updater::journal_signer::JournalSigner;
 use grdr_updater::slots::{SlotActivationManager, UpdateAuthority};
 use grdr_updater::worker::UpdaterWorkerState;
 
@@ -75,22 +76,23 @@ fn user_key(root: &Path) -> JournalKeyLocation {
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn current_signer(root: &Path) -> TestResult<SigningKeypair> {
+fn current_signer(root: &Path) -> TestResult<JournalSigner> {
     Ok(load_journal_signer(
         InstallProfile::User,
         root,
         JournalKeyCreation::ExistingOnly,
+        None,
     )?)
 }
 
 /// Write the pre-GA key beside the journals, the way older builds did.
-fn write_legacy_key(root: &Path) -> TestResult<SigningKeypair> {
+fn write_legacy_key(root: &Path) -> TestResult<JournalSigner> {
     let legacy = SigningKeypair::generate()?;
     std::fs::write(root.join(LEGACY_KEY), legacy.seed_b64())?;
-    Ok(legacy)
+    Ok(legacy.into())
 }
 
-fn init_slots(root: &Path, signer: &SigningKeypair) -> TestResult<()> {
+fn init_slots(root: &Path, signer: &JournalSigner) -> TestResult<()> {
     SlotActivationManager::init_new(
         root.to_path_buf(),
         UpdateAuthority::SelfManaged,
@@ -249,6 +251,7 @@ fn canonical_verbatim_state_root_still_reaches_the_key_file() {
         InstallProfile::User,
         &canonical,
         JournalKeyCreation::FirstStart,
+        None,
     )
     .unwrap();
     let again = load_file_signer(&location, JournalKeyCreation::ExistingOnly).unwrap();
@@ -260,7 +263,7 @@ fn canonical_verbatim_state_root_still_reaches_the_key_file() {
 #[test]
 fn journal_signed_by_another_key_is_refused_and_active_slot_is_kept() {
     let root = make_dir("foreign");
-    let owner = SigningKeypair::generate().unwrap();
+    let owner = JournalSigner::from(SigningKeypair::generate().unwrap());
     init_slots(&root, &owner).unwrap();
     let mgr = SlotActivationManager::open_existing(
         root.clone(),
@@ -273,7 +276,7 @@ fn journal_signed_by_another_key_is_refused_and_active_slot_is_kept() {
     let journal_path = root.join(SLOT_JOURNAL);
     let journal_before = std::fs::read(&journal_path).unwrap();
 
-    let intruder = SigningKeypair::generate().unwrap();
+    let intruder = JournalSigner::from(SigningKeypair::generate().unwrap());
     assert_code(
         SlotActivationManager::open_existing(root.clone(), UpdateAuthority::SelfManaged, intruder),
         "GRDR-UPDATER-0015",
@@ -338,12 +341,17 @@ fn legacy_key_beside_journals_sealed_by_the_current_key_leaves_them_alone() {
 fn legacy_key_beside_journals_nobody_can_verify_is_refused_and_nothing_is_deleted() {
     let root = make_dir("legacy-unknown");
     write_legacy_key(&root).unwrap();
-    let stranger = SigningKeypair::generate().unwrap();
+    let stranger = JournalSigner::from(SigningKeypair::generate().unwrap());
     init_slots(&root, &stranger).unwrap();
     let before: Vec<_> = files_under(&root).unwrap();
     assert_code(UpdaterWorkerState::open(root.clone()), "GRDR-UPDATER-0016");
     let err = UpdaterWorkerState::open(root.clone()).err().unwrap();
     assert!(err.to_string().contains("delete"), "{err}");
-    assert_eq!(files_under(&root).unwrap(), before);
+    let after: Vec<_> = files_under(&root)
+        .unwrap()
+        .into_iter()
+        .filter(|path| !path.ends_with("updater.lock"))
+        .collect();
+    assert_eq!(after, before, "only the state lock is new");
     let _ = std::fs::remove_dir_all(&root);
 }

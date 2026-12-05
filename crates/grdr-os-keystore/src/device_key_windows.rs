@@ -20,8 +20,8 @@ use windows_sys::Win32::Security::Cryptography::{
 use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
 
 use crate::device_key_windows_cng::{
-    NCryptGuard, delete_pcp_key, open_existing_pcp_key, open_or_create_pcp_key,
-    open_platform_provider,
+    NCryptGuard, delete_pcp_key, find_existing_pcp_key, open_existing_pcp_key,
+    open_or_create_pcp_key, open_platform_provider,
 };
 use crate::device_keystore::{
     DeviceKeyAlgorithm, DeviceKeyBackendKind, DeviceKeyDescriptor, DeviceKeyError, DeviceKeyStore,
@@ -81,18 +81,19 @@ impl DeviceKeyStore for WindowsCngTpmStore {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let prov = open_platform_provider()?;
         let key = open_or_create_pcp_key(&prov, label, scope)?;
-        let sec1 = export_sec1_public_key(&key, scope)?;
-        let key_id = compute_device_key_id(&sec1);
-        Ok(DeviceKeyDescriptor {
-            key_id,
-            custody_tier: KeyCustodyTier::HardwareTpm,
-            backend: DeviceKeyBackendKind::WindowsCngTpm,
-            algorithm: DeviceKeyAlgorithm::EcdsaP256,
-            key_protection: KeyCustodyTier::HardwareTpm
-                .status_protection_label()
-                .to_string(),
-            public_key_b64: B64.encode(sec1),
-        })
+        describe_pcp_key(&key, scope)
+    }
+
+    fn load_existing_key(
+        &self,
+        label: &str,
+        scope: KeyFileScope,
+    ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+        let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let prov = open_platform_provider()?;
+        find_existing_pcp_key(&prov, label, scope)?
+            .map(|key| describe_pcp_key(&key, scope))
+            .transpose()
     }
 
     fn sign(
@@ -152,6 +153,23 @@ impl DeviceKeyStore for WindowsCngTpmStore {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         delete_pcp_key(label, scope)
     }
+}
+
+fn describe_pcp_key(
+    key: &NCryptGuard,
+    scope: KeyFileScope,
+) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
+    let sec1 = export_sec1_public_key(key, scope)?;
+    Ok(DeviceKeyDescriptor {
+        key_id: compute_device_key_id(&sec1),
+        custody_tier: KeyCustodyTier::HardwareTpm,
+        backend: DeviceKeyBackendKind::WindowsCngTpm,
+        algorithm: DeviceKeyAlgorithm::EcdsaP256,
+        key_protection: KeyCustodyTier::HardwareTpm
+            .status_protection_label()
+            .to_string(),
+        public_key_b64: B64.encode(sec1),
+    })
 }
 
 pub(crate) const fn protected_security_descr_flags() -> u32 {

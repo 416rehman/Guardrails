@@ -9,7 +9,6 @@ use std::path::Path;
 use grdr_compat::{
     CompatMatrix, NegotiationOutcome, NegotiationRequest, SemVer, negotiate_compatibility,
 };
-use grdr_crypto::SigningKeypair;
 use grdr_os_clock::Clock;
 use grdr_update::{
     CohortGateVerdict, CohortTelemetrySnapshot, DsseEnvelope, DualSignedPayload,
@@ -28,6 +27,7 @@ use crate::error::UpdaterError;
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir, path_exists_nofollow, read_bounded_bytes,
 };
+use crate::journal_signer::JournalSigner;
 use crate::limits::limits;
 use crate::signed_state::verify_seal;
 
@@ -204,7 +204,7 @@ pub fn negotiate_offer_with_matrix(
 /// Record a verified `agent-config` generation promotion into the signed rollback journal.
 pub fn commit_agent_config_generation(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     generation: u64,
     payload_bytes: &[u8],
 ) -> Result<AgentConfigJournal, UpdaterError> {
@@ -255,7 +255,7 @@ pub fn commit_agent_config_generation(
 /// Evaluate cohort rollout gates and immediately revert `agent-config` journal on breach.
 pub fn evaluate_cohort_and_maybe_revert(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     coordinator: &mut RolloutCoordinator,
     telemetry: &CohortTelemetrySnapshot,
     revert_target: RollbackTargetKind,
@@ -277,7 +277,7 @@ pub fn evaluate_cohort_and_maybe_revert(
 /// Revert `agent-config.journal.json` to the prior known-good generation on startup failure.
 pub fn revert_agent_config_journal(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     directive: &RollbackDirective,
 ) -> Result<AgentConfigJournal, UpdaterError> {
     let journal_path = state_root.join(AGENT_CFG_JOURNAL_FILE);
@@ -355,6 +355,7 @@ pub(crate) fn worker_fips_self_test(
         detail: format!("failed to serialize FIPS report: {e}"),
     })?;
     Ok(UpdaterEventFrame {
+        journal_key_custody: String::new(),
         command_id: cmd.command_id.clone(),
         active_slot: active_slot.to_owned(),
         active_version: active_version.to_owned(),
@@ -404,6 +405,7 @@ pub(crate) fn worker_verify_handshake(
         });
     }
     Ok(UpdaterEventFrame {
+        journal_key_custody: String::new(),
         command_id: cmd.command_id.clone(),
         active_slot: active_slot.to_owned(),
         active_version: active_version.to_owned(),
@@ -417,7 +419,7 @@ pub(crate) fn worker_verify_handshake(
 
 fn load_verified_agent_config_journal(
     path: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
 ) -> Result<AgentConfigJournal, UpdaterError> {
     let raw = read_bounded_bytes(path, limits()?.max_cohort_journal_bytes)?;
     let signed: SignedAgentConfigJournal =
@@ -437,20 +439,20 @@ fn load_verified_agent_config_journal(
 
 pub(crate) fn verify_agent_config_journal_file(
     path: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
 ) -> Result<(), UpdaterError> {
     load_verified_agent_config_journal(path, signer).map(drop)
 }
 
 fn persist_agent_config_journal(
     path: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     journal: &AgentConfigJournal,
 ) -> Result<(), UpdaterError> {
     let payload = serde_json::to_vec(journal).map_err(|e| UpdaterError::TufVerification {
         detail: format!("failed to encode agent-config journal: {e}"),
     })?;
-    let sig = signer.sign_bytes(AGENT_CFG_JOURNAL_DOMAIN, &payload);
+    let sig = signer.sign_bytes(AGENT_CFG_JOURNAL_DOMAIN, &payload)?;
     let signed = SignedAgentConfigJournal {
         journal: journal.clone(),
         signer_key_id: signer.key_id().to_owned(),

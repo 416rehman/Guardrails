@@ -294,6 +294,31 @@ impl<T: Tpm2Transport> LinuxTpm2Store<T> {
     }
 }
 
+/// Load the sealed key into the TPM, proving it still opens there, and describe it.
+fn describe_loaded_key(
+    mut tpm: TpmSessionScope<'_>,
+    srk: u32,
+    sealed: SealedTpmKey,
+) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
+    let child_handle = load_child_key(
+        tpm.session_mut(),
+        srk,
+        &sealed.private_blob,
+        &sealed.public_blob,
+    )?;
+    tpm.track(child_handle);
+    Ok(DeviceKeyDescriptor {
+        key_id: compute_device_key_id(&sealed.sec1_public_key),
+        custody_tier: KeyCustodyTier::HardwareTpm,
+        backend: DeviceKeyBackendKind::LinuxTpm2,
+        algorithm: DeviceKeyAlgorithm::EcdsaP256,
+        key_protection: KeyCustodyTier::HardwareTpm
+            .status_protection_label()
+            .to_string(),
+        public_key_b64: B64.encode(sealed.sec1_public_key),
+    })
+}
+
 impl<T: Tpm2Transport> DeviceKeyStore for LinuxTpm2Store<T> {
     fn backend_kind(&self) -> DeviceKeyBackendKind {
         DeviceKeyBackendKind::LinuxTpm2
@@ -329,24 +354,21 @@ impl<T: Tpm2Transport> DeviceKeyStore for LinuxTpm2Store<T> {
         label: &str,
         scope: KeyFileScope,
     ) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
-        let (mut tpm, srk, sealed) = self.load_or_create_sealed(label, scope)?;
-        let child_handle = load_child_key(
-            tpm.session_mut(),
-            srk,
-            &sealed.private_blob,
-            &sealed.public_blob,
-        )?;
-        tpm.track(child_handle);
-        Ok(DeviceKeyDescriptor {
-            key_id: compute_device_key_id(&sealed.sec1_public_key),
-            custody_tier: KeyCustodyTier::HardwareTpm,
-            backend: DeviceKeyBackendKind::LinuxTpm2,
-            algorithm: DeviceKeyAlgorithm::EcdsaP256,
-            key_protection: KeyCustodyTier::HardwareTpm
-                .status_protection_label()
-                .to_string(),
-            public_key_b64: B64.encode(sealed.sec1_public_key),
-        })
+        let (tpm, srk, sealed) = self.load_or_create_sealed(label, scope)?;
+        describe_loaded_key(tpm, srk, sealed)
+    }
+
+    fn load_existing_key(
+        &self,
+        label: &str,
+        scope: KeyFileScope,
+    ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+        let path = self.sealed_path(label)?;
+        if read_verified_key_bytes(&path, MAX_TPM_RESPONSE_BYTES, scope)?.is_none() {
+            return Ok(None);
+        }
+        let (tpm, srk, sealed) = self.open_existing_sealed(label, scope)?;
+        describe_loaded_key(tpm, srk, sealed).map(Some)
     }
 
     fn sign(

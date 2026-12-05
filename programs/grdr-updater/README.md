@@ -24,16 +24,22 @@ cargo run -p grdr-updater -- prepare-handover --state-root <dir> --authority sel
 - Verifies signed update metadata and bundles with [`grdr-update`](../../crates/grdr-update/).
 - Keeps two install slots (A and B) so a failed update can be rolled back, with journals so a crash part-way is recoverable.
 - Works only inside its own state directory.
-- Signs its journals (slots, update roots, agent configuration) with its own journal key. The key is an owner-only file in the updater's private `keys` folder, never beside the journals. `--install-profile` (required, `user` or `protected`) sets who owns it:
-  - `protected` (system install): root on Linux and macOS (`0600` in a `0700` folder); on Windows an ACL for SYSTEM and Administrators only. Administrators keep access because Guardrails detects administrators rather than blocking them (D-22).
-  - `user` (per-user install): the signed-in user only. This keeps other accounts out, but a program running as the same user can read or replace the key, so in this profile a tampered journal is a request-level control, as every User-profile control is (D-48).
-- Refuses a key file anyone else can read (`GRDR-UPDATER-0014`) and never creates a key while a signed journal exists.
+- Signs its journals (slots, update roots, agent configuration) with its own journal key. When the host has a usable TPM 2.0 (the CNG platform provider on Windows, `/dev/tpmrm0` on Linux) or Secure Enclave (a macOS build signed with the updater's own keychain access group), the key is created there and cannot be copied off the machine; no key file is written. Otherwise, or when the TPM cannot create the key, the key is an owner-only file in the updater's private `keys` folder, never beside the journals. Each install gets its own key. `grdr status` shows which one it got under `updater_journal_key`, in the device key's words: `hardware` or `software_file`. `--install-profile` (required, `user` or `protected`) sets who owns the key:
+  - `protected` (system install): root on Linux and macOS (`0600` in a `0700` folder, a machine TPM key); on Windows an ACL for SYSTEM and Administrators only. Administrators keep access because Guardrails detects administrators rather than blocking them (D-22).
+  - `user` (per-user install): the signed-in user only. This keeps other accounts out, but a program running as the same user can use a TPM key or read or replace a key file, so in this profile a tampered journal is a request-level control, as every User-profile control is (D-48). `hardware` here means the key cannot be copied off the machine, not that only the updater can use it; the Secure Enclave key, bound to the updater's own access group, is the exception.
+- A key file only ever gives way to the hardware store: one found beside a hardware key once journals exist is refused (`GRDR-UPDATER-0014`), as is a key file anyone else can read. It never creates a key while a signed journal exists.
 - Stops on a journal that does not verify, or a slot journal that went missing while other signed journals remain, and keeps the current slot (`GRDR-UPDATER-0015`).
+- When the TPM or Secure Enclave does not answer (busy, restarting, locked), it stops with `GRDR-UPDATER-0017` and tries again on its next start; nothing is reset.
+- Holds a lock on its state folder while it runs; a second updater on the same folder stops with `GRDR-UPDATER-0018`.
 - Retires the key that older pre-release builds kept beside the journals. If the journals were signed by that key, they are deleted with the slot files and the updater starts over; if neither key verifies them, it stops with `GRDR-UPDATER-0016`.
+
+## Uninstall
+
+The deb and rpm packages and the Windows installer run `grdr-updater remove-journal-key --install-profile protected` after the service stops. It deletes the slot files and journals, then the journal key, from the hardware store as well as the key file; `--state-root <dir>` names another state folder. If the hardware store does not answer, it removes the rest and warns that the store key is left behind. The macOS package has no uninstaller yet; run the command before removing the files there.
 
 ## Reset the updater state
 
-After `GRDR-UPDATER-0014`, `GRDR-UPDATER-0015` or `GRDR-UPDATER-0016`, stop the Guardrails service, delete the updater's state folder (`updater-slots` in the service state directory), and start the service again. The updater creates a new key and new journals on the next start.
+`GRDR-UPDATER-0017` and `GRDR-UPDATER-0018` clear on their own: wait for the TPM or Secure Enclave to answer, or for the other updater to stop. After `GRDR-UPDATER-0014`, `GRDR-UPDATER-0015` or `GRDR-UPDATER-0016`, the journals cannot be trusted: stop the Guardrails service, delete the updater's state folder (`updater-slots` in the service state directory), and start the service again. The updater creates a new key and new journals on the next start, so the security floor it had recorded starts over.
 
 ## Related
 

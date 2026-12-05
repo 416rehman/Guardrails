@@ -13,6 +13,8 @@ use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
 
 const STATE_LEAF: &str = "state";
+/// The updater's folder in the service state directory: slot files, journals and its key.
+pub const UPDATER_STATE_LEAF: &str = "updater-slots";
 const DATA_DIR_ENV: &str = "GRDR_DATA_DIR";
 const STATE_DIR_ENV: &str = "GRDR_STATE_DIR";
 const LINUX_PROTECTED_ROOT: &str = "/var/lib";
@@ -96,6 +98,12 @@ pub fn state_dir(profile: Profile) -> PathBuf {
     data_dirs(profile)
         .map(|dirs| dirs.state_dir)
         .unwrap_or_default()
+}
+
+/// The updater's state folder for `profile`, under [`state_dir`].
+#[must_use]
+pub fn updater_state_root(profile: Profile) -> PathBuf {
+    state_dir(profile).join(UPDATER_STATE_LEAF)
 }
 
 /// The protected profile ignores the environment: its directories are fixed and root-owned. The

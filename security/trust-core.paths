@@ -17,6 +17,7 @@ crates/grdr-ipc-os/**
 crates/grdr-peer-os/**
 crates/grdr-os-service/**
 crates/grdr-os-clock/**
+crates/grdr-os-keystore/**
 crates/grdr-identity/**
 crates/grdr-integrations/**
 crates/grdr-update/**

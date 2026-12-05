@@ -2502,6 +2502,7 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
+ "grdr-os-keystore",
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
@@ -2631,7 +2632,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
- "core-foundation",
  "grdr-compat",
  "grdr-crypto",
  "grdr-model",
@@ -2640,8 +2640,6 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
- "security-framework",
- "security-framework-sys",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2892,6 +2890,22 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "grdr-os-keystore"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "core-foundation",
+ "grdr-compat",
+ "grdr-crypto",
+ "libc",
+ "security-framework",
+ "security-framework-sys",
+ "serde",
  "thiserror 2.0.21",
  "windows-sys 0.101.0",
 ]
@@ -3371,12 +3385,14 @@ dependencies = [
 name = "grdr-updater"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "grdr-compat",
  "grdr-crypto",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
+ "grdr-os-keystore",
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-schema",

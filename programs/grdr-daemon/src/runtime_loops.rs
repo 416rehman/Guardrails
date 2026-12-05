@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
+use grdr_os_keystore::device_keystore::KeyCustodyTier;
 use grdr_store_local::fs_hardening::{atomic_write_private_in_verified_dir, redact_path_label};
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
@@ -383,10 +384,14 @@ fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) 
         security_floor: 0,
         payload: Vec::new(),
     });
-    if let Ok(frame) = reply
-        && let Some(WirePayload::UpdaterEvent(ev)) = frame.payload
-        && ev.handover_active
-    {
+    let Ok(frame) = reply else {
+        return false;
+    };
+    let Some(WirePayload::UpdaterEvent(ev)) = frame.payload else {
+        return false;
+    };
+    record_journal_key_custody(state, &ev.journal_key_custody);
+    if ev.handover_active {
         let marker = format!(
             "slot={};version={};floor={}\n",
             ev.active_slot, ev.active_version, ev.security_floor
@@ -403,4 +408,13 @@ fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) 
         };
     }
     false
+}
+
+/// Keep the updater's reported journal key custody for `grdr status`; an unknown label clears it.
+pub(crate) fn record_journal_key_custody(state: &DaemonState, label: &str) {
+    let custody = KeyCustodyTier::from_label(label);
+    match state.inner.lock() {
+        Ok(mut guard) => guard.updater_journal_key_custody = custody,
+        Err(_) => tracing::error!("daemon state lock poisoned; journal key custody not recorded"),
+    }
 }
