@@ -22,10 +22,9 @@ import release_tools as rt
 
 # Generates Ed25519 keys and signs one message with the chosen ones, in Node's crypto, so the
 # test needs no Python package beyond the standard library.
-NODE_SIGNER = (
+NODE_KEYGEN = (
     "const c=require('crypto'),fs=require('fs');"
     "const d=JSON.parse(fs.readFileSync(0,'utf8'));"
-    "const msg=Buffer.from(d.msg_b64,'base64');"
     "const out=[];"
     "for(let i=0;i<d.count;i++){"
     "const {publicKey,privateKey}=c.generateKeyPairSync('ed25519');"
@@ -39,18 +38,10 @@ NODE_SIGN = (
     "const k=c.createPrivateKey({key:Buffer.from(d.key,'base64'),format:'der',type:'pkcs8'});"
     "process.stdout.write(c.sign(null,Buffer.from(d.msg_b64,'base64'),k).toString('base64'));"
 )
-REQUEST = {
-    "schema": ct.REQUEST_SCHEMA,
-    "ceremony_id": "project-root-test",
-    "kind": "project",
-    "expires_days": 730,
-    "transcript_path": "deploy/release/tuf/1.root.transcript.json",
-    "custodians": [
-        {"role": "release-signer", "environment": "release-signer"},
-        {"role": "release-ops", "environment": "release-signer"},
-        {"role": "rebuilder", "environment": "rebuilder"},
-    ],
-}
+# The committed request, under a test ceremony id: the layout under test is the real one.
+REQUEST = {**ct.load_request(), "ceremony_id": "project-root-test"}
+ROOT_SIGNERS = ("release-signer-root", "rebuilder-root")
+WORKFLOW = ".github/workflows/root-ceremony.yml"
 
 
 def _node(script: str, payload: dict) -> str:
@@ -66,16 +57,24 @@ def _kid(pub_b64: str) -> str:
     return f"kid_{hashlib.sha256(base64.b64decode(pub_b64)).hexdigest()[:16]}"
 
 
-def _ceremony(signing_roles: tuple[str, ...] = ("release-signer", "rebuilder")) -> tuple[dict, dict]:
-    """A root in the ceremony layout signed by `signing_roles`, and its transcript."""
-    keys = json.loads(_node(NODE_SIGNER, {"count": 3, "msg_b64": ""}))
-    by_role = dict(zip(("release-signer", "release-ops", "rebuilder"), keys))
+def _tuf_role(role: str) -> str:
+    """The TUF role a ceremony role's key signs for: the part after the custodian's name."""
+    return role.split("-")[-1]
+
+
+def _ceremony(signing_roles: tuple[str, ...] = ROOT_SIGNERS, roles_override=None) -> tuple[dict, dict]:
+    """A root in the ceremony's layout, signed by `signing_roles`, and its transcript."""
+    custodians = REQUEST["custodians"]
+    keys = json.loads(_node(NODE_KEYGEN, {"count": len(custodians)}))
+    by_role = {c["role"]: k for c, k in zip(custodians, keys)}
     kids = {role: _kid(k["pub_b64"]) for role, k in by_role.items()}
-    offline = [kids["release-signer"], kids["rebuilder"]]
-    online = [kids["release-ops"]]
-    roles = {name: {"key_ids": offline, "threshold": 2} for name in ("root", "binaries", "content")}
-    roles.update({name: {"key_ids": online, "threshold": 1}
-                  for name in ("timestamp", "snapshot", "targets", "rollout", "mirror")})
+    roles: dict[str, dict] = {}
+    for custodian in custodians:
+        role = roles.setdefault(_tuf_role(custodian["role"]), {"key_ids": [], "threshold": 0})
+        role["key_ids"].append(kids[custodian["role"]])
+        role["threshold"] += 1
+    if roles_override:
+        roles_override(roles, kids)
     signed = {
         "root_kind": "project",
         "version": 1,
@@ -90,6 +89,7 @@ def _ceremony(signing_roles: tuple[str, ...] = ("release-signer", "rebuilder")) 
         for role in signing_roles
     ]
     digest = ct.canonical_root_sha256(signed)
+    root_kids = set(roles["root"]["key_ids"])
     transcript = {
         "ceremony_id": REQUEST["ceremony_id"],
         "root_kind": "project",
@@ -101,8 +101,8 @@ def _ceremony(signing_roles: tuple[str, ...] = ("release-signer", "rebuilder")) 
             {"participant_id": f"{c['role']}@{c['environment']}", "role": c["role"],
              "environment": c["environment"], "key_id": kids[c["role"]],
              "public_key_b64": by_role[c["role"]]["pub_b64"], "algorithm": "ed25519",
-             "signed_root": c["role"] in signing_roles}
-            for c in REQUEST["custodians"]
+             "signed_root": c["role"] in signing_roles and kids[c["role"]] in root_kids}
+            for c in custodians
         ],
         "signature_key_ids": [s["keyid"] for s in signatures],
         "redaction_verified": True,
@@ -110,41 +110,88 @@ def _ceremony(signing_roles: tuple[str, ...] = ("release-signer", "rebuilder")) 
     return {"signed": signed, "signatures": signatures}, transcript
 
 
+def _draft(root_doc: dict, transcript: dict) -> dict:
+    return {
+        "ceremony_id": REQUEST["ceremony_id"],
+        "root": root_doc["signed"],
+        "contributions": [{"role": p["role"], "environment": p["environment"], "key_id": p["key_id"]}
+                          for p in transcript["participants"]],
+    }
+
+
 def _repo(tmp: Path, request: dict | None = None) -> Path:
-    """A repository root holding dist.toml and a ceremony request, for plan and check-committed."""
+    """A repository root holding dist.toml, a ceremony request and the ceremony workflow."""
     (tmp / "deploy" / "release" / "ceremony").mkdir(parents=True)
     (tmp / "deploy" / "release" / "tuf").mkdir(parents=True)
+    (tmp / ct.WORKFLOWS_DIR).mkdir(parents=True)
+    (tmp / WORKFLOW).write_text("jobs:\n  sign:\n    environment: ${{ matrix.environment }}\n", "utf-8")
     shutil.copy(rt.ROOT / "deploy" / "release" / "dist.toml", tmp / "deploy" / "release" / "dist.toml")
     request = request or REQUEST
-    lines = [f'{k} = {json.dumps(request[k])}' for k in ("schema", "ceremony_id", "kind", "expires_days",
-                                                         "transcript_path")]
+    lines = [f"{k} = {json.dumps(request[k])}" for k in ("schema", "ceremony_id", "kind", "expires_days",
+                                                         "transcript_path", "workflows", "proposer_environment")
+             if k in request]
     for custodian in request["custodians"]:
-        lines += ["[[custodians]]", f'role = {json.dumps(custodian["role"])}',
-                  f'environment = {json.dumps(custodian["environment"])}']
+        lines += ["[[custodians]]"] + [f"{k} = {json.dumps(v)}" for k, v in custodian.items()]
     (tmp / ct.REQUEST_PATH).write_text("\n".join(lines) + "\n", "utf-8")
     return tmp
 
 
-class CeremonyToolsTests(unittest.TestCase):
-    def test_the_committed_request_plans_one_job_per_environment(self) -> None:
-        outputs = ct.plan(dry_run=True)
-        matrix = json.loads(outputs["environments"])["include"]
-        self.assertEqual(
-            matrix,
-            [{"environment": "rebuilder", "roles": "rebuilder"},
-             {"environment": "release-signer", "roles": "release-signer release-ops"}],
-        )
-        self.assertEqual(outputs["root_path"], "deploy/release/tuf/1.root.json")
+def _write(path: Path, doc: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc), "utf-8")
 
-    def test_a_ceremony_root_signed_in_both_environments_passes(self) -> None:
+
+class LayoutTests(unittest.TestCase):
+    def test_the_ceremony_layout_passes_the_committed_root_gate(self) -> None:
         root_doc, transcript = _ceremony()
+        rt.validate_tuf_root_doc(root_doc)
         self.assertEqual(ct.check_root(root_doc, transcript, REQUEST), transcript["root_fingerprint"])
+        for role in ct.TWO_ENVIRONMENT_ROLES:
+            self.assertEqual(root_doc["signed"]["roles"][role]["threshold"], 2)
 
+    def test_a_single_environment_targets_role_fails_the_gate(self) -> None:
+        def one_key_targets(roles, kids):
+            roles["targets"] = {"key_ids": [kids["release-signer-targets"]], "threshold": 1}
+        root_doc, _ = _ceremony(roles_override=one_key_targets)
+        with self.assertRaises(ValueError):
+            rt.validate_tuf_root_doc(root_doc)
+
+    def test_root_keys_that_also_sign_binaries_fail_the_gate(self) -> None:
+        def shared(roles, kids):
+            roles["binaries"] = copy.deepcopy(roles["root"])
+        root_doc, _ = _ceremony(roles_override=shared)
+        with self.assertRaises(ValueError):
+            rt.validate_tuf_root_doc(root_doc)
+
+    def test_online_roles_sharing_a_key_fail_the_gate(self) -> None:
+        def shared(roles, kids):
+            roles["rollout"] = copy.deepcopy(roles["content"])
+        root_doc, _ = _ceremony(roles_override=shared)
+        with self.assertRaises(ValueError):
+            rt.validate_tuf_root_doc(root_doc)
+
+
+class CheckRootTests(unittest.TestCase):
     def test_a_root_signed_by_one_environment_only_fails(self) -> None:
-        for only in ("release-signer", "rebuilder"):
+        for only in ROOT_SIGNERS:
             root_doc, transcript = _ceremony(signing_roles=(only,))
             with self.assertRaises(ValueError):
                 ct.check_root(root_doc, transcript, REQUEST)
+
+    def test_a_two_environment_role_with_both_keys_in_one_environment_fails(self) -> None:
+        def same_env(roles, kids):
+            roles["binaries"]["key_ids"] = [kids["release-signer-binaries"], kids["release-signer-content"]]
+            roles["content"]["key_ids"] = [kids["rebuilder-binaries"]]
+        root_doc, transcript = _ceremony(roles_override=same_env)
+        with self.assertRaisesRegex(ValueError, "one key from each custodian environment"):
+            ct.check_root(root_doc, transcript, REQUEST)
+
+    def test_a_participant_whose_public_key_differs_from_the_root_fails(self) -> None:
+        root_doc, transcript = _ceremony()
+        _, other_transcript = _ceremony()
+        transcript["participants"][2]["public_key_b64"] = other_transcript["participants"][2]["public_key_b64"]
+        with self.assertRaisesRegex(ValueError, "public key differs"):
+            ct.check_root(root_doc, transcript, REQUEST)
 
     def test_a_transcript_that_does_not_match_the_root_fails(self) -> None:
         root_doc, transcript = _ceremony()
@@ -153,11 +200,12 @@ class CeremonyToolsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ct.check_root(root_doc, other, REQUEST)
         moved = copy.deepcopy(transcript)
-        moved["participants"][2]["environment"] = "release-signer"
+        rebuilder = next(p for p in moved["participants"] if p["role"] == "rebuilder-root")
+        rebuilder["environment"] = "release-signer"
         with self.assertRaises(ValueError):
             ct.check_root(root_doc, moved, REQUEST)
         unsigned = copy.deepcopy(transcript)
-        unsigned["participants"][0]["signed_root"] = False
+        next(p for p in unsigned["participants"] if p["signed_root"])["signed_root"] = False
         with self.assertRaises(ValueError):
             ct.check_root(root_doc, unsigned, REQUEST)
 
@@ -167,30 +215,97 @@ class CeremonyToolsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ct.check_root(root_doc, transcript, REQUEST)
 
-    def test_a_tampered_root_fails(self) -> None:
-        root_doc, transcript = _ceremony()
-        root_doc["signed"]["roles"]["targets"]["key_ids"] = list(root_doc["signed"]["roles"]["root"]["key_ids"][:1])
-        with self.assertRaises(ValueError):
-            ct.check_root(root_doc, transcript, REQUEST)
+
+class RoundTests(unittest.TestCase):
+    def test_the_committed_request_plans_one_job_per_environment(self) -> None:
+        outputs = ct.plan(dry_run=True)
+        matrix = json.loads(outputs["environments"])["include"]
+        self.assertEqual([m["environment"] for m in matrix], ["rebuilder", "release-signer"])
+        rebuilder_keys = matrix[0]["keys"].split()
+        self.assertIn("rebuilder-root=GRDR_TUF_DRYRUN_ROOT_KEY", rebuilder_keys)
+        self.assertEqual(len(rebuilder_keys) + len(matrix[1]["keys"].split()), len(REQUEST["custodians"]))
+        self.assertEqual(outputs["root_path"], "deploy/release/tuf/1.root.json")
+        self.assertEqual(outputs["proposer_environment"], "release-signer")
+
+    def test_a_dry_run_never_names_a_kept_secret(self) -> None:
+        for custodian in REQUEST["custodians"]:
+            kept, throwaway = ct.secret_name(custodian, False), ct.secret_name(custodian, True)
+            self.assertEqual(kept, custodian["secret"])
+            self.assertTrue(throwaway.startswith(ct.DRY_RUN_SECRET_PREFIX))
+            self.assertNotIn(throwaway, {c["secret"] for c in REQUEST["custodians"]})
+
+    def test_a_rerun_never_overwrites_stored_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _repo(Path(tmp))
+            stored = "GRDR_TUF_ROOT_KEY"
+            ct.check_fresh("rebuilder", ["GRDR_CEREMONY_APP_KEY"], dry_run=False, root=repo)
+            with self.assertRaisesRegex(ValueError, "never overwritten"):
+                ct.check_fresh("rebuilder", ["GRDR_CEREMONY_APP_KEY", stored], dry_run=False, root=repo)
+            ct.check_fresh("release-signer", ["GRDR_TUF_DRYRUN_ROOT_KEY"], dry_run=False, root=repo)
+            ct.check_fresh("rebuilder", [stored], dry_run=True, root=repo)
+            with self.assertRaises(ValueError):
+                ct.check_fresh("unknown", [], dry_run=False, root=repo)
 
     def test_only_root_key_holders_sign(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _repo(Path(tmp))
-            root_doc, transcript = _ceremony()
-            draft = {
-                "ceremony_id": REQUEST["ceremony_id"],
-                "root": root_doc["signed"],
-                "contributions": [{"role": p["role"], "key_id": p["key_id"]} for p in transcript["participants"]],
-            }
-            signers = json.loads(ct.root_signers(draft, root=repo)["signers"])["include"]
-            self.assertEqual(signers, [{"environment": "rebuilder", "roles": "rebuilder"},
-                                       {"environment": "release-signer", "roles": "release-signer"}])
-            draft["root"]["roles"]["root"]["key_ids"] = [draft["contributions"][1]["key_id"]]
+            draft = _draft(*_ceremony())
+            signers = json.loads(ct.root_signers(draft, dry_run=False, root=repo)["signers"])["include"]
+            self.assertEqual([s["role"] for s in signers], ["release-signer-root", "rebuilder-root"])
+            self.assertEqual({s["secret"] for s in signers}, {"GRDR_TUF_ROOT_KEY"})
+            moved = copy.deepcopy(draft)
+            next(c for c in moved["contributions"] if c["role"] == "rebuilder-root")["environment"] = "release-signer"
             with self.assertRaises(ValueError):
-                ct.root_signers(draft, root=repo)
+                ct.root_signers(moved, dry_run=False, root=repo)
             draft["ceremony_id"] = "another-ceremony"
             with self.assertRaises(ValueError):
-                ct.root_signers(draft, root=repo)
+                ct.root_signers(draft, dry_run=False, root=repo)
+
+    def test_contributions_must_come_from_their_own_environment_artefact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _repo(Path(tmp) / "repo")
+            base = Path(tmp) / "contributions"
+
+            def lay_out() -> None:
+                shutil.rmtree(base, ignore_errors=True)
+                for c in REQUEST["custodians"]:
+                    _write(base / f"contribution-{c['environment']}" / f"{c['role']}.json",
+                           {"ceremony_id": REQUEST["ceremony_id"], "role": c["role"], "environment": c["environment"]})
+
+            lay_out()
+            self.assertEqual(len(ct.collect_contributions(base, root=repo)), len(REQUEST["custodians"]))
+            _write(base / "contribution-rebuilder" / "release-signer-root.json", {})
+            with self.assertRaises(ValueError):
+                ct.collect_contributions(base, root=repo)
+            lay_out()
+            _write(base / "contribution-intruder" / "rebuilder-root.json", {})
+            with self.assertRaises(ValueError):
+                ct.collect_contributions(base, root=repo)
+            lay_out()
+            _write(base / "contribution-rebuilder" / "rebuilder-root.json",
+                   {"ceremony_id": REQUEST["ceremony_id"], "role": "rebuilder-root", "environment": "release-signer"})
+            with self.assertRaises(ValueError):
+                ct.collect_contributions(base, root=repo)
+
+    def test_signatures_must_be_by_the_contributed_root_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _repo(Path(tmp) / "repo")
+            base = Path(tmp) / "signatures"
+            draft = _draft(*_ceremony())
+            kids = {c["role"]: c["key_id"] for c in draft["contributions"]}
+            for role in ROOT_SIGNERS:
+                _write(base / f"signature-{role}" / f"{role}.json",
+                       {"ceremony_id": REQUEST["ceremony_id"], "signature": {"keyid": kids[role]}})
+            self.assertEqual(len(ct.collect_signatures(base, draft, root=repo)), 2)
+            _write(base / "signature-rebuilder-root" / "rebuilder-root.json",
+                   {"ceremony_id": REQUEST["ceremony_id"], "signature": {"keyid": kids["release-signer-root"]}})
+            with self.assertRaises(ValueError):
+                ct.collect_signatures(base, draft, root=repo)
+            _write(base / "signature-rebuilder-root" / "rebuilder-root.json",
+                   {"ceremony_id": REQUEST["ceremony_id"], "signature": {"keyid": kids["rebuilder-root"]}})
+            _write(base / "signature-rebuilder-binaries" / "rebuilder-binaries.json", {})
+            with self.assertRaises(ValueError):
+                ct.collect_signatures(base, draft, root=repo)
 
     def test_a_kept_root_is_never_made_twice(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -207,10 +322,18 @@ class CeremonyToolsTests(unittest.TestCase):
     def test_malformed_requests_are_refused(self) -> None:
         cases = {
             "duplicate role": {"custodians": REQUEST["custodians"] + [REQUEST["custodians"][0]]},
-            "bad environment": {"custodians": [{"role": "release-signer", "environment": "Release Signer"}]},
+            "bad environment": {"custodians": [{"role": "release-signer-root", "environment": "Release Signer",
+                                                "secret": "GRDR_TUF_ROOT_KEY"}]},
             "no custodians": {"custodians": []},
             "unknown kind": {"kind": "deployment"},
             "escaping transcript": {"transcript_path": "../transcript.json"},
+            "no workflows": {"workflows": []},
+            "proposer outside the custodians": {"proposer_environment": "elsewhere"},
+            "shared secret": {"custodians": [
+                {"role": "a-root", "environment": "e", "secret": "GRDR_TUF_ROOT_KEY"},
+                {"role": "b-root", "environment": "e", "secret": "GRDR_TUF_ROOT_KEY"}]},
+            "dry-run secret kept": {"custodians": [
+                {"role": "a-root", "environment": "e", "secret": "GRDR_TUF_DRYRUN_ROOT_KEY"}]},
         }
         for name, change in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
@@ -220,6 +343,31 @@ class CeremonyToolsTests(unittest.TestCase):
 
     def test_the_committed_root_matches_its_transcript_once_made(self) -> None:
         ct.check_committed()
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_the_committed_workflows_keep_custodian_environments_to_the_ceremony(self) -> None:
+        self.assertEqual(ct.check_workflows(), [])
+
+    def test_another_workflow_cannot_use_a_custodian_environment(self) -> None:
+        cases = {
+            "inline": "jobs:\n  steal:\n    environment: release-signer\n",
+            "quoted": "jobs:\n  steal:\n    environment: 'rebuilder' # comment\n",
+            "mapping": "jobs:\n  steal:\n    environment:\n      url: https://example.test\n      name: rebuilder\n",
+            "expression": "jobs:\n  steal:\n    environment: ${{ inputs.env }}\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo = _repo(Path(tmp))
+                (repo / ct.WORKFLOWS_DIR / "other.yml").write_text(text, "utf-8")
+                self.assertEqual(len(ct.check_workflows(root=repo)), 1)
+
+    def test_other_environments_stay_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _repo(Path(tmp))
+            (repo / ct.WORKFLOWS_DIR / "release.yml").write_text(
+                "jobs:\n  sign:\n    environment: kernel-object-signing\n", "utf-8")
+            self.assertEqual(ct.check_workflows(root=repo), [])
 
 
 if __name__ == "__main__":

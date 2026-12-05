@@ -82,6 +82,7 @@ jobs:
           python3 -I -B deploy/release/test_release_tools.py -v
           python3 -I -B deploy/release/test_ceremony_tools.py -v
           python3 -I -B deploy/release/ceremony_tools.py check-committed
+          python3 -I -B deploy/release/ceremony_tools.py check-workflows
           python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
           python3 -I -B security/advisories/test_advisories.py -v
       - name: Verify release tags point exactly at HEAD commit and enforce main ref guard

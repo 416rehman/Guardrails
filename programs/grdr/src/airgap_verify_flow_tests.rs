@@ -4,8 +4,9 @@
 //! downgrade and security-floor refusal, enrolment pins, and single-custodian key directories.
 
 use std::fs;
+use std::path::PathBuf;
 
-use grdr_update::UpdateError;
+use grdr_update::{TufRole, UpdateError};
 use jiff::Timestamp;
 
 use super::*;
@@ -87,8 +88,9 @@ fn ceremony_root_stays_stable_never_trusts_embedded_root_and_refuses_downgrades(
     wrong_root.base.signing = BuildSigning::Assemble(AssembleSigning {
         project_root: &authority.root_path,
         expected_root_fingerprint: "fp_not_the_ceremony_root",
-        ops_key: &authority.ops_key,
+        tuf_keys: &[],
         manifest_signatures: &[],
+        targets_signatures: &[],
     });
     assert!(build_full_airgap_tar(&wrong_root).is_err());
 
@@ -311,7 +313,11 @@ fn one_custodian_signature_and_shared_key_directory_are_refused() {
         panic!("expected a staged manifest");
     };
 
-    fs::copy(&authority.rebuilder_key, shared_dir.join("rebuilder.key")).unwrap();
+    fs::copy(
+        authority.key("rebuilder-binaries").unwrap(),
+        shared_dir.join("rebuilder.key"),
+    )
+    .unwrap();
     assert!(
         sign_manifest_file(
             Path::new(&staged.manifest_path),
@@ -323,25 +329,61 @@ fn one_custodian_signature_and_shared_key_directory_are_refused() {
         .is_err()
     );
 
-    let signature = base.join("one.json");
-    sign_manifest_file(
-        Path::new(&staged.manifest_path),
-        &staged.manifest_sha256,
-        &authority.release_signer_key,
-        &signature,
-        &|_| {},
-    )
-    .unwrap();
-    let signatures = [signature];
-    let mut assembling = request(&packs_dir, &tar_path, "1.0.0");
-    assembling.base.created_at = staged.created_at;
-    assembling.base.signing = BuildSigning::Assemble(AssembleSigning {
+    let signed = authority
+        .sign_staged(
+            Path::new(&staged.manifest_path),
+            &staged.manifest_sha256,
+            Path::new(&staged.targets_path),
+        )
+        .unwrap();
+    let assemble = |manifest: &[PathBuf], targets: &[PathBuf]| {
+        let mut assembling = request(&packs_dir, &tar_path, "1.0.0");
+        assembling.base.created_at = staged.created_at;
+        assembling.base.signing = BuildSigning::Assemble(AssembleSigning {
+            project_root: &authority.root_path,
+            expected_root_fingerprint: &authority.fingerprint,
+            tuf_keys: &signed.tuf_keys,
+            manifest_signatures: manifest,
+            targets_signatures: targets,
+        });
+        build_full_airgap_tar(&assembling)
+    };
+    assert!(
+        assemble(&signed.manifest[..1], &signed.targets).is_err(),
+        "one environment's manifest signature must not assemble a bundle"
+    );
+    assert!(
+        assemble(&signed.manifest, &signed.targets[..1]).is_err(),
+        "one environment's targets signature must not assemble a bundle"
+    );
+    let snapshot_only = [authority.role_keys(TufRole::Snapshot).unwrap()[0].to_path_buf()];
+    let mut no_timestamp = request(&packs_dir, &tar_path, "1.0.0");
+    no_timestamp.base.created_at = staged.created_at;
+    no_timestamp.base.signing = BuildSigning::Assemble(AssembleSigning {
         project_root: &authority.root_path,
         expected_root_fingerprint: &authority.fingerprint,
-        ops_key: &authority.ops_key,
-        manifest_signatures: &signatures,
+        tuf_keys: &snapshot_only,
+        manifest_signatures: &signed.manifest,
+        targets_signatures: &signed.targets,
     });
-    assert!(build_full_airgap_tar(&assembling).is_err());
+    assert!(
+        build_full_airgap_tar(&no_timestamp).is_err(),
+        "an assembly without the timestamp key must fail"
+    );
+    let root_key = [authority.key("release-signer-root").unwrap().to_path_buf()];
+    let mut root_as_online = request(&packs_dir, &tar_path, "1.0.0");
+    root_as_online.base.created_at = staged.created_at;
+    root_as_online.base.signing = BuildSigning::Assemble(AssembleSigning {
+        project_root: &authority.root_path,
+        expected_root_fingerprint: &authority.fingerprint,
+        tuf_keys: &root_key,
+        manifest_signatures: &signed.manifest,
+        targets_signatures: &signed.targets,
+    });
+    assert!(
+        build_full_airgap_tar(&root_as_online).is_err(),
+        "a root key must not sign snapshot or timestamp"
+    );
     assert!(!tar_path.exists());
     let _ = fs::remove_dir_all(&base);
 }
@@ -418,7 +460,11 @@ fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
     let rogue_dep_keys = base.join("rogue-dep-keys");
     fs::create_dir_all(&rogue_dep_keys).unwrap();
     fs::copy(
-        rogue_dep_dir.join("envs/env-rogue-dep/keys/custodian-1.key"),
+        crate::airgap::airgap_s31_authority::custodian_key_path(
+            &rogue_dep_dir,
+            "env-rogue-dep",
+            "custodian-1",
+        ),
         rogue_dep_keys.join("deployment-fleet.key"),
     )
     .unwrap();
@@ -590,37 +636,47 @@ fn prerelease_semver_equivocation_and_multichannel_root_rotation_recovery() {
     })
     .unwrap();
 
-    // Rotate project root v1 -> v2 with a fresh release-ops key (rotating timestamp/snapshot/targets).
+    // Rotate project root v1 -> v2 with fresh targets, snapshot and timestamp keys, which resets
+    // the trusted versions of those roles.
     let mut root_v2_meta = read_root_metadata_file(&authority.root_path)
         .unwrap()
         .signed;
-    let new_ops = SigningKeypair::generate().unwrap();
-    let new_ops_dir = base.join("new-ops-env");
-    fs::create_dir_all(&new_ops_dir).unwrap();
-    let new_ops_path = new_ops_dir.join("release-ops.key");
-    crate::fs_safe::atomic_write_bytes(&new_ops_path, new_ops.seed_b64().as_bytes(), true).unwrap();
     root_v2_meta.version = 2;
-    root_v2_meta
-        .keys
-        .insert(new_ops.key_id().to_owned(), new_ops.public_info());
-    let new_ops_role = RootKeyRole {
-        key_ids: vec![new_ops.key_id().to_owned()],
-        threshold: 1,
-    };
-    root_v2_meta
-        .roles
-        .insert(TufRole::Timestamp, new_ops_role.clone());
-    root_v2_meta
-        .roles
-        .insert(TufRole::Snapshot, new_ops_role.clone());
-    root_v2_meta.roles.insert(TufRole::Targets, new_ops_role);
+    let mut v2_keys = authority.keys.clone();
+    for (tuf_role, roles) in [
+        (
+            TufRole::Targets,
+            &["release-signer-targets", "rebuilder-targets"][..],
+        ),
+        (TufRole::Snapshot, &["release-signer-snapshot"][..]),
+        (TufRole::Timestamp, &["release-signer-timestamp"][..]),
+    ] {
+        let mut key_ids = Vec::new();
+        for role in roles {
+            let fresh = SigningKeypair::generate().unwrap();
+            let dir = base.join(format!("rotated/{role}"));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("{role}.key"));
+            crate::fs_safe::atomic_write_bytes(&path, fresh.seed_b64().as_bytes(), true).unwrap();
+            root_v2_meta
+                .keys
+                .insert(fresh.key_id().to_owned(), fresh.public_info());
+            key_ids.push(fresh.key_id().to_owned());
+            v2_keys.insert((*role).to_owned(), path);
+        }
+        let threshold = u32::try_from(key_ids.len()).unwrap();
+        root_v2_meta
+            .roles
+            .insert(tuf_role, RootKeyRole { key_ids, threshold });
+    }
     let signer_kp = crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(
-        &authority.release_signer_key,
+        authority.key("release-signer-root").unwrap(),
     )
     .unwrap();
-    let rebuilder_kp =
-        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&authority.rebuilder_key)
-            .unwrap();
+    let rebuilder_kp = crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(
+        authority.key("rebuilder-root").unwrap(),
+    )
+    .unwrap();
     let root_v2_signed = sign_metadata(root_v2_meta, &[&signer_kp, &rebuilder_kp]).unwrap();
     let root_v2_path = base.join("2.root.json");
     fs::write(
@@ -631,9 +687,7 @@ fn prerelease_semver_equivocation_and_multichannel_root_rotation_recovery() {
     let v2_authority = crate::airgap::airgap_s31_authority::S31Authority {
         root_path: root_v2_path.clone(),
         fingerprint: root_fingerprint(&root_v2_signed.signed).unwrap(),
-        release_signer_key: authority.release_signer_key.clone(),
-        rebuilder_key: authority.rebuilder_key.clone(),
-        ops_key: new_ops_path,
+        keys: v2_keys,
     };
 
     // Channel A imports v2-signed bundle at TUF version 1 (resetting rotated roles across all channels).
@@ -687,8 +741,8 @@ fn deployment_vouch_rejects_half_flags_and_shared_dir_accepts_separate_keys() {
     )
     .unwrap();
     let dep_root = dep_dir.join("out/1.root.json");
-    let key1 = dep_dir.join("envs/env-1/keys/c1.key");
-    let key2 = dep_dir.join("envs/env-2/keys/c2.key");
+    let key1 = crate::airgap::airgap_s31_authority::custodian_key_path(&dep_dir, "env-1", "c1");
+    let key2 = crate::airgap::airgap_s31_authority::custodian_key_path(&dep_dir, "env-2", "c2");
 
     let mk_opts = |name: &str,
                    deployment_root: Option<std::path::PathBuf>,
@@ -806,12 +860,13 @@ fn pinned_root_changes_only_through_a_signed_rotation() {
         .signed;
     v2_meta.version = 2;
     let release_signer = crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(
-        &authority.release_signer_key,
+        authority.key("release-signer-root").unwrap(),
     )
     .unwrap();
-    let rebuilder =
-        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&authority.rebuilder_key)
-            .unwrap();
+    let rebuilder = crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(
+        authority.key("rebuilder-root").unwrap(),
+    )
+    .unwrap();
     let write_root = |name: &str, root: &grdr_update::SignedMetadata<grdr_update::RootMetadata>| {
         let path = base.join(name);
         fs::write(&path, serde_json::to_vec_pretty(root).unwrap()).unwrap();
