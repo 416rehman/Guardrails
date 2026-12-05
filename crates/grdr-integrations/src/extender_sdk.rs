@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use grdr_egress::{DeliveryOutcome, pin_url};
-use grdr_export::{default_secret_markers, is_sensitive_header_name};
+use grdr_export::SecretMarkerPack;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -18,7 +18,6 @@ use crate::test_support::strict_policy;
 
 const CASSETTE_MAX_AGE_SECS: i64 = 90 * 86_400;
 const SUNSET_WARNING_DAYS: i64 = 180;
-const SCRUBBED_TOKEN: &str = "[scrubbed]";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScaffoldedIntegration {
@@ -75,11 +74,6 @@ pub struct FaultVariantReport {
 }
 
 #[must_use]
-pub fn load_dynamic_scrub_markers() -> Vec<String> {
-    default_secret_markers().token_prefixes.clone()
-}
-
-#[must_use]
 pub fn scaffold_integration_template(
     integration_id: &str,
     publisher: &str,
@@ -118,28 +112,27 @@ pub fn scaffold_integration_template(
     }
 }
 
+/// Scrubs a recorded cassette before it is stored: sensitive headers lose their value and every
+/// other header and body loses the secrets the pack finds.
 #[must_use]
 pub fn record_and_scrub_cassette(
     mut cassette: HttpCassette,
-    secret_markers: &[String],
+    markers: &SecretMarkerPack,
 ) -> HttpCassette {
     for ix in &mut cassette.interactions {
-        for (k, v) in &mut ix.request_headers {
-            if is_sensitive_header(k) {
-                *v = SCRUBBED_TOKEN.to_owned();
+        for (k, v) in ix
+            .request_headers
+            .iter_mut()
+            .chain(ix.response_headers.iter_mut())
+        {
+            *v = if markers.is_sensitive_header(k) {
+                markers.replacement.clone()
             } else {
-                *v = scrub_text(v, secret_markers);
-            }
+                markers.scrub(v)
+            };
         }
-        for (k, v) in &mut ix.response_headers {
-            if is_sensitive_header(k) {
-                *v = SCRUBBED_TOKEN.to_owned();
-            } else {
-                *v = scrub_text(v, secret_markers);
-            }
-        }
-        ix.request_body = scrub_text(&ix.request_body, secret_markers);
-        ix.response_body = scrub_text(&ix.response_body, secret_markers);
+        ix.request_body = markers.scrub(&ix.request_body);
+        ix.response_body = markers.scrub(&ix.response_body);
     }
     cassette
 }
@@ -297,56 +290,4 @@ pub async fn run_fault_injection_suite(
         detail: "stable dedup_key preserved".to_owned(),
     });
     reports
-}
-
-fn is_sensitive_header(name: &str) -> bool {
-    is_sensitive_header_name(name, default_secret_markers())
-}
-
-fn scrub_text(input: &str, markers: &[String]) -> String {
-    let mut out = scrub_url_userinfo(input);
-    for m in markers {
-        if m.is_empty() {
-            continue;
-        }
-        let m_lower = m.to_ascii_lowercase();
-        let case_insensitive = matches!(m_lower.as_str(), "bearer " | "basic " | "splunk ");
-        loop {
-            let pos = if case_insensitive {
-                out.to_ascii_lowercase().find(&m_lower)
-            } else {
-                out.find(m.as_str())
-            };
-            let Some(pos) = pos else {
-                break;
-            };
-            let tail = out.get(pos..).unwrap_or("");
-            let end_rel = tail
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}'))
-                .unwrap_or(tail.len());
-            let mut next = String::with_capacity(out.len());
-            next.push_str(out.get(..pos).unwrap_or(""));
-            next.push_str(SCRUBBED_TOKEN);
-            next.push_str(tail.get(end_rel..).unwrap_or(""));
-            out = next;
-        }
-    }
-    out
-}
-
-fn scrub_url_userinfo(input: &str) -> String {
-    let mut parts = Vec::new();
-    for tok in input.split(' ') {
-        if let Some((scheme, rest)) = tok.split_once("://") {
-            let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
-            if auth.contains('@')
-                && let Some(after_at) = rest.split_once('@').map(|(_, r)| r)
-            {
-                parts.push(format!("{scheme}://{SCRUBBED_TOKEN}@{after_at}"));
-                continue;
-            }
-        }
-        parts.push(tok.to_owned());
-    }
-    parts.join(" ")
 }

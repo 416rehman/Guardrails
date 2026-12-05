@@ -49,9 +49,9 @@ paths = ['''^sdk/conformance/webhooks-vectors\.json$''']
 
 # Secret redaction pattern pack lists PEM header prefixes for P8/P14 detection (not key material).
 [[allowlists]]
-description = "PEM private key header marker prefixes in the credential-locator secret-markers list"
+description = "PEM private key header marker prefixes in secret-markers pattern pack"
 targetRules = ["private-key"]
 condition = "AND"
 regexTarget = "secret"
 regexes = ['''-----BEGIN (?:RSA |OPENSSH |EC |PGP )?PRIVATE KEY(?: BLOCK)?-----''']
-paths = ['''^packs/credential-locator/lists/secret-markers\.yaml$''']
+paths = ['''^crates/grdr-export/patterns/secret-markers\.yaml$''']

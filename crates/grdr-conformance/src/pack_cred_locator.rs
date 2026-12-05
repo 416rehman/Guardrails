@@ -48,11 +48,7 @@ pub fn validate_credential_locator_pack(
     lint_cedar_policy_in_mode(&manifest.id, &cedar_src, IdentityMode::Pseudonymous)
         .map_err(|e| conf_err("cred-cedar-lint", &e.to_string()))?;
 
-    for rel in [
-        "lists/locators.yaml",
-        "lists/hygiene-rules.yaml",
-        "lists/secret-markers.yaml",
-    ] {
+    for rel in ["lists/locators.yaml", "lists/hygiene-rules.yaml"] {
         let p = dir.join(rel);
         let txt = read_regular_text(&p)?;
         check_no_em_dash_or_vocab(&p, &txt, vocab)?;
