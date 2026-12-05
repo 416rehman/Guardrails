@@ -774,7 +774,7 @@ function checkReplicaSafety(errors) {
   if (JSON.stringify([...schemaProfiles].sort()) !== JSON.stringify(profiles)) {
     errors.push("contracts/support.toml [platform.replica_safe] must name every grdr-server chart profile");
   }
-  if (readRel(REPLICA_TPL).replaceAll("\r\n", "\n") !== renderReplicaTpl(safe)) {
+  if (readRel(REPLICA_TPL).replace(/\r\n/g, "\n") !== renderReplicaTpl(safe)) {
     errors.push(`${REPLICA_TPL}: stale; run node scripts/gen-replica-profiles.mjs`);
   }
   for (const profile of profiles) {
