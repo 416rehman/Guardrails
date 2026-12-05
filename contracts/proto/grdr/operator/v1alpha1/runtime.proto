@@ -300,6 +300,68 @@ message ListDeploymentKeysResponse {
   reserved 900 to 999;
 }
 
+// Progress of a change of the key behind the server certificate that devices pin.
+message ServerCertificateRotation {
+  // SHA-256 hash (hex) of the public key the device listener serves; empty without HTTPS.
+  string serving_pin = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // SHA-256 hash (hex) of the public key of the certificate waiting to be served; empty when none waits.
+  string next_pin = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Devices that pin the server certificate.
+  uint64 pinning_devices = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Pinning devices that already accept the waiting certificate.
+  uint64 confirmed_devices = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Confirmations the server waits for before it serves the waiting certificate.
+  uint64 required_devices = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // True when an Operator approved serving the waiting certificate before every confirmation arrived.
+  bool switch_approved = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Active devices that have not reported which keys they accept; the server waits for them too.
+  uint64 unreported_devices = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// A device the server still waits for before it serves the waiting certificate.
+message UnconfirmedDevice {
+  // Device identifier.
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // When the device last reported the keys it accepts (RFC 3339); empty when it never reported.
+  string reported_at = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for the server certificate rotation progress.
+message GetServerCertificateRotationRequest {
+  // Optional page size for the unconfirmed devices.
+  uint32 page_size = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bound page cursor token.
+  string page_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Server certificate rotation progress.
+message GetServerCertificateRotationResponse {
+  // Current progress.
+  ServerCertificateRotation rotation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Devices the server still waits for, oldest report first.
+  repeated UnconfirmedDevice unconfirmed_devices = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Cursor pagination metadata.
+  grdr.common.v1alpha1.PageInfo page_info = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Approves serving the waiting server certificate before every pinning device confirmed it.
+message ApproveServerCertificateSwitchRequest {
+  // The waiting certificate's public key hash, as GetServerCertificateRotation reported it.
+  string next_pin = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Progress after the approval.
+message ApproveServerCertificateSwitchResponse {
+  // Progress including the approval.
+  ServerCertificateRotation rotation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Service interface for OperatorService.
 service OperatorService {
   // Reads deployment health.
@@ -374,6 +436,23 @@ service OperatorService {
     option (grdr.common.v1alpha1.scope) = "operator:backup";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Reads how many pinning devices accept the waiting server certificate.
+  rpc GetServerCertificateRotation(GetServerCertificateRotationRequest) returns (GetServerCertificateRotationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "operator:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Serves the waiting server certificate without waiting for the remaining devices.
+  rpc ApproveServerCertificateSwitch(ApproveServerCertificateSwitchRequest) returns (ApproveServerCertificateSwitchResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }

@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::CODE_BOOT_TRANSPORT;
 use crate::store::AppState;
+use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
 
 type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
@@ -87,6 +88,35 @@ fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) 
             key_file,
         } => (Some(cert_file.clone()), Some(key_file.clone())),
     }
+}
+
+/// Gates the Console listener's key on the devices that pin it, after reading the switch the
+/// shared store decided, so a restarted replica serves the same key as the others.
+pub(crate) fn gate_console_transport(
+    state: &AppState,
+    boot: &BootConfig,
+    console: Transport,
+) -> Result<Transport, ExitCode> {
+    if let Err(err) = state.load_server_certificate_switch() {
+        error!(code = %err.code, message = %err.message, "Could not read the server certificate rotation");
+        return Err(ExitCode::FAILURE);
+    }
+    let next = match &boot.tls.next_server {
+        ServerTlsConfig::Disabled => None,
+        ServerTlsConfig::KeyPair {
+            cert_file,
+            key_file,
+        } => Some(KeyPairFiles {
+            cert: cert_file.clone(),
+            key: key_file.clone(),
+        }),
+    };
+    console
+        .with_rotation(std::sync::Arc::clone(&state.tls_rotation), next)
+        .map_err(|err| {
+            error!(code = CODE_BOOT_TRANSPORT, error = %err, "Invalid staged Console certificate");
+            ExitCode::FAILURE
+        })
 }
 
 pub(crate) fn configure_transports(
@@ -237,6 +267,9 @@ pub(crate) async fn start_runtime_services(
         error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
         return Err(ExitCode::FAILURE);
     }
+    tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
+        state.clone(),
+    ));
     start_ingest_workers(state)
 }
 
