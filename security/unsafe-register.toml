@@ -2625,9 +2625,9 @@ verification = ["cargo test -p grdr-sensor-windows"]
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_driver_sys.rs"
-symbol = "WinMinifilterPort::evaluate_remote_floor"
-lines = "87-180"
-invariant = "Sends fixed-header floor evaluation request and validates exact DriverVerdictReplyWire size, magic, version, and message kind."
+symbol = "WinMinifilterPort::send_checked"
+lines = "162-222"
+invariant = "Sends fixed-header driver wire request via FilterSendMessage and validates exact DriverVerdictReply length, magic, version, message kind, and reply deadline."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 

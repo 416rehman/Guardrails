@@ -4,6 +4,7 @@
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::{null, null_mut};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, HANDLE, INVALID_HANDLE_VALUE,
@@ -13,25 +14,16 @@ use windows_sys::Win32::Storage::InstallableFileSystems::{
 };
 
 use grdr_fastpath::{FastActionClass, FastVerdict};
-
-use crate::WindowsSensorError;
-use crate::driver_seam::{
-    DRIVER_PROTOCOL_MAGIC, DRIVER_PROTOCOL_VERSION, DriverConnectionState, DriverFloorVerdict,
-    DriverProtocolHeader,
+use grdr_windows_wire::driver_wire::{
+    DRIVER_FLOOR_EVAL_FIXED_BODY_BYTES, DRIVER_PROTOCOL_HEADER_BYTES,
+    DRIVER_TRACKED_PID_SYNC_BYTES, DRIVER_VERDICT_REPLY_BYTES, DriverMessageKind,
+    DriverProcessKey, DriverTrackedPidOp, DriverVerdictReply, DriverWireVerdict, FloorPatternWire,
+    FloorTableSyncMessage, TrackedPidSyncMessage, encode_floor_eval_request,
 };
 
-const MSG_KIND_FLOOR_EVAL: u32 = 4;
-const VERDICT_ALLOW_CODE: u32 = 0;
-const VERDICT_DENY_CODE: u32 = 1;
-const VERDICT_ASK_CODE: u32 = 2;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct DriverVerdictReplyWire {
-    header: DriverProtocolHeader,
-    verdict: u32,
-    flags: u32,
-}
+use crate::WindowsSensorError;
+use crate::driver_seam::{DriverConnectionState, DriverFloorVerdict};
+use crate::sensor_limits::windows_sensor_limits;
 
 #[derive(Debug)]
 pub(crate) struct WinMinifilterPort {
@@ -90,58 +82,114 @@ impl WinMinifilterPort {
         agent: &str,
         target: &str,
     ) -> Result<DriverFloorVerdict, WindowsSensorError> {
-        let agent_bytes = agent.as_bytes();
-        let target_bytes = target.as_bytes();
-        let agent_len_u16 = u16::try_from(agent_bytes.len()).map_err(|_| {
-            WindowsSensorError::Driver("driver floor agent exceeds 65535 bytes".to_string())
-        })?;
-        let target_len_u16 = u16::try_from(target_bytes.len()).map_err(|_| {
-            WindowsSensorError::Driver("driver floor target exceeds 65535 bytes".to_string())
-        })?;
-        let body_len = 8usize
-            .saturating_add(agent_bytes.len())
-            .saturating_add(target_bytes.len());
-        let payload_len = u32::try_from(body_len)
-            .map_err(|_| WindowsSensorError::Driver("driver message overflow".to_string()))?;
-        let hdr = DriverProtocolHeader::new(MSG_KIND_FLOOR_EVAL, payload_len)?;
-        hdr.validate()?;
+        let limits = windows_sensor_limits()?;
+        let total = DRIVER_PROTOCOL_HEADER_BYTES
+            .saturating_add(DRIVER_FLOOR_EVAL_FIXED_BODY_BYTES)
+            .saturating_add(agent.len())
+            .saturating_add(target.len());
+        let mut msg = vec![0u8; total];
+        let written = encode_floor_eval_request(
+            limits.driver_reply_deadline_ms,
+            action.bit(),
+            agent,
+            target,
+            &mut msg,
+        )
+        .map_err(|err| WindowsSensorError::Driver(err.to_string()))?;
+        let slice = msg
+            .get(..written)
+            .ok_or_else(|| WindowsSensorError::Driver("encoded floor eval slice".to_string()))?;
+        let verdict = self.send_checked(slice, DriverMessageKind::FloorVerdict)?;
+        match verdict {
+            DriverWireVerdict::Allow => Ok(DriverFloorVerdict::NoFloorHit),
+            DriverWireVerdict::Deny => Ok(DriverFloorVerdict::Matched {
+                rule_id: "driver.kernel_floor".to_string(),
+                verdict: FastVerdict::Deny,
+            }),
+            DriverWireVerdict::Ask => Ok(DriverFloorVerdict::Matched {
+                rule_id: "driver.kernel_floor".to_string(),
+                verdict: FastVerdict::StepUp,
+            }),
+        }
+    }
 
-        let mut msg = Vec::with_capacity(
-            std::mem::size_of::<DriverProtocolHeader>().saturating_add(body_len),
-        );
-        msg.extend_from_slice(&hdr.magic);
-        msg.extend_from_slice(&hdr.version.to_le_bytes());
-        msg.extend_from_slice(&hdr.message_kind.to_le_bytes());
-        msg.extend_from_slice(&hdr.payload_len.to_le_bytes());
-        msg.extend_from_slice(&hdr.reply_deadline_ms.to_le_bytes());
-        msg.extend_from_slice(&action.bit().to_le_bytes());
-        msg.extend_from_slice(&agent_len_u16.to_le_bytes());
-        msg.extend_from_slice(&target_len_u16.to_le_bytes());
-        msg.extend_from_slice(agent_bytes);
-        msg.extend_from_slice(target_bytes);
+    pub(crate) fn sync_tracked_process(
+        &self,
+        key: DriverProcessKey,
+        op: DriverTrackedPidOp,
+    ) -> Result<(), WindowsSensorError> {
+        let limits = windows_sensor_limits()?;
+        let msg = TrackedPidSyncMessage::new(limits.driver_reply_deadline_ms, key, op, 0);
+        let mut buf = [0u8; DRIVER_TRACKED_PID_SYNC_BYTES];
+        let written = msg
+            .encode_le(&mut buf)
+            .map_err(|err| WindowsSensorError::Driver(err.to_string()))?;
+        let slice = buf
+            .get(..written)
+            .ok_or_else(|| WindowsSensorError::Driver("tracked pid sync slice".to_string()))?;
+        let verdict = self.send_checked(slice, DriverMessageKind::TrackedPidSync)?;
+        if verdict != DriverWireVerdict::Allow {
+            return Err(WindowsSensorError::Driver(format!(
+                "kernel driver rejected tracked-process sync on `{}`",
+                self.port_name
+            )));
+        }
+        Ok(())
+    }
 
-        let mut reply = DriverVerdictReplyWire {
-            header: DriverProtocolHeader::zeroed(),
-            verdict: VERDICT_ALLOW_CODE,
-            flags: 0,
-        };
+    pub(crate) fn sync_floor_table(
+        &self,
+        generation: u32,
+        patterns: &[FloorPatternWire],
+    ) -> Result<(), WindowsSensorError> {
+        let limits = windows_sensor_limits()?;
+        let msg = FloorTableSyncMessage::from_patterns(
+            limits.driver_reply_deadline_ms,
+            generation,
+            patterns,
+        )
+        .map_err(|err| WindowsSensorError::Driver(err.to_string()))?;
+        let mut buf = vec![0u8; msg.encoded_len()];
+        let written = msg
+            .encode_le(&mut buf)
+            .map_err(|err| WindowsSensorError::Driver(err.to_string()))?;
+        let slice = buf
+            .get(..written)
+            .ok_or_else(|| WindowsSensorError::Driver("floor table sync slice".to_string()))?;
+        let verdict = self.send_checked(slice, DriverMessageKind::FloorTableSync)?;
+        if verdict != DriverWireVerdict::Allow {
+            return Err(WindowsSensorError::Driver(format!(
+                "kernel driver rejected floor-table sync generation {generation} on `{}`",
+                self.port_name
+            )));
+        }
+        Ok(())
+    }
+
+    fn send_checked(
+        &self,
+        payload: &[u8],
+        expected_kind: DriverMessageKind,
+    ) -> Result<DriverWireVerdict, WindowsSensorError> {
+        let limits = windows_sensor_limits()?;
+        let in_len = u32::try_from(payload.len())
+            .map_err(|_| WindowsSensorError::Driver("driver message length overflow".to_string()))?;
+        let mut reply_buf = [0u8; DRIVER_VERDICT_REPLY_BYTES];
+        let out_len = u32::try_from(reply_buf.len()).unwrap_or(32);
         let mut returned: u32 = 0;
-        let in_len = u32::try_from(msg.len()).map_err(|_| {
-            WindowsSensorError::Driver("driver message length overflow".to_string())
-        })?;
-        let out_len = u32::try_from(std::mem::size_of::<DriverVerdictReplyWire>()).unwrap_or(32);
+        let started = Instant::now();
 
         #[allow(
             unsafe_code,
-            reason = "Send fixed-header floor evaluation request over fltlib communication port."
+            reason = "Send fixed-header request over fltlib communication port and read bounded reply."
         )]
-        // SAFETY: handle is open fltlib port; msg and reply point to contiguous initialized buffers.
+        // SAFETY: handle is open fltlib port; payload and reply_buf point to contiguous buffers.
         let hr = unsafe {
             FilterSendMessage(
                 self.handle.as_raw_handle() as HANDLE,
-                msg.as_ptr().cast(),
+                payload.as_ptr().cast(),
                 in_len,
-                (&mut reply as *mut DriverVerdictReplyWire).cast(),
+                reply_buf.as_mut_ptr().cast(),
                 out_len,
                 &mut returned,
             )
@@ -152,30 +200,32 @@ impl WinMinifilterPort {
                 self.port_name
             )));
         }
-        if usize::try_from(returned).ok() != Some(std::mem::size_of::<DriverVerdictReplyWire>())
-            || reply.header.magic != DRIVER_PROTOCOL_MAGIC
-            || reply.header.version != DRIVER_PROTOCOL_VERSION
-            || reply.header.message_kind != MSG_KIND_FLOOR_EVAL
-        {
-            return Err(WindowsSensorError::Driver(format!(
-                "invalid DriverVerdictReplyWire header or length {returned} from `{}`",
+        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let returned_len = usize::try_from(returned).map_err(|_| {
+            WindowsSensorError::Driver(format!(
+                "invalid reply byte count {returned} from `{}`",
                 self.port_name
-            )));
-        }
-        match reply.verdict {
-            VERDICT_ALLOW_CODE => Ok(DriverFloorVerdict::NoFloorHit),
-            VERDICT_DENY_CODE => Ok(DriverFloorVerdict::Matched {
-                rule_id: "driver.kernel_floor".to_string(),
-                verdict: FastVerdict::Deny,
-            }),
-            VERDICT_ASK_CODE => Ok(DriverFloorVerdict::Matched {
-                rule_id: "driver.kernel_floor".to_string(),
-                verdict: FastVerdict::StepUp,
-            }),
-            other => Err(WindowsSensorError::Driver(format!(
-                "unsupported driver floor verdict code {other} from `{}`",
+            ))
+        })?;
+        let reply_slice = reply_buf.get(..returned_len).ok_or_else(|| {
+            WindowsSensorError::Driver(format!(
+                "reply byte count {returned} exceeded reply buffer on `{}`",
                 self.port_name
-            ))),
-        }
+            ))
+        })?;
+        let reply = DriverVerdictReply::decode_le(reply_slice).map_err(|err| {
+            WindowsSensorError::Driver(format!(
+                "malformed driver reply from `{}`: {err}",
+                self.port_name
+            ))
+        })?;
+        reply
+            .validate_reply(expected_kind, limits.driver_reply_deadline_max_ms, elapsed_ms)
+            .map_err(|err| {
+                WindowsSensorError::Driver(format!(
+                    "rejected driver reply from `{}`: {err}",
+                    self.port_name
+                ))
+            })
     }
 }

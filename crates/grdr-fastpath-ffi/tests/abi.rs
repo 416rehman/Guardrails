@@ -73,6 +73,7 @@ fn declared_abi() -> Abi {
                 Deny => "GRDR_FAST_VERDICT_DENY",
             }),
         ],
+        opaque_types: vec![],
         structs: vec![
             abi_struct!(GrdrFastRuleC {
                 struct_size: usize,

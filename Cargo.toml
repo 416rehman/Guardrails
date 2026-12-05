@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "programs/*"]
-exclude = ["bpf/grdr-sensor-linux-bpf", "desktop/grdr-desktop", "fuzz"]
+exclude = ["bpf/grdr-sensor-linux-bpf", "desktop/grdr-desktop", "fuzz", "platform/windows/grdr-driver"]
 
 [workspace.metadata.vet]
 store = { path = "security/supply-chain" }
