@@ -3,7 +3,7 @@ name: lead-gateway
 description: "Plans the gateway and network squad. Use to decompose design 17 into work items, to write a missing spec into an issue, and to answer a blocked report for grdr-llm-proto, grdr-mcp-proto, grdr-proxy, grdr-mcp and the server gateway target. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

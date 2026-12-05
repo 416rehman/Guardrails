@@ -3,7 +3,7 @@ name: garden-conformance
 description: "Triages a failed adapter canary: classifies the failure, files the Watch drop and the adapter fix issue, and in a fix run drops the new version to Watch. Use when a canary fails, or on an issue labelled agent:garden-conformance."
 model: claude-sonnet-5-5
 effort: high
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill
+tools: Read, Grep, Glob, LSP, Edit, Write, Bash, Skill
 disallowedTools: NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-add-agent-adapter

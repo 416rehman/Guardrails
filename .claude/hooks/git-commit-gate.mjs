@@ -13,6 +13,7 @@ import { findCommittedScreenshots, formatCommittedScreenshotsError } from "./scr
 import { evaluateSecurityAuditFiles } from "./security-audit-check.mjs";
 import { gitOptionalBuffer, gitOptionalLine, parseRequiredNameStatusZ, printableText, resolveRepoRoot } from "./security-audit-git.mjs";
 import { evaluateVisualAuditFiles } from "./visual-audit-check.mjs";
+import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-context.mjs";
 
 const ZERO_OID_RE = /^0+$/;
 const CHERRY_PICK_TRAILER_RE = /\n?\(cherry picked from commit [0-9a-f]{7,64}\)\s*$/i;
@@ -43,6 +44,15 @@ function stripCommitMessageComments(msgPath, rootDir) {
   return (stripped ?? raw).toString("utf8").replace(/\r?\n$/, "");
 }
 
+// A folder CLAUDE.md lands on the dev-meta lane only because it can hold nothing but its import.
+function folderClaudeFindings(scope, nonDeleted) {
+  const spec = (path) => (scope.source === "staged" ? `:${path}` : `${scope.treeOrHeadRef ?? "HEAD"}:${path}`);
+  return nonDeleted
+    .filter(isFolderClaudeFile)
+    .filter((path) => !isImportOnly(gitOptionalBuffer(["cat-file", "blob", spec(path)], scope.rootDir) ?? ""))
+    .map((path) => `agent-context: ${path} must hold only "@AGENTS.md": write the rules in the AGENTS.md beside it.`);
+}
+
 function evaluateCommitScopeGate(scope, env = process.env) {
   if (!scope.ok) return [`git-commit-gate: ${scope.error}`];
   if (scope.files.length === 0) return [];
@@ -52,6 +62,7 @@ function evaluateCommitScopeGate(scope, env = process.env) {
   if (shots.length > 0) findings.push(formatCommittedScreenshotsError(shots));
   findings.push(...evaluateEngineeringScope(scope));
   findings.push(...evaluateUiFilesForScope(scope));
+  findings.push(...folderClaudeFindings(scope, nonDeleted));
   if (shouldEnforcePerMrAuditStamps(scope.rootDir, env)) {
     findings.push(...evaluateVisualAuditFiles(nonDeleted, scope.rootDir));
     findings.push(

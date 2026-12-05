@@ -79,6 +79,28 @@ test("validateShipInputs waives issue and design-doc requirements for dev-meta-o
   });
   assert.deepEqual(devMetaErrs, []);
 
+  const folderContextErrs = validateShipInputs({
+    issue: 0,
+    branch: "chore/folder-context",
+    commitSubject: "docs(agents): move web rules into web/AGENTS.md",
+    bodyText: "Pure dev-meta update without issue or design ref.",
+    changedFiles: ["web/AGENTS.md", "web/CLAUDE.md", "crates/grdr-core/CLAUDE.md", "AGENTS.md"],
+    repoRoot: dir,
+  });
+  assert.deepEqual(folderContextErrs, []);
+
+  mkdirSync(join(dir, "security"), { recursive: true });
+  writeFileSync(join(dir, "security/trust-core.paths"), "# trust core\ncrates/grdr-core/**\n", "utf8");
+  const contractErrs = validateShipInputs({
+    issue: 0,
+    branch: "chore/core-contract",
+    commitSubject: "docs(core): change the crate contract",
+    bodyText: "No issue.",
+    changedFiles: ["crates/grdr-core/AGENTS.md"],
+    repoRoot: dir,
+  });
+  assert.ok(contractErrs.some((e) => e.includes("accompanying GitHub issue")), "a trust-core contract needs an issue");
+
   const mixedErrs = validateShipInputs({
     issue: 700,
     branch: "feat/mixed-prod",

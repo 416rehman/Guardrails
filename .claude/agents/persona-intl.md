@@ -3,7 +3,7 @@ name: persona-intl
 description: "Persona council seat 9, the operator who works in Arabic and Japanese. Use on every RFC and UI design item to check that each surface reads naturally in the locale, mirrors where it should, truncates nothing and keeps identifiers intact."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

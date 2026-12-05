@@ -3,7 +3,7 @@ name: persona-oem-partner
 description: "Persona council seat 5, the OEM or EDR partner. Use to review embedding options, the host contract, the brand manifest and stability classes, and their seams before they exist."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

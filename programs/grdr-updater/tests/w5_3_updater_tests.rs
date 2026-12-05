@@ -342,6 +342,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
         base.clone(),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: None,
             deployment_root: None,
             deployment_id: None,
@@ -497,6 +498,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
         signed_base.clone(),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
             deployment_id: None,
@@ -634,6 +636,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
         rec_base.clone(),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
             deployment_id: None,

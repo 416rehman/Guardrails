@@ -30,7 +30,7 @@ The Linux kernel programs, licensed `GPL-2.0-only OR BSD-2-Clause` (ADR-0004), o
 - Frames are reserved in place in the ring at the full size of their channel and zero padded. Sequence numbers count per CPU in 32 bits with the CPU id in the low `SEQ_CPU_BITS` bits, advanced with an atomic add.
 - Policy decisions live in `evaluate` and `net_maps` behind `PolicyView`; the in-memory model and the kernel maps share them.
 - A sandboxed task whose namespaces or cgroup differ from its recorded ones is an escape; a recorded id of zero is not compared.
-- CI builds the signed `.o` the back end loads (ARCH-011); `.github/workflows/kernel-object.yml` builds and loads it on x86_64 and aarch64.
+- CI builds the signed `.o` the back end loads (ARCH-011). `.github/workflows/kernel-object.yml` formats and lints the crate and the programs, and builds and loads the object on x86_64 and aarch64 for every change under `bpf/`. The `kernel-object` job of `.github/workflows/release.yml` builds the object from the tagged source, signs its manifest with the release key (`grdr-kernel-object-sign`) and publishes `grdr-kernel-object-<version>-<arch>.o` with its `.sha256`, `.manifest.json` and `.manifest.sig`, each cosign-signed with build provenance.
 
 ## Allowed dependencies
 The library has none. `aya-ebpf` is an optional dependency behind the `kernel-programs` feature, used only by the `grdr-sensor-linux-kernel` binary. No crate depends on this one (design/10 R2).

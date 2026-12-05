@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{constant_time_eq, sha256_hex, verify_bytes};
+use grdr_crypto::{SigningKeypair, constant_time_eq, sha256_hex, verify_bytes};
 use serde::{Deserialize, Serialize};
 
 use crate::SensorError;
@@ -50,6 +50,13 @@ pub struct ObjectTrust {
     pub manifest_public_key_b64: String,
 }
 
+/// A manifest and its detached signature, the two files the release writes beside an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedManifest {
+    pub manifest: Vec<u8>,
+    pub signature: String,
+}
+
 /// An object that passed its manifest checks.
 #[derive(Debug)]
 pub struct VerifiedObject {
@@ -73,6 +80,22 @@ impl ObjectManifest {
             sequence,
         }
     }
+}
+
+/// Builds the manifest of `object` for the host architecture and signs it with the release key,
+/// in the form `read_verified_object` accepts.
+pub fn sign_manifest(
+    object: &[u8],
+    sequence: u64,
+    key: &SigningKeypair,
+) -> Result<SignedManifest, SensorError> {
+    let manifest = serde_json::to_vec(&ObjectManifest::for_object(object, sequence))
+        .map_err(|err| kernel_error("kernel object manifest", err))?;
+    let signature = key.sign_bytes(MANIFEST_SIGNATURE_DOMAIN, &manifest);
+    Ok(SignedManifest {
+        manifest,
+        signature,
+    })
 }
 
 pub fn manifest_path(object: &Path) -> PathBuf {
@@ -365,8 +388,6 @@ fn open_without_symlinks(path: &Path) -> Result<File, SensorError> {
 
 #[cfg(test)]
 mod tests {
-    use grdr_crypto::SigningKeypair;
-
     use super::*;
 
     fn signed(object: &[u8], key: &SigningKeypair) -> (Vec<u8>, String) {
@@ -374,6 +395,36 @@ mod tests {
             serde_json::to_vec(&ObjectManifest::for_object(object, 1)).expect("manifest");
         let signature = key.sign_bytes(MANIFEST_SIGNATURE_DOMAIN, &manifest);
         (manifest, signature)
+    }
+
+    #[test]
+    fn a_signed_manifest_verifies_for_its_object_and_key_only() {
+        let key = SigningKeypair::generate().expect("key");
+        let other = SigningKeypair::generate().expect("other key");
+        let object = b"ELF object bytes";
+        let signed = sign_manifest(object, 7, &key).expect("signed");
+        assert!(
+            verify_bytes(
+                &key.public_key_b64(),
+                MANIFEST_SIGNATURE_DOMAIN,
+                &signed.manifest,
+                &signed.signature
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_bytes(
+                &other.public_key_b64(),
+                MANIFEST_SIGNATURE_DOMAIN,
+                &signed.manifest,
+                &signed.signature
+            )
+            .is_err()
+        );
+        let manifest: ObjectManifest = serde_json::from_slice(&signed.manifest).expect("manifest");
+        assert_eq!(manifest.sequence, 7);
+        assert!(check_manifest(&manifest, object).is_ok());
+        assert!(check_manifest(&manifest, b"ELF other bytes").is_err());
     }
 
     #[test]

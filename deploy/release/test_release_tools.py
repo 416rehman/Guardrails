@@ -330,6 +330,21 @@ class ReleaseToolsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rt.collect_release_artefacts(dist, "0.4.0", "416rehman/Guardrails/extra", out_json)
 
+    def test_collect_release_artefacts_names_the_signed_kernel_object(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            stem = "grdr-kernel-object-0.4.0-aarch64.o"
+            for suffix in ("", ".sha256", ".manifest.json", ".manifest.sig"):
+                (dist / f"{stem}{suffix}").write_bytes(b"x")
+            (dist / f"{stem}.sigstore.json").write_text("{}", "utf-8")
+            items = {i["name"]: i for i in rt.collect_release_artefacts(dist, "0.4.0", "416rehman/Guardrails")}
+            self.assertEqual(items[stem]["kind"], "kernel-object")
+            self.assertEqual(items[stem]["arch"], "aarch64")
+            self.assertEqual(items[stem]["sigstore_bundle"], f"{stem}.sigstore.json")
+            self.assertEqual(items[f"{stem}.sha256"]["kind"], "checksums")
+            self.assertEqual(items[f"{stem}.manifest.json"]["kind"], "kernel-object-manifest")
+            self.assertEqual(items[f"{stem}.manifest.sig"]["kind"], "kernel-object-manifest")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,9 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+// A new clone or worktree gets the .agents/skills link; a checkout never fails because of it.
+import { linkAgentSkills } from "../../../scripts/dev/agent-context.mjs";
+
+try {
+  linkAgentSkills(process.cwd());
+} catch {}

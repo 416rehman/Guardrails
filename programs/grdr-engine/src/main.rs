@@ -45,6 +45,9 @@ use crate::types::{
 };
 
 fn main() -> ExitCode {
+    if let Err(err) = grdr_peer_os::process_name::adopt_launch_name() {
+        eprintln!("grdr-engine: cannot set the process name: {err}");
+    }
     let args = Args::parse();
     let profile = match parse_install_profile(&args.profile) {
         Ok(p) => p,

@@ -47,6 +47,9 @@ pub struct AirgapBundleEpoch {
 pub struct AirgapStateJournal {
     pub root_version: u64,
     pub root_fingerprint: String,
+    /// Fingerprint of the root the site first anchored to; later rotations chain from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_root_fingerprint: Option<String>,
     #[serde(default)]
     pub root_roles: BTreeMap<TufRole, RootKeyRole>,
     pub role_versions: BTreeMap<TufRole, u64>,
