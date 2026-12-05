@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Keys back end selection from server settings. With nothing configured the server uses a
+//! `local` root key file in its data directory, created on first start.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use grdr_ports::{KeyError, KeyPort};
+use grdr_schema::limits::ServerKeysLimits;
+
+use crate::local::{LocalRootKeys, LocalRootSource};
+use crate::openbao::OpenBaoTransit;
+use crate::openbao_http::{HttpTransit, OpenBaoEndpoint};
+
+const DEFAULT_ROOT_KEY_FILE: &str = "root.key";
+const DEFAULT_TRANSIT_MOUNT: &str = "transit";
+const CREDENTIALS_DIRECTORY_ENV: &str = "CREDENTIALS_DIRECTORY";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "backend", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeyBackendConfig {
+    Local {
+        /// Root key file; defaults to `root.key` in the server data directory.
+        #[serde(default)]
+        key_file: Option<PathBuf>,
+        /// Name of a systemd credential holding the root key file instead (TPM-sealed).
+        #[serde(default)]
+        systemd_credential: Option<String>,
+    },
+    OpenbaoTransit {
+        address: Url,
+        #[serde(default)]
+        namespace: Option<String>,
+        #[serde(default = "default_mount")]
+        mount: String,
+        key_name: String,
+        token_file: PathBuf,
+        #[serde(default)]
+        ca_cert_file: Option<PathBuf>,
+    },
+}
+
+impl Default for KeyBackendConfig {
+    fn default() -> Self {
+        Self::Local {
+            key_file: None,
+            systemd_credential: None,
+        }
+    }
+}
+
+pub fn open_key_port(
+    config: &KeyBackendConfig,
+    data_dir: &Path,
+    limits: &ServerKeysLimits,
+) -> Result<Arc<dyn KeyPort>, KeyError> {
+    match config {
+        KeyBackendConfig::Local {
+            key_file,
+            systemd_credential,
+        } => {
+            let source = match (key_file, systemd_credential) {
+                (Some(_), Some(_)) => {
+                    return Err(KeyError::invalid(
+                        "Set either key_file or systemd_credential for the local back end, not both.",
+                        "Remove one of the two settings.",
+                    ));
+                }
+                (_, Some(name)) => LocalRootSource::Credential(credential_path(name)?),
+                (Some(path), None) => LocalRootSource::File(path.clone()),
+                (None, None) => LocalRootSource::File(data_dir.join(DEFAULT_ROOT_KEY_FILE)),
+            };
+            Ok(Arc::new(LocalRootKeys::open(
+                source,
+                limits.max_root_key_versions,
+            )?))
+        }
+        KeyBackendConfig::OpenbaoTransit {
+            address,
+            namespace,
+            mount,
+            key_name,
+            token_file,
+            ca_cert_file,
+        } => {
+            let transport = HttpTransit::new(OpenBaoEndpoint {
+                address: address.clone(),
+                namespace: namespace.clone(),
+                token_file: token_file.clone(),
+                ca_cert_file: ca_cert_file.clone(),
+                connect_timeout_ms: limits.kms_connect_timeout_ms,
+                request_timeout_ms: limits.kms_request_timeout_ms,
+                max_response_bytes: limits.kms_max_response_bytes,
+            })?;
+            Ok(Arc::new(OpenBaoTransit::new(
+                transport,
+                namespace.as_deref(),
+                mount,
+                key_name,
+            )?))
+        }
+    }
+}
+
+fn default_mount() -> String {
+    DEFAULT_TRANSIT_MOUNT.into()
+}
+
+fn credential_path(name: &str) -> Result<PathBuf, KeyError> {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err(KeyError::invalid(
+            format!("systemd credential name `{name}` is not a plain name."),
+            "Use the name given to LoadCredentialEncrypted=.",
+        ));
+    }
+    let dir = std::env::var_os(CREDENTIALS_DIRECTORY_ENV).ok_or_else(|| {
+        KeyError::invalid(
+            "systemd_credential is set but the server was not started with credentials.",
+            "Add LoadCredentialEncrypted= to the server's systemd unit.",
+        )
+    })?;
+    Ok(PathBuf::from(dir).join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_backend_settings() {
+        let cfg: KeyBackendConfig = serde_json::from_str(
+            r#"{"backend":"openbao_transit","address":"https://bao.internal:8200","key_name":"grdr-root","token_file":"/run/bao/token"}"#,
+        )
+        .unwrap();
+        let KeyBackendConfig::OpenbaoTransit { mount, .. } = cfg else {
+            panic!("wrong variant");
+        };
+        assert_eq!(mount, "transit");
+        let unknown =
+            serde_json::from_str::<KeyBackendConfig>(r#"{"backend":"local","key_fiel":"/x"}"#);
+        assert!(unknown.is_err());
+    }
+
+    #[test]
+    fn credential_names_cannot_traverse() {
+        assert!(credential_path("../etc/shadow").is_err());
+        assert!(credential_path("").is_err());
+    }
+}

@@ -236,6 +236,19 @@ handshake_timeout_ms = 10000
 max_pending_handshakes = 128
 max_pending_handshakes_per_ip = 16
 
+[server.keys]
+# KEK cache lifetimes: operator_* for the operator's Keys back end, customer_* for a customer-managed key.
+operator_soft_ttl_s = 86400
+operator_hard_ttl_s = 604800
+customer_soft_ttl_min_s = 3000
+customer_soft_ttl_max_s = 3600
+customer_hard_ttl_s = 3600
+revoked_to_deleting_days = 30
+max_root_key_versions = 64
+kms_connect_timeout_ms = 2000
+kms_request_timeout_ms = 5000
+kms_max_response_bytes = 65536
+
 [server.operator]
 settings_apply_timeout_s = 30
 rto_relational_minutes = 5

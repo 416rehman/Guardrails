@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::PathBuf;
+
+use grdr_keys::{
+    HttpTransit, KeyBackendConfig, LocalRootKeys, LocalRootSource, OpenBaoEndpoint, OpenBaoTransit,
+    open_key_port,
+};
+use grdr_ports::{KeyFailure, KeyPort};
+use grdr_ports_testkit::assert_key_port_contract;
+use grdr_schema::limits::load_embedded_limits;
+
+use support::{TransitServer, temp_dir};
+
+const MAX_VERSIONS: u32 = 64;
+
+#[test]
+fn local_key_file_passes_port_kit() {
+    let dir = temp_dir();
+    let port =
+        LocalRootKeys::open(LocalRootSource::File(dir.join("root.key")), MAX_VERSIONS).unwrap();
+    assert_key_port_contract(&port).unwrap();
+}
+
+#[test]
+fn openbao_transit_passes_port_kit() {
+    let port = OpenBaoTransit::new(TransitServer::new(), None, "transit", "grdr-root").unwrap();
+    assert_eq!(port.key_ref(), "openbao:root/transit/grdr-root");
+    assert_key_port_contract(&port).unwrap();
+}
+
+#[test]
+fn default_config_creates_a_local_root_key_in_the_data_dir() {
+    let dir = temp_dir();
+    let limits = load_embedded_limits().unwrap().server.keys;
+    let port = open_key_port(&KeyBackendConfig::default(), &dir, &limits).unwrap();
+    assert!(dir.join("root.key").is_file());
+    let wrapped = port.root_wrap(b"aad", b"secret").unwrap();
+    let reopened = open_key_port(&KeyBackendConfig::default(), &dir, &limits).unwrap();
+    assert_eq!(reopened.key_ref(), port.key_ref());
+    assert_eq!(
+        reopened.root_unwrap(b"aad", &wrapped).unwrap().expose(),
+        b"secret"
+    );
+}
+
+#[test]
+fn local_rotation_survives_restart_and_is_seen_by_running_servers() {
+    let dir = temp_dir();
+    let path = dir.join("root.key");
+    let server = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
+    let cli = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
+    assert_eq!(cli.rotate_root().unwrap(), 2);
+    let wrapped_v2 = cli.root_wrap(b"aad", b"after rotation").unwrap();
+    assert!(wrapped_v2.ciphertext.starts_with("v2."));
+    assert_eq!(
+        server.root_unwrap(b"aad", &wrapped_v2).unwrap().expose(),
+        b"after rotation"
+    );
+}
+
+#[test]
+fn local_refuses_a_different_root_key_file() {
+    let a = LocalRootKeys::open(
+        LocalRootSource::File(temp_dir().join("a.key")),
+        MAX_VERSIONS,
+    )
+    .unwrap();
+    let b = LocalRootKeys::open(
+        LocalRootSource::File(temp_dir().join("b.key")),
+        MAX_VERSIONS,
+    )
+    .unwrap();
+    let wrapped = a.root_wrap(b"aad", b"secret").unwrap();
+    let err = b.root_unwrap(b"aad", &wrapped).unwrap_err();
+    assert_eq!(err.failure, KeyFailure::Invalid);
+}
+
+#[test]
+fn local_rotation_stops_at_the_version_cap() {
+    let port = LocalRootKeys::open(LocalRootSource::File(temp_dir().join("r.key")), 2).unwrap();
+    port.rotate_root().unwrap();
+    assert_eq!(port.rotate_root().unwrap_err().failure, KeyFailure::Invalid);
+}
+
+#[test]
+fn systemd_credential_is_read_only() {
+    let dir = temp_dir();
+    let path = dir.join("root.key");
+    let writer = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
+    let wrapped = writer.root_wrap(b"aad", b"secret").unwrap();
+    let cred = LocalRootKeys::open(LocalRootSource::Credential(path), MAX_VERSIONS).unwrap();
+    assert_eq!(
+        cred.root_unwrap(b"aad", &wrapped).unwrap().expose(),
+        b"secret"
+    );
+    assert_eq!(cred.rotate_root().unwrap_err().failure, KeyFailure::Invalid);
+    let missing = LocalRootKeys::open(
+        LocalRootSource::Credential(dir.join("absent.key")),
+        MAX_VERSIONS,
+    );
+    assert!(missing.is_err());
+}
+
+#[test]
+fn local_rejects_a_corrupt_key_file() {
+    let dir = temp_dir();
+    let path = dir.join("root.key");
+    LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
+    grdr_crypto::write_private_key_bytes(
+        &path,
+        br#"{"format":"other","versions":[]}"#,
+        grdr_crypto::KeyFileScope::User,
+        true,
+    )
+    .unwrap();
+    assert!(LocalRootKeys::open(LocalRootSource::File(path), MAX_VERSIONS).is_err());
+}
+
+#[test]
+fn openbao_requires_https_off_loopback() {
+    let limits = load_embedded_limits().unwrap().server.keys;
+    let cfg = KeyBackendConfig::OpenbaoTransit {
+        address: "http://bao.example:8200".parse().unwrap(),
+        namespace: None,
+        mount: "transit".into(),
+        key_name: "grdr-root".into(),
+        token_file: PathBuf::from("token"),
+        ca_cert_file: None,
+    };
+    let err = open_key_port(&cfg, &temp_dir(), &limits).err().unwrap();
+    assert_eq!(err.failure, KeyFailure::Invalid);
+}
+
+#[test]
+fn openbao_unreachable_is_unavailable() {
+    let dir = temp_dir();
+    let token = dir.join("token");
+    std::fs::write(&token, "s.test-token\n").unwrap();
+    let transport = HttpTransit::new(OpenBaoEndpoint {
+        address: "http://127.0.0.1:9".parse().unwrap(),
+        namespace: None,
+        token_file: token,
+        ca_cert_file: None,
+        connect_timeout_ms: 500,
+        request_timeout_ms: 1_000,
+        max_response_bytes: 65_536,
+    })
+    .unwrap();
+    let port = OpenBaoTransit::new(transport, None, "transit", "grdr-root").unwrap();
+    let err = port.root_wrap(b"aad", b"secret").unwrap_err();
+    assert_eq!(err.failure, KeyFailure::Unavailable);
+}
+
+/// Runs the port kit against a real OpenBao dev server:
+/// `bao server -dev`, `bao secrets enable transit`, `bao write -f transit/keys/grdr-root`,
+/// then set `GRDR_TEST_OPENBAO_ADDR` and `GRDR_TEST_OPENBAO_TOKEN_FILE`.
+#[test]
+#[ignore = "needs an OpenBao dev server"]
+fn openbao_dev_server_passes_port_kit() {
+    let address = std::env::var("GRDR_TEST_OPENBAO_ADDR").unwrap();
+    let token_file = std::env::var("GRDR_TEST_OPENBAO_TOKEN_FILE").unwrap();
+    let limits = load_embedded_limits().unwrap().server.keys;
+    let cfg = KeyBackendConfig::OpenbaoTransit {
+        address: address.parse().unwrap(),
+        namespace: None,
+        mount: "transit".into(),
+        key_name: "grdr-root".into(),
+        token_file: token_file.into(),
+        ca_cert_file: None,
+    };
+    let port = open_key_port(&cfg, &temp_dir(), &limits).unwrap();
+    assert_key_port_contract(port.as_ref()).unwrap();
+}
