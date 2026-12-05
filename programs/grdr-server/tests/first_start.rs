@@ -34,6 +34,17 @@ fn server_command() -> Command {
         "GRDR_PUBLIC_URL",
         "GRDR_FEDERATION_LIMITS_FILE",
         "GRDR_WEB_DIR",
+        "GRDR_OPERATOR_WEB_DIR",
+        "GRDR_SERVER_CONFIG",
+        "GRDR_TLS_CERT_FILE",
+        "GRDR_TLS_KEY_FILE",
+        "GRDR_TLS_CA_FILE",
+        "GRDR_SERVER_TLS_CERT_FILE",
+        "GRDR_SERVER_TLS_KEY_FILE",
+        "GRDR_OPERATOR_TLS_CERT_FILE",
+        "GRDR_OPERATOR_TLS_KEY_FILE",
+        "GRDR_OPERATOR_HOST",
+        "GRDR_OPERATOR_CLIENT_CA_FILE",
     ] {
         command.env_remove(key);
     }
@@ -54,7 +65,7 @@ fn server(bind: &str, operator_bind: &str) -> Command {
 
 #[tokio::test]
 async fn first_start_prints_one_redeemable_console_link_on_the_configured_listener() {
-    let dir = std::env::temp_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -164,16 +175,111 @@ async fn first_start_prints_one_redeemable_console_link_on_the_configured_listen
     }
 }
 
+fn private_test_base_dir() -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        for key in ["XDG_RUNTIME_DIR", "HOME"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = std::path::PathBuf::from(val);
+                if candidate.is_absolute()
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                    && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                        .and_then(|dir| {
+                            grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                        })
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["LOCALAPPDATA", "USERPROFILE"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = std::path::PathBuf::from(val);
+                if candidate.is_absolute() && candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 #[tokio::test]
 async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
-    for (bind, operator_bind, expected) in [
-        ("0.0.0.0:0", "127.0.0.1:0", "--api-token"),
-        ("127.0.0.1:0", "0.0.0.0:0", "--operator-token"),
-    ] {
+    use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
+
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+    let issue_single_san = |stem: &str, san: &str| {
+        let cert = dir.join(format!("{stem}-cert.pem"));
+        let key = dir.join(format!("{stem}-key.pem"));
+        let mut params = CertificateParams::new(vec![san.to_owned()]).unwrap();
+        params.is_ca = IsCa::NoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let key_pair = KeyPair::generate().unwrap();
+        let signed_cert = params.self_signed(&key_pair).unwrap();
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+            &cert,
+            signed_cert.pem().as_bytes(),
+        )
+        .unwrap();
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+            &key,
+            key_pair.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        (cert, key)
+    };
+    let (console_cert, console_key) = issue_single_san("console", "console.example.invalid");
+    let (operator_cert, operator_key) = issue_single_san("operator", "operator.localhost");
+    struct CredCase<'a> {
+        bind: &'a str,
+        operator_bind: &'a str,
+        cert_arg: &'a str,
+        cert_path: &'a std::path::Path,
+        key_arg: &'a str,
+        key_path: &'a std::path::Path,
+        extra: &'a [&'a str],
+        expected: &'a str,
+    }
+    let cases = [
+        CredCase {
+            bind: "0.0.0.0:0",
+            operator_bind: "127.0.0.1:0",
+            cert_arg: "--tls-cert-file",
+            cert_path: &console_cert,
+            key_arg: "--tls-key-file",
+            key_path: &console_key,
+            extra: &[],
+            expected: "--api-token",
+        },
+        CredCase {
+            bind: "127.0.0.1:0",
+            operator_bind: "0.0.0.0:0",
+            cert_arg: "--operator-tls-cert-file",
+            cert_path: &operator_cert,
+            key_arg: "--operator-tls-key-file",
+            key_path: &operator_key,
+            extra: &["--operator-host", "operator.localhost"],
+            expected: "--operator-token",
+        },
+    ];
+    for case in &cases {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
-            server(bind, operator_bind)
+            server(case.bind, case.operator_bind)
+                .env("RUST_LOG", "error")
                 .args(["--public-url", PUBLIC_ORIGIN])
+                .arg(case.cert_arg)
+                .arg(case.cert_path)
+                .arg(case.key_arg)
+                .arg(case.key_path)
+                .args(case.extra)
                 .stdout(Stdio::piped())
                 .output(),
         )
@@ -183,9 +289,14 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
         assert!(!output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains(expected) || stderr.contains(expected));
+        assert!(
+            stdout.contains(case.expected) || stderr.contains(case.expected),
+            "expected `{}` in stdout/stderr; stdout={stdout}; stderr={stderr}",
+            case.expected
+        );
         assert!(!stderr.contains("Open the Console once"));
     }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

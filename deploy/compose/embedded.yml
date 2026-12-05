@@ -15,13 +15,9 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:-http://127.0.0.1:8787}"
-      GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-}"
-      GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting compose}
-      GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting compose}
-      GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting compose}
+      GRDR_CONFIG: /var/lib/grdr/server.toml
     ports:
-      - "127.0.0.1:8787:8787"
+      - "${GRDR_HTTPS_PUBLISH_ADDRESS:-0.0.0.0}:${GRDR_HTTPS_PORT:-8443}:8443"
       - "127.0.0.1:44444:44444"
     volumes:
       - grdr_embedded_data:/var/lib/grdr

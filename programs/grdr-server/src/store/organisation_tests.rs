@@ -394,7 +394,7 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
     let directory_dsn = std::env::var("GRDR_TEST_DIRECTORY_POSTGRES_DSN").unwrap();
     let dir = std::env::temp_dir().join(format!("grdr-tenancy-{}", uuid::Uuid::now_v7()));
     let backend = StorageBackend::Ha {
-        postgres_dsn: postgres_dsn.clone(),
+        postgres_dsn: postgres_dsn.clone().into(),
         object_store_dir: dir.join("blobs"),
         state_dir: dir.join("state"),
     };
@@ -927,12 +927,12 @@ fn respond_state_is_isolated_per_organisation_in_shared_object_store() {
     let shared_dir =
         std::env::temp_dir().join(format!("grdr-respond-iso-{}", uuid::Uuid::now_v7()));
     let ha_a = StorageBackend::Ha {
-        postgres_dsn: "postgres://grdr:pw@127.0.0.1:5432/grdr".into(),
+        postgres_dsn: "postgres://grdr:pw@127.0.0.1:5432/grdr".to_owned().into(),
         object_store_dir: shared_dir.clone(),
         state_dir: shared_dir.join("node-a"),
     };
     let ha_b = StorageBackend::Ha {
-        postgres_dsn: "postgres://grdr:pw@127.0.0.1:5432/grdr".into(),
+        postgres_dsn: "postgres://grdr:pw@127.0.0.1:5432/grdr".to_owned().into(),
         object_store_dir: shared_dir.clone(),
         state_dir: shared_dir.join("node-b"),
     };

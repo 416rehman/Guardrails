@@ -67,6 +67,8 @@ GRDR-BLOB-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" 
 GRDR-BLOB-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
 GRDR-BLOB-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
 GRDR-BLOB-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
+GRDR-BOOT-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/main.rs" }
+GRDR-BOOT-0003 = { owner = "grdr", file = "programs/grdr/src/server_init.rs" }
 GRDR-BRK-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0003 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
@@ -141,6 +143,7 @@ GRDR-DAEM-0008 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinne
 GRDR-DAEM-0009 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/uplink.rs" }
 GRDR-DAEM-0010 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinned_keys.rs" }
 GRDR-DAEM-0011 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinned_keys.rs" }
+GRDR-DAEM-0012 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/snapshot_custody.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -298,6 +301,9 @@ GRDR-LSTORE-0013 = { owner = "grdr-store-local", file = "crates/grdr-store-local
 GRDR-LSTORE-0014 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/recorder.rs" }
 GRDR-LSTORE-0015 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/recorder.rs" }
 GRDR-LSTORE-0016 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/recorder.rs" }
+GRDR-LSTORE-0017 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
+GRDR-LSTORE-0018 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
+GRDR-LSTORE-0019 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
 GRDR-MACSENS-0001 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0002 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0003 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
@@ -443,6 +449,7 @@ GRDR-TAR-0003 = { owner = "grdr", file = "programs/grdr/src/tar_archive.rs" }
 GRDR-TENANT-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TENANT-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TENANT-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
+GRDR-TLS-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/tls_listener.rs" }
 GRDR-TRAY-0001 = { owner = "grdr-tray", file = "programs/grdr-tray/src/main.rs" }
 GRDR-TRAY-0002 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
 GRDR-UPD-0001 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs" }

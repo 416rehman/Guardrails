@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Authenticated snapshot sealing, monotonic generation tracking, and signed high-water mark verification.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use grdr_crypto::{
+    AeadKey, SigningKeypair, Zeroizing, open_token, seal_token, sha256_hex, verify_bytes,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::fs_hardening::{atomic_write_private, read_bounded_nofollow, redact_path_label};
+use crate::{PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION, StoreError};
+
+pub const CODE_STORE_SEAL_INVALID: &str = "GRDR-LSTORE-0017";
+pub const CODE_STORE_MISSING_SEAL: &str = "GRDR-LSTORE-0018";
+pub const CODE_STORE_ROLLBACK: &str = "GRDR-LSTORE-0019";
+
+const SEALED_SNAPSHOT_FORMAT: &str = "grdr-sealed-snapshot-v1";
+const SNAPSHOT_SEAL_DOMAIN: &str = "grdr.local.snapshot.seal.v1";
+const SNAPSHOT_HWM_DOMAIN: &str = "grdr.local.snapshot.hwm.v1";
+
+#[derive(Clone)]
+pub struct SnapshotSealConfig {
+    pub sealing_key: Option<AeadKey>,
+    pub signing_key: SigningKeypair,
+    pub hwm_path: PathBuf,
+    pub read_only: bool,
+    pub allow_unsealed_upgrade: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealedSnapshotEnvelope {
+    format: String,
+    schema_version: u32,
+    key_id: String,
+    generation: u64,
+    sealed_payload: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotHwm {
+    key_id: String,
+    generation: u64,
+    schema_version: u32,
+    snapshot_sha256: String,
+    signature: String,
+}
+
+impl std::fmt::Debug for SnapshotSealConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnapshotSealConfig")
+            .field("hwm_path", &redact_path_label(&self.hwm_path))
+            .field("key_id", &self.signing_key.key_id())
+            .field("read_only", &self.read_only)
+            .finish_non_exhaustive()
+    }
+}
+
+fn max_snapshot_bytes() -> Result<usize, StoreError> {
+    grdr_schema::limits::load_embedded_limits()
+        .map(|limits| limits.server.federation.max_snapshot_bytes)
+        .map_err(|err| StoreError::Codec(format!("load embedded limits for snapshot cap: {err}")))
+}
+
+fn max_hwm_bytes() -> Result<usize, StoreError> {
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .map_err(|err| StoreError::Codec(format!("load embedded limits for HWM cap: {err}")))?;
+    usize::try_from(limits.endpoint.enrolment.record_max_bytes).map_err(|err| {
+        StoreError::Codec(format!("HWM record_max_bytes limit overflows usize: {err}"))
+    })
+}
+
+pub fn has_sealed_state_or_hwm(snapshot_path: &Path, hwm_path: &Path) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(hwm_path) {
+        Ok(_) => return Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(StoreError::Io {
+                path: redact_path_label(hwm_path),
+                detail: err.to_string(),
+            });
+        }
+    }
+    let raw = match read_bounded_nofollow(snapshot_path, max_snapshot_bytes()?) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(StoreError::Io {
+                path: redact_path_label(snapshot_path),
+                detail: err.to_string(),
+            });
+        }
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return Ok(true);
+    };
+    let is_unsealed_legacy = val.get("format").is_none()
+        && val.get("sealed_payload").is_none()
+        && val.get("generation").is_none()
+        && matches!(
+            val.get("schema_version")
+                .and_then(serde_json::Value::as_u64),
+            Some(1 | 2)
+        );
+    Ok(!is_unsealed_legacy)
+}
+
+pub(crate) fn load_and_verify_snapshot(
+    snapshot_path: &Path,
+    cfg: &SnapshotSealConfig,
+    gen_tracker: &AtomicU64,
+) -> Result<Option<PersistedDaemonSnapshot>, StoreError> {
+    let hwm_opt = read_and_verify_hwm(&cfg.hwm_path, &cfg.signing_key)?;
+    let raw = match read_bounded_nofollow(snapshot_path, max_snapshot_bytes()?) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            if let Some(hwm) = hwm_opt {
+                return Err(StoreError::Rollback(format!(
+                    "snapshot missing while signed high-water mark exists at generation {}",
+                    hwm.generation
+                )));
+            }
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(StoreError::Io {
+                path: redact_path_label(snapshot_path),
+                detail: err.to_string(),
+            });
+        }
+    };
+
+    let value: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|err| StoreError::SealInvalid(format!("malformed snapshot JSON: {err}")))?;
+    let looks_like_envelope = value.get("format").is_some()
+        || value.get("sealed_payload").is_some()
+        || value.get("generation").is_some();
+
+    if looks_like_envelope {
+        let envelope: SealedSnapshotEnvelope = serde_json::from_value(value).map_err(|err| {
+            StoreError::SealInvalid(format!("malformed sealed snapshot envelope: {err}"))
+        })?;
+        return open_verified_envelope(&raw, envelope, hwm_opt, cfg, gen_tracker).map(Some);
+    }
+
+    if hwm_opt.is_some() {
+        return Err(StoreError::MissingSeal(
+            "unsealed snapshot refused because high-water mark already exists".to_owned(),
+        ));
+    }
+
+    let legacy: PersistedDaemonSnapshot = serde_json::from_value(value).map_err(|err| {
+        StoreError::Codec(format!("unrecognized unsealed snapshot payload: {err}"))
+    })?;
+    match legacy.schema_version {
+        1 | 2 => {
+            if cfg.read_only || !cfg.allow_unsealed_upgrade {
+                return Err(StoreError::MissingSeal(
+                    "unsealed legacy snapshot requires daemon upgrade before read-only check"
+                        .to_owned(),
+                ));
+            }
+            let upgraded = PersistedDaemonSnapshot {
+                schema_version: SNAPSHOT_SCHEMA_VERSION,
+                ..legacy
+            };
+            save_sealed_snapshot(snapshot_path, &upgraded, cfg, gen_tracker)?;
+            Ok(Some(upgraded))
+        }
+        v if v == SNAPSHOT_SCHEMA_VERSION => Err(StoreError::MissingSeal(format!(
+            "schema_version {v} snapshot lacks required cryptographic seal"
+        ))),
+        other => Err(StoreError::Codec(format!(
+            "unsupported snapshot schema_version {other}"
+        ))),
+    }
+}
+
+pub(crate) fn save_sealed_snapshot(
+    snapshot_path: &Path,
+    snapshot: &PersistedDaemonSnapshot,
+    cfg: &SnapshotSealConfig,
+    gen_tracker: &AtomicU64,
+) -> Result<(), StoreError> {
+    if cfg.read_only {
+        return Err(StoreError::Io {
+            path: redact_path_label(snapshot_path),
+            detail: "read-only snapshot store cannot save state".to_owned(),
+        });
+    }
+    if snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        return Err(StoreError::Codec(format!(
+            "unsupported snapshot schema_version {}",
+            snapshot.schema_version
+        )));
+    }
+    let disk_gen =
+        read_and_verify_hwm(&cfg.hwm_path, &cfg.signing_key)?.map_or(0, |hwm| hwm.generation);
+    let current_gen = disk_gen.max(gen_tracker.load(Ordering::Acquire));
+    let next_gen = current_gen
+        .checked_add(1)
+        .ok_or_else(|| StoreError::Rollback("snapshot generation counter overflow".to_owned()))?;
+
+    let sealing_key = cfg
+        .sealing_key
+        .as_ref()
+        .ok_or_else(|| StoreError::Key("snapshot sealing key unavailable".to_owned()))?;
+    let plaintext = Zeroizing::new(
+        serde_json::to_vec_pretty(snapshot).map_err(|e| StoreError::Codec(e.to_string()))?,
+    );
+    let key_id = cfg.signing_key.key_id().to_owned();
+    let aad = snapshot_aad(&key_id, SNAPSHOT_SCHEMA_VERSION, next_gen);
+    let sealed_payload = seal_token(
+        sealing_key,
+        SNAPSHOT_SEAL_DOMAIN,
+        aad.as_bytes(),
+        &plaintext,
+    )
+    .map_err(|e| StoreError::SealInvalid(format!("seal snapshot payload: {e}")))?;
+
+    let envelope = SealedSnapshotEnvelope {
+        format: SEALED_SNAPSHOT_FORMAT.to_owned(),
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        key_id: key_id.clone(),
+        generation: next_gen,
+        sealed_payload,
+    };
+    let envelope_bytes =
+        serde_json::to_vec_pretty(&envelope).map_err(|e| StoreError::Codec(e.to_string()))?;
+    let snapshot_sha256 = sha256_hex(&envelope_bytes);
+    let hwm_payload =
+        hwm_signing_payload(&key_id, next_gen, SNAPSHOT_SCHEMA_VERSION, &snapshot_sha256);
+    let hwm = SnapshotHwm {
+        key_id,
+        generation: next_gen,
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        snapshot_sha256,
+        signature: cfg
+            .signing_key
+            .sign_bytes(SNAPSHOT_HWM_DOMAIN, hwm_payload.as_bytes()),
+    };
+    let hwm_bytes =
+        serde_json::to_vec_pretty(&hwm).map_err(|e| StoreError::Codec(e.to_string()))?;
+
+    atomic_write_private(snapshot_path, &envelope_bytes).map_err(|detail| StoreError::Io {
+        path: redact_path_label(snapshot_path),
+        detail,
+    })?;
+    atomic_write_private(&cfg.hwm_path, &hwm_bytes).map_err(|detail| StoreError::Io {
+        path: redact_path_label(&cfg.hwm_path),
+        detail,
+    })?;
+    gen_tracker.store(next_gen, Ordering::Release);
+    Ok(())
+}
+
+fn open_verified_envelope(
+    raw_bytes: &[u8],
+    envelope: SealedSnapshotEnvelope,
+    hwm_opt: Option<SnapshotHwm>,
+    cfg: &SnapshotSealConfig,
+    gen_tracker: &AtomicU64,
+) -> Result<PersistedDaemonSnapshot, StoreError> {
+    if envelope.format != SEALED_SNAPSHOT_FORMAT {
+        return Err(StoreError::SealInvalid(format!(
+            "unsupported sealed snapshot format `{}`",
+            envelope.format
+        )));
+    }
+    if envelope.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        return Err(StoreError::Codec(format!(
+            "unsupported snapshot schema_version {}",
+            envelope.schema_version
+        )));
+    }
+    let expected_key_id = cfg.signing_key.key_id();
+    if envelope.key_id != expected_key_id {
+        return Err(StoreError::SealInvalid(
+            "snapshot sealing key_id mismatch".to_owned(),
+        ));
+    }
+    if envelope.generation == 0 {
+        return Err(StoreError::SealInvalid(
+            "snapshot generation must be >= 1".to_owned(),
+        ));
+    }
+    let hwm = hwm_opt.ok_or_else(|| {
+        StoreError::Rollback("signed high-water mark missing for sealed snapshot".to_owned())
+    })?;
+    if envelope.generation < hwm.generation {
+        return Err(StoreError::Rollback(format!(
+            "snapshot generation {} is older than high-water mark {}",
+            envelope.generation, hwm.generation
+        )));
+    }
+    let actual_sha256 = sha256_hex(raw_bytes);
+    if actual_sha256 != hwm.snapshot_sha256 {
+        return Err(StoreError::SealInvalid(
+            "snapshot digest mismatch against signed high-water mark".to_owned(),
+        ));
+    }
+
+    let sealing_key = cfg
+        .sealing_key
+        .as_ref()
+        .ok_or_else(|| StoreError::SealInvalid("snapshot sealing key missing".to_owned()))?;
+    let aad = snapshot_aad(
+        &envelope.key_id,
+        envelope.schema_version,
+        envelope.generation,
+    );
+    let plaintext = Zeroizing::new(
+        open_token(
+            sealing_key,
+            SNAPSHOT_SEAL_DOMAIN,
+            aad.as_bytes(),
+            &envelope.sealed_payload,
+        )
+        .map_err(|e| StoreError::SealInvalid(format!("unseal snapshot payload: {e}")))?,
+    );
+    let snap: PersistedDaemonSnapshot = serde_json::from_slice(&plaintext)
+        .map_err(|e| StoreError::Codec(format!("decode unsealed snapshot JSON: {e}")))?;
+    if snap.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        return Err(StoreError::Codec(format!(
+            "inner snapshot schema_version {} mismatches envelope {}",
+            snap.schema_version, envelope.schema_version
+        )));
+    }
+    gen_tracker.store(envelope.generation, Ordering::Release);
+    Ok(snap)
+}
+
+fn read_and_verify_hwm(
+    hwm_path: &Path,
+    signing_key: &SigningKeypair,
+) -> Result<Option<SnapshotHwm>, StoreError> {
+    let raw = match read_bounded_nofollow(hwm_path, max_hwm_bytes()?) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(StoreError::Io {
+                path: redact_path_label(hwm_path),
+                detail: err.to_string(),
+            });
+        }
+    };
+    let hwm: SnapshotHwm = serde_json::from_slice(&raw).map_err(|err| {
+        StoreError::SealInvalid(format!("corrupt snapshot high-water mark JSON: {err}"))
+    })?;
+    if hwm.key_id != signing_key.key_id() {
+        return Err(StoreError::SealInvalid(
+            "snapshot high-water mark key_id mismatch".to_owned(),
+        ));
+    }
+    if hwm.generation == 0 {
+        return Err(StoreError::SealInvalid(
+            "snapshot high-water mark generation must be >= 1".to_owned(),
+        ));
+    }
+    if hwm.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        return Err(StoreError::Codec(format!(
+            "unsupported snapshot high-water mark schema_version {}",
+            hwm.schema_version
+        )));
+    }
+    let payload = hwm_signing_payload(
+        &hwm.key_id,
+        hwm.generation,
+        hwm.schema_version,
+        &hwm.snapshot_sha256,
+    );
+    verify_bytes(
+        &signing_key.public_key_b64(),
+        SNAPSHOT_HWM_DOMAIN,
+        payload.as_bytes(),
+        &hwm.signature,
+    )
+    .map_err(|e| {
+        StoreError::SealInvalid(format!("snapshot high-water mark signature invalid: {e}"))
+    })?;
+    Ok(Some(hwm))
+}
+
+fn snapshot_aad(key_id: &str, schema_version: u32, generation: u64) -> String {
+    format!("{SEALED_SNAPSHOT_FORMAT}|{key_id}|{schema_version}|{generation}")
+}
+
+fn hwm_signing_payload(
+    key_id: &str,
+    generation: u64,
+    schema_version: u32,
+    snapshot_sha256: &str,
+) -> String {
+    format!("grdr-snapshot-hwm-v1|{key_id}|{generation}|{schema_version}|{snapshot_sha256}")
+}

@@ -12,21 +12,21 @@ mod tenant_dispatch;
 
 use std::path::PathBuf;
 
-use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post};
-use axum::{Extension, Router, middleware};
-use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
-};
-use tower_http::services::{ServeDir, ServeFile};
-
 use crate::auth::{
     self, AuthLayerState, ServerSecurityConfig, require_console_auth,
     require_dedicated_operator_auth,
 };
 use crate::device_auth::require_device_proof;
 use crate::rpc;
+use crate::startup::attach_static_dir;
 use crate::store::AppState;
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{get, post};
+use axum::{Extension, Router, middleware};
+use grdr_wire::device_request::{
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+};
+use grdr_wire::enrolment_file::ENROLMENT_VERIFY_PATH;
 
 pub(crate) use tenant_dispatch::build_tenant_listener;
 
@@ -93,6 +93,26 @@ pub fn build_console_router_with_federation(
             auth_state.clone(),
             require_device_proof,
         ));
+
+    let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
+        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
+    );
+    let verify_limiter = rest::rate_limit::TenantRateLimiter::new(
+        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
+    );
+    let verify_state = auth::EnrolmentVerifyState {
+        expected: security.enroll_token.clone(),
+        limiter: verify_limiter,
+        rate_per_min_per_ip: state.limits.server.enrolment.verify_rate_per_min_per_ip,
+        window_secs: i64::try_from(state.limits.server.rest.rate_limit_window_secs)
+            .unwrap_or(i64::MAX),
+    };
+    let enrolment_verify = Router::new()
+        .route(
+            ENROLMENT_VERIFY_PATH,
+            post(auth::verify_enrolment_credential),
+        )
+        .with_state(verify_state);
 
     let console_routes = Router::new()
         .route(
@@ -353,9 +373,6 @@ pub fn build_console_router_with_federation(
     let gitops_store = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
     let idempotency_cache =
         rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
-    let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
-        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
-    );
     let webhook_store = rest::WebhookStore::new(
         state.kv.clone(),
         state.limits.clone(),
@@ -370,6 +387,7 @@ pub fn build_console_router_with_federation(
 
     let api = Router::new()
         .merge(public_routes)
+        .merge(enrolment_verify)
         .merge(device_routes)
         .merge(console_routes)
         .merge(crate::vpa::routes())
@@ -510,14 +528,4 @@ pub fn build_operator_router_with_security(
     attach_static_dir(api, operator_web_dir)
 }
 
-fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
-    if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
-        let serve = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
-        return router.fallback_service(serve);
-    }
-    router
-}
-
-pub fn has_web_index(web_dir: &std::path::Path) -> bool {
-    web_dir.join("index.html").is_file()
-}
+pub use crate::startup::has_web_index;

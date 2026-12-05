@@ -447,8 +447,8 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
-symbol = "restrict_windows_dir_handle_dacl"
-lines = "171-282"
+symbol = "restrict_windows_handle_dacl"
+lines = "187-304"
 invariant = "Validates BorrowedHandle and caller ownership before applying protected SYSTEM/Admin/caller-only DACL via handle-level SetSecurityInfo with LocalAllocGuard cleanup."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -457,7 +457,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
 symbol = "dacl_to_sddl"
-lines = "284-331"
+lines = "306-353"
 invariant = "Frees SDDL UTF-16 buffer via LocalAllocGuard and scans bounded NUL-terminated code units (<= 65536)."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -1220,19 +1220,73 @@ verification = ["cargo test -p grdr-identity"]
 
 [[entry]]
 crate = "grdr-identity"
-file = "crates/grdr-identity/src/dpapi_fs.rs"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
 symbol = "LocalFreePtr::drop"
-lines = "43-52"
+lines = "39-48"
 invariant = "Releases non-null LocalAlloc buffer allocated by Win32 security descriptor or SID conversion APIs via LocalFree once."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
 
 [[entry]]
 crate = "grdr-identity"
-file = "crates/grdr-identity/src/dpapi_fs.rs"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
 symbol = "parse_sddl_descriptor"
-lines = "55-77"
+lines = "51-73"
 invariant = "Parses NUL-terminated UTF-16 SDDL descriptor into owned LocalFreePtr wrapper via ConvertStringSecurityDescriptorToSecurityDescriptorW."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
+symbol = "create_vault_parent_dirs_secure"
+lines = "98-140"
+invariant = "Creates missing DPAPI vault ancestor directories top-down using NUL-terminated UTF-16 path and valid SDDL-derived SECURITY_ATTRIBUTES."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
+symbol = "verify_dpapi_handle_security"
+lines = "142-197"
+invariant = "Queries owner SID and DACL from open Win32 handle via GetSecurityInfo and GetSecurityDescriptorControl, freeing descriptor via LocalFreePtr."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
+symbol = "verify_owner_matches"
+lines = "199-227"
+invariant = "Validates Win32 owner SID pointer from GetSecurityInfo via IsValidSid and EqualSid/IsWellKnownSid against validated token SIDs."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
+symbol = "verify_dacl_aces"
+lines = "229-271"
+invariant = "Validates Win32 ACL pointer via IsValidAcl and GetAclInformation and slices exact AclBytesInUse bounds before ACE traversal."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
+symbol = "check_allowed_ace_sid"
+lines = "327-386"
+invariant = "Validates SID revision, sub-authority count, and buffer bounds inside ACE before calling IsValidSid/GetLengthSid/EqualSid/IsWellKnownSid."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
+symbol = "query_token_sid_bytes"
+lines = "388-485"
+invariant = "Opens current process token into OwnedHandle, queries TokenUser/TokenOwner with two-call GetTokenInformation, and copies IsValidSid-checked SID bytes."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
 
@@ -1240,7 +1294,7 @@ verification = ["cargo test -p grdr-identity"]
 crate = "grdr-identity"
 file = "crates/grdr-identity/src/dpapi_fs.rs"
 symbol = "ensure_real_vault_dir"
-lines = "79-217"
+lines = "68-203"
 invariant = "Creates DPAPI vault root directory atomically with protected owner+SYSTEM DACL, opens non-reparse handle checking GetFileInformationByHandle, and enforces DACL via SetSecurityInfo."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
@@ -1249,25 +1303,25 @@ verification = ["cargo test -p grdr-identity"]
 crate = "grdr-identity"
 file = "crates/grdr-identity/src/dpapi_fs.rs"
 symbol = "write_dpapi_file_secure"
-lines = "219-304"
+lines = "205-290"
 invariant = "Creates sibling staging file via CreateFileW with owner+SYSTEM protected SDDL and FILE_FLAG_OPEN_REPARSE_POINT, wraps handle in File, and replaces atomically via MoveFileExW."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
 
 [[entry]]
 crate = "grdr-identity"
-file = "crates/grdr-identity/src/dpapi_fs.rs"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
 symbol = "current_user_sid_string"
-lines = "390-449"
-invariant = "Opens current process token into OwnedHandle and queries dynamically sized TokenUser buffer under two-call GetTokenInformation pattern before formatting SID."
+lines = "487-497"
+invariant = "Passes IsValidSid-checked TokenUser SID byte slice to sid_to_string."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
 
 [[entry]]
 crate = "grdr-identity"
-file = "crates/grdr-identity/src/dpapi_fs.rs"
+file = "crates/grdr-identity/src/dpapi_sid.rs"
 symbol = "sid_to_string"
-lines = "451-478"
+lines = "499-526"
 invariant = "Converts valid binary PSID to UTF-16 string via ConvertSidToStringSidW, bounds NUL scan to 512 code units, and frees buffer via LocalFreePtr."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
@@ -2797,8 +2851,8 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_open_handle_not_reparse"
-lines = "334-391"
-invariant = "Calls GetFileInformationByHandle and GetFinalPathNameByHandleW on open File HANDLE with stack-allocated POD and 1024-WCHAR buffer."
+lines = "331-382"
+invariant = "Calls GetFileInformationByHandle on an already-open File HANDLE with stack-allocated POD before delegating final-path validation to final_path_by_handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -2806,7 +2860,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_disk_binary_trusted"
-lines = "403-466"
+lines = "394-457"
 invariant = "Opens file with FILE_FLAG_OPEN_REPARSE_POINT, checks open handle attributes, invokes WinVerifyTrust with whole-chain revocation and signer check before closing state guard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2815,7 +2869,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_catalog_signature"
-lines = "468-584"
+lines = "459-575"
 invariant = "Guards HCATADMIN, single transferring HCATINFO across enum loop, and WinVerifyTrust state via RAII guards; bounds hash buffer length <= 64 bytes and checks Microsoft OS signer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3687,9 +3741,9 @@ verification = ["cargo test -p grdr-wasm"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
-symbol = "system32_nt_path"
-lines = "248-280"
-invariant = "Passes an open directory handle and a stack buffer of exact capacity to GetFinalPathNameByHandleW(VOLUME_NAME_NT) and decodes only the returned length when it is non-zero and below the capacity."
+symbol = "final_path_by_handle"
+lines = "247-261"
+invariant = "Passes an open handle and a stack 1024-WCHAR buffer of exact capacity to GetFinalPathNameByHandleW and decodes only the returned length when non-zero and below capacity."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 

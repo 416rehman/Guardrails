@@ -24,6 +24,7 @@ data:
 
     [server.operator]
     {{- if .Values.operator.enabled }}
+    host = {{ include "grdr-server.operatorHost" . | quote }}
     listen = "0.0.0.0:{{ .Values.operator.listenPort }}"
     web_dir = "/usr/share/grdr/operator-web"
     {{- else }}
@@ -68,8 +69,16 @@ data:
     path_style = true
     {{- end }}
     {{- end }}
-    {{- if (trim .Values.secrets.privateCAConfigMap) }}
-
     [tls]
+    cert_file = "/etc/grdr/tls/console/tls.crt"
+    key_file = "/etc/grdr/tls/console/tls.key"
+    {{- if .Values.operator.enabled }}
+    operator_cert_file = "/etc/grdr/tls/operator/tls.crt"
+    operator_key_file = "/etc/grdr/tls/operator/tls.key"
+    {{- if trim .Values.operator.clientCA.existingSecret }}
+    operator_client_ca_file = "/etc/grdr/tls/operator-client-ca/ca.crt"
+    {{- end }}
+    {{- end }}
+    {{- if (trim .Values.secrets.privateCAConfigMap) }}
     ca_file = "/etc/grdr/certs/ca.crt"
     {{- end }}

@@ -9,6 +9,7 @@
 # server.api.listen                   GRDR_SERVER_BIND
 # server.api.web_dir                  GRDR_WEB_DIR
 # server.api.token_file               GRDR_API_TOKEN_FILE         GRDR_API_TOKEN carries the value
+# server.operator.host                GRDR_OPERATOR_HOST          Operator Plane TLS hostname
 # server.operator.listen              GRDR_OPERATOR_BIND
 # server.operator.web_dir             GRDR_OPERATOR_WEB_DIR
 # server.operator.token_file          GRDR_OPERATOR_TOKEN_FILE    GRDR_OPERATOR_TOKEN carries the value
@@ -29,6 +30,8 @@
 # keys.pkcs11_socket                  GRDR_KEYS_PKCS11_SOCKET     required when keys.backend = "pkcs11"
 # tls.cert_file                       GRDR_TLS_CERT_FILE          paired with tls.key_file
 # tls.key_file                        GRDR_TLS_KEY_FILE           paired with tls.cert_file
+# tls.operator_cert_file              GRDR_OPERATOR_TLS_CERT_FILE paired with tls.operator_key_file
+# tls.operator_key_file               GRDR_OPERATOR_TLS_KEY_FILE  paired with tls.operator_cert_file
 # tls.ca_file                         GRDR_TLS_CA_FILE            additional trusted CA bundle
 # tls.operator_client_ca_file         GRDR_OPERATOR_CLIENT_CA_FILE
 

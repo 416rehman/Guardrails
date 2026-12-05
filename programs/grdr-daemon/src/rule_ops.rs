@@ -66,6 +66,9 @@ pub(crate) fn apply_rule_mode_mutation(
     now: Timestamp,
     caller: Option<&CallerPrincipal>,
 ) -> Result<(), String> {
+    if let Some(reason) = guard.lifecycle.recovery_reason_string() {
+        return Err(reason);
+    }
     let essentials = essentials_pack();
     if !guard.packs.iter().any(|p| p.id == essentials.id) {
         guard.packs.insert(0, essentials);

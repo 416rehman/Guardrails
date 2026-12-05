@@ -116,8 +116,12 @@ function assertCommandFails(cmd, args, desc, errors, expectedError) {
   } catch (err) {
     if (err.code === "ENOENT") {
       errors.push(`required CLI "${cmd}" missing for ${desc}`);
-    } else if (expectedError && !err.stderr?.includes(expectedError)) {
-      errors.push(`negative test failed (${desc}): ${err.stderr || err.message}`);
+    } else if (expectedError) {
+      const stderr = err.stderr || "";
+      const matched = expectedError instanceof RegExp ? expectedError.test(stderr) : stderr.includes(expectedError);
+      if (!matched) {
+        errors.push(`negative test failed (${desc}): ${stderr || err.message}`);
+      }
     }
   }
 }
@@ -292,15 +296,18 @@ function checkContainersAndCompose(errors) {
   const composeEnv = {
     GRDR_API_TOKEN: "verify-placeholder-token",
     GRDR_OPERATOR_TOKEN: "verify-placeholder-op-token",
-    GRDR_ENROLL_TOKEN: "verify-placeholder-token",
+    GRDR_ENROLL_TOKEN: "verify-placeholder-enrol-token",
     GRDR_POSTGRES_PASSWORD: "verify-placeholder-pass",
     GRDR_PUBLIC_URL: "https://app.example.invalid",
+    GRDR_OPERATOR_HOST: "operator.example.invalid",
     GRDR_POSTGRES_DSN: "postgresql://grdr_runtime@postgres:5432/grdr?sslmode=verify-full",
     GRDR_SCHEMA_POSTGRES_DSN: "postgresql://grdr@postgres:5432/grdr?sslmode=verify-full",
     GRDR_OUTBOX_KEY_FILE: "/run/verify/grdr-outbox-key",
     GRDR_CA_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
     GRDR_PG_TLS_CERT_FILE: "/etc/ssl/certs/pg-server.crt",
     GRDR_PG_TLS_KEY_FILE: "/etc/ssl/certs/pg-server.key",
+    GRDR_CONSOLE_TLS_DIR: "/etc/grdr/tls/console",
+    GRDR_OPERATOR_TLS_DIR: "/etc/grdr/tls/operator",
   };
   for (const comp of ["deploy/compose/embedded.yml", "deploy/compose/ha.yml", "deploy/qa/docker-compose.yml"]) {
     try {
@@ -330,6 +337,10 @@ function checkContainersAndCompose(errors) {
 }
 
 function checkHelmCharts(errors) {
+  const consoleCredentials = ["--set", "secrets.bootstrapExistingSecret=api-sec"];
+  const consoleTlsArgs = ["--set", "secrets.tlsExistingSecret=api-tls"];
+  const serverTlsArgs = [...consoleTlsArgs, "--set", "operator.tlsExistingSecret=ops-tls"];
+  const publicUrlArgs = ["--set", "publicUrl=https://app.example.invalid"];
   for (const chart of ["grdr-server", "grdr-node-sensor"]) {
     const base = `deploy/helm/${chart}`;
     const valuesTxt = readRel(`${base}/values.yaml`);
@@ -357,7 +368,13 @@ function checkHelmCharts(errors) {
 
     const lintArgs = ["lint", base, "--set", `image.digest=${TEST_DIGEST}`];
     if (chart === "grdr-server") {
-      lintArgs.push("--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid");
+      lintArgs.push(
+        "--set", "operator.existingSecret=op-sec",
+        "--set", "storage.database.existingSecret=db-sec",
+        ...consoleCredentials,
+        ...serverTlsArgs,
+        ...publicUrlArgs,
+      );
     }
     mustCommand("helm", lintArgs);
   }
@@ -367,12 +384,14 @@ function checkHelmCharts(errors) {
     "--set", `image.digest=${TEST_DIGEST}`,
     "--set", "profile=embedded",
     "--set", "storage.embedded.persistence.enabled=false",
-    "--set", "secrets.bootstrapExistingSecret=console-sec",
+    ...consoleCredentials,
     "--set", "operator.existingSecret=op-sec",
     "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid",
     "--set", "ingress.tls.secretName=api-tls",
+    "--set", "ingress.proxyTlsExistingSecret=api-backend-ca",
     "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
     "--set", "operator.ingress.tls.secretName=ops-tls",
+    "--set", "operator.ingress.proxyTlsExistingSecret=ops-backend-ca",
     "--set", "global.imageRegistry=mirror.example.invalid/grdr",
   ]);
   if (!embeddedOut.includes('"https://app.example.invalid"')) {
@@ -390,6 +409,11 @@ function checkHelmCharts(errors) {
       errors.push(`grdr-server rendered output must probe ${path} on the management port`);
     }
   }
+  if (!embeddedOut.includes("appProtocol: https") || !embeddedOut.includes("nginx.ingress.kubernetes.io/backend-protocol: HTTPS") ||
+      !embeddedOut.includes('nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"') ||
+      !embeddedOut.includes("nginx.ingress.kubernetes.io/proxy-ssl-protocols: TLSv1.3")) {
+    errors.push("grdr-server must render HTTPS Services and verified TLS 1.3 Ingress backends");
+  }
   if (!embeddedOut.includes("runAsNonRoot: true") || !embeddedOut.includes("readOnlyRootFilesystem: true")) {
     errors.push("grdr-server rendered output must enforce Pod Security restricted fields");
   }
@@ -404,7 +428,8 @@ function checkHelmCharts(errors) {
     "--set", "secrets.bootstrapExistingSecret=console-sec",
     "--set", "operator.existingSecret=op-sec",
     "--set", "storage.database.existingSecret=db-sec",
-    "--set", "publicUrl=https://app.example.invalid",
+    ...serverTlsArgs,
+    ...publicUrlArgs,
     "--set", "autoscaling.enabled=true",
   ]);
   if (!haOut.includes("kind: Deployment") || !haOut.includes("kind: PodDisruptionBudget")) {
@@ -424,6 +449,56 @@ function checkHelmCharts(errors) {
   if (haNetPol.includes("port: 44444")) {
     errors.push("grdr-server must default-deny operator port 44444 when operator.ingress.enabled is false");
   }
+  const operatorMtlsArgs = [
+    "template", "mtls", "deploy/helm/grdr-server",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "profile=embedded",
+    "--set", "operator.existingSecret=op-sec",
+    ...consoleCredentials,
+    ...serverTlsArgs,
+    ...publicUrlArgs,
+    "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
+    "--set", "operator.ingress.tls.secretName=ops-tls",
+    "--set", "operator.clientCA.existingSecret=ops-client-ca",
+  ];
+  assertCommandFails("helm", operatorMtlsArgs, "missing authenticated Operator backend", errors,
+    "set operator.ingress.proxyTlsExistingSecret to verify the Operator HTTPS backend");
+  const operatorMtlsOut = mustCommand("helm", [
+    ...operatorMtlsArgs,
+    "--set", "operator.ingress.proxyTlsExistingSecret=ops-proxy-client",
+    "--set-string", "operator.ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/ssl-passthrough=true",
+  ]);
+  if (!operatorMtlsOut.includes('operator_client_ca_file = "/etc/grdr/tls/operator-client-ca/ca.crt"') ||
+      !operatorMtlsOut.includes('secretName: "ops-client-ca"') ||
+      !operatorMtlsOut.includes('nginx.ingress.kubernetes.io/auth-tls-verify-client: "on"') ||
+      !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/auth-tls-secret: default/ops-client-ca") ||
+      !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/proxy-ssl-secret: default/ops-proxy-client") ||
+      !operatorMtlsOut.includes('nginx.ingress.kubernetes.io/ssl-passthrough: "false"') ||
+      !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/whitelist-source-range:")) {
+    errors.push("grdr-server must authenticate Operator clients on both TLS hops and enforce the Ingress allow-list");
+  }
+  assertCommandFails("helm", [...operatorMtlsArgs, "--set", "publicUrl=https://OPS.example.invalid.:8443"],
+    "Operator hostname matches explicit Console origin", errors,
+    "publicUrl must use a hostname distinct from operator.ingress.host");
+  const embeddedTlsTemplate = [
+    "template", "tls", "deploy/helm/grdr-server",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "profile=embedded",
+    "--set", "operator.existingSecret=op-sec",
+  ];
+  assertCommandFails(
+    "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...consoleCredentials], "missing Console TLS secret", errors,
+    "set secrets.tlsExistingSecret or ingress.tls.secretName for Console HTTPS",
+  );
+  assertCommandFails(
+    "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...consoleCredentials, ...consoleTlsArgs],
+    "missing Operator TLS secret", errors,
+    "set operator.tlsExistingSecret or operator.ingress.tls.secretName for Operator HTTPS",
+  );
+  assertCommandFails(
+    "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...serverTlsArgs], "missing Console credentials secret", errors,
+    "set secrets.bootstrapExistingSecret with api-token and enroll-token for the Console listener",
+  );
 
   const consoleOnlyOut = mustCommand("helm", [
     "template", "test", "deploy/helm/grdr-server",
@@ -431,6 +506,8 @@ function checkHelmCharts(errors) {
     "--set", "publicUrl=https://app.example.invalid",
     "--set", "storage.database.existingSecret=db-sec",
     "--set", "operator.enabled=false",
+    ...consoleCredentials,
+    ...consoleTlsArgs,
   ]);
   if (!consoleOnlyOut.includes("127.0.0.1:44444")) {
     errors.push("grdr-server must bind the disabled Operator listener to loopback");
@@ -447,26 +524,33 @@ function checkHelmCharts(errors) {
     errors.push("grdr-node-sensor hybrid mode missing DaemonSet, ValidatingAdmissionPolicy, or Ignore webhook");
   }
 
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec"], "missing publicUrl without Console ingress", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server"], "empty image.digest", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${ZERO_DIGEST}`], "zero image.digest", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
-  assertCommandFails("helm", [
-    "template", "t", "deploy/helm/grdr-server",
+  const validEmbedded = [...embeddedTlsTemplate, ...consoleCredentials, ...serverTlsArgs, ...publicUrlArgs];
+  const haTemplate = [
+    "template", "test", "deploy/helm/grdr-server",
     "--set", `image.digest=${TEST_DIGEST}`,
-    "--set", "profile=ha",
-    "--set", "publicUrl=https://app.example.invalid",
     "--set", "operator.existingSecret=op-sec",
     "--set", "storage.database.existingSecret=db-sec",
+    ...consoleCredentials,
+    ...serverTlsArgs,
+  ];
+  assertCommandFails("helm", haTemplate, "missing publicUrl without Console ingress", errors,
+    "Set publicUrl to the HTTPS Console origin when Console ingress is disabled");
+  const validHa = [...haTemplate, ...publicUrlArgs];
+  for (const [digest, description] of [["", "empty image.digest"], [ZERO_DIGEST, "zero image.digest"]]) {
+    assertCommandFails("helm", [...validEmbedded, "--set", `image.digest=${digest}`], description, errors);
+  }
+  assertCommandFails("helm", [...validEmbedded, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
+  assertCommandFails("helm", [...validHa, "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
+  assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
+  assertCommandFails("helm", [
+    ...validHa,
     "--set", "storage.database.migrationUrlKey=database-url",
   ], "shared ha database secret key", errors, "storage.database.migrationUrlKey must name a separate Secret key");
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "extraEnv[0].name=LD_PRELOAD", "--set", "extraEnv[0].value=/tmp/evil.so"], "extraEnv LD_PRELOAD", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "extraEnv[0].name=SSL_CERT_FILE", "--set", "extraEnv[0].value=/tmp/evil.pem"], "extraEnv SSL_CERT_FILE", errors);
+  assertCommandFails("helm", [...validEmbedded, "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
+  assertCommandFails("helm", [...validHa, "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
+  assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);
+  assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=LD_PRELOAD", "--set", "extraEnv[0].value=/tmp/evil.so"], "extraEnv LD_PRELOAD", errors);
+  assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=SSL_CERT_FILE", "--set", "extraEnv[0].value=/tmp/evil.pem"], "extraEnv SSL_CERT_FILE", errors);
   for (const badCidr of [
     "169.254.169.254/32",
     "169.252.0.0/14",
@@ -501,7 +585,8 @@ function checkHelmCharts(errors) {
     "64.0.0.0/2",
     "126.0.0.0/7",
   ]) {
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors);
+    assertCommandFails("helm", [...validHa, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors,
+      /networkPolicy[./]allowEgressCidrs/);
     assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `sensor disallowed egress CIDR ${badCidr}`, errors);
   }
   for (const badOpCidr of [
@@ -520,10 +605,13 @@ function checkHelmCharts(errors) {
     "::fffe:0:0/95",
     "0:0:0:0:0:8000:0:0/81",
   ]) {
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors);
+    assertCommandFails("helm", [...validHa, "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors,
+      /operator[./]ingress[./]allowCidrs/);
   }
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "ingress.enabled=true", "--set", "ingress.host=Example.Invalid.", "--set", "ingress.tls.secretName=api-tls", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls"], "normalized D-70 host collision", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid", "--set", "ingress.tls.enabled=false"], "ingress.tls.enabled=false", errors);
+  assertCommandFails("helm", [...validEmbedded, "--set", "ingress.enabled=true", "--set", "ingress.host=Example.Invalid.", "--set", "ingress.tls.secretName=api-tls", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls"], "normalized D-70 host collision", errors,
+    "operator.ingress.host must be distinct from ingress.host");
+  assertCommandFails("helm", [...validEmbedded, "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid", "--set", "ingress.tls.enabled=false"], "ingress.tls.enabled=false", errors,
+    "ingress.tls.enabled must remain true");
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "sidecar.enabled=true", "--set", "sidecar.mutatingWebhook.enabled=true"], "webhook missing CA", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "server.sslInsecureSkipVerify=true"], "sensor sslInsecureSkipVerify=true", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={169.254.169.254/32}"], "sensor IMDS egress CIDR", errors);
@@ -632,6 +720,9 @@ function checkPackagingUnits(errors) {
     const txt = readRel(nfpmSrv);
     if (!txt.includes("owner: grdr-server") || !txt.includes("/etc/grdr-server")) {
       errors.push(`${nfpmSrv}: must isolate /etc/grdr-server and /var/lib/grdr-server under grdr-server`);
+    }
+    if (!txt.includes('dst: "/usr/libexec/grdr-server/grdr"')) {
+      errors.push(`${nfpmSrv}: must include the server setup CLI`);
     }
   }
   const mc = readRel("deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig");

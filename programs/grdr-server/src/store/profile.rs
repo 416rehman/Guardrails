@@ -9,6 +9,7 @@ use grdr_bus_nats::NatsConfig;
 use grdr_model::{CodedError, StorageMode};
 use grdr_ports::{OrgId, ProfileKind};
 use grdr_rel_postgres::{PostgresConfig, PostgresTransport};
+use zeroize::Zeroizing;
 
 pub const CODE_STORE_PROFILE_MISMATCH: &str = "GRDR-STORE-0003";
 
@@ -49,12 +50,12 @@ pub enum StorageBackend {
     Memory,
     Disk(PathBuf),
     Ha {
-        postgres_dsn: String,
+        postgres_dsn: Zeroizing<String>,
         object_store_dir: PathBuf,
         state_dir: PathBuf,
     },
     Distributed {
-        postgres_dsn: String,
+        postgres_dsn: Zeroizing<String>,
         nats_url: String,
         object_store_dir: PathBuf,
         state_dir: PathBuf,
@@ -292,7 +293,7 @@ impl StorageBackend {
         profile: ProfileKind,
         memory: bool,
         data_dir: Option<PathBuf>,
-        postgres_dsn: Option<String>,
+        postgres_dsn: Option<Zeroizing<String>>,
         nats_url: Option<String>,
         object_store_dir: Option<PathBuf>,
     ) -> Result<Self, CodedError> {

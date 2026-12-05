@@ -144,10 +144,10 @@ impl PreflightArgs {
             check_outbox_key_file(path)?;
         }
         let references = boot.resolve_references(
-            self.postgres_dsn.clone(),
-            env("GRDR_API_TOKEN"),
-            env("GRDR_OPERATOR_TOKEN"),
-            env("GRDR_ENROLL_TOKEN"),
+            self.postgres_dsn.clone().map(Zeroizing::new),
+            env("GRDR_API_TOKEN").map(Zeroizing::new),
+            env("GRDR_OPERATOR_TOKEN").map(Zeroizing::new),
+            env("GRDR_ENROLL_TOKEN").map(Zeroizing::new),
             &verify_boot_file_trust,
         )?;
         let ssl_cert_file = boot.tls.ca_file.clone().or(env_ssl_cert);
@@ -292,18 +292,14 @@ mod tests {
     fn write_boot_file(name: &str, text: &str) -> PathBuf {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
             "grdr-preflight-boot-{}-{seq}-{name}",
             std::process::id()
         ));
         create_private_scratch_dir(&dir);
         let path = dir.join("server.toml");
-        std::fs::write(&path, text).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, text.as_bytes())
+            .unwrap();
         path
     }
 
@@ -369,8 +365,13 @@ mod tests {
                 CODE_BOOT_CONFIG_INVALID,
             ),
             (
-                "unsupported-server-tls",
-                "[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/nonexistent/grdr/tls.key\"\n",
+                "operator-tls-missing-host",
+                "[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+                CODE_BOOT_CONFIG_INVALID,
+            ),
+            (
+                "operator-client-ca-without-op-tls",
+                "[tls]\noperator_client_ca_file = \"/etc/grdr/tls/op-ca.crt\"\n",
                 CODE_BOOT_CONFIG_INVALID,
             ),
             (
@@ -469,16 +470,21 @@ mod tests {
 
     #[test]
     fn preflight_validates_outbox_key_file_when_configured() {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-preflight-outbox-key-{}", std::process::id()));
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-preflight-outbox-key-{}", std::process::id()));
         create_private_scratch_dir(&dir);
         let write_key = |name: &str, bytes: &[u8], _mode: u32| -> PathBuf {
             let path = dir.join(name);
-            std::fs::write(&path, bytes).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(_mode)).unwrap();
+            if (_mode & 0o077) == 0 {
+                grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, bytes).unwrap();
+            } else {
+                std::fs::write(&path, bytes).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(_mode))
+                        .unwrap();
+                }
             }
             path
         };

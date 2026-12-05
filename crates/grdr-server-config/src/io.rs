@@ -38,7 +38,7 @@ impl BootConfig {
     /// Resolves only the PostgreSQL DSN and CA bundle for schema migrations.
     pub fn resolve_database_and_ca(
         &self,
-        database_dsn: Option<String>,
+        database_dsn: Option<Zeroizing<String>>,
         trust: BootFileTrust<'_>,
     ) -> Result<(Option<Zeroizing<String>>, Option<String>), CodedError> {
         let database_dsn = resolve_secret(
@@ -54,10 +54,10 @@ impl BootConfig {
     /// Reads the credentials and trust anchors needed before starting the server.
     pub fn resolve_references(
         &self,
-        database_dsn: Option<String>,
-        api: Option<String>,
-        operator: Option<String>,
-        enrolment: Option<String>,
+        database_dsn: Option<Zeroizing<String>>,
+        api: Option<Zeroizing<String>>,
+        operator: Option<Zeroizing<String>>,
+        enrolment: Option<Zeroizing<String>>,
         trust: BootFileTrust<'_>,
     ) -> Result<BootReferences, CodedError> {
         let (database_dsn, ca_pem) = self.resolve_database_and_ca(database_dsn, trust)?;
@@ -76,9 +76,9 @@ impl BootConfig {
     /// Resolves each credential independently and rejects a token reused across purposes.
     pub fn resolve_tokens(
         &self,
-        api: Option<String>,
-        operator: Option<String>,
-        enrolment: Option<String>,
+        api: Option<Zeroizing<String>>,
+        operator: Option<Zeroizing<String>>,
+        enrolment: Option<Zeroizing<String>>,
         trust: BootFileTrust<'_>,
     ) -> Result<BootTokens, CodedError> {
         let api = resolve_secret("Console token", api, self.api.token_file.as_deref(), trust)?;
@@ -124,6 +124,21 @@ impl BootConfig {
         })
     }
 
+    /// Reads the configured principals file after verifying type, trust, and size limits.
+    pub fn read_principals_file(
+        &self,
+        trust: BootFileTrust<'_>,
+    ) -> Result<Option<String>, CodedError> {
+        self.principals_file
+            .as_deref()
+            .map(|path| {
+                let mut raw = String::new();
+                read_bounded_into(path, BootFileKind::BootConfig, &mut raw, trust)?;
+                Ok(raw)
+            })
+            .transpose()
+    }
+
     pub(super) fn read_ca_bundle(
         &self,
         trust: BootFileTrust<'_>,
@@ -140,6 +155,17 @@ impl BootConfig {
                 Ok(pem)
             })
             .transpose()
+    }
+}
+
+pub(super) fn max_bytes_for_kind(kind: BootFileKind) -> Result<u64, CodedError> {
+    let limits = load_embedded_limits()
+        .map_err(|e| unreadable(kind, format!("limits contract: {e}")))?
+        .server;
+    match kind {
+        BootFileKind::BootConfig | BootFileKind::Secret => Ok(limits.operator.boot_file_max_bytes),
+        BootFileKind::TrustBundle => u64::try_from(limits.preflight.max_cert_pem_bytes)
+            .map_err(|e| unreadable(kind, format!("invalid certificate size limit: {e}"))),
     }
 }
 
@@ -181,11 +207,11 @@ pub(super) fn read_secret_file(
 
 fn resolve_secret(
     name: &str,
-    value: Option<String>,
+    value: Option<Zeroizing<String>>,
     file: Option<&Path>,
     trust: BootFileTrust<'_>,
 ) -> Result<Option<Zeroizing<String>>, CodedError> {
-    if let Some(value) = value.map(Zeroizing::new) {
+    if let Some(value) = value {
         if value.trim().is_empty() {
             return Err(invalid(format!("{name} override is empty")));
         }
@@ -219,14 +245,7 @@ fn open_checked_file(
     kind: BootFileKind,
     trust: BootFileTrust<'_>,
 ) -> Result<(File, u64), CodedError> {
-    let limits = load_embedded_limits()
-        .map_err(|e| unreadable(kind, format!("limits contract: {e}")))?
-        .server;
-    let max_bytes = match kind {
-        BootFileKind::BootConfig | BootFileKind::Secret => limits.operator.boot_file_max_bytes,
-        BootFileKind::TrustBundle => u64::try_from(limits.preflight.max_cert_pem_bytes)
-            .map_err(|e| unreadable(kind, format!("invalid certificate size limit: {e}")))?,
-    };
+    let max_bytes = max_bytes_for_kind(kind)?;
     let shown = path.display();
     // Projected configuration and secret volumes can use symlinks.
     let meta = std::fs::metadata(path)

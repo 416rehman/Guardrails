@@ -9,6 +9,7 @@ The endpoint daemon (`grdr-daemon`) and the updater.
 ## What it offers
 
 - **Spool** (`SegmentedSpool`): an append-only, hash-chained log in 4 MiB segments with a 512 MiB cap. When it fills up it drops low-priority records first and keeps a reserve for decisions. It writes a gap record whenever it drops something.
+- **Sealed daemon state** (`LocalStore`, `snapshot_seal`): authenticated AEAD snapshot storage (`state.json`, schema v3) paired with a separate signed monotonic high-water mark (`snapshot-hwm.sig` / `daemon-snapshot-hwm.sig`) and one-time clean upgrade from older unsealed files.
 - **Flight recorder** (`FlightRecorderDb`): a local SQLite history, zstd-compressed, capped in size and deleted after a retention time, with bounded look-back queries.
 - **Audit checkpoints** (`SignedAuditCheckpoint`): signed snapshots of the audit log head that can be verified later.
 - **File safety** (`fs_hardening`): private directory and file permissions, and refusal to follow symlinks.

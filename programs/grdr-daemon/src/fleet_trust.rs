@@ -50,6 +50,12 @@ pub(crate) fn reconcile_trusted_keys(
             .inner
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_owned())?;
+        if let Some(reason) = guard.lifecycle.recovery_reason_string() {
+            guard.trusted_keys.clear();
+            guard.operator_pinned_keys.clear();
+            guard.fleet_pinned_keys.clear();
+            return Err(reason);
+        }
         let before = guard.trusted_keys.clone();
         let previous_operator = guard.operator_pinned_keys.clone();
         let previous_fleet = guard.fleet_pinned_keys.clone();
@@ -188,8 +194,8 @@ mod tests {
             server_url: server.to_owned(),
             trust: FleetTrust {
                 deployment_id: Some(deployment.to_owned()),
-                spki_pins: Vec::new(),
                 pinned_keys: key_ids.iter().map(|id| key(id)).collect(),
+                ..FleetTrust::default()
             },
         }
     }

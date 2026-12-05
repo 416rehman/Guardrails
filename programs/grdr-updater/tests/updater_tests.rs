@@ -46,8 +46,32 @@ fn check(cond: bool, msg: &str) -> TestResult {
     Ok(())
 }
 
+fn private_test_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = PathBuf::from(val);
+            if candidate.is_absolute()
+                && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                    .and_then(|dir| {
+                        grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                    })
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn unique_test_dir(prefix: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()))
+    private_test_base_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()))
 }
 
 fn build_single_root_chain(

@@ -21,7 +21,7 @@ use grdr_uplink::dialer::{
 };
 use grdr_uplink::herd_sim::{HerdSimConfig, run_s23_suite};
 use grdr_uplink::tls_pin::{
-    TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy, resolve_host_bounded,
+    TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy, load_tls_ca_file_der, resolve_host_bounded,
 };
 use grdr_uplink::worker::{UplinkWorkerConfig, run_stdio_daemon_worker_with_config};
 
@@ -78,6 +78,8 @@ enum UplinkCommand {
         pinned_keys: Vec<String>,
         #[arg(long = "spki-pin")]
         spki_pins: Vec<String>,
+        #[arg(long)]
+        tls_ca_file: Option<PathBuf>,
         #[arg(long)]
         auth_file: Option<PathBuf>,
         #[arg(long)]
@@ -219,6 +221,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             deployment_id,
             pinned_keys,
             spki_pins,
+            tls_ca_file,
             auth_file,
             proxy,
             tls12_fallback_unpinned,
@@ -249,10 +252,18 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 }
                 None => None,
             };
+            let resolved_device_id = match device_id {
+                Some(id) if !id.trim().is_empty() => id,
+                _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
+            };
             let normalized_server = server.filter(|s| !s.trim().is_empty());
+            let pinned_certs_der = match tls_ca_file.as_deref() {
+                Some(path) => load_tls_ca_file_der(path).map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            };
             let tls_pins = TlsPinPolicy {
                 pinned_spki_sha256: spki_pins,
-                pinned_certs_der: Vec::new(),
+                pinned_certs_der,
             };
             tls_pins.validate().map_err(|e| e.to_string())?;
             if protected && (pinned_anchor.is_none() || tls_pins.pinned_spki_sha256.is_empty()) {
@@ -260,10 +271,6 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     "--protected requires --deployment-id/--pinned-key and --spki-pin".to_string(),
                 );
             }
-            let resolved_device_id = match device_id {
-                Some(id) if !id.trim().is_empty() => id,
-                _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
-            };
             let outbound_auth = match auth_file {
                 Some(ref path) => {
                     OutboundAuth::from_verified_file(path, protected).map_err(|e| e.to_string())?

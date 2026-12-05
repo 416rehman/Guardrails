@@ -5,7 +5,12 @@
 x-grdr-server-environment: &grdr-server-environment
   GRDR_SERVER_PROFILE: ha
   GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:?set GRDR_PUBLIC_URL to the HTTPS Console origin}"
-  GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-}"
+  GRDR_OPERATOR_HOST: "${GRDR_OPERATOR_HOST:?set GRDR_OPERATOR_HOST to the HTTPS Operator hostname}"
+  GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
+  GRDR_TLS_CERT_FILE: /etc/grdr/tls/console/tls.crt
+  GRDR_TLS_KEY_FILE: /etc/grdr/tls/console/tls.key
+  GRDR_OPERATOR_TLS_CERT_FILE: /etc/grdr/tls/operator/tls.crt
+  GRDR_OPERATOR_TLS_KEY_FILE: /etc/grdr/tls/operator/tls.key
   GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects
   GRDR_OBJECT_STORE_ENDPOINT: "${GRDR_OBJECT_STORE_ENDPOINT:-}"
   GRDR_OBJECT_STORE_BUCKET: "${GRDR_OBJECT_STORE_BUCKET:-grdr-lake}"
@@ -18,6 +23,7 @@ x-grdr-server-environment: &grdr-server-environment
   GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
   GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}
   GRDR_TLS_CA_FILE: /run/secrets/grdr_ca_cert
+  SSL_CERT_FILE: /run/secrets/grdr_ca_cert
 
 services:
   postgres:
@@ -156,11 +162,13 @@ services:
         mode: 0400
     environment: *grdr-server-environment
     ports:
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8443:8443"
       - "127.0.0.1:44444:44444"
     volumes:
       - grdr_ha_cache_1:/var/lib/grdr
       - grdr_ha_objects:/var/lib/grdr-objects
+      - "${GRDR_CONSOLE_TLS_DIR:?set GRDR_CONSOLE_TLS_DIR}:/etc/grdr/tls/console:ro"
+      - "${GRDR_OPERATOR_TLS_DIR:?set GRDR_OPERATOR_TLS_DIR}:/etc/grdr/tls/operator:ro"
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     healthcheck:
@@ -203,11 +211,13 @@ services:
         mode: 0400
     environment: *grdr-server-environment
     ports:
-      - "127.0.0.1:8788:8787"
+      - "127.0.0.1:8444:8443"
       - "127.0.0.1:44445:44444"
     volumes:
       - grdr_ha_cache_2:/var/lib/grdr
       - grdr_ha_objects:/var/lib/grdr-objects
+      - "${GRDR_CONSOLE_TLS_DIR:?set GRDR_CONSOLE_TLS_DIR}:/etc/grdr/tls/console:ro"
+      - "${GRDR_OPERATOR_TLS_DIR:?set GRDR_OPERATOR_TLS_DIR}:/etc/grdr/tls/operator:ro"
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     healthcheck:

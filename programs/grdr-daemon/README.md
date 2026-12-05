@@ -29,6 +29,7 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
 ## What it does
 
 - Listens only on local sockets or named pipes, checks who each caller is, and has no HTTP or TCP listener.
+- Seals its persisted daemon snapshot (`snapshot-store/state.json`) with a local sealing key (OS key store where persistent, ACL-protected key file otherwise) and enforces a separate signed generation high-water mark (`daemon-snapshot-hwm.sig`), entering a fail-closed safe recovery state (`GRDR-DAEM-0012`) without stale trust if tampering, a missing seal, or rollback is detected.
 - Starts and supervises [`grdr-engine`](../grdr-engine/) (decisions), [`grdr-uplink`](../grdr-uplink/) (sending to the server) and [`grdr-updater`](../grdr-updater/) (updates) when you give their paths with `--engine-bin`, `--uplink-bin` and `--updater-bin`. `--server` is passed on to the uplink program.
 - Signs Receipts, owns the event spool and the local flight recorder ([`grdr-store-local`](../../crates/grdr-store-local/)).
 - Compiles and signs the floor file that the hook falls back to.

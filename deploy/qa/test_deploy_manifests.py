@@ -17,6 +17,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 CONSOLE_ORIGIN = "https://grdr.example.invalid"
 SERVER_PUBLIC_URL = f"publicUrl={CONSOLE_ORIGIN}"
+SERVER_HELM_VALUES = [
+    "--set", SERVER_PUBLIC_URL,
+    "--set", "secrets.bootstrapExistingSecret=api-sec",
+    "--set", "secrets.tlsExistingSecret=api-tls",
+    "--set", "operator.existingSecret=op-sec",
+    "--set", "operator.tlsExistingSecret=ops-tls",
+    "--set", "storage.database.existingSecret=db-sec",
+]
 BOOT_DEFAULTS = ROOT / "contracts/server-boot.toml"
 
 
@@ -332,11 +340,13 @@ class DeployManifestTests(unittest.TestCase):
             "COPY --from=web-builder /src/web/dist-operator /rootfs/usr/share/grdr/operator-web",
             cf_srv,
         )
+        self.assertIn("EXPOSE 8443 44444", cf_srv)
         self.assertIn("ENV GRDR_CONFIG=/etc/grdr/server.toml", cf_srv)
         self.assertIn("deploy/docker/server.toml /etc/grdr/server.toml", cf_srv)
         self.assertNotIn("CMD [", cf_srv)
         image_boot = tomllib.loads((ROOT / "deploy/docker/server.toml").read_text("utf-8"))
         self.assertEqual(image_boot["server"]["data_dir"], "/var/lib/grdr")
+        self.assertEqual(image_boot["server"]["api"]["listen"], "0.0.0.0:8443")
         self.assertEqual(image_boot["server"]["operator"]["listen"], "0.0.0.0:44444")
         self.assertEqual(image_boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
         self.assertLessEqual(flatten(image_boot), boot_keys())
@@ -390,10 +400,7 @@ class DeployManifestTests(unittest.TestCase):
                 "deploy/helm/grdr-server",
                 "--set",
                 f"image.digest={TEST_DIGEST}",
-                "--set",
-                "operator.existingSecret=op-sec",
-                "--set",
-                "storage.database.existingSecret=db-sec",
+                *SERVER_HELM_VALUES,
                 "--set",
                 SERVER_PUBLIC_URL,
                 "--set",
@@ -443,6 +450,10 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("memory: 256Mi", srv_rendered)
         self.assertIn("cpu: 250m", srv_rendered)
         self.assertIn("GRDR_OPERATOR_TOKEN", srv_rendered)
+        self.assertEqual(boot["tls"]["cert_file"], "/etc/grdr/tls/console/tls.crt")
+        self.assertEqual(boot["tls"]["operator_cert_file"], "/etc/grdr/tls/operator/tls.crt")
+        self.assertEqual(boot["server"]["operator"]["host"], "w5-grdr-server-operator")
+        self.assertIn("appProtocol: https", srv_rendered)
         self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)
         self.assertNotIn("containerPort: 9090", srv_rendered)
         self.assertNotIn("--object-store-path-style", srv_rendered)
@@ -455,10 +466,7 @@ class DeployManifestTests(unittest.TestCase):
                 "deploy/helm/grdr-server",
                 "--set",
                 f"image.digest={TEST_DIGEST}",
-                "--set",
-                "operator.existingSecret=op-sec",
-                "--set",
-                "storage.database.existingSecret=db-sec",
+                *SERVER_HELM_VALUES,
                 "--set",
                 SERVER_PUBLIC_URL,
                 "--set",
@@ -479,10 +487,7 @@ class DeployManifestTests(unittest.TestCase):
                 "deploy/helm/grdr-server",
                 "--set",
                 f"image.digest={TEST_DIGEST}",
-                "--set",
-                "operator.existingSecret=op-sec",
-                "--set",
-                "storage.database.existingSecret=db-sec",
+                *SERVER_HELM_VALUES,
                 "--set",
                 SERVER_PUBLIC_URL,
                 "--set",
@@ -512,6 +517,10 @@ class DeployManifestTests(unittest.TestCase):
                 "--set",
                 "operator.enabled=false",
                 "--set",
+                "secrets.bootstrapExistingSecret=api-sec",
+                "--set",
+                "secrets.tlsExistingSecret=api-tls",
+                "--set",
                 SERVER_PUBLIC_URL,
                 "--set",
                 "operator.listenPort=45123",
@@ -532,24 +541,42 @@ class DeployManifestTests(unittest.TestCase):
             helm_bin, "template", "w5-invalid", "deploy/helm/grdr-server",
             "--set", f"image.digest={TEST_DIGEST}",
             "--set", "profile=embedded",
+            "--set", "secrets.bootstrapExistingSecret=api-sec",
+            "--set", "secrets.tlsExistingSecret=api-tls",
             "--set", f"publicUrl={CONSOLE_ORIGIN}",
         ]
         for settings, detail in [
             (["operator.enabled=false", "probes.port=44444"], "probes.port must be distinct"),
             (["operator.enabled=false", "service.targetPort=44444"], "service.targetPort must be distinct"),
-            (["operator.existingSecret=op-sec", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
-            (["operator.enabled=false", "metrics.enabled=true", "metrics.port=8787"], "metrics.port must be distinct"),
+            (["operator.existingSecret=op-sec", "operator.tlsExistingSecret=ops-tls", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
+            (["operator.enabled=false", "metrics.enabled=true", "metrics.port=8443"], "metrics.port must be distinct"),
             (["profile=distributed", "operator.enabled=false", "storage.database.existingSecret=db-sec", "storage.nats.url=tls://name:secret@nats:4222"], "storage.nats.url must be a tls://host:port address"),
             (["operator.enabled=false", "storage.objectStore.endpoint=https://storage.example.invalid/?token=secret"], "storage.objectStore.endpoint must omit credentials"),
-            (["operator.enabled=false", "secrets.tlsExistingSecret=server-cert"], "tlsExistingSecret"),
             (["operator.enabled=false", "pkcs11Sidecar.enabled=true", f"pkcs11Sidecar.image.digest={TEST_DIGEST}"], "requires a server with PKCS#11 Keys support"),
-            (["operator.existingSecret=op-sec", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
+            (["operator.existingSecret=op-sec", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "operator.ingress.proxyTlsExistingSecret=ops-proxy-ca", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
         ]:
             with self.subTest(settings=settings):
                 flags = [arg for setting in settings for arg in ("--set", setting)]
                 failure = subprocess.run(common + flags, cwd=ROOT, capture_output=True, text=True, check=False)
                 self.assertNotEqual(failure.returncode, 0)
                 self.assertIn(detail, failure.stderr)
+
+        tls_required = subprocess.run(
+            [
+                helm_bin, "template", "w5-no-tls", "deploy/helm/grdr-server",
+                "--set", f"image.digest={TEST_DIGEST}",
+                "--set", "profile=embedded",
+                "--set", "operator.enabled=false",
+                "--set", "secrets.bootstrapExistingSecret=api-sec",
+                "--set", f"publicUrl={CONSOLE_ORIGIN}",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(tls_required.returncode, 0)
+        self.assertIn("secrets.tlsExistingSecret", tls_required.stderr)
 
         distributed = subprocess.check_output(
             common + [
@@ -610,9 +637,11 @@ class DeployManifestTests(unittest.TestCase):
                 "--values", "deploy/airgap/values-airgap.yaml",
                 "--set", f"image.digest={TEST_DIGEST}",
                 "--set", SERVER_PUBLIC_URL,
-                "--set", "operator.existingSecret=site-operator",
-                "--set", "storage.database.existingSecret=site-db",
                 "--set", "secrets.bootstrapExistingSecret=site-console",
+                "--set", "secrets.tlsExistingSecret=site-tls",
+                "--set", "operator.existingSecret=site-operator",
+                "--set", "operator.tlsExistingSecret=site-ops-tls",
+                "--set", "storage.database.existingSecret=site-db",
             ],
             cwd=ROOT,
             text=True,
@@ -731,15 +760,7 @@ class DeployManifestTests(unittest.TestCase):
                 "0:0:0:0:0:8000:0:0/81",
             )
             for chart in ("grdr-server", "grdr-node-sensor"):
-                extra = (
-                    [
-                        "--set", SERVER_PUBLIC_URL,
-                        "--set", "operator.existingSecret=op-sec",
-                        "--set", "storage.database.existingSecret=db-sec",
-                    ]
-                    if chart == "grdr-server"
-                    else []
-                )
+                extra = SERVER_HELM_VALUES if chart == "grdr-server" else []
                 for bad in bad_ipv6_supernets:
                     res = subprocess.run(
                         [

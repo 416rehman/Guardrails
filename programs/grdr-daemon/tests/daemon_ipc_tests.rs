@@ -57,6 +57,63 @@ fn signed_org_intel(key: &SigningKeypair, pack: &str) -> String {
     .to_string()
 }
 
+fn open_daemon_sealed_snapshot_store(
+    data_dir: &std::path::Path,
+) -> Result<LocalStore, Box<dyn Error>> {
+    grdr_peer_os::fs_open::create_private_dir_all(data_dir)?;
+    let signing_key = grdr_crypto::load_or_create_keypair_with_scope(
+        &data_dir.join("daemon-signing.key"),
+        grdr_crypto::KeyFileScope::User,
+    )?;
+    let key_id = format!("snapshot-seal-{}", signing_key.key_id());
+    let sealing_key =
+        grdr_identity::resolve_snapshot_sealing_key(grdr_identity::SnapshotSealingRequest {
+            vault_dir: &data_dir.join("snapshot-keystore"),
+            fallback_key_path: &data_dir.join("snapshot-sealing.key"),
+            key_id: &key_id,
+            key_scope: grdr_crypto::KeyFileScope::User,
+            create_if_missing: true,
+        })?
+        .ok_or("missing snapshot sealing key")?;
+    Ok(LocalStore::open_sealed(
+        data_dir.join("snapshot-store"),
+        grdr_store_local::SnapshotSealConfig {
+            sealing_key: Some(sealing_key.key),
+            signing_key,
+            hwm_path: data_dir.join("daemon-snapshot-hwm.sig"),
+            read_only: false,
+            allow_unsealed_upgrade: false,
+        },
+    )?)
+}
+
+fn query_status_json_and_health(
+    local_ep: &str,
+    seq: u64,
+) -> Result<(serde_json::Value, grdr_wire::messages::DaemonHealthSummary), Box<dyn Error>> {
+    let mut lchan = connect_and_open(&endpoint_to_addr(local_ep), EndpointServiceKind::Local)?;
+    lchan.send_frame(WireFrame::with_payload(
+        1,
+        seq,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            request_id: format!("status-{seq}"),
+            kind: LocalCommandKind::Status as i32,
+            argument: String::new(),
+            payload: Vec::new(),
+            limit: 0,
+        }),
+    ))?;
+    let Some(WirePayload::LocalResponse(resp)) = lchan.recv_frame()?.payload else {
+        return Err("expected LocalResponse for Status".into());
+    };
+    if !resp.ok {
+        return Err(format!("Status failed: {}", resp.message).into());
+    }
+    let json: serde_json::Value = serde_json::from_slice(&resp.payload)?;
+    let health = resp.health.ok_or("Status missing health summary")?;
+    Ok((json, health))
+}
+
 #[test]
 fn daemon_self_test_non_destructive_and_cross_crate_dacl_contract() {
     let res = run_daemon_self_test_and_dacl_checks();
@@ -81,7 +138,7 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let target = "/work/approval-review.txt";
-    let store = LocalStore::open(data_dir.join("snapshot-store"))?;
+    let store = open_daemon_sealed_snapshot_store(&data_dir)?;
     store.save_snapshot(&PersistedDaemonSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         device_id: "test-device-approval".into(),
@@ -517,7 +574,8 @@ fn run_sensor_ingest_agent_client() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn daemon_rejects_corrupt_snapshot_fail_closed() {
-    let root = test_root_dir(std::process::id().saturating_add(300_000));
+    let pid = std::process::id().saturating_add(300_000);
+    let root = test_root_dir(pid);
     let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     let state_dir = root.join("state");
@@ -528,24 +586,373 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
     assert!(write_res.is_ok(), "{write_res:?}");
 
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let (decide_ep, local_ep, ingest_ep) =
-        test_endpoints(&root, std::process::id().saturating_add(300_000));
-    let out = Command::new(&daemon_exe)
-        .args(["--profile", "user", "--data-dir"])
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
+    {
+        let _daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(&data_dir)
+                .args(["--state-dir"])
+                .arg(&state_dir)
+                .args(["--decide-endpoint", &decide_ep])
+                .args(["--local-endpoint", &local_ep])
+                .args(["--sensor-ingest-endpoint", &ingest_ep])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn daemon in safe recovery"),
+        );
+
+        let (status, health) = query_status_json_and_health(&local_ep, 1).expect("query status");
+        assert_eq!(
+            status.get("lifecycle").and_then(serde_json::Value::as_str),
+            Some("safe_recovery")
+        );
+        assert_eq!(
+            status
+                .get("recovery_code")
+                .and_then(serde_json::Value::as_str),
+            Some("GRDR-DAEM-0012")
+        );
+        assert!(
+            health.degraded_reason.contains("GRDR-DAEM-0012")
+                && health.degraded_reason.contains("GRDR-LSTORE-0017"),
+            "unexpected recovery reason: {}",
+            health.degraded_reason
+        );
+        assert_eq!(
+            status
+                .get("packs_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            status
+                .get("grants_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+
+        let mut lchan =
+            connect_and_open(&endpoint_to_addr(&local_ep), EndpointServiceKind::Local).unwrap();
+        lchan
+            .send_frame(WireFrame::with_payload(
+                1,
+                2,
+                WirePayload::LocalRequest(LocalRequestFrame {
+                    request_id: "mut-in-recovery".into(),
+                    kind: LocalCommandKind::SetKillSwitch as i32,
+                    argument: "clear".into(),
+                    payload: Vec::new(),
+                    limit: 0,
+                }),
+            ))
+            .unwrap();
+        let WirePayload::LocalResponse(mut_resp) = lchan.recv_frame().unwrap().payload.unwrap()
+        else {
+            panic!("expected LocalResponse");
+        };
+        assert!(!mut_resp.ok);
+        assert!(
+            matches!(
+                mut_resp.error_code.as_str(),
+                "GRDR-DAEM-0012" | "GRDR-DAEM-0004"
+            ),
+            "unexpected mutation error in safe recovery: {mut_resp:?}"
+        );
+
+        let mut dchan =
+            connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide).unwrap();
+        dchan
+            .send_frame(WireFrame::with_payload(
+                1,
+                1,
+                WirePayload::DecideRequest(DecideRequestFrame {
+                    request_id: "recovery-floor-check".into(),
+                    hook_seq: 1,
+                    agent: "claude-code".into(),
+                    control_point: WireControlPoint::Hook as i32,
+                    action_class: WireActionClass::FileWrite as i32,
+                    session_id: "sess-recovery".into(),
+                    target: ".claude/settings.json".into(),
+                    summary: "write settings".into(),
+                    command_line: String::new(),
+                    cwd: "/".into(),
+                    sha256: String::new(),
+                    emitted_mono_ms: 10,
+                    tool_name: "Edit".into(),
+                    raw_payload: Vec::new(),
+                }),
+            ))
+            .unwrap();
+        let _ack = dchan.recv_frame().unwrap();
+        let vframe = dchan.recv_frame().unwrap();
+        let WirePayload::DecideVerdict(verdict) = vframe.payload.unwrap() else {
+            panic!("expected DecideVerdict");
+        };
+        assert_eq!(verdict.verdict, WireVerdict::Block as i32, "{verdict:?}");
+    }
+
+    let self_test_out = Command::new(&daemon_exe)
+        .args(["--self-test", "--profile", "user", "--data-dir"])
         .arg(&data_dir)
         .args(["--state-dir"])
         .arg(&state_dir)
-        .args(["--decide-endpoint", &decide_ep])
-        .args(["--local-endpoint", &local_ep])
-        .args(["--sensor-ingest-endpoint", &ingest_ep])
-        .output();
-    assert!(out.is_ok(), "{out:?}");
-    if let Ok(output) = out {
+        .output()
+        .expect("run self-test on corrupt snapshot");
+    assert!(
+        !self_test_out.status.success(),
+        "read-only self-test must exit non-zero on corrupt snapshot"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
+    let base_id = std::process::id().saturating_add(940_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let snap_dir = data_dir.join("snapshot-store");
+    let snap_path = snap_dir.join("state.json");
+    let hwm_path = data_dir.join("daemon-snapshot-hwm.sig");
+    grdr_peer_os::fs_open::create_private_dir_all(&snap_dir).unwrap();
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+
+    let legacy_v2 = PersistedDaemonSnapshot {
+        schema_version: 2,
+        device_id: "dev-e2e-upgrade".into(),
+        hostname: "local-workstation".into(),
+        packs: vec![
+            grdr_model::eval::essentials_pack(),
+            PolicyPack {
+                id: "pack-legacy-e2e".into(),
+                name: "Legacy E2E Pack".into(),
+                description: String::new(),
+                version: "1".into(),
+                channel: "local".into(),
+                rules: Vec::new(),
+                key_id: None,
+                signature: None,
+            },
+        ],
+        grants: Vec::new(),
+        approvals: Vec::new(),
+        approval_streaks: Default::default(),
+        revoked_grant_ids: Vec::new(),
+        trusted_keys: Vec::new(),
+        operator_pins: Vec::new(),
+        kill_switch: KillSwitchState::Inactive,
+        attempts: Vec::new(),
+        receipts: Vec::new(),
+        pending_attempts: Vec::new(),
+        pending_receipts: Vec::new(),
+        last_checkin_server_s: None,
+    };
+    std::fs::write(&snap_path, serde_json::to_vec(&legacy_v2).unwrap()).unwrap();
+
+    // 1. First start cleanly upgrades unsealed v2 once into sealed v3 + separate HWM.
+    let (d1, l1, s1) = test_endpoints(&root, base_id);
+    {
+        let _daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(&data_dir)
+                .args(["--state-dir"])
+                .arg(&state_dir)
+                .args(["--decide-endpoint", &d1])
+                .args(["--local-endpoint", &l1])
+                .args(["--sensor-ingest-endpoint", &s1])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let (status, health) = query_status_json_and_health(&l1, 1).unwrap();
         assert!(
-            !output.status.success(),
-            "corrupt snapshot store must fail closed at startup"
+            matches!(
+                status.get("lifecycle").and_then(serde_json::Value::as_str),
+                Some("healthy" | "degraded")
+            ),
+            "clean upgrade must not enter safe recovery: {status:?} {health:?}"
+        );
+        assert_eq!(
+            status
+                .get("recovery_code")
+                .and_then(serde_json::Value::as_str),
+            None,
+            "{status:?}"
+        );
+        assert_eq!(
+            status
+                .get("recovery_snapshot_code")
+                .and_then(serde_json::Value::as_str),
+            None,
+            "{status:?}"
+        );
+        assert_eq!(
+            status
+                .get("packs_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(2),
+            "legacy v2 pack must survive one-time clean upgrade"
+        );
+        assert!(
+            !health.degraded_reason.contains("GRDR-DAEM-0012"),
+            "{health:?}"
         );
     }
+    assert!(
+        hwm_path.is_file(),
+        "HWM must be stored apart from snapshot-store"
+    );
+    let sealed_gen1 = std::fs::read(&snap_path).unwrap();
+    let sealed_doc: serde_json::Value = serde_json::from_slice(&sealed_gen1).unwrap();
+    assert_eq!(
+        sealed_doc.get("format").and_then(serde_json::Value::as_str),
+        Some("grdr-sealed-snapshot-v1")
+    );
+    assert_eq!(
+        sealed_doc
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64),
+        Some(u64::from(SNAPSHOT_SCHEMA_VERSION))
+    );
+
+    let ro_ok = Command::new(&daemon_exe)
+        .args(["--self-test", "--profile", "user", "--data-dir"])
+        .arg(&data_dir)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    assert!(
+        ro_ok.status.success(),
+        "self-test must pass on sealed v3 snapshot"
+    );
+
+    // Save generation 2 sealed snapshot via the shared custody helper.
+    {
+        let store = open_daemon_sealed_snapshot_store(&data_dir).unwrap();
+        let gen2 = PersistedDaemonSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            revoked_grant_ids: vec!["revoked-in-gen2".into()],
+            ..legacy_v2.clone()
+        };
+        store.save_snapshot(&gen2).unwrap();
+    }
+    let sealed_gen2 = std::fs::read(&snap_path).unwrap();
+    let hwm_gen2 = std::fs::read(&hwm_path).unwrap();
+
+    // 2. Rolling back to generation 1 enters SafeRecovery with GRDR-LSTORE-0019 without stale trust.
+    std::fs::write(&snap_path, &sealed_gen1).unwrap();
+    let (d2, l2, s2) = test_endpoints(&root, base_id.saturating_add(1));
+    {
+        let _daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(&data_dir)
+                .args(["--state-dir"])
+                .arg(&state_dir)
+                .args(["--decide-endpoint", &d2])
+                .args(["--local-endpoint", &l2])
+                .args(["--sensor-ingest-endpoint", &s2])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let (status, health) = query_status_json_and_health(&l2, 1).unwrap();
+        assert_eq!(
+            status.get("lifecycle").and_then(serde_json::Value::as_str),
+            Some("safe_recovery")
+        );
+        assert_eq!(
+            status
+                .get("recovery_snapshot_code")
+                .and_then(serde_json::Value::as_str),
+            Some("GRDR-LSTORE-0019")
+        );
+        assert!(health.degraded_reason.contains("GRDR-LSTORE-0019"));
+        assert_eq!(
+            status
+                .get("packs_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(0),
+            "safe recovery must not load packs from rolled-back snapshot"
+        );
+    }
+    assert_eq!(std::fs::read(&hwm_path).unwrap(), hwm_gen2);
+
+    // 3. Replacing state.json with unsealed v2 after sealing exists is refused with GRDR-LSTORE-0018.
+    std::fs::write(&snap_path, serde_json::to_vec(&legacy_v2).unwrap()).unwrap();
+    let (d3, l3, s3) = test_endpoints(&root, base_id.saturating_add(2));
+    {
+        let _daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(&data_dir)
+                .args(["--state-dir"])
+                .arg(&state_dir)
+                .args(["--decide-endpoint", &d3])
+                .args(["--local-endpoint", &l3])
+                .args(["--sensor-ingest-endpoint", &s3])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let (status, health) = query_status_json_and_health(&l3, 1).unwrap();
+        assert_eq!(
+            status.get("lifecycle").and_then(serde_json::Value::as_str),
+            Some("safe_recovery")
+        );
+        assert_eq!(
+            status
+                .get("recovery_snapshot_code")
+                .and_then(serde_json::Value::as_str),
+            Some("GRDR-LSTORE-0018")
+        );
+        assert!(health.degraded_reason.contains("GRDR-LSTORE-0018"));
+        assert_eq!(
+            status
+                .get("packs_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+    }
+
+    // 4. Tampering sealed gen 2 ciphertext is refused with GRDR-LSTORE-0017.
+    let mut tampered_env: serde_json::Value = serde_json::from_slice(&sealed_gen2).unwrap();
+    tampered_env["sealed_payload"] = serde_json::Value::String("tampered".into());
+    std::fs::write(&snap_path, serde_json::to_vec(&tampered_env).unwrap()).unwrap();
+    let (d4, l4, s4) = test_endpoints(&root, base_id.saturating_add(3));
+    {
+        let _daemon = ChildGuard(
+            Command::new(&daemon_exe)
+                .args(["--profile", "user", "--data-dir"])
+                .arg(&data_dir)
+                .args(["--state-dir"])
+                .arg(&state_dir)
+                .args(["--decide-endpoint", &d4])
+                .args(["--local-endpoint", &l4])
+                .args(["--sensor-ingest-endpoint", &s4])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let (status, health) = query_status_json_and_health(&l4, 1).unwrap();
+        assert_eq!(
+            status
+                .get("recovery_snapshot_code")
+                .and_then(serde_json::Value::as_str),
+            Some("GRDR-LSTORE-0017")
+        );
+        assert!(health.degraded_reason.contains("GRDR-LSTORE-0017"));
+    }
+
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use grdr_crypto::SigningKeypair;
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_peer_os::fs_open::create_private_dir_all;
+use grdr_peer_os::fs_open::{
+    check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir, verify_open_dir_trust,
+};
 use grdr_wire::floor_bin::{
     FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
 };
@@ -36,21 +38,31 @@ use grdr_hook::offline_spool::{
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
+fn private_test_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = PathBuf::from(val);
+            if candidate.is_absolute()
+                && check_no_ancestor_symlinks(&candidate).is_ok()
+                && open_nofollow_dir(&candidate)
+                    .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn temp_state_dir(tag: &str) -> Result<PathBuf, Box<dyn Error>> {
     let n = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    #[cfg(unix)]
-    let base = ["XDG_RUNTIME_DIR", "HOME"]
-        .into_iter()
-        .find_map(|key| {
-            std::env::var_os(key).and_then(|val| {
-                let path = PathBuf::from(val);
-                (!path.as_os_str().is_empty() && path.is_absolute()).then_some(path)
-            })
-        })
-        .unwrap_or_else(std::env::temp_dir);
-    #[cfg(not(unix))]
-    let base = std::env::temp_dir();
-    let dir = base.join(format!(".grdr-hook-{tag}-{}-{n}", std::process::id()));
+    let dir = private_test_base_dir().join(format!(".grdr-hook-{tag}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     create_private_dir_all(&dir)?;
     Ok(dir)

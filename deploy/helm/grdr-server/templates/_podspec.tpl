@@ -60,10 +60,18 @@ initContainers:
         subPath: ca.crt
         readOnly: true
       {{- end }}
-      {{- if (trim .Values.storage.objectStore.existingSecret) }}
-      - name: object-store-secret
-        mountPath: /etc/grdr/secrets/object-store
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console
         readOnly: true
+      {{- if .Values.operator.enabled }}
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator
+        readOnly: true
+      {{- if trim .Values.operator.clientCA.existingSecret }}
+      - name: operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca
+        readOnly: true
+      {{- end }}
       {{- end }}
       {{- if (trim .Values.storage.nats.existingSecret) }}
       - name: nats-secret
@@ -189,15 +197,18 @@ containers:
         subPath: ca.crt
         readOnly: true
       {{- end }}
-      {{- if (trim .Values.operator.existingSecret) }}
-      - name: operator-secret
-        mountPath: /etc/grdr/secrets/operator
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console
+        readOnly: true
+      {{- if .Values.operator.enabled }}
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator
+        readOnly: true
+      {{- if trim .Values.operator.clientCA.existingSecret }}
+      - name: operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca
         readOnly: true
       {{- end }}
-      {{- if (trim .Values.storage.objectStore.existingSecret) }}
-      - name: object-store-secret
-        mountPath: /etc/grdr/secrets/object-store
-        readOnly: true
       {{- end }}
       {{- if (trim .Values.storage.nats.existingSecret) }}
       - name: nats-secret
@@ -243,17 +254,21 @@ volumes:
     configMap:
       name: {{ trim .Values.secrets.privateCAConfigMap }}
   {{- end }}
-  {{- if (trim .Values.operator.existingSecret) }}
-  - name: operator-secret
+  - name: server-tls
     secret:
-      secretName: {{ trim .Values.operator.existingSecret }}
-      defaultMode: 0400
+      secretName: {{ include "grdr-server.consoleTlsSecret" . | quote }}
+      defaultMode: 0440
+  {{- if .Values.operator.enabled }}
+  - name: operator-tls
+    secret:
+      secretName: {{ include "grdr-server.operatorTlsSecret" . | quote }}
+      defaultMode: 0440
+  {{- if trim .Values.operator.clientCA.existingSecret }}
+  - name: operator-client-ca
+    secret:
+      secretName: {{ trim .Values.operator.clientCA.existingSecret | quote }}
+      defaultMode: 0440
   {{- end }}
-  {{- if (trim .Values.storage.objectStore.existingSecret) }}
-  - name: object-store-secret
-    secret:
-      secretName: {{ trim .Values.storage.objectStore.existingSecret }}
-      defaultMode: 0400
   {{- end }}
   {{- if (trim .Values.storage.nats.existingSecret) }}
   - name: nats-secret
@@ -313,6 +328,10 @@ volumes:
       name: {{ trim .Values.storage.objectStore.existingSecret }}
       key: secret-key
       optional: true
+{{- end }}
+{{- if (trim .Values.secrets.privateCAConfigMap) }}
+- name: SSL_CERT_FILE
+  value: "/etc/grdr/certs/ca.crt"
 {{- end }}
 {{- with .Values.extraEnv }}
 {{- toYaml . | nindent 0 }}

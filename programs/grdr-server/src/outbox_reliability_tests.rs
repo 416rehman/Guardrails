@@ -355,14 +355,15 @@ fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
     use clap::Parser as _;
     use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresSslMode};
 
-    let dir = std::env::temp_dir().join(format!("grdr-migrate-boot-test-{}", std::process::id()));
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("grdr-migrate-boot-test-{}", std::process::id()));
     crate::boot_config::create_private_scratch_dir(&dir);
     let dsn_file = dir.join("postgres.dsn");
     let ca_file = dir.join("ca.pem");
     let cfg_file = dir.join("server.toml");
-    std::fs::write(
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &dsn_file,
-        "postgres://migrator:secret@db.example.invalid:5432/grdr?sslmode=verify-full\n",
+        b"postgres://migrator:secret@db.example.invalid:5432/grdr?sslmode=verify-full\n",
     )
     .unwrap();
     std::fs::write(
@@ -400,14 +401,22 @@ fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
     .unwrap();
     assert!(args.postgres_migration_dsn_stdin);
     let boot = args.boot.resolve(&|_| None).unwrap();
-    let config =
-        crate::startup::prepare_postgres_migration_config(&boot, args.postgres_dsn).unwrap();
+    let config = crate::startup::prepare_postgres_migration_config(
+        &boot,
+        args.postgres_dsn
+            .map(crate::auth::SecretToken::expose_for_boot),
+    )
+    .unwrap();
     assert_eq!(config.ssl_mode, PostgresSslMode::VerifyFull);
     assert!(config.ca_cert_pem.is_some());
 
     let err = crate::startup::prepare_postgres_migration_config(
         &boot,
-        Some("postgres://migrator:secret@db.example.invalid:5432/grdr?sslmode=require".into()),
+        Some(
+            "postgres://migrator:secret@db.example.invalid:5432/grdr?sslmode=require"
+                .to_owned()
+                .into(),
+        ),
     )
     .unwrap_err();
     assert_eq!(err.code, CODE_PG_CONFIG);
@@ -416,29 +425,11 @@ fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
 
 #[test]
 fn outbox_shared_key_reads_configured_boot_path() {
-    use std::io::Write as _;
-
-    let dir =
-        std::env::temp_dir().join(format!("grdr-outbox-key-boot-test-{}", std::process::id()));
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("grdr-outbox-key-boot-test-{}", std::process::id()));
     crate::boot_config::create_private_scratch_dir(&dir);
     let key_file = dir.join("outbox.key");
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .read(true)
-            .open(&key_file)
-            .unwrap();
-        file.write_all(&[9_u8; 32]).unwrap();
-        file.flush().unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            file.set_permissions(std::fs::Permissions::from_mode(0o400))
-                .unwrap();
-        }
-    }
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&key_file, &[9_u8; 32]).unwrap();
     super::bootstrap::read_shared_key(Some(&key_file)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

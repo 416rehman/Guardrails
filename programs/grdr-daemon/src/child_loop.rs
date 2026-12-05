@@ -33,7 +33,20 @@ const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "HOME",
     "XDG_RUNTIME_DIR",
     "RUST_LOG",
+    grdr_crypto::FIPS_REQUIRE_VALIDATED_ENV,
 ];
+
+pub(crate) struct UplinkArgSpec<'a> {
+    pub state_dir: &'a Path,
+    pub device_id: &'a str,
+    pub server: Option<&'a str>,
+    pub isolated: bool,
+    pub protected: bool,
+    pub deployment_id: Option<&'a str>,
+    pub pinned_keys: &'a [String],
+    pub spki_pins: &'a [String],
+    pub tls_ca_file: Option<&'a Path>,
+}
 
 pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
     SAFE_ENV_ALLOWLIST
@@ -170,7 +183,9 @@ fn supervise_engine_slot(
                 slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
             }
             if let Ok(mut data) = state.inner.lock() {
-                data.degraded_reason = reason;
+                if !data.lifecycle.is_recovery() {
+                    data.degraded_reason = reason;
+                }
                 for rule_id in fail_closed_ids {
                     data.forced_deny_rule_ids.insert(rule_id);
                 }
@@ -210,7 +225,9 @@ fn supervise_engine_slot(
             }
             Err(err) => {
                 tracing::warn!(error = %err, "engine respawn attempt failed; retaining spec for backoff");
-                if let Ok(mut data) = state.inner.lock() {
+                if let Ok(mut data) = state.inner.lock()
+                    && !data.lifecycle.is_recovery()
+                {
                     data.degraded_reason = format!(
                         "engine-respawn-failed:{}",
                         crate::dir_guard::scrub_p8_text(&err.to_string())
@@ -313,48 +330,42 @@ pub(crate) fn build_engine_args(
     args
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_uplink_args(
-    state_dir: &Path,
-    device_id: &str,
-    server: Option<&str>,
-    isolated: bool,
-    protected: bool,
-    deployment_id: Option<&str>,
-    pinned_keys: &[String],
-    spki_pins: &[String],
-) -> Vec<String> {
-    let staging = state_dir.join("uplink-staging");
+pub(crate) fn build_uplink_args(spec: UplinkArgSpec<'_>) -> Vec<String> {
+    let staging = spec.state_dir.join("uplink-staging");
     let mut args = vec![
         "daemon-worker".to_string(),
         "--staging-root".to_string(),
         staging.display().to_string(),
         "--device-id".to_string(),
-        device_id.to_string(),
+        spec.device_id.to_string(),
     ];
-    if isolated {
+    if spec.isolated {
         args.push("--isolated".to_string());
     }
-    if protected {
+    if spec.protected {
         args.push("--protected".to_string());
     }
-    if let Some(srv) = server {
+    if let Some(srv) = spec.server {
         args.push("--server".to_string());
         args.push(srv.to_string());
         args.push("--allow".to_string());
         args.push(srv.to_string());
     }
-    if let Some(dep) = deployment_id {
+    if let Some(dep) = spec.deployment_id {
         args.push("--deployment-id".to_string());
         args.push(dep.to_string());
-        for pk in pinned_keys {
+        for pk in spec.pinned_keys {
             args.push("--pinned-key".to_string());
             args.push(pk.clone());
         }
     }
-    for pin in spki_pins {
+    for pin in spec.spki_pins {
         args.push("--spki-pin".to_string());
         args.push(pin.clone());
+    }
+    if let Some(ca_file) = spec.tls_ca_file {
+        args.push("--tls-ca-file".to_string());
+        args.push(ca_file.display().to_string());
     }
     args
 }
@@ -565,5 +576,13 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn safe_env_allowlist_preserves_fips_mode_var() {
+        assert!(
+            SAFE_ENV_ALLOWLIST.contains(&grdr_crypto::FIPS_REQUIRE_VALIDATED_ENV),
+            "uplink and child processes must inherit FIPS enforcement policy"
+        );
     }
 }

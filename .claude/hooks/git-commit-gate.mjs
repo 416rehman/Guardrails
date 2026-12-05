@@ -142,32 +142,38 @@ function isRevertTemplateFile(msgPath, rootDir) {
   }
 }
 
-const HOOK_HANDLERS = {
-  "pre-commit": (rootDir, _args, env) => evaluateCommitScopeGate(collectStagedGateScope(rootDir, "commit"), env),
-  "pre-merge-commit": (rootDir, _args, env) => evaluateCommitScopeGate(collectStagedGateScope(rootDir, "merge"), env),
-  "pre-applypatch": (rootDir, _args, env) => evaluateCommitScopeGate(collectStagedGateScope(rootDir, "am"), env),
-  "commit-msg": (rootDir, args) => checkMessageFile(args[0], rootDir, hasGitSentinelRef("CHERRY_PICK_HEAD", rootDir) ? "cherry-pick" : "commit"),
-  "applypatch-msg": (rootDir, args) => checkMessageFile(args[0], rootDir, "am"),
-  "prepare-commit-msg": (rootDir, args, env) => {
-    const isRevert =
-      hasGitSentinelRef("REVERT_HEAD", rootDir) ||
-      ((args[1] === "message" || args[1] === "merge") && isRevertTemplateFile(args[0], rootDir));
-    const isCherryPick = hasGitSentinelRef("CHERRY_PICK_HEAD", rootDir);
-    if (!isRevert && !isCherryPick) return [];
-    const mode = isRevert ? "revert" : "cherry-pick";
-    return [
-      ...evaluateCommitScopeGate(collectStagedGateScope(rootDir, mode), env),
-      ...checkMessageFile(args[0], rootDir, mode),
-    ];
-  },
-  "post-rewrite": (rootDir, args, env, stdinText) => evaluatePostRewrite(rootDir, args[0] ?? "rebase", stdinText, env),
-};
-
 export function evaluateGitHook(hookName, args = [], { cwd = process.cwd(), env = process.env, stdinText = "" } = {}) {
-  const handler = HOOK_HANDLERS[hookName];
-  if (!handler) return [];
-  const rootDir = resolveRepoRoot(cwd);
-  return handler(rootDir, args, env, stdinText);
+  switch (hookName) {
+    case "pre-commit":
+      return evaluateCommitScopeGate(collectStagedGateScope(resolveRepoRoot(cwd), "commit"), env);
+    case "pre-merge-commit":
+      return evaluateCommitScopeGate(collectStagedGateScope(resolveRepoRoot(cwd), "merge"), env);
+    case "pre-applypatch":
+      return evaluateCommitScopeGate(collectStagedGateScope(resolveRepoRoot(cwd), "am"), env);
+    case "commit-msg": {
+      const rootDir = resolveRepoRoot(cwd);
+      return checkMessageFile(args[0], rootDir, hasGitSentinelRef("CHERRY_PICK_HEAD", rootDir) ? "cherry-pick" : "commit");
+    }
+    case "applypatch-msg":
+      return checkMessageFile(args[0], resolveRepoRoot(cwd), "am");
+    case "prepare-commit-msg": {
+      const rootDir = resolveRepoRoot(cwd);
+      const isRevert =
+        hasGitSentinelRef("REVERT_HEAD", rootDir) ||
+        ((args[1] === "message" || args[1] === "merge") && isRevertTemplateFile(args[0], rootDir));
+      const isCherryPick = hasGitSentinelRef("CHERRY_PICK_HEAD", rootDir);
+      if (!isRevert && !isCherryPick) return [];
+      const mode = isRevert ? "revert" : "cherry-pick";
+      return [
+        ...evaluateCommitScopeGate(collectStagedGateScope(rootDir, mode), env),
+        ...checkMessageFile(args[0], rootDir, mode),
+      ];
+    }
+    case "post-rewrite":
+      return evaluatePostRewrite(resolveRepoRoot(cwd), args[0] ?? "rebase", stdinText, env);
+    default:
+      return [];
+  }
 }
 
 export function runGitHookEntry(hookName, args = [], { cwd = process.cwd(), env = process.env } = {}) {

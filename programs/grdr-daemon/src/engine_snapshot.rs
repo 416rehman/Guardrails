@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Encrypted `engine.snapshot` persistence with monotonic signed HWM, control-plane
-//! `snapshot_sync`/`trust_keys_sync` spawn sequencing, and bounded `findings-spool.jsonl` sinks.
+//! Encrypted `engine.snapshot` persistence with monotonic signed HWM and control-plane
+//! `snapshot_sync`/`trust_keys_sync` spawn sequencing.
 
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{SigningKeypair, open_token, seal_token, sha256_hex, verify_bytes};
@@ -16,13 +16,13 @@ use grdr_peer_os::fs_open::{
 };
 use grdr_store_local::daemon_codecs::encode_pack_json;
 use grdr_store_local::fs_hardening::{
-    atomic_write_private_in_verified_dir, is_symlink_or_reparse, open_nofollow_append_create,
-    redact_path_label,
+    atomic_write_private_in_verified_dir, is_symlink_or_reparse, redact_path_label,
 };
 use grdr_wire::messages::EngineAuthoredRecord;
 use serde::{Deserialize, Serialize};
 
 use crate::dir_guard::{ensure_dir_secure, scrub_p8_json_bytes};
+pub(crate) use crate::engine_findings::append_daemon_finding;
 use crate::intel_packs::sync_org_intel_packs;
 use crate::state::DaemonState;
 use crate::supervisor::SupervisedChild;
@@ -31,9 +31,6 @@ const ENGINE_STATE_SUBDIR: &str = "engine-state";
 const SNAPSHOT_FILE_NAME: &str = "engine.snapshot";
 const SNAPSHOT_HWM_FILE_NAME: &str = "engine-snapshot-hwm.sig";
 const COMPILED_DOWN_FILE_NAME: &str = "compiled-down.json";
-const FINDINGS_LOG_FILE_NAME: &str = "findings-spool.jsonl";
-const FINDINGS_ROTATED_1: &str = "findings-spool.jsonl.1";
-const FINDINGS_ROTATED_2: &str = "findings-spool.jsonl.2";
 const SNAPSHOT_AEAD_DOMAIN: &str = "grdr.daemon.engine-snapshot.v2";
 const SNAPSHOT_HWM_DOMAIN: &str = "grdr.daemon.engine-snapshot-hwm.v1";
 const SNAPSHOT_MAC_KEY_DOMAIN: &str = "grdr.daemon.engine-snapshot-mac.v1";
@@ -43,8 +40,6 @@ const ENGINE_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 const ENGINE_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
 const MAX_SNAPSHOT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_HWM_FILE_BYTES: u64 = 16 * 1024;
-const MAX_FINDING_LINE_BYTES: usize = 64 * 1024;
-const MAX_FINDINGS_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SnapshotRestoreWire {
@@ -209,11 +204,13 @@ pub(crate) fn initialize_engine_child(
         trusted_keys,
         engine_keys,
         bundle,
+        in_recovery,
     ) = {
         let guard = state
             .inner
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
+        let in_recovery = guard.lifecycle.is_recovery();
         let mut pack_blobs = Vec::with_capacity(guard.packs.len());
         for pack in &guard.packs {
             pack_blobs.push(encode_pack_json(pack).map_err(|e| e.to_string())?);
@@ -226,9 +223,18 @@ pub(crate) fn initialize_engine_child(
             guard.device_id.clone(),
             guard.epoch,
             pack_blobs,
-            keys_without_kernel_object(&guard.trusted_keys),
-            engine_verification_keys(&guard),
+            if in_recovery {
+                Vec::new()
+            } else {
+                keys_without_kernel_object(&guard.trusted_keys)
+            },
+            if in_recovery {
+                Vec::new()
+            } else {
+                engine_verification_keys(&guard)
+            },
             bundle,
+            in_recovery,
         )
     };
 
@@ -240,6 +246,10 @@ pub(crate) fn initialize_engine_child(
     child
         .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, trust_payload)
         .map_err(|e| e.to_string())?;
+
+    if in_recovery {
+        return child.send_bundle(bundle).map_err(|e| e.to_string());
+    }
 
     sync_org_intel_packs(child, state, &data_dir, &trusted_keys);
 
@@ -314,19 +324,28 @@ pub(crate) fn persist_auxiliary_authored_record(
     signing_key: &SigningKeypair,
     device_id: &str,
     epoch: u64,
+    allow_snapshot_writes: bool,
     rec: &EngineAuthoredRecord,
 ) -> Result<(), String> {
     let eng_dir = engine_state_dir(state_dir);
     match rec.record_type.as_str() {
-        "engine_snapshot" => persist_encrypted_engine_snapshot(
-            data_dir,
-            state_dir,
-            signing_key,
-            device_id,
-            epoch,
-            &rec.payload,
-        ),
+        "engine_snapshot" => {
+            if !allow_snapshot_writes {
+                return Ok(());
+            }
+            persist_encrypted_engine_snapshot(
+                data_dir,
+                state_dir,
+                signing_key,
+                device_id,
+                epoch,
+                &rec.payload,
+            )
+        }
         "compiled_down" => {
+            if !allow_snapshot_writes {
+                return Ok(());
+            }
             ensure_dir_secure(&eng_dir, false)?;
             atomic_write_private_in_verified_dir(
                 &eng_dir.join(COMPILED_DOWN_FILE_NAME),
@@ -335,78 +354,10 @@ pub(crate) fn persist_auxiliary_authored_record(
         }
         "detection_finding" => {
             let scrubbed = scrub_p8_json_bytes(&rec.payload);
-            append_finding_jsonl(&eng_dir, &scrubbed)
+            crate::engine_findings::append_finding_jsonl(&eng_dir, &scrubbed)
         }
         _ => Ok(()),
     }
-}
-
-pub(crate) fn append_daemon_finding(
-    state_dir: &Path,
-    finding: &grdr_model::Finding,
-) -> Result<(), String> {
-    let line = serde_json::to_vec(finding).map_err(|e| format!("encode finding: {e}"))?;
-    let eng_dir = engine_state_dir(state_dir);
-    ensure_dir_secure(&eng_dir, false)?;
-    append_finding_jsonl(&eng_dir, &scrub_p8_json_bytes(&line))
-}
-
-fn append_finding_jsonl(eng_dir: &Path, payload: &[u8]) -> Result<(), String> {
-    if payload.is_empty() || payload.len() > MAX_FINDING_LINE_BYTES {
-        return Err("finding payload empty or exceeds 64 KiB cap".to_owned());
-    }
-    if payload.contains(&b'\n') || payload.contains(&b'\r') {
-        return Err("finding payload contains disallowed newline byte".to_owned());
-    }
-    ensure_dir_secure(eng_dir, false)?;
-    let path = eng_dir.join(FINDINGS_LOG_FILE_NAME);
-    check_no_ancestor_symlinks(&path).map_err(|e| e.to_string())?;
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        if is_symlink_or_reparse(&meta) || !meta.is_file() {
-            return Err(format!(
-                "refusing symlink or non-regular file at {}",
-                redact_path_label(&path)
-            ));
-        }
-        if meta.len() >= MAX_FINDINGS_LOG_BYTES {
-            let r1 = eng_dir.join(FINDINGS_ROTATED_1);
-            let r2 = eng_dir.join(FINDINGS_ROTATED_2);
-            check_no_ancestor_symlinks(&r1).map_err(|e| e.to_string())?;
-            check_no_ancestor_symlinks(&r2).map_err(|e| e.to_string())?;
-            match std::fs::symlink_metadata(&r1) {
-                Ok(r1_meta) => {
-                    if is_symlink_or_reparse(&r1_meta) || !r1_meta.is_file() {
-                        return Err(format!(
-                            "refusing symlink or non-regular rotated log at {}",
-                            redact_path_label(&r1)
-                        ));
-                    }
-                    std::fs::rename(&r1, &r2).map_err(|e| format!("rotate finding log .2: {e}"))?;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => {
-                    return Err(format!(
-                        "stat rotated log {}: {err}",
-                        redact_path_label(&r1)
-                    ));
-                }
-            }
-            if let Ok(r2_meta) = std::fs::symlink_metadata(&r2)
-                && (is_symlink_or_reparse(&r2_meta) || !r2_meta.is_file())
-            {
-                return Err(format!(
-                    "refusing symlink or non-regular rotated log at {}",
-                    redact_path_label(&r2)
-                ));
-            }
-            std::fs::rename(&path, &r1).map_err(|e| format!("rotate finding log .1: {e}"))?;
-        }
-    }
-    let mut file =
-        open_nofollow_append_create(&path).map_err(|e| format!("open findings log: {e}"))?;
-    file.write_all(payload)
-        .and_then(|()| file.write_all(b"\n"))
-        .map_err(|e| format!("write finding entry: {e}"))
 }
 
 pub(crate) fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {

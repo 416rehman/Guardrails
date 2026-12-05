@@ -200,6 +200,7 @@
         "enabled": { "type": "boolean" },
         "className": { "type": "string" },
         "host": { "type": "string" },
+        "proxyTlsExistingSecret": { "type": "string" },
         "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
         "tls": {
           "type": "object",
@@ -249,6 +250,7 @@
               }
             },
             "allowNamespaces": { "type": "array", "items": { "type": "string" } },
+            "proxyTlsExistingSecret": { "type": "string" },
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
             "tls": {
               "type": "object",
@@ -267,6 +269,7 @@
           "required": ["existingSecret"],
           "properties": { "existingSecret": { "type": "string" } }
         },
+        "tlsExistingSecret": { "type": "string" },
         "existingSecret": { "type": "string" }
       }
     },
@@ -352,9 +355,10 @@
     "secrets": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bootstrapExistingSecret", "privateCAConfigMap"],
+      "required": ["bootstrapExistingSecret", "tlsExistingSecret", "privateCAConfigMap"],
       "properties": {
         "bootstrapExistingSecret": { "type": "string" },
+        "tlsExistingSecret": { "type": "string" },
         "privateCAConfigMap": { "type": "string" },
         "outboxExistingSecret": { "type": "string" }
       }

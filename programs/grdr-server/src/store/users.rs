@@ -374,7 +374,7 @@ impl AppState {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("console-admin")
+            .unwrap_or(crate::auth::CONSOLE_ADMIN_ID)
             .to_string();
 
         let identity_mode = input.identity_mode.unwrap_or(guard.privacy.identity_mode);

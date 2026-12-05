@@ -127,8 +127,10 @@ fn resolve_cli_schema_inputs(
 
     let settings = BootSettings::load_installed(cli.config, env, &verify_boot_file_trust)?;
     let boot = settings.resolve()?;
-    let (database_dsn, ca_pem) =
-        boot.resolve_database_and_ca(cli.postgres_dsn.map(str::to_owned), &verify_boot_file_trust)?;
+    let (database_dsn, ca_pem) = boot.resolve_database_and_ca(
+        cli.postgres_dsn.map(|s| Zeroizing::new(s.to_owned())),
+        &verify_boot_file_trust,
+    )?;
     let migration_dsn = cli.migration_dsn.map(|s| Zeroizing::new(s.to_owned()));
 
     if let Some(dir) = cli.data_dir {

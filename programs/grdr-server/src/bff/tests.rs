@@ -258,7 +258,7 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
 
 #[test]
 fn the_operator_hostname_cannot_be_the_console_public_hostname() {
-    let boot_with_url = |url: Option<&str>| {
+    let boot_with = |url: Option<&str>, operator_host: Option<&str>| {
         let mut settings = grdr_server_config::BootSettings::load(
             None,
             &|_| None,
@@ -268,6 +268,9 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
         if let Some(url) = url {
             settings.set("server.public_url", url).unwrap();
         }
+        if let Some(host) = operator_host {
+            settings.set("server.operator.host", host).unwrap();
+        }
         settings.resolve().unwrap()
     };
     let app = app();
@@ -276,23 +279,28 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
     let addr: std::net::SocketAddr = "127.0.0.1:8787".parse().unwrap();
     let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
     let configured = format!("https://{OPERATOR}:8443");
+    let trailing_dot = format!("https://{OPERATOR}.:8443");
     let mut listeners = super::config::Listeners {
         console: None,
         operator: Some(operator),
     };
     assert!(
-        super::config::console_public_url(&listeners, &boot_with_url(Some(&configured)), addr)
+        super::config::console_public_url(&listeners, &boot_with(Some(&configured), None), addr)
+            .is_err()
+    );
+    assert!(
+        super::config::console_public_url(&listeners, &boot_with(Some(&trailing_dot), None), addr)
             .is_err()
     );
     listeners.console = Some(console);
     assert_eq!(
-        super::config::console_public_url(&listeners, &boot_with_url(None), addr).unwrap(),
+        super::config::console_public_url(&listeners, &boot_with(None, None), addr).unwrap(),
         format!("https://{SHOP}")
     );
     assert!(
         super::config::console_public_url(
             &listeners,
-            &boot_with_url(Some("https://different.example.test")),
+            &boot_with(Some("https://different.example.test"), None),
             addr
         )
         .is_err()
@@ -309,16 +317,61 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
     assert_eq!(
         super::config::console_public_url(
             &local_listeners,
-            &boot_with_url(Some("https://console.example.invalid")),
+            &boot_with(Some("https://console.example.invalid"), None),
             addr
         )
         .unwrap(),
         "https://console.example.invalid"
     );
     assert_eq!(
-        super::config::console_public_url(&local_listeners, &boot_with_url(None), addr).unwrap(),
+        super::config::console_public_url(&local_listeners, &boot_with(None, None), addr).unwrap(),
         "http://127.0.0.1:8787"
     );
+    assert!(
+        super::config::console_public_url(
+            &local_listeners,
+            &boot_with(None, Some("localhost")),
+            addr
+        )
+        .is_err()
+    );
+
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-bff-distinct-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    for (body, local_launch) in [
+        (
+            r#"{"console":{"origin":"https://Example.test."},"operator":{"origin":"https://example.test"}}"#,
+            false,
+        ),
+        (r#"{"operator":{"origin":"https://localhost"}}"#, true),
+        (
+            r#"{"console":{"origin":"https://[::ffff:127.0.0.1]:8443"},"operator":{"origin":"https://localhost"}}"#,
+            false,
+        ),
+    ] {
+        std::fs::write(&auth_path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(matches!(
+            super::config::load(
+                &app,
+                Some(&auth_path),
+                grdr_ports::ProfileKind::Embedded,
+                addr,
+                op_addr,
+                local_launch,
+            ),
+            Err(Error::Invalid)
+        ));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -350,8 +403,8 @@ async fn a_session_and_its_revocation_survive_reopening_the_embedded_store() {
 
 #[test]
 fn browser_auth_and_saml_metadata_files_enforce_trust_and_size_limits() {
-    let dir =
-        std::env::temp_dir().join(format!("grdr-bff-trust-{}", uuid::Uuid::now_v7().simple()));
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("grdr-bff-trust-{}", uuid::Uuid::now_v7().simple()));
     crate::boot_config::create_private_scratch_dir(&dir);
     let auth_path = dir.join("browser-auth.json");
     std::fs::write(&auth_path, "{}").unwrap();
@@ -636,7 +689,7 @@ mod security_audit_e2e {
 
     impl TempMetadataFile {
         fn write(name: &str, contents: &str) -> Self {
-            let dir = std::env::temp_dir()
+            let dir = crate::boot_config::private_test_base_dir()
                 .join(format!("grdr-bff-{name}-{}", uuid::Uuid::now_v7().simple()));
             crate::boot_config::create_private_scratch_dir(&dir);
             let path = dir.join(format!("{name}.xml"));
@@ -1747,6 +1800,90 @@ mod security_audit_e2e {
         )
         .await;
         assert_eq!(stale_resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn validate_accounts_and_bootstrap_match_principals_plane_scope_and_id_rules() {
+        let state = app();
+        let console = realm(&state, AuthPlane::Console, SHOP);
+        let operator = realm(&state, AuthPlane::Operator, OPERATOR);
+
+        let empty_scopes = BTreeMap::from([(
+            "sub-empty".into(),
+            Account {
+                id: "acc_alice".into(),
+                tenant: state.org_id().to_string(),
+                scopes: vec![],
+            },
+        )]);
+        assert!(config::validate_accounts(&console, &empty_scopes).is_ok());
+
+        for bad_console in [
+            Account {
+                id: "acc_alice".into(),
+                tenant: state.org_id().to_string(),
+                scopes: vec!["".into()],
+            },
+            Account {
+                id: "acc_alice".into(),
+                tenant: state.org_id().to_string(),
+                scopes: vec!["policy:*".into()],
+            },
+            Account {
+                id: "acc_alice".into(),
+                tenant: state.org_id().to_string(),
+                scopes: vec!["policy: read".into()],
+            },
+        ] {
+            let accounts = BTreeMap::from([("sub-bad".into(), bad_console)]);
+            assert!(config::validate_accounts(&console, &accounts).is_err());
+        }
+        let reserved_console = BTreeMap::from([(
+            "sub-admin".into(),
+            Account {
+                id: crate::auth::CONSOLE_ADMIN_ID.to_ascii_uppercase(),
+                tenant: state.org_id().to_string(),
+                scopes: vec!["overview:read".into()],
+            },
+        )]);
+        assert!(config::validate_accounts(&console, &reserved_console).is_err());
+
+        for bad_operator in [
+            Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["".into()],
+            },
+            Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["operator:bogus".into()],
+            },
+            Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["policy:*".into()],
+            },
+            Account {
+                id: "opr_BOOTSTRAP_OWNER".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["operator:read".into()],
+            },
+        ] {
+            let accounts = BTreeMap::from([("sub-bad-op".into(), bad_operator)]);
+            assert!(config::validate_accounts(&operator, &accounts).is_err());
+        }
+
+        assert!(bootstrap::is_bootstrap_account(&Account {
+            id: "opr_BOOTSTRAP_OWNER".into(),
+            tenant: "OPERATOR-REALM".into(),
+            scopes: vec!["operator:*".into()],
+        }));
+        assert!(!bootstrap::is_bootstrap_account(&Account {
+            id: "opr_alice".into(),
+            tenant: OPERATOR_TENANT.into(),
+            scopes: vec!["operator:read".into()],
+        }));
     }
 
     #[tokio::test]

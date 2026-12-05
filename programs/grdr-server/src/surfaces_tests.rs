@@ -828,15 +828,17 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         .unwrap();
     let tokens = boot
         .resolve_tokens(
-            Some(CONSOLE_TOK.into()),
-            Some(OP_TOK.into()),
+            Some(CONSOLE_TOK.to_owned().into()),
+            Some(OP_TOK.to_owned().into()),
             None,
             &crate::boot_config::verify_boot_file_trust,
         )
         .unwrap();
     let sec = ServerSecurityConfig {
-        api_token: tokens.api.map(|token| token.to_string()),
-        operator_token: tokens.operator.map(|token| token.to_string()),
+        api_token: tokens.api.map(crate::auth::SecretToken::from_zeroizing),
+        operator_token: tokens
+            .operator
+            .map(crate::auth::SecretToken::from_zeroizing),
         ..test_security()
     };
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());

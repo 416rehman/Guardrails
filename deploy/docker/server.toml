@@ -2,7 +2,7 @@
 data_dir = "/var/lib/grdr"
 
 [server.api]
-listen = "0.0.0.0:8787"
+listen = "0.0.0.0:8443"
 web_dir = "/usr/share/grdr/web"
 
 [server.operator]

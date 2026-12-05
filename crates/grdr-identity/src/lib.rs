@@ -35,6 +35,7 @@ pub mod phantom;
 pub mod pseudonym;
 pub mod registry_correlation;
 pub mod secret_store;
+pub mod snapshot_sealing;
 pub mod spiffe;
 pub mod ssh_agent;
 pub mod standards_adapters;
@@ -46,6 +47,8 @@ pub mod vault_types;
 mod dpapi;
 #[cfg(windows)]
 mod dpapi_fs;
+#[cfg(windows)]
+mod dpapi_sid;
 #[cfg(target_os = "linux")]
 mod linux_keyring;
 
@@ -83,6 +86,9 @@ pub use pseudonym::{
 pub use secret_store::{
     BoxFuture, DpapiSecretStore, KeychainSecretStore, LinuxKernelKeyringStore, SecretBytes,
     SecretStore, SecretStoreKind,
+};
+pub use snapshot_sealing::{
+    SealingKeyCustody, SnapshotSealingKey, SnapshotSealingRequest, resolve_snapshot_sealing_key,
 };
 pub use spiffe::{
     AgentLifecycle, AttestationEvidence, ContainmentMode, IdentityProof, LocalAttestation,
