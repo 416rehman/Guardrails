@@ -33,14 +33,16 @@ function initTempRepo(t) {
   return { dir, git };
 }
 
-test(".claude/settings.json registers screenshot-ban.mjs under Bash|PowerShell PreToolUse", () => {
+test(".claude/settings.json runs the screenshot ban on every Bash|PowerShell PreToolUse", () => {
   const settings = JSON.parse(readFileSync(join(REPO_ROOT, ".claude/settings.json"), "utf8"));
   const bashMatcher = settings.hooks?.PreToolUse?.find((entry) => entry.matcher === "Bash|PowerShell");
   assert.ok(bashMatcher, "expected Bash|PowerShell PreToolUse matcher");
   assert.ok(
-    bashMatcher.hooks?.some((h) => h.type === "command" && h.command.includes("screenshot-ban.mjs")),
-    "expected screenshot-ban.mjs in Bash|PowerShell hooks",
+    bashMatcher.hooks?.some((h) => h.type === "command" && h.command.includes("pre-tool-use.mjs")),
+    "expected the combined pre-tool-use.mjs in Bash|PowerShell hooks",
   );
+  const combined = readFileSync(join(HERE, "pre-tool-use.mjs"), "utf8");
+  assert.match(combined, /from "\.\/screenshot-ban\.mjs"/, "expected pre-tool-use.mjs to run the screenshot ban");
 });
 
 test("findCommittedScreenshots matches web, desktop, root, and nested __screenshots__ paths", () => {
