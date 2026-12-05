@@ -1,0 +1,708 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Fleet-wide Activity reads over one shared Lens, each answer stating its Coverage.
+syntax = "proto3";
+
+package grdr.api.activity.v1alpha1;
+
+import "grdr/common/v1alpha1/coverage.proto";
+import "grdr/common/v1alpha1/enums.proto";
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/resources.proto";
+import "grdr/common/v1alpha1/types.proto";
+
+// Kind of value a registry field holds.
+enum FieldValueType {
+  // Unspecified value type.
+  FIELD_VALUE_TYPE_UNSPECIFIED = 0;
+  // Free text.
+  FIELD_VALUE_TYPE_TEXT = 1 [(grdr.common.v1alpha1.wire_name) = "text"];
+  // One of a closed set of values listed in `ActivityField.values`.
+  FIELD_VALUE_TYPE_ENUM = 2 [(grdr.common.v1alpha1.wire_name) = "enum"];
+  // True or false.
+  FIELD_VALUE_TYPE_BOOL = 3 [(grdr.common.v1alpha1.wire_name) = "bool"];
+  // Unsigned integer.
+  FIELD_VALUE_TYPE_NUMBER = 4 [(grdr.common.v1alpha1.wire_name) = "number"];
+  // RFC 3339 timestamp.
+  FIELD_VALUE_TYPE_TIME = 5 [(grdr.common.v1alpha1.wire_name) = "time"];
+}
+
+// Quantity an aggregate reports per bucket and group.
+enum Measure {
+  // Unspecified measure.
+  MEASURE_UNSPECIFIED = 0;
+  // Number of events.
+  MEASURE_EVENTS = 1 [(grdr.common.v1alpha1.wire_name) = "events"];
+  // Number of distinct sessions.
+  MEASURE_SESSIONS = 2 [(grdr.common.v1alpha1.wire_name) = "sessions"];
+  // Number of distinct devices.
+  MEASURE_DEVICES = 3 [(grdr.common.v1alpha1.wire_name) = "devices"];
+}
+
+// Direction to page from an anchor.
+enum PageDirection {
+  // Unspecified direction; read forward.
+  PAGE_DIRECTION_UNSPECIFIED = 0;
+  // Events after the anchor, oldest first.
+  PAGE_DIRECTION_FORWARD = 1 [(grdr.common.v1alpha1.wire_name) = "forward"];
+  // Events before the anchor, newest first.
+  PAGE_DIRECTION_BACKWARD = 2 [(grdr.common.v1alpha1.wire_name) = "backward"];
+}
+
+// Kind of marker drawn on a session's time lane.
+enum SessionMarkerKind {
+  // Unspecified marker.
+  SESSION_MARKER_KIND_UNSPECIFIED = 0;
+  // A Block verdict.
+  SESSION_MARKER_KIND_BLOCK = 1 [(grdr.common.v1alpha1.wire_name) = "block"];
+  // An Ask verdict.
+  SESSION_MARKER_KIND_ASK = 2 [(grdr.common.v1alpha1.wire_name) = "ask"];
+  // A Watch hit: a rule in Watch mode that would have asked or blocked.
+  SESSION_MARKER_KIND_WATCH_HIT = 3 [(grdr.common.v1alpha1.wire_name) = "watch_hit"];
+  // An event linked to a Finding.
+  SESSION_MARKER_KIND_FINDING = 4 [(grdr.common.v1alpha1.wire_name) = "finding"];
+}
+
+// The caller's whole organisation.
+message OrganisationScope {
+  reserved 900 to 999;
+}
+
+// One device of the organisation.
+message DeviceScope {
+  // Device identifier.
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Population an Activity read covers.
+message ActivityScope {
+  // Unset means the caller's whole organisation.
+  oneof kind {
+    // The caller's whole organisation.
+    OrganisationScope organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // One device.
+    DeviceScope device = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  }
+  reserved 900 to 999;
+}
+
+// Absolute time range, start inclusive and end exclusive.
+message TimeRange {
+  // RFC 3339 start time.
+  string start_time = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 end time.
+  string end_time = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Window ending now, resolved by the server when the read runs.
+message RelativeWindow {
+  // Length of the window in seconds.
+  uint64 seconds = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The population every pane reads: scope, time and one AIP-160 filter.
+message Lens {
+  // Population scope.
+  ActivityScope scope = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Time window; unset means the organisation's default range.
+  oneof window {
+    // Absolute time range.
+    TimeRange time_range = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Window ending now.
+    RelativeWindow relative_window = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  }
+  // AIP-160 filter over filterable registry fields; time stays outside the filter.
+  string filter = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// One agent action with its decision, the row of every Activity read.
+message ActivityEvent {
+  // Event identifier.
+  string event_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time the decision was made.
+  string observed_time = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.sortable) = true];
+  // Verdict the action received.
+  grdr.common.v1alpha1.Verdict verdict = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_SHOWN, (grdr.common.v1alpha1.bubbleup) = true, (grdr.common.v1alpha1.rollup) = ROLLUP_GRAIN_HOUR];
+  // True when a rule in Watch mode would have asked or blocked.
+  bool watch_hit = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_SHOWN, (grdr.common.v1alpha1.rollup) = ROLLUP_GRAIN_HOUR];
+  // Agent harness name.
+  string agent_name = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_SHOWN, (grdr.common.v1alpha1.bubbleup) = true, (grdr.common.v1alpha1.rollup) = ROLLUP_GRAIN_HOUR];
+  // Class of the action.
+  grdr.common.v1alpha1.ActionClass action_class = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_SHOWN, (grdr.common.v1alpha1.bubbleup) = true, (grdr.common.v1alpha1.rollup) = ROLLUP_GRAIN_HOUR];
+  // Control point that saw the action.
+  grdr.common.v1alpha1.ControlPoint control_point = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_COLLAPSED, (grdr.common.v1alpha1.bubbleup) = true, (grdr.common.v1alpha1.rollup) = ROLLUP_GRAIN_HOUR];
+  // Mode of the rule that decided, when a rule decided.
+  grdr.common.v1alpha1.Mode mode_applied = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_COLLAPSED, (grdr.common.v1alpha1.bubbleup) = true, (grdr.common.v1alpha1.rollup) = ROLLUP_GRAIN_DAY];
+  // Rule that decided, empty when no rule matched.
+  string rule_id = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_COLLAPSED, (grdr.common.v1alpha1.bubbleup) = true, (grdr.common.v1alpha1.rollup) = ROLLUP_GRAIN_DAY];
+  // Pack of the rule that decided.
+  string pack_id = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_COLLAPSED];
+  // Structural signature of the target, computed at ingest without copying any of its characters.
+  string target_template = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.bubbleup) = true];
+  // True when the event is evidence of a Finding.
+  bool finding_linked = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_OPEN, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_COLLAPSED];
+  // Device identifier.
+  string device_id = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_PERSON_LINKED, (grdr.common.v1alpha1.facet) = FACET_VISIBILITY_COLLAPSED];
+  // Session identifier.
+  string session_id = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.groupable) = GROUPING_PERSON_LINKED];
+  // Turn of the session the action belongs to.
+  uint32 turn_index = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Receipt identifier.
+  string receipt_id = 16 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Attributed user identifier or pseudonym; filterable, never grouped, ranked or sorted.
+  string user_id = 17 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.filterable) = true];
+  // Attributed user display name.
+  string user_display = 18 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Action target; returned only by GetEvent under a content grant.
+  string target = 19 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT, (grdr.common.v1alpha1.sealable) = true];
+  // Redacted decision reason; returned only by GetEvent under a content grant.
+  string reason = 20 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT, (grdr.common.v1alpha1.sealable) = true];
+  reserved 900 to 999;
+}
+
+// Keyset position of an event in time order.
+message EventCursor {
+  // RFC 3339 time of the event.
+  string observed_time = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Event identifier breaking ties at the same time.
+  string event_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// One field of the Activity field registry.
+message ActivityField {
+  // Field name used in filters, group-bys and facets.
+  string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Value type.
+  FieldValueType value_type = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Values of an enum field, by wire name.
+  repeated string values = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Field may appear in the filter.
+  bool filterable = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Field may order results.
+  bool sortable = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Field may be a group-by key.
+  grdr.common.v1alpha1.Grouping groupable = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Facet rail visibility; facets are listed in registry order.
+  grdr.common.v1alpha1.FacetVisibility facet = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Field is ranked when a comparison names no dimensions.
+  bool bubbleup = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Finest roll-up grain that carries the field.
+  grdr.common.v1alpha1.RollupGrain rollup = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Privacy class of the field's values.
+  grdr.common.v1alpha1.SchemaDataClass data_class = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for GetActivitySchema.
+message GetActivitySchemaRequest {
+  reserved 900 to 999;
+}
+
+// Response for GetActivitySchema.
+message GetActivitySchemaResponse {
+  // Registry fields visible to the caller, in registry order.
+  repeated ActivityField fields = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Longest range the organisation retains, in seconds.
+  uint64 retention_seconds = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for SearchEvents.
+message SearchEventsRequest {
+  // Population to search.
+  Lens lens = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // `observed_time desc` (default) or `observed_time asc`.
+  string order_by = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Requested page size; bounded by the server.
+  uint32 page_size = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Continue after this event.
+  EventCursor after = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time to jump to; ignored when `after` is set.
+  string jump_to = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for SearchEvents.
+message SearchEventsResponse {
+  // Page of events; content fields are always empty.
+  repeated ActivityEvent events = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Cursor for the next page; unset on the last page.
+  EventCursor next = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Estimated number of matching events.
+  uint64 total_size_estimate = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Exactness of the answer.
+  grdr.common.v1alpha1.Coverage coverage = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Value of one measure.
+message MeasureValue {
+  // Measure reported.
+  Measure measure = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Value; zero when `suppressed` is set.
+  uint64 value = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// One group of an aggregate, optionally inside a time bucket.
+message AggregateRow {
+  // RFC 3339 start of the bucket; empty for totals.
+  string bucket_start = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Group key values, one per group-by field, by wire name.
+  repeated string key = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Measure values.
+  repeated MeasureValue values = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // The group is smaller than the organisation threshold and could single out a person; shown as "fewer than N".
+  bool suppressed = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Request for AggregateEvents.
+message AggregateEventsRequest {
+  // Population to aggregate.
+  Lens lens = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Time bucketing; unset returns totals only.
+  oneof bucketing {
+    // Bucket width in seconds.
+    uint64 interval_seconds = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Number of buckets the server fits to the range.
+    uint32 auto_buckets = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  }
+  // Group-by fields; at most two.
+  repeated string group_by = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Measures to report; empty means events.
+  repeated Measure measures = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Keep the largest groups only; zero means the server default.
+  uint32 top_k = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for AggregateEvents.
+message AggregateEventsResponse {
+  // Rows per bucket and group, in time order.
+  repeated AggregateRow rows = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Totals per group over the whole range.
+  repeated AggregateRow totals = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bucket width the server used, in seconds.
+  uint64 interval_seconds = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Exactness of the answer.
+  grdr.common.v1alpha1.Coverage coverage = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Count of one facet value.
+message FacetValue {
+  // Value by wire name.
+  string value = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Matching events; zero when `suppressed` is set.
+  uint64 count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Fewer events than the organisation threshold; shown as "fewer than N".
+  bool suppressed = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Top values of one facet.
+message FacetCounts {
+  // Facet field name.
+  string field = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Largest values, largest first.
+  repeated FacetValue values = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Matching events outside the listed values.
+  uint64 other_count = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Request for GetFacetCounts.
+message GetFacetCountsRequest {
+  // Population to count.
+  Lens lens = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Facet fields to count; only expanded facets.
+  repeated string facets = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Values per facet; zero means the server default.
+  uint32 top_k = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Count each facet without the filter's own terms on that facet, so its other values stay visible.
+  bool exclude_own = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for GetFacetCounts.
+message GetFacetCountsResponse {
+  // Counts per requested facet, in request order.
+  repeated FacetCounts facets = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Exactness of the answer.
+  grdr.common.v1alpha1.Coverage coverage = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Selection and baseline share of one value.
+message ValueShare {
+  // Value by wire name.
+  string value = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Selection events with the value.
+  uint64 selection_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Baseline events with the value.
+  uint64 baseline_count = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Share of selection events, in parts per million.
+  uint32 selection_ppm = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Share of baseline events, in parts per million.
+  uint32 baseline_ppm = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Either count is below the organisation threshold on a person-linked field; counts are zero.
+  bool suppressed = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Comparison of one dimension.
+message DimensionComparison {
+  // Field compared.
+  string field = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Total variation distance between the two distributions, in parts per million.
+  uint32 divergence_ppm = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Values ranked by how far their shares differ.
+  repeated ValueShare values = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Request for CompareEvents.
+message CompareEventsRequest {
+  // Population under study.
+  Lens selection = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Population to compare with.
+  Lens baseline = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Fields to compare; empty means every BubbleUp field.
+  repeated string dimensions = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Values per dimension; zero means the server default.
+  uint32 top_k = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for CompareEvents.
+message CompareEventsResponse {
+  // Dimensions ranked by divergence, largest first.
+  repeated DimensionComparison dimensions = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Selection events counted.
+  uint64 selection_total = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Baseline events counted.
+  uint64 baseline_total = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Exactness of the less exact of the two reads.
+  grdr.common.v1alpha1.Coverage coverage = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Events with one Verdict.
+message VerdictCount {
+  // Verdict.
+  grdr.common.v1alpha1.Verdict verdict = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Events with the verdict.
+  uint64 count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Events sharing one target template.
+message EventPattern {
+  // Target template.
+  string template = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Matching events.
+  uint64 count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Events per Verdict.
+  repeated VerdictCount verdict_mix = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Watch hits among the events.
+  uint64 watch_hits = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // RFC 3339 time of the first event.
+  string first_seen = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the last event.
+  string last_seen = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Events per equal slice of the range, oldest first.
+  repeated uint64 sparkline = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Request for ListEventPatterns.
+message ListEventPatternsRequest {
+  // Population to group.
+  Lens lens = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Patterns to return; zero means the server default.
+  uint32 top_k = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ListEventPatterns.
+message ListEventPatternsResponse {
+  // Patterns, largest first.
+  repeated EventPattern patterns = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Exactness of the answer.
+  grdr.common.v1alpha1.Coverage coverage = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// One turn of a session.
+message TurnIndexEntry {
+  // Turn number.
+  uint32 turn_index = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the turn's first event.
+  string first_event_time = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Events in the turn.
+  uint64 event_count = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// A marker on a session's time lane.
+message SessionMarker {
+  // Marker kind.
+  SessionMarkerKind kind = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // RFC 3339 time of the event.
+  string time = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Event the marker points at.
+  string event_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for GetSessionSummary.
+message GetSessionSummaryRequest {
+  // Session identifier.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for GetSessionSummary.
+message GetSessionSummaryResponse {
+  // Session header.
+  grdr.common.v1alpha1.SessionSummary session = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Turns in order.
+  repeated TurnIndexEntry turns = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Events per Verdict.
+  repeated VerdictCount verdicts = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Block, Ask, Watch hit and Finding markers in time order; bounded by the server.
+  repeated SessionMarker markers = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the first event.
+  string start_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the last event.
+  string end_time = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Exactness of the answer.
+  grdr.common.v1alpha1.Coverage coverage = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ListSessionEvents.
+message ListSessionEventsRequest {
+  // Session identifier.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Filter applied inside the session; its scope and window are ignored.
+  Lens lens = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Where to start; unset starts at the session's first event.
+  oneof anchor {
+    // Start at this event.
+    string event_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Start at the first event of this turn.
+    uint32 turn_index = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+    // Start at this RFC 3339 time.
+    string time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  }
+  // Direction to read from the anchor.
+  PageDirection direction = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Requested page size; bounded by the server.
+  uint32 page_size = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ListSessionEvents.
+message ListSessionEventsResponse {
+  // Events in time order.
+  repeated ActivityEvent events = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Anchor for the page before; unset at the start.
+  EventCursor before = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Anchor for the page after; unset at the end.
+  EventCursor after = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Exactness of the answer.
+  grdr.common.v1alpha1.Coverage coverage = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for GetEvent.
+message GetEventRequest {
+  // Event identifier.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Return content fields; needs a content grant and is audited.
+  bool include_content = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for GetEvent.
+message GetEventResponse {
+  // The event; content fields only under a content grant.
+  ActivityEvent event = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Signed decision receipt.
+  grdr.common.v1alpha1.DecisionReceipt receipt = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Previous event in the same session.
+  string previous_event_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Next event in the same session.
+  string next_event_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for SuggestValues.
+message SuggestValuesRequest {
+  // Filterable field to complete.
+  string field = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Typed prefix.
+  string prefix = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Population to draw values from.
+  Lens lens = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Values to return; zero means the server default.
+  uint32 limit = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for SuggestValues.
+message SuggestValuesResponse {
+  // Values by wire name, most frequent first.
+  repeated string values = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Exactness of the answer.
+  grdr.common.v1alpha1.Coverage coverage = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for TailEvents.
+message TailEventsRequest {
+  // Population to watch.
+  Lens lens = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Newest event the caller has; unset counts nothing and returns the head.
+  EventCursor since = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for TailEvents.
+message TailEventsResponse {
+  // Newest matching event.
+  EventCursor head = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Matching events after `since`.
+  uint64 new_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Wait at least this long before asking again.
+  uint32 min_interval_ms = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the data read.
+  grdr.common.v1alpha1.RevisionMeta revision = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Fleet-wide Activity reads; every read takes a Lens and states its Coverage.
+service ActivityService {
+  // Returns the field registry visible to the caller.
+  rpc GetActivitySchema(GetActivitySchemaRequest) returns (GetActivitySchemaResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Lists events in time order with keyset paging.
+  rpc SearchEvents(SearchEventsRequest) returns (SearchEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Counts events over time and by up to two fields.
+  rpc AggregateEvents(AggregateEventsRequest) returns (AggregateEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Counts the top values of several facets in one request.
+  rpc GetFacetCounts(GetFacetCountsRequest) returns (GetFacetCountsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Ranks dimensions by how a selection differs from a baseline.
+  rpc CompareEvents(CompareEventsRequest) returns (CompareEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Groups events by target template.
+  rpc ListEventPatterns(ListEventPatternsRequest) returns (ListEventPatternsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Returns a session's header, turn index, counts, markers and time bounds.
+  rpc GetSessionSummary(GetSessionSummaryRequest) returns (GetSessionSummaryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Pages a session's events from an anchor.
+  rpc ListSessionEvents(ListSessionEventsRequest) returns (ListSessionEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Returns one event with its receipt and neighbours.
+  rpc GetEvent(GetEventRequest) returns (GetEventResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Completes values of a filterable field.
+  rpc SuggestValues(SuggestValuesRequest) returns (SuggestValuesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Counts matching events newer than the caller's newest.
+  rpc TailEvents(TailEventsRequest) returns (TailEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+}

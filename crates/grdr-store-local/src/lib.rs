@@ -2,12 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod activity_local;
 pub mod checkpoint;
 pub mod crc32c;
 pub mod daemon_codecs;
 pub mod fs_hardening;
 mod principal_records;
 pub mod recorder;
+mod recorder_activity;
 mod recorder_retention;
 pub mod snapshot_seal;
 pub mod spool;

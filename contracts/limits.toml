@@ -493,6 +493,29 @@ max_tunnels_per_session = 32
 [cli]
 lineage_query_timeout_ms = 5000
 
+# Activity reads on the server and in the local console (docs/design/27 section 14.11, 20 section 10).
+[activity]
+page_size_default = 100
+page_size_max = 500
+interactive_scan_rows = 2000000
+background_threshold_rows = 200000000
+sample_rate_max = 1000
+small_group_min = 5
+top_k_default = 10
+top_k_max = 100
+group_by_max = 2
+auto_buckets_max = 300
+tail_min_interval_ms = 2000
+suggest_limit_default = 10
+suggest_limit_max = 50
+session_markers_max = 500
+sparkline_points = 24
+concurrent_reads_per_org = 8
+default_range_secs = 86400
+retention_secs = 15897600
+saved_views_per_owner = 200
+saved_view_text_max_chars = 2048
+
 [broker]
 max_worker_threads = 8
 

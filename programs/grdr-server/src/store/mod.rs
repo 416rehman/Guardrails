@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod activity_reads;
 mod adapters;
 mod browser;
 mod connect;
@@ -180,6 +181,7 @@ pub struct AppState {
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
 }
 
 impl AppState {
@@ -331,6 +333,7 @@ impl AppState {
             limits: Arc::new(limits),
             kv,
             tls_rotation: Arc::default(),
+            activity_reads: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

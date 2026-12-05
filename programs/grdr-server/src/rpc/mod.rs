@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub mod activity;
+pub mod activity_reads;
 pub mod device_keys;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
@@ -9,6 +10,7 @@ pub mod operator;
 pub mod overview;
 pub mod policy;
 pub mod response;
+pub mod saved_views;
 pub mod surfaces;
 pub mod tenancy;
 pub mod verdict;
@@ -231,7 +233,7 @@ fn authorize_descriptor(
     Ok(())
 }
 
-fn permission_denied_err(message: &str, fix: &str) -> ApiError {
+pub(crate) fn permission_denied_err(message: &str, fix: &str) -> ApiError {
     ApiError::new(ApiErrorInner {
         code: ConnectCode::PermissionDenied,
         grdr_code: CODE_PERMISSION_DENIED.into(),

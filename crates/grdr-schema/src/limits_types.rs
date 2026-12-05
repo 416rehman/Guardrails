@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_keys::ServerKeysLimits;
@@ -31,6 +32,7 @@ pub struct LimitsConfig {
     pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
+    pub activity: ActivityLimits,
     pub model: ModelLimits,
 }
 

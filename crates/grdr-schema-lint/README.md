@@ -9,6 +9,7 @@ Contributors and CI. Customers never run it.
 ## What it checks
 
 - The `.proto` files match the compiled descriptor, and the field, map and option rules hold.
+- SL14: a person identifier (`data_class` identifier) is never groupable, faceted, bubbleup or rolled up, nor sortable in a message with groupable fields, and a content field carries no analytic option at all (`filterable`, `sortable`, `groupable`, `facet`, `bubbleup`, `rollup`).
 - The Cedar schemas and policies parse and validate.
 - The vocabulary file is used consistently.
 - The capture-level table is well formed.

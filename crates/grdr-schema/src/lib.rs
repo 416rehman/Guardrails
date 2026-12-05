@@ -9,6 +9,7 @@ pub mod cedar;
 pub mod codes;
 pub mod json_scan;
 pub mod limits;
+mod limits_activity;
 mod limits_airgap;
 mod limits_checkin;
 mod limits_cli;

@@ -67,7 +67,7 @@ pub struct RecorderGapEntry {
 
 #[derive(Debug)]
 pub struct FlightRecorderDb {
-    conn: Connection,
+    pub(crate) conn: Connection,
     db_path: PathBuf,
     cache_cap_bytes: u64,
     approx_bytes: u64,

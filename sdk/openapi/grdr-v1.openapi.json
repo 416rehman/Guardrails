@@ -3524,9 +3524,114 @@
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
       "idempotency": "Unknown",
       "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetActivitySchema",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetActivitySchema",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "SearchEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/SearchEvents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "AggregateEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/AggregateEvents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetFacetCounts",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetFacetCounts",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "CompareEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/CompareEvents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "ListEventPatterns",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/ListEventPatterns",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetSessionSummary",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetSessionSummary",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "ListSessionEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/ListSessionEvents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetEvent",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetEvent",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "SuggestValues",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/SuggestValues",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "TailEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/TailEvents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "ListSavedViews",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/ListSavedViews",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "CreateSavedView",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/CreateSavedView",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "UpdateSavedView",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/UpdateSavedView",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "DeleteSavedView",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/DeleteSavedView",
+      "idempotency": "Unknown",
+      "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 39,
+  "x-grdr-descriptor-files": 42,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

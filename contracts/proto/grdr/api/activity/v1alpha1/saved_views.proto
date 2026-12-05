@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Saved Activity views: a named route and Lens, private to its owner or shared with the organisation.
+syntax = "proto3";
+
+package grdr.api.activity.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/types.proto";
+
+// Who can open a saved view.
+enum SavedViewVisibility {
+  // Unspecified visibility; rejected.
+  SAVED_VIEW_VISIBILITY_UNSPECIFIED = 0;
+  // Only the owner.
+  SAVED_VIEW_VISIBILITY_PRIVATE = 1 [(grdr.common.v1alpha1.wire_name) = "private"];
+  // Everyone in the organisation who can read Activity.
+  SAVED_VIEW_VISIBILITY_ORGANISATION = 2 [(grdr.common.v1alpha1.wire_name) = "organisation"];
+}
+
+// A named Activity view.
+message SavedView {
+  // View identifier, assigned by the server.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Name shown in the Saved views menu.
+  string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Route the view opens, from the console route registry.
+  string route_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // URL search string holding the Lens and page settings.
+  string search = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Principal that owns the view.
+  string owner = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Who can open the view.
+  SavedViewVisibility visibility = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the last change.
+  string update_time = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ListSavedViews.
+message ListSavedViewsRequest {
+  // Only views for this route; empty lists every route.
+  string route_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ListSavedViews.
+message ListSavedViewsResponse {
+  // The caller's private views and the organisation's shared views, by name.
+  repeated SavedView views = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the views read.
+  grdr.common.v1alpha1.RevisionMeta revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for CreateSavedView.
+message CreateSavedViewRequest {
+  // View to create; `id`, `owner` and `update_time` are set by the server.
+  SavedView view = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for CreateSavedView.
+message CreateSavedViewResponse {
+  // The created view.
+  SavedView view = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for UpdateSavedView.
+message UpdateSavedViewRequest {
+  // View with its new name, route, search and visibility; matched by `id`.
+  SavedView view = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for UpdateSavedView.
+message UpdateSavedViewResponse {
+  // The updated view.
+  SavedView view = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for DeleteSavedView.
+message DeleteSavedViewRequest {
+  // View identifier.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for DeleteSavedView.
+message DeleteSavedViewResponse {
+  reserved 900 to 999;
+}
+
+// Saved Activity views; only the owner changes a view, and sharing one is audited.
+service SavedViewService {
+  // Lists the caller's private views and the organisation's shared views.
+  rpc ListSavedViews(ListSavedViewsRequest) returns (ListSavedViewsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Saves a view owned by the caller.
+  rpc CreateSavedView(CreateSavedViewRequest) returns (CreateSavedViewResponse) {
+    option (grdr.common.v1alpha1.scope) = "activity:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Changes one of the caller's views.
+  rpc UpdateSavedView(UpdateSavedViewRequest) returns (UpdateSavedViewResponse) {
+    option (grdr.common.v1alpha1.scope) = "activity:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Deletes one of the caller's views.
+  rpc DeleteSavedView(DeleteSavedViewRequest) returns (DeleteSavedViewResponse) {
+    option (grdr.common.v1alpha1.scope) = "activity:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+}
