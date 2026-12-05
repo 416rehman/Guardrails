@@ -524,6 +524,15 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
 #[tokio::test]
 async fn delete_organisation_shreds_kek_purges_rows_and_blobs_and_audits_operator() {
     let dir = std::env::temp_dir().join(format!("grdr-org-del-{}", uuid::Uuid::now_v7()));
+    // Deleting evicts the organisation from every delivery worker in the process, so it must
+    // not be the fixture organisation other tests run under.
+    std::fs::create_dir_all(&dir).unwrap();
+    let own =
+        Organisation::new("Shred Co", OwnerOfRecord::Customer, "operator-admin".into()).unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&own)
+        .unwrap();
     let app = AppState::init_with_profile(
         ProfileKind::Embedded,
         StorageBackend::Disk(dir.clone()),
@@ -534,6 +543,7 @@ async fn delete_organisation_shreds_kek_purges_rows_and_blobs_and_audits_operato
     .unwrap();
     let org = app.org_id().clone();
     let ctx = SingleCtx::new(org.clone());
+    assert_eq!(org, own.id);
     let now = Timestamp::now();
     {
         let mut store = app.inner.write().await;
