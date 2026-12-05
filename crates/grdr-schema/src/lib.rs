@@ -16,6 +16,7 @@ mod limits_checkin;
 mod limits_cli;
 mod limits_egress;
 mod limits_keys;
+mod limits_local_identity;
 mod limits_model;
 mod limits_parse;
 mod limits_proxy_mitm;

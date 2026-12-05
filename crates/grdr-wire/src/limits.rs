@@ -68,6 +68,9 @@ pub struct EmbeddedLimits {
     pub local_approval_queue_max: usize,
     pub local_approval_sessions_max: usize,
     pub local_approval_ttl_s: u64,
+    pub local_session_owners_max: usize,
+    pub local_session_owners_per_principal_max: usize,
+    pub admin_sids_retry_s: u64,
     pub tray_poll_min_s: u64,
     pub tray_poll_max_s: u64,
     pub desktop_poll_connected_ms: u64,
@@ -181,6 +184,12 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         local_approval_queue_max: cfg.endpoint.prompts.local_approval_queue_max,
         local_approval_sessions_max: cfg.endpoint.prompts.local_approval_sessions_max,
         local_approval_ttl_s: cfg.endpoint.prompts.local_approval_ttl_s,
+        local_session_owners_max: cfg.endpoint.local_identity.session_owners_max,
+        local_session_owners_per_principal_max: cfg
+            .endpoint
+            .local_identity
+            .session_owners_per_principal_max,
+        admin_sids_retry_s: cfg.endpoint.local_identity.admin_sids_retry_s,
         tray_poll_min_s: cfg.endpoint.ui.tray_poll_min_s,
         tray_poll_max_s: cfg.endpoint.ui.tray_poll_max_s,
         desktop_poll_connected_ms: cfg.endpoint.ui.desktop_poll_connected_ms,

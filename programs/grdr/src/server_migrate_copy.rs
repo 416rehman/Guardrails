@@ -294,10 +294,16 @@ fn json_digests<T: Serialize>(items: &[T]) -> Result<Vec<String>, CodedError> {
         .collect()
 }
 
+/// PostgreSQL stores values as `jsonb`, which drops insignificant whitespace and reorders
+/// keys, so each value is compared in one canonical JSON form.
 fn kv_digests(entries: &[(String, String)]) -> Vec<String> {
     entries
         .iter()
-        .map(|(k, v)| sha256_hex(format!("{k}\u{1f}{v}").as_bytes()))
+        .map(|(k, v)| {
+            let canonical = serde_json::from_str::<serde_json::Value>(v)
+                .map_or_else(|_| v.clone(), |value| value.to_string());
+            sha256_hex(format!("{k}\u{1f}{canonical}").as_bytes())
+        })
         .collect()
 }
 

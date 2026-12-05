@@ -2004,6 +2004,8 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
     .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
 
+    drop(app);
+    drop(state);
     let reopened = AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
     let reopened_app = crate::routes::build_router(reopened.clone(), None);
     let (status, reply) = post(

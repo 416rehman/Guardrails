@@ -294,6 +294,9 @@ impl AppState {
             }
             committed_records = batch.attempts.len().saturating_add(batch.receipts.len());
             if committed_records > 0 {
+                if let Some(storage) = &self.storage {
+                    storage.claim_store_writer()?;
+                }
                 trim_retained(&mut staged);
                 staged_dedup.commit(self)?;
                 if let Err(err) = self.persist_store_snapshot(&staged) {

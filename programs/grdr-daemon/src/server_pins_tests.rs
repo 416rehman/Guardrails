@@ -19,7 +19,7 @@ impl Device {
             "grdr-server-pins-{label}-{}",
             uuid::Uuid::now_v7().simple()
         ));
-        ensure_dir_secure(&dir, false).expect("state dir");
+        ensure_dir_secure(&dir, false, DirTrust::UserOwned).expect("state dir");
         Self { dir }
     }
 
@@ -47,7 +47,7 @@ impl Device {
         let (_, state) = self.launch(pins, keep);
         let basis = state.basis.expect("a pinning device");
         let published: Vec<String> = published.iter().map(|p| (*p).to_owned()).collect();
-        store_published_pins(&self.dir, &basis, &published).expect("store");
+        store_published_pins(&self.dir, DirTrust::UserOwned, &basis, &published).expect("store");
     }
 }
 

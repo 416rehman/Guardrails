@@ -265,6 +265,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             bridge_accept_poll_ms: req_u32(sections, sb, "bridge_accept_poll_ms")?,
             bridge_connections_max: req_u32(sections, sb, "bridge_connections_max")?,
         },
+        local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
     })
 }
@@ -405,6 +406,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             schema_health_interval_ms: req_u64(sections, r, "schema_health_interval_ms")?,
             migration_copy_chunk_bytes: req_usize(sections, r, "migration_copy_chunk_bytes")?,
             migration_bus_batch: req_usize(sections, r, "migration_bus_batch")?,
+            writer_lease_ttl_ms: req_u64(sections, r, "writer_lease_ttl_ms")?,
+            writer_lease_renew_ms: req_u64(sections, r, "writer_lease_renew_ms")?,
         },
         tenancy: ServerTenancyLimits {
             confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,
