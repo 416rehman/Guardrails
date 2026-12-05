@@ -22125,11 +22125,11 @@
       "message": "BackupDrillRecord",
       "field": "note",
       "number": 10,
-      "data_class": "content",
-      "content_kind": "body",
-      "commitment_class": "content.body",
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": true
+      "sealable": false
     },
     {
       "path": "grdr.operator.v1alpha1.BackupDrillRecord.record_count",
@@ -23157,11 +23157,11 @@
       "message": "RunBackupDrillRequest",
       "field": "note",
       "number": 2,
-      "data_class": "content",
-      "content_kind": "body",
-      "commitment_class": "content.body",
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
       "policy_readable": false,
-      "sealable": true
+      "sealable": false
     },
     {
       "path": "grdr.operator.v1alpha1.RunBackupDrillResponse.drill",

@@ -369,6 +369,34 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         1,
         4_194_304,
     )?;
+    for (k, v, min, max) in [
+        (
+            "server.operator.max_config_revisions",
+            u64::try_from(s.operator.max_config_revisions).unwrap_or(u64::MAX),
+            3,
+            4_096,
+        ),
+        (
+            "server.operator.max_backup_drills",
+            u64::try_from(s.operator.max_backup_drills).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.operator.max_operator_note_chars",
+            u64::try_from(s.operator.max_operator_note_chars).unwrap_or(u64::MAX),
+            32,
+            16_384,
+        ),
+        (
+            "server.operator.max_audit_entries",
+            u64::try_from(s.operator.max_audit_entries).unwrap_or(u64::MAX),
+            1,
+            100_000,
+        ),
+    ] {
+        ensure_range(k, v, min, max)?;
+    }
     Ok(())
 }
 

@@ -61,6 +61,7 @@ export const OPERATIONS = {
   getKillSwitch: { id: "get_kill_switch", method: "GET", path: "/kill-switch", summary: "Get kill switch state", idempotent: false, paginated: false, itemsField: null },
   getOpenapi: { id: "get_openapi", method: "GET", path: "/openapi.json", summary: "OpenAPI 3.1 specification document", idempotent: false, paginated: false, itemsField: null },
   getOperation: { id: "get_operation", method: "GET", path: "/operations/{id}", summary: "Get async operation job status", idempotent: false, paginated: false, itemsField: null },
+  getOperatorGitopsBinding: { id: "get_operator_gitops_binding", method: "GET", path: "/operator/gitops-binding", summary: "Get full operator GitOps repository binding, signers, and drift state", idempotent: false, paginated: false, itemsField: null },
   getOverview: { id: "get_overview", method: "GET", path: "/overview", summary: "Control plane overview metrics", idempotent: false, paginated: false, itemsField: null },
   getPolicyChange: { id: "get_policy_change", method: "GET", path: "/policy-changes/{id}", summary: "Get PolicyChange details and diff", idempotent: false, paginated: false, itemsField: null },
   getSession: { id: "get_session", method: "GET", path: "/sessions/{id}", summary: "Get single session timeline and receipts", idempotent: false, paginated: false, itemsField: null },
@@ -218,6 +219,11 @@ export abstract class GeneratedOperations {
   /** Get async operation job status */
   getOperation(operationId: string): Promise<JsonObject> {
     return this.invoke(OPERATIONS.getOperation, { pathParams: [operationId] });
+  }
+
+  /** Get full operator GitOps repository binding, signers, and drift state */
+  getOperatorGitopsBinding(): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.getOperatorGitopsBinding, { pathParams: [] });
   }
 
   /** Control plane overview metrics */

@@ -8,8 +8,8 @@ use std::thread;
 use grdr_model::CodedError;
 use grdr_ports::{
     CODE_MIGRATION_PENDING, CODE_MIGRATION_SCHEMA_TOO_NEW, DeviceRepo, DialectMigration,
-    KvSnapshotRepo, MigrationPhase, MigrationStep, OrgId, RelationalStorePort, SchemaApply,
-    SingleCtx, TenantCtx,
+    KvSnapshotRepo, MigrationPhase, MigrationStep, OperatorKvRepo, OrgId, RelationalStorePort,
+    SchemaApply, SingleCtx, TenantCtx,
 };
 use grdr_rel_postgres::{
     CODE_PG_RLS, POSTGRES_MIGRATIONS, PgConnectionPool, PostgresConfig, PostgresRelationalStore,
@@ -18,18 +18,18 @@ use grdr_rel_postgres::{
 const DSN_VAR: &str = "GRDR_TEST_PG_DSN";
 
 const NEXT_EXPAND: MigrationStep = MigrationStep {
-    version: 5,
-    name: "0005_expand_device_tag",
+    version: 6,
+    name: "0006_expand_device_tag",
     phase: MigrationPhase::Expand,
     release: "0.2.0",
     requires: 0,
 };
 const NEXT_CONTRACT: MigrationStep = MigrationStep {
-    version: 6,
-    name: "0006_contract_device_tag",
+    version: 7,
+    name: "0007_contract_device_tag",
     phase: MigrationPhase::Contract,
     release: "0.3.0",
-    requires: 5,
+    requires: 6,
 };
 
 fn next_release() -> Vec<DialectMigration> {
@@ -268,7 +268,7 @@ fn live_postgres_start_upgrade_and_rollback() {
         .unwrap();
 
     runtime.check_runtime_schema().unwrap();
-    assert_eq!(runtime.check_runtime_schema_health().unwrap(), 4);
+    assert_eq!(runtime.check_runtime_schema_health().unwrap(), 5);
 
     owner
         .execute_simple("ALTER ROLE grdr_runtime BYPASSRLS;", timeout)
@@ -284,7 +284,7 @@ fn live_postgres_start_upgrade_and_rollback() {
         .execute_simple("ALTER ROLE grdr_runtime NOBYPASSRLS;", timeout)
         .unwrap();
 
-    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4]);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5]);
     let org = SingleCtx::new(OrgId::new("org-live").unwrap());
     let ctx = TenantCtx::Single(org.clone());
     let other = TenantCtx::Single(SingleCtx::new(OrgId::new("org-other").unwrap()));
@@ -321,6 +321,46 @@ fn live_postgres_start_upgrade_and_rollback() {
     assert!(cross_org.message.contains("row-level security"));
     assert_eq!(runtime.get_kv(&other, "schema-test", "key").unwrap(), None);
 
+    assert!(
+        runtime
+            .put_operator_kv_if_unchanged("operator.test", "op-k1", None, "{\"rev\":1}")
+            .unwrap()
+    );
+    assert!(
+        !runtime
+            .put_operator_kv_if_unchanged("operator.test", "op-k1", None, "{\"rev\":9}")
+            .unwrap()
+    );
+    assert!(
+        runtime
+            .put_operator_kv_if_unchanged(
+                "operator.test",
+                "op-k1",
+                Some("{\"rev\":1}"),
+                "{\"rev\":2}",
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        runtime.get_operator_kv("operator.test", "op-k1").unwrap(),
+        Some("{\"rev\": 2}".into())
+    );
+    let op_rows = runtime.list_operator_kv("operator.test").unwrap();
+    assert_eq!(op_rows.len(), 1);
+    assert!(
+        runtime
+            .get_kv(&ctx, "operator.test", "op-k1")
+            .unwrap()
+            .is_none()
+    );
+    runtime
+        .delete_operator_kv("operator.test", "op-k1")
+        .unwrap();
+    assert_eq!(
+        runtime.get_operator_kv("operator.test", "op-k1").unwrap(),
+        None
+    );
+
     let mut failing = POSTGRES_MIGRATIONS.to_vec();
     failing.push(DialectMigration {
         step: &NEXT_EXPAND,
@@ -332,14 +372,14 @@ fn live_postgres_start_upgrade_and_rollback() {
         .apply_schema_catalogue(&failing, SchemaApply::Additive)
         .unwrap_err();
     assert_eq!(failed.code, grdr_rel_postgres::CODE_PG_MIGRATION);
-    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4]);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5]);
 
     let next = next_release();
     let report = connect(&dsn)
         .unwrap()
         .apply_schema_catalogue(&next, SchemaApply::Additive)
         .unwrap();
-    assert_eq!(report.status.database_version, 5);
+    assert_eq!(report.status.database_version, 6);
     assert_eq!(report.status.pending[0].phase, MigrationPhase::Contract);
     let status = old.schema_status().unwrap();
     assert!(status.is_runnable());
@@ -353,5 +393,5 @@ fn live_postgres_start_upgrade_and_rollback() {
         .unwrap();
     let err = runtime.check_runtime_schema().unwrap_err();
     assert_eq!(err.code, CODE_MIGRATION_SCHEMA_TOO_NEW);
-    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6, 7]);
 }

@@ -7,6 +7,7 @@ pub mod device_keys;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
 pub mod operator;
+pub mod operator_audit;
 pub mod overview;
 pub mod policy;
 pub mod response;
@@ -44,7 +45,8 @@ use crate::store::AppState;
 const MAX_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
-const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
+/// Every service in the operator proto package is served on the operator plane only (`D-70`).
+const OPERATOR_PACKAGE_PREFIX: &str = "grdr.operator.";
 pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
 
 pub struct PageParams<'a> {
@@ -187,13 +189,14 @@ fn authorize_descriptor(
     desc: &grdr_proto::common::MethodDescriptor,
     auth: &AuthContext,
 ) -> Result<(), ApiError> {
-    if desc.service == OPERATOR_SVC && auth.plane != AuthPlane::Operator {
+    let operator_service = desc.service.starts_with(OPERATOR_PACKAGE_PREFIX);
+    if operator_service && auth.plane != AuthPlane::Operator {
         return Err(permission_denied_err(
             "OperatorService requires the dedicated Operator Plane listener and realm (D-70).",
             "Send operator RPCs to --operator-bind with --operator-token.",
         ));
     }
-    if auth.plane == AuthPlane::Operator && desc.service != OPERATOR_SVC {
+    if auth.plane == AuthPlane::Operator && !operator_service {
         return Err(permission_denied_err(
             "Operator Plane cannot access tenant content or policy APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",
@@ -275,29 +278,6 @@ pub fn page_collection_bound<T: KeysetItem + Clone>(
     binding: PageBinding<'_>,
 ) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
     let hwm = state.revisions.current(spec.collection);
-    let tenant = auth.tenant_id.as_str();
-    let ctx = PageContext {
-        tenant,
-        principal: auth.principal_id.as_str(),
-        method: spec.method,
-        page_size: params.page_size,
-        page_bounds: PageBounds::from_limits(&state.limits.server.rest),
-        page_token: params.page_token,
-        filter: params.filter,
-        filter_limits: &state.limits.filter,
-        order_by: params.order_by,
-        binding: binding.token,
-        hwm,
-        now: Timestamp::now(),
-    };
-    let paged = paginate_keyset(
-        items,
-        &ctx,
-        &state.page_key,
-        spec.allowed_filters,
-        spec.allowed_sort,
-        spec.default_order,
-    )?;
     let digest_seed = format!(
         "ps={}&pt={}&f={}&o={}&bt={}&be={}",
         params.page_size,
@@ -307,10 +287,57 @@ pub fn page_collection_bound<T: KeysetItem + Clone>(
         binding.token,
         binding.etag
     );
+    let collection = spec.collection;
+    let paged = page_at(state, auth, hwm, items, params, spec, binding.token)?;
     let rev = state
         .revisions
-        .meta_for(spec.collection, tenant, &digest_seed);
+        .meta_for(collection, &auth.tenant_id, &digest_seed);
     Ok((paged, rev))
+}
+
+/// Pages a collection whose revision the caller keeps itself, at high-water mark `hwm`.
+pub fn page_collection_at<T: KeysetItem + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    hwm: u64,
+    items: Vec<T>,
+    params: PageParams<'_>,
+    spec: CollectionPageSpec,
+) -> Result<PagedSlice<T>, ApiError> {
+    page_at(state, auth, hwm, items, params, spec, "")
+}
+
+fn page_at<T: KeysetItem + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    hwm: u64,
+    items: Vec<T>,
+    params: PageParams<'_>,
+    spec: CollectionPageSpec,
+    binding: &str,
+) -> Result<PagedSlice<T>, ApiError> {
+    let ctx = PageContext {
+        tenant: auth.tenant_id.as_str(),
+        principal: auth.principal_id.as_str(),
+        method: spec.method,
+        page_size: params.page_size,
+        page_bounds: PageBounds::from_limits(&state.limits.server.rest),
+        page_token: params.page_token,
+        filter: params.filter,
+        filter_limits: &state.limits.filter,
+        order_by: params.order_by,
+        binding,
+        hwm,
+        now: Timestamp::now(),
+    };
+    Ok(paginate_keyset(
+        items,
+        &ctx,
+        &state.page_key,
+        spec.allowed_filters,
+        spec.allowed_sort,
+        spec.default_order,
+    )?)
 }
 
 pub fn revision_for_ctx(

@@ -4,7 +4,7 @@
 use std::sync::Barrier;
 use std::thread;
 
-use grdr_ports::{KvSnapshotRepo, OrgId, SingleCtx, TenantCtx};
+use grdr_ports::{KvSnapshotRepo, OperatorKvRepo, OrgId, SingleCtx, TenantCtx};
 
 const WRITERS: usize = 2;
 const ROUNDS: usize = 64;
@@ -15,7 +15,7 @@ const NAMESPACE: &str = "race";
 /// update of an existing value alike, and the stored value is the winner's.
 pub fn assert_kv_conditional_write_race<S>(store: &S) -> Result<(), String>
 where
-    S: KvSnapshotRepo + Sync,
+    S: KvSnapshotRepo + OperatorKvRepo + Sync,
 {
     let org = OrgId::new("org-kv-race").map_err(|e| e.to_string())?;
     let single = SingleCtx::new(org);
@@ -30,51 +30,79 @@ where
             .map_err(|e| e.to_string())?;
 
         for (key, expected) in [(&insert_key, None), (&update_key, Some(seed))] {
-            let wins = race(store, &single, key, expected)?;
-            if wins.iter().filter(|(_, won)| *won).count() != 1 {
-                return Err(format!(
-                    "round {round} on `{key}`: expected exactly one winner, got {wins:?}"
-                ));
-            }
-            let stored = store
-                .get_kv(&read, NAMESPACE, key)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| {
-                    format!("round {round} on `{key}`: the winner's value is missing")
-                })?;
-            let winner = wins
-                .iter()
-                .find_map(|(value, won)| won.then_some(value.as_str()))
-                .ok_or_else(|| "no winner".to_string())?;
-            if stored != winner {
-                return Err(format!(
-                    "round {round} on `{key}`: stored `{stored}` is not the winner's `{winner}`"
-                ));
-            }
+            verify_cas_round(
+                round,
+                key,
+                || {
+                    race_put(|value| {
+                        store.put_kv_if_unchanged(&single, NAMESPACE, key, expected, value)
+                    })
+                },
+                || store.get_kv(&read, NAMESPACE, key),
+            )?;
+        }
+
+        let op_insert_key = format!("op-insert-{round}");
+        let op_update_key = format!("op-update-{round}");
+        store
+            .put_operator_kv(NAMESPACE, &op_update_key, seed)
+            .map_err(|e| e.to_string())?;
+        for (key, expected) in [(&op_insert_key, None), (&op_update_key, Some(seed))] {
+            verify_cas_round(
+                round,
+                key,
+                || {
+                    race_put(|value| {
+                        store.put_operator_kv_if_unchanged(NAMESPACE, key, expected, value)
+                    })
+                },
+                || store.get_operator_kv(NAMESPACE, key),
+            )?;
         }
     }
     Ok(())
 }
 
-fn race<S>(
-    store: &S,
-    ctx: &SingleCtx,
-    key: &str,
-    expected: Option<&str>,
-) -> Result<Vec<(String, bool)>, String>
+fn verify_cas_round<R, G>(round: usize, key: &str, run_race: R, get_stored: G) -> Result<(), String>
 where
-    S: KvSnapshotRepo + Sync,
+    R: FnOnce() -> Result<Vec<(String, bool)>, String>,
+    G: FnOnce() -> Result<Option<String>, grdr_model::CodedError>,
+{
+    let wins = run_race()?;
+    if wins.iter().filter(|(_, won)| *won).count() != 1 {
+        return Err(format!(
+            "round {round} on `{key}`: expected exactly one winner, got {wins:?}"
+        ));
+    }
+    let stored = get_stored()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("round {round} on `{key}`: the winner's value is missing"))?;
+    let winner = wins
+        .iter()
+        .find_map(|(value, won)| won.then_some(value.as_str()))
+        .ok_or_else(|| "no winner".to_string())?;
+    if stored != winner {
+        return Err(format!(
+            "round {round} on `{key}`: stored `{stored}` is not the winner's `{winner}`"
+        ));
+    }
+    Ok(())
+}
+
+fn race_put<F>(put_fn: F) -> Result<Vec<(String, bool)>, String>
+where
+    F: Fn(&str) -> Result<bool, grdr_model::CodedError> + Sync,
 {
     let barrier = Barrier::new(WRITERS);
     thread::scope(|scope| {
         let handles: Vec<_> = (0..WRITERS)
             .map(|writer| {
                 let barrier = &barrier;
+                let put_ref = &put_fn;
                 scope.spawn(move || {
                     let value = format!("{{\"writer\":{writer}}}");
                     barrier.wait();
-                    store
-                        .put_kv_if_unchanged(ctx, NAMESPACE, key, expected, &value)
+                    put_ref(&value)
                         .map(|won| (value, won))
                         .map_err(|e| e.to_string())
                 })

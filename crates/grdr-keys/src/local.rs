@@ -21,7 +21,7 @@ use grdr_crypto::{
     KeyFileScope, domain_sha256_hex, read_verified_key_bytes, write_private_key_bytes,
     write_private_key_bytes_no_clobber,
 };
-use grdr_ports::{KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
+use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
 
 use crate::cipher::{AesKey, KEY_LEN, bound_aad};
 use crate::foreign_key;
@@ -146,7 +146,7 @@ impl LocalRootKeys {
     fn open_with(
         &self,
         version: u32,
-        aad: &[u8],
+        binding: &RootBinding<'_>,
         token: &str,
     ) -> Option<Result<Zeroizing<Vec<u8>>, KeyError>> {
         let keys = match self.keys.read() {
@@ -154,7 +154,7 @@ impl LocalRootKeys {
             Err(_) => return Some(Err(poisoned())),
         };
         let key = keys.get(&version)?;
-        Some(key.open(&wrap_aad(aad), token).map_err(|_| {
+        Some(key.open(&wrap_aad(binding), token).map_err(|_| {
             KeyError::integrity(
                 "Wrapped key did not authenticate under the local root key.",
                 "Check that the record belongs to this organisation and was not altered.",
@@ -172,10 +172,14 @@ impl KeyPort for LocalRootKeys {
         &self.key_ref
     }
 
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+    fn root_wrap(
+        &self,
+        binding: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
         let keys = self.keys.read().map_err(|_| poisoned())?;
         let (version, key) = keys.last_key_value().ok_or_else(empty_key_file)?;
-        let token = key.seal(&wrap_aad(aad), secret).map_err(|_| {
+        let token = key.seal(&wrap_aad(binding), secret).map_err(|_| {
             KeyError::unavailable("Local root wrap failed.", "Retry the operation.")
         })?;
         Ok(WrappedRootSecret {
@@ -187,18 +191,18 @@ impl KeyPort for LocalRootKeys {
 
     fn root_unwrap(
         &self,
-        aad: &[u8],
+        binding: &RootBinding<'_>,
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::Local || wrapped.key_ref != self.key_ref {
             return Err(foreign_key());
         }
         let (version, token) = parse_envelope(&wrapped.ciphertext)?;
-        if let Some(res) = self.open_with(version, aad, token) {
+        if let Some(res) = self.open_with(version, binding, token) {
             return res.map(|s| SecretBytes::new(s.to_vec()));
         }
         if self.reload_if_changed()?
-            && let Some(res) = self.open_with(version, aad, token)
+            && let Some(res) = self.open_with(version, binding, token)
         {
             return res.map(|s| SecretBytes::new(s.to_vec()));
         }
@@ -252,8 +256,8 @@ fn max_file_bytes(max_versions: u32) -> usize {
         .saturating_add(FILE_FRAME_BYTES)
 }
 
-fn wrap_aad(aad: &[u8]) -> Vec<u8> {
-    bound_aad(&[WRAP_DOMAIN, aad])
+fn wrap_aad(binding: &RootBinding<'_>) -> Vec<u8> {
+    bound_aad(&[WRAP_DOMAIN, &binding.aad()])
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
