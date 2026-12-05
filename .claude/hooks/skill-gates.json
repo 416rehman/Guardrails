@@ -1,0 +1,35 @@
+{
+  "gates": [
+    {
+      "skill": "product-quality-engineering",
+      "paths": [
+        "^(?:crates|programs|desktop|web|sdk|platform|bpf|contracts|deploy|packs|rules|catalogue|conformance)/.+\\.(?:rs|ts|tsx|js|jsx|mjs|cjs|py|go|swift|proto|sql|toml|ya?ml|json|css|html|sh|ps1)$",
+        "^\\.github/workflows/.+\\.ya?ml$"
+      ],
+      "exclude": ["(?:^|/)(?:tests?|__tests__|e2e|fixtures?|testdata|benches)/", "\\.(?:test|spec)\\.[^/]+$", "_tests?\\.rs$", "(?:^|/)(?:Cargo\\.lock|pnpm-lock\\.yaml)$"]
+    },
+    {
+      "skill": "ui-architect",
+      "paths": [
+        "^web/.+\\.(?:tsx|jsx|css|html|mdx)$",
+        "^desktop/.+\\.(?:rs|css|html)$",
+        "^crates/grdr-ui-model/",
+        "^contracts/interface/"
+      ],
+      "exclude": ["(?:^|/)(?:tests?|__tests__|e2e|fixtures?)/", "\\.(?:test|spec)\\.[^/]+$"]
+    },
+    {
+      "skill": "grdr-interface",
+      "paths": [
+        "^web/.+\\.(?:tsx|jsx|mdx|json)$",
+        "^desktop/.+\\.rs$",
+        "^crates/grdr-ui-model/",
+        "^contracts/interface/",
+        "(?:^|/)(?:locales?|i18n|strings|messages)/",
+        "^programs/grdr/src/.+\\.rs$",
+        "^docs/(?!design/|decisions/).+\\.mdx?$"
+      ],
+      "exclude": ["(?:^|/)(?:tests?|__tests__|e2e|fixtures?)/", "\\.(?:test|spec)\\.[^/]+$"]
+    }
+  ]
+}
