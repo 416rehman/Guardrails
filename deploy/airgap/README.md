@@ -41,6 +41,19 @@ that the file is a signed target of the project. It never reads the expected wor
 you hand it. A different publisher needs `--expected-issuer`, `--expected-repository` and
 `--expected-workflow` on the command line.
 
+When it refuses a file, the code says why:
+
+| Code | Meaning |
+|---|---|
+| `GRDR-AIRGAP-0008` | The file is not the one the bundle signs (altered or swapped file, or altered bundle). |
+| `GRDR-AIRGAP-0009` | The file was signed, but not by the pinned release workflow, repository, ref or issuer. |
+| `GRDR-AIRGAP-0010` | The signing certificate does not chain to a Fulcio authority in the trusted root, or its SCT is invalid. |
+| `GRDR-AIRGAP-0011` | The signing certificate, or every authority that could have issued it, was not valid at the signing time. |
+| `GRDR-AIRGAP-0012` | The transparency-log proof is missing or invalid (inclusion proof, checkpoint or promise). |
+| `GRDR-AIRGAP-0013` | The bundle has no trusted signing time (RFC 3161 timestamp or log time). |
+| `GRDR-AIRGAP-0014` | The bundle is malformed or of a kind this build cannot verify. |
+| `GRDR-AIRGAP-0015` | The `trusted_root.json` cannot be used. |
+
 ## Importing a bundle
 
 `grdr server airgap import --bundle <file> --state-dir <dir> --blob-store-dir <dir>` verifies the bundle

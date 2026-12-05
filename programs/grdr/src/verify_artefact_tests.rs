@@ -74,7 +74,7 @@ fn a_correct_pin_still_requires_the_bundle_to_match_the_artefact() {
     let inputs = inputs();
     let pin = canonical_sha256(TRUSTED_ROOT.as_bytes());
     let err = run(&inputs, Some(&pin)).unwrap_err().to_string();
-    assert!(err.contains("Sigstore verification failed"), "{err}");
+    assert!(err.starts_with("GRDR-AIRGAP-0008:"), "{err}");
     let _ = std::fs::remove_dir_all(&inputs.dir);
 }
 
@@ -268,7 +268,7 @@ fn explicit_pin_mismatch_non_designated_target_and_deferred_watermarks_fail_clos
     })
     .unwrap_err()
     .to_string();
-    assert!(err.contains("Sigstore verification failed"), "{err}");
+    assert!(err.starts_with("GRDR-AIRGAP-0008:"), "{err}");
     assert!(
         !state_dir.join("verify-artefact-watermarks.json").exists(),
         "Sigstore rejection must not mutate tuf_state_dir"

@@ -11,6 +11,7 @@ use sigstore_verify::types::{Artifact, Bundle};
 use sigstore_verify::{IdentityMatcher, VerificationPolicy, Verifier};
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::verify_artefact_refusal::SigstoreRefusal;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseIdentity {
@@ -196,10 +197,9 @@ fn verify_ci_identity_claims(
             .or(san_uri)
             .or(build_config_uri)
             .unwrap_or_default();
-        return Err(UpdateError::UnauthorizedRoot(format!(
+        return Err(SigstoreRefusal::SignerIdentity.refuse(format_args!(
             "signing identity `{actual}` at `{source_ref}` is not the pinned release workflow"
-        ))
-        .into());
+        )));
     }
     Ok(())
 }
@@ -210,13 +210,10 @@ pub fn verify_sigstore_bundle(
     trusted_root_json: &str,
     identity: &ReleaseIdentity,
 ) -> Result<SigstoreEvidence, AirgapCliError> {
-    let trusted_root = TrustedRoot::from_json(trusted_root_json).map_err(|e| {
-        UpdateError::MalformedMetadata(format!("invalid Sigstore trusted_root.json: {e}"))
-    })?;
-    let bundle = Bundle::from_json(bundle_json)
-        .map_err(|e| UpdateError::MalformedMetadata(format!("invalid Sigstore bundle: {e}")))?;
-    let verifier = Verifier::new(&trusted_root)
-        .map_err(|e| UpdateError::UnauthorizedRoot(format!("Sigstore trust root unusable: {e}")))?;
+    let trusted_root = TrustedRoot::from_json(trusted_root_json)
+        .map_err(|e| SigstoreRefusal::TrustedRoot.refuse(e))?;
+    let bundle = Bundle::from_json(bundle_json).map_err(|e| SigstoreRefusal::Bundle.refuse(e))?;
+    let verifier = Verifier::new(&trusted_root).map_err(|e| SigstoreRefusal::of(&e).refuse(&e))?;
     let policy = match exact_expected_signer_uri(identity)? {
         Some(expected_uri) => {
             VerificationPolicy::new(IdentityMatcher::Uri(expected_uri), identity.issuer.as_str())
@@ -225,16 +222,19 @@ pub fn verify_sigstore_bundle(
     };
     let result = verifier
         .verify(artefact, &bundle, &policy)
-        .map_err(|e| UpdateError::InvalidSignature(format!("Sigstore verification failed: {e}")))?;
+        .map_err(|e| SigstoreRefusal::of(&e).refuse(&e))?;
 
-    if !(result.certificate_verified() && result.sct_verified() && result.tlog_verified()) {
-        return Err(UpdateError::InvalidSignature(
-            "Sigstore verification skipped the certificate chain, SCT or transparency log".into(),
-        )
-        .into());
+    if !(result.certificate_verified() && result.sct_verified()) {
+        return Err(SigstoreRefusal::CertificateChain
+            .refuse("verification skipped the certificate chain or its SCT"));
+    }
+    if !result.tlog_verified() {
+        return Err(
+            SigstoreRefusal::TransparencyLog.refuse("verification skipped the transparency log")
+        );
     }
     let certificate = result.certificate().ok_or_else(|| {
-        UpdateError::InvalidSignature("Sigstore result carries no signing certificate".into())
+        SigstoreRefusal::CertificateChain.refuse("the result carries no signing certificate")
     })?;
     let san_uri = result.identity().and_then(|san| {
         IdentityMatcher::Uri(san.as_str().to_owned())
@@ -256,11 +256,9 @@ pub fn verify_sigstore_bundle(
         .first()
         .copied()
         .or_else(|| result.integrated_time())
-        .ok_or_else(|| {
-            UpdateError::InvalidSignature("Sigstore result has no verified timestamp".into())
-        })?;
+        .ok_or_else(|| SigstoreRefusal::Timestamp.refuse("the result has no verified timestamp"))?;
     let signed_at = Timestamp::from_second(signed_at.as_second())
-        .map_err(|e| UpdateError::InvalidSignature(format!("Sigstore timestamp: {e}")))?;
+        .map_err(|e| SigstoreRefusal::Timestamp.refuse(e))?;
     Ok(SigstoreEvidence {
         issuer: result.issuer().unwrap_or_default().to_owned(),
         repository: identity.repository.clone(),

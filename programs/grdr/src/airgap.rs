@@ -44,6 +44,8 @@ pub mod airgap_update_import;
 pub mod airgap_verify_flow;
 #[path = "verify_artefact.rs"]
 pub mod verify_artefact;
+#[path = "verify_artefact_refusal.rs"]
+pub mod verify_artefact_refusal;
 #[path = "verify_artefact_sigstore.rs"]
 pub mod verify_artefact_sigstore;
 #[path = "verify_artefact_tuf.rs"]
@@ -104,6 +106,11 @@ pub enum AirgapCliError {
         file: String,
         detail: String,
     },
+    #[error("{refusal}: {detail}")]
+    Sigstore {
+        refusal: verify_artefact_refusal::SigstoreRefusal,
+        detail: String,
+    },
     #[error("{0}")]
     Update(#[from] UpdateError),
 }
@@ -146,3 +153,6 @@ fn run_airgap(cmd: AirgapCommand) -> Result<ExitCode, AirgapCliError> {
 #[cfg(test)]
 #[path = "airgap_pack_tests.rs"]
 mod airgap_pack_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "verify_artefact_offline_tests.rs"]
+mod verify_artefact_offline_tests;

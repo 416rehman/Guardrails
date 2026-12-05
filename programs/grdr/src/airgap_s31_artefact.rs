@@ -11,6 +11,7 @@ use sigstore_verify::types::{Artifact, Sha256Hash};
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_s31::S31ScenarioReport;
 use crate::airgap::airgap_s31_extended::s31_ext_err;
+use crate::airgap::verify_artefact_refusal::SigstoreRefusal;
 use crate::airgap::verify_artefact_sigstore::{
     ReleaseIdentity, SigstoreEvidence, verify_sigstore_bundle,
 };
@@ -25,13 +26,73 @@ const VECTOR_REPOSITORY: &str = "kubewarden/kubewarden-controller";
 const VECTOR_WORKFLOW: &str = ".github/workflows/release.yml";
 const VECTOR_REF: &str = "refs/tags/";
 
+/// A copy of a committed vector with one edit applied.
+fn edited(
+    vector: &str,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Result<String, AirgapCliError> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(vector).map_err(|e| s31_ext_err("S31-05", &e.to_string()))?;
+    edit(&mut value);
+    serde_json::to_string(&value).map_err(|e| s31_ext_err("S31-05", &e.to_string()))
+}
+
 fn trusted_root_without_certificate_authorities() -> Result<String, AirgapCliError> {
-    let mut root: serde_json::Value =
-        serde_json::from_str(TRUSTED_ROOT).map_err(|e| s31_ext_err("S31-05", &e.to_string()))?;
-    root.as_object_mut()
-        .ok_or_else(|| s31_ext_err("S31-05", "trusted root is not an object"))?
-        .insert("certificateAuthorities".into(), serde_json::json!([]));
-    serde_json::to_string(&root).map_err(|e| s31_ext_err("S31-05", &e.to_string()))
+    edited(TRUSTED_ROOT, |root| {
+        if let Some(authorities) = root.pointer_mut("/certificateAuthorities") {
+            *authorities = serde_json::json!([]);
+        }
+    })
+}
+
+/// Every Fulcio authority retires the moment it starts, years before the vector was signed, so no
+/// authority was valid at the signing time.
+fn trusted_root_with_expired_certificate_authorities() -> Result<String, AirgapCliError> {
+    edited(TRUSTED_ROOT, |root| {
+        let authorities = root
+            .pointer_mut("/certificateAuthorities")
+            .and_then(serde_json::Value::as_array_mut);
+        for authority in authorities.into_iter().flatten() {
+            if let Some(valid_for) = authority
+                .pointer_mut("/validFor")
+                .and_then(serde_json::Value::as_object_mut)
+                && let Some(start) = valid_for.get("start").cloned()
+            {
+                valid_for.insert("end".into(), start);
+            }
+        }
+    })
+}
+
+/// The signed statement keeps its subject but names another predicate type, so the digest still
+/// matches and only the DSSE signature can catch the edit.
+fn bundle_with_altered_payload() -> Result<String, AirgapCliError> {
+    use base64::Engine as _;
+    let engine = base64::engine::general_purpose::STANDARD;
+    edited(COSIGN_BUNDLE, |bundle| {
+        if let Some(payload) = bundle.pointer_mut("/dsseEnvelope/payload")
+            && let Some(statement) = payload
+                .as_str()
+                .and_then(|encoded| engine.decode(encoded).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        {
+            let altered = statement.replacen("cosign/sign/v1", "cosign/sign/v2", 1);
+            *payload = serde_json::json!(engine.encode(altered));
+        }
+    })
+}
+
+fn bundle_without_inclusion_proof() -> Result<String, AirgapCliError> {
+    edited(COSIGN_BUNDLE, |bundle| {
+        let entries = bundle
+            .pointer_mut("/verificationMaterial/tlogEntries")
+            .and_then(serde_json::Value::as_array_mut);
+        for entry in entries.into_iter().flatten() {
+            if let Some(entry) = entry.as_object_mut() {
+                entry.remove("inclusionProof");
+            }
+        }
+    })
 }
 
 fn vector_identity() -> ReleaseIdentity {
@@ -75,8 +136,10 @@ pub fn s31_verify_artefact_offline_and_forgeries(
         ));
     }
 
-    let tampered_bundle = COSIGN_BUNDLE.replacen("\"payload\": \"", "\"payload\": \"AA", 1);
+    let tampered_bundle = bundle_with_altered_payload()?;
     let without_fulcio_ca = trusted_root_without_certificate_authorities()?;
+    let expired_authorities = trusted_root_with_expired_certificate_authorities()?;
+    let without_inclusion_proof = bundle_without_inclusion_proof()?;
     let identity_with = |edit: &dyn Fn(&mut ReleaseIdentity)| {
         let mut identity = vector_identity();
         edit(&mut identity);
@@ -120,9 +183,14 @@ pub fn s31_verify_artefact_offline_and_forgeries(
             identity_with(&|i| i.source_ref = "refs/tags".into()),
         ),
     ];
-    let mut refusals: Vec<(&str, Result<SigstoreEvidence, AirgapCliError>)> = vec![
+    let mut refusals: Vec<(
+        &str,
+        SigstoreRefusal,
+        Result<SigstoreEvidence, AirgapCliError>,
+    )> = vec![
         (
             "artefact digest",
+            SigstoreRefusal::ArtefactMismatch,
             verify_vector(
                 OTHER_SHA256,
                 COSIGN_BUNDLE,
@@ -132,6 +200,7 @@ pub fn s31_verify_artefact_offline_and_forgeries(
         ),
         (
             "bundle payload",
+            SigstoreRefusal::ArtefactMismatch,
             verify_vector(
                 SUBJECT_SHA256,
                 &tampered_bundle,
@@ -141,10 +210,12 @@ pub fn s31_verify_artefact_offline_and_forgeries(
         ),
         (
             "empty trust root",
+            SigstoreRefusal::TrustedRoot,
             verify_vector(SUBJECT_SHA256, COSIGN_BUNDLE, "{}", &vector_identity()),
         ),
         (
             "trust root without a Fulcio CA",
+            SigstoreRefusal::CertificateValidity,
             verify_vector(
                 SUBJECT_SHA256,
                 COSIGN_BUNDLE,
@@ -152,21 +223,51 @@ pub fn s31_verify_artefact_offline_and_forgeries(
                 &vector_identity(),
             ),
         ),
+        (
+            "certificate expired at the signing time",
+            SigstoreRefusal::CertificateValidity,
+            verify_vector(
+                SUBJECT_SHA256,
+                COSIGN_BUNDLE,
+                &expired_authorities,
+                &vector_identity(),
+            ),
+        ),
+        (
+            "missing inclusion proof",
+            SigstoreRefusal::TransparencyLog,
+            verify_vector(
+                SUBJECT_SHA256,
+                &without_inclusion_proof,
+                TRUSTED_ROOT,
+                &vector_identity(),
+            ),
+        ),
     ];
     for (what, identity) in &identity_cases {
         refusals.push((
             what,
+            SigstoreRefusal::SignerIdentity,
             verify_vector(SUBJECT_SHA256, COSIGN_BUNDLE, TRUSTED_ROOT, identity),
         ));
     }
     let exact_ref = identity_with(&|i| i.source_ref = "refs/tags/v1.34.0".into());
     verify_vector(SUBJECT_SHA256, COSIGN_BUNDLE, TRUSTED_ROOT, &exact_ref)?;
-    for (what, outcome) in refusals {
-        if outcome.is_ok() {
-            return Err(s31_ext_err(
-                "S31-05",
-                &format!("forged {what} was accepted"),
-            ));
+    for (what, expected, outcome) in refusals {
+        match outcome {
+            Err(AirgapCliError::Sigstore { refusal, .. }) if refusal == expected => {}
+            Ok(_) => {
+                return Err(s31_ext_err(
+                    "S31-05",
+                    &format!("forged {what} was accepted"),
+                ));
+            }
+            Err(other) => {
+                return Err(s31_ext_err(
+                    "S31-05",
+                    &format!("forged {what} refused without {}: {other}", expected.code()),
+                ));
+            }
         }
     }
     Ok(S31ScenarioReport {

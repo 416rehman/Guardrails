@@ -24,6 +24,14 @@ GRDR-AIRGAP-0004 = { owner = "grdr", file = "programs/grdr/src/airgap_bundle.rs"
 GRDR-AIRGAP-0005 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
 GRDR-AIRGAP-0006 = { owner = "grdr", file = "programs/grdr/src/airgap_limits.rs" }
 GRDR-AIRGAP-0007 = { owner = "grdr", file = "programs/grdr/src/airgap_state.rs" }
+GRDR-AIRGAP-0008 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
+GRDR-AIRGAP-0009 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
+GRDR-AIRGAP-0010 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
+GRDR-AIRGAP-0011 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
+GRDR-AIRGAP-0012 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
+GRDR-AIRGAP-0013 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
+GRDR-AIRGAP-0014 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
+GRDR-AIRGAP-0015 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
 GRDR-AI-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
