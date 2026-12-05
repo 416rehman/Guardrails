@@ -46,7 +46,7 @@ panic_in_result_fn = "deny"
 exit = "deny"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_NetManagement",
     "Win32_NetworkManagement_WindowsFilteringPlatform",

@@ -20,7 +20,7 @@ zeroize = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 grdr-sensor-windows = { workspace = true }
-windows-sys = { version = "0.101", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_System_LibraryLoader",
