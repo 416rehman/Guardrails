@@ -350,3 +350,79 @@ pub struct RunBackupDrillResponse {
     #[prost(message, optional, tag = "1")]
     pub drill: Option<BackupDrillRecord>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServerCertificateRotation {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "serving_pin")]
+    pub serving_pin: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "next_pin")]
+    pub next_pin: String,
+    #[prost(uint64, tag = "3")]
+    #[serde(alias = "pinning_devices")]
+    pub pinning_devices: u64,
+    #[prost(uint64, tag = "4")]
+    #[serde(alias = "confirmed_devices")]
+    pub confirmed_devices: u64,
+    #[prost(uint64, tag = "5")]
+    #[serde(alias = "required_devices")]
+    pub required_devices: u64,
+    #[prost(bool, tag = "6")]
+    #[serde(alias = "switch_approved")]
+    pub switch_approved: bool,
+    #[prost(uint64, tag = "7")]
+    #[serde(alias = "unreported_devices")]
+    pub unreported_devices: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnconfirmedDevice {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "reported_at")]
+    pub reported_at: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetServerCertificateRotationRequest {
+    #[prost(uint32, tag = "1")]
+    #[serde(alias = "page_size")]
+    pub page_size: u32,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "page_token")]
+    pub page_token: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetServerCertificateRotationResponse {
+    #[prost(message, optional, tag = "1")]
+    pub rotation: Option<ServerCertificateRotation>,
+    #[prost(message, repeated, tag = "2")]
+    #[serde(alias = "unconfirmed_devices")]
+    pub unconfirmed_devices: Vec<UnconfirmedDevice>,
+    #[prost(message, optional, tag = "3")]
+    #[serde(alias = "page_info")]
+    pub page_info: Option<crate::common::PageInfo>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveServerCertificateSwitchRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "next_pin")]
+    pub next_pin: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApproveServerCertificateSwitchResponse {
+    #[prost(message, optional, tag = "1")]
+    pub rotation: Option<ServerCertificateRotation>,
+}

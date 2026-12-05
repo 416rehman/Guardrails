@@ -30,6 +30,8 @@
 # keys.pkcs11_socket                  GRDR_KEYS_PKCS11_SOCKET     required when keys.backend = "pkcs11"
 # tls.cert_file                       GRDR_TLS_CERT_FILE          paired with tls.key_file
 # tls.key_file                        GRDR_TLS_KEY_FILE           paired with tls.cert_file
+# tls.next_cert_file                  GRDR_TLS_NEXT_CERT_FILE     staged Console certificate with a new key
+# tls.next_key_file                   GRDR_TLS_NEXT_KEY_FILE      paired with tls.next_cert_file
 # tls.operator_cert_file              GRDR_OPERATOR_TLS_CERT_FILE paired with tls.operator_key_file
 # tls.operator_key_file               GRDR_OPERATOR_TLS_KEY_FILE  paired with tls.operator_cert_file
 # tls.ca_file                         GRDR_TLS_CA_FILE            additional trusted CA bundle

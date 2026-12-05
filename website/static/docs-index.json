@@ -113,8 +113,8 @@
     {
       "path": "docs/runbooks/RB-07-key-rotation-and-custody.md",
       "title": "RB-07: Key Rotation, Custody Ceremony, and Compromise Yank",
-      "sha256": "87c9d26c99a20312d2f56e73dfd93d0457d9986d221083b8af298d3e6cdde169",
-      "bytes": 1285
+      "sha256": "3ec1c9ee5e7843445c2ed04d807ebf035eef08ae0536bf11cf17a96be9672e48",
+      "bytes": 3164
     },
     {
       "path": "docs/runbooks/RB-08-kill-switch-and-emergency-contain.md",
@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "164f621495d25dd41272928cff8d01275fdcd4f98c909a42413565d5cf89ee03",
-      "bytes": 45508
+      "sha256": "507d4eb72267930f478bfef9c62ade7cac994bf009d699998d57bef2ef056ed5",
+      "bytes": 45821
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

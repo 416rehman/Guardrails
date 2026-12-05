@@ -245,6 +245,14 @@ reload_interval_ms = 2000
 handshake_timeout_ms = 10000
 max_pending_handshakes = 128
 max_pending_handshakes_per_ip = 16
+# Share of the active devices that pin the server certificate (or have not reported yet) that must
+# confirm a staged certificate's key before the server starts serving it; an Operator can switch earlier.
+rotation_min_ack_percent = 100
+# How often each replica recounts confirmations while a key waits; progress reads reuse the count.
+rotation_check_interval_ms = 30000
+# A device's report of the keys it accepts is rewritten at most this often when it has not changed,
+# so the rotation progress shows when each waiting device last reported.
+rotation_report_refresh_ms = 3600000
 
 [server.keys]
 # KEK cache lifetimes: operator_* for the operator's Keys back end, customer_* for a customer-managed key.
@@ -543,3 +551,4 @@ rule_match_items = 512
 attempt_secondary_actions = 256
 artifact_risk_flags = 64
 key_purposes = 32
+server_tls_pins = 4

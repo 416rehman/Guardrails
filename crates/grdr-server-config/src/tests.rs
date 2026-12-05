@@ -392,7 +392,7 @@ fn keys_backend_schema_resolves_and_enforces_invariants() {
 fn tls_files_require_paired_cert_and_key() {
     let valid = write_file(
         "tls-valid",
-        "[server]\npublic_url = \"https://console.example.invalid\"\n[server.operator]\nhost = \"ops.example.invalid\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\nca_file = \"/etc/grdr/certs/ca.crt\"\noperator_client_ca_file = \"/etc/grdr/tls/operator-ca.crt\"\n",
+        "[server]\npublic_url = \"https://console.example.invalid\"\n[server.operator]\nhost = \"ops.example.invalid\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\nnext_cert_file = \"/etc/grdr/tls/next.crt\"\nnext_key_file = \"/etc/grdr/tls/next.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\nca_file = \"/etc/grdr/certs/ca.crt\"\noperator_client_ca_file = \"/etc/grdr/tls/operator-ca.crt\"\n",
     );
     let cfg = BootSettings::load_unchecked(Some(&valid), &no_env)
         .unwrap()
@@ -404,6 +404,10 @@ fn tls_files_require_paired_cert_and_key() {
             server: ServerTlsConfig::KeyPair {
                 cert_file: PathBuf::from("/etc/grdr/tls/tls.crt"),
                 key_file: PathBuf::from("/etc/grdr/tls/tls.key"),
+            },
+            next_server: ServerTlsConfig::KeyPair {
+                cert_file: PathBuf::from("/etc/grdr/tls/next.crt"),
+                key_file: PathBuf::from("/etc/grdr/tls/next.key"),
             },
             operator: ServerTlsConfig::KeyPair {
                 cert_file: PathBuf::from("/etc/grdr/tls/op.crt"),
@@ -430,6 +434,10 @@ fn tls_files_require_paired_cert_and_key() {
             "[tls]\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
         ),
         (
+            "next-cert-only",
+            "[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\nnext_cert_file = \"/etc/grdr/tls/next.crt\"\n",
+        ),
+        (
             "tls-traversal",
             "[tls]\ncert_file = \"../escape.pem\"\nkey_file = \"/etc/grdr/tls/tls.key\"\n",
         ),
@@ -450,6 +458,10 @@ fn tls_files_require_paired_cert_and_key() {
         (
             "op-tls-missing-host",
             "[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "next-without-console-tls",
+            "[tls]\nnext_cert_file = \"/etc/grdr/tls/next.crt\"\nnext_key_file = \"/etc/grdr/tls/next.key\"\n",
         ),
         (
             "op-client-ca-without-op-tls",
@@ -543,6 +555,8 @@ fn tls_files_require_paired_cert_and_key() {
         tls: RenderTlsBoot {
             cert_file: Some(PathBuf::from("/etc/grdr/tls/tls.crt")),
             key_file: Some(PathBuf::from("/etc/grdr/tls/tls.key")),
+            next_cert_file: None,
+            next_key_file: None,
             operator_cert_file: Some(PathBuf::from("/etc/grdr/tls/op.crt")),
             operator_key_file: Some(PathBuf::from("/etc/grdr/tls/op.key")),
             ca_file: None,

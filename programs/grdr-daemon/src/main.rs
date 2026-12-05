@@ -47,6 +47,7 @@ mod self_test;
 mod sensor_health;
 mod sensor_ingest;
 mod sensor_loop;
+mod server_pins;
 mod snapshot_custody;
 mod state;
 mod state_health;
