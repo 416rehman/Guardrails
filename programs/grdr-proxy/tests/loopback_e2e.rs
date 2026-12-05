@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 const IPV4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -16,8 +17,13 @@ const IPV6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PORT_RESERVATION_ATTEMPTS: usize = 16;
 
+// A port one test releases for its proxy can be handed straight to the other test's
+// reservation, so the tests take turns.
+static PORT_TURN: Mutex<()> = Mutex::const_new(());
+
 #[tokio::test]
 async fn http_and_tunnel_serve_on_available_loopback_addresses() -> io::Result<()> {
+    let _turn = PORT_TURN.lock().await;
     let ipv6_available = has_ipv6_loopback().await?;
     let (http_port, http_reservation) = reserve_loopback_port(ipv6_available).await?;
     let (tunnel_port, tunnel_reservation) = reserve_loopback_port(ipv6_available).await?;
@@ -64,6 +70,7 @@ async fn http_and_tunnel_serve_on_available_loopback_addresses() -> io::Result<(
 
 #[tokio::test]
 async fn startup_reports_the_address_and_code_when_a_bind_fails() -> io::Result<()> {
+    let _turn = PORT_TURN.lock().await;
     let ipv4 = TcpListener::bind((IPV4, 0)).await?;
     let ipv4_addr = ipv4.local_addr()?;
     assert_startup_fails(proxy_command(ipv4_addr.port(), 0), "HTTP", ipv4_addr).await?;

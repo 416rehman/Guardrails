@@ -137,6 +137,7 @@ pub struct DaemonData {
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
+    pub endpoint_gaps: Vec<SensorReport>,
 }
 
 impl DaemonLifecycle {
