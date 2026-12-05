@@ -14,7 +14,8 @@ COPY platform/browser-ext/package.json /src/platform/browser-ext/
 RUN pnpm fetch
 COPY web/ ./
 COPY platform/browser-ext/data/ /src/platform/browser-ext/data/
-RUN pnpm install --offline --frozen-lockfile --ignore-scripts --filter "./apps/console..." --filter "./apps/operator..."     && pnpm run build
+RUN pnpm install --offline --frozen-lockfile --ignore-scripts --filter "@grdr/console..." --filter "@grdr/operator..." \
+    && pnpm run build
 
 FROM ${RUST_IMAGE} AS rust-builder
 ARG TARGETARCH
