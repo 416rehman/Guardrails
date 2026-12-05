@@ -25,7 +25,6 @@ const PRODUCT_PAGE = /^docs\/product\/(?!reference\/_generated\/).+\.mdx?$/;
 const PUBLISHED = /^(site|docs\/product|docs\/runbooks|docs\/training)\/.+\.(mdx?|[cm]?[jt]sx?|json|ya?ml|css|html)$/;
 const PRODUCT_SOURCE_RE = /^(?:crates|programs|desktop|web\/(?:apps|packages))\/.+\.(?:rs|[cm]?[jt]sx?)$/;
 const SOURCE_TEST_RE = /(?:^|\/)(?:tests?\/|.*(?:\.test\.|_test\.))[^/]+$/;
-const GENERATED_SOURCE_RE = /^(?:[ \t]*\/\/(?!\s*@generated\b)[^\n]*\r?\n)*[ \t]*\/\/\s*@generated\b/;
 const DEPRECATED_OR_COMPAT_RE =
   /#\[deprecated\b|@deprecated\b|\b(?:backwards?[_ -]?compat(?:ibility)?|compat[_ -]?shim|legacy[_ -]?fallback|migration[_ -]?shim|kept for compatibility|deprecated alias)\b/i;
 const STOPGAP_RE =
@@ -75,6 +74,15 @@ const BANNED_WEB_PACKAGE_PREFIXES = [
   "@hapi/",
   "@builder.io/qwik",
 ];
+
+function hasGeneratedHeader(content) {
+  for (const line of content.split("\n")) {
+    const text = line.trim();
+    if (!text.startsWith("//")) return false;
+    if (text.slice(2).trimStart().startsWith("@generated")) return true;
+  }
+  return false;
+}
 
 function run(command, args, cwd) {
   return execFileSync(command, args, { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "ignore"] });
@@ -322,7 +330,7 @@ export function checkEngineeringContent(
   content,
   { preReleaseBeta = PRE_RELEASE_BETA } = {},
 ) {
-  if (!isProductSourcePath(relPath) || typeof content !== "string" || GENERATED_SOURCE_RE.test(content)) {
+  if (!isProductSourcePath(relPath) || typeof content !== "string" || hasGeneratedHeader(content)) {
     return [];
   }
   const found = [];
