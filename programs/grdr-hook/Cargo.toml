@@ -17,6 +17,7 @@ grdr-fastpath = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-peer-os = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-wire = { workspace = true, default-features = false }
 jiff = { workspace = true }
 thiserror = { workspace = true }

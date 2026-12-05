@@ -27,7 +27,7 @@ use uuid::Uuid;
 pub(crate) use crate::brand::{IpcCallError, sanitize_endpoint_override};
 use crate::brand::{
     boot_mono_ms, brand_paths, cli_limits, client_identity_policy, extract_server_claims,
-    ipc_budget_ms, probe_guardrails_scm, remaining_dur, resolve_service_address,
+    ipc_budget_ms, probe_product_services, remaining_dur, resolve_service_address,
     verify_unix_server_path_post, verify_unix_server_path_pre,
 };
 use crate::mcp_proxy::{model_to_wire_action, verdict_to_receipt};
@@ -322,7 +322,7 @@ pub(crate) fn connect_and_open(
     let wall_now = SystemClock::new()
         .now_wall()
         .map_err(|e| IpcCallError::FailClosed(format!("wall clock unavailable: {e}")))?;
-    let pre_scm = probe_guardrails_scm().map_err(IpcCallError::FailClosed)?;
+    let pre_scm = probe_product_services().map_err(IpcCallError::FailClosed)?;
     let link = SystemConnector::default()
         .connect(
             addr,

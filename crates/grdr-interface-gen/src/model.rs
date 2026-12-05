@@ -48,6 +48,9 @@ pub struct BrandSpec {
     pub surface_dark: String,
     pub font_sans: String,
     pub font_mono: String,
+    /// Repository-relative logo images from the manifest's `[assets]`.
+    pub logo_light: String,
+    pub logo_dark: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

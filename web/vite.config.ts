@@ -20,6 +20,8 @@ export default defineConfig({
     },
   },
   server: {
+    // The brand logo is imported from the brand manifest's folder, outside the web workspace.
+    fs: { allow: [rootDir, resolve(rootDir, "../contracts/interface/brand")] },
     port: 5173,
     proxy: {
       "/api": {

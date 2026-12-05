@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { BRAND_ALLOW_SCHEMA, validateBrandLiterals } from "./brand-literals.mjs";
 import { validateErrorCodes, validateNativeSources, validateSurfacesAndUnsafe } from "./check-architecture.mjs";
 import { findUnsafeOccurrences, maskRust } from "./rust-scan.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
@@ -296,4 +297,43 @@ test("only generated ABI headers beside their description are allowed", () => {
   assert.deepEqual(validateNativeSources(["contracts/abi/grdr.h", "contracts/abi/grdr.abi.json", "src/main.rs"]), []);
   assert.equal(validateNativeSources(["contracts/abi/orphan.h"]).length, 1);
   assert.equal(validateNativeSources(["contracts/abi/nested/x.h", "contracts/abi/nested/x.abi.json"]).length, 1);
+});
+
+const BRAND = {
+  schema: "grdr.brand.v1alpha1",
+  identity: { namespace: "grdr", product_name: "Acme Sentinel", short_name: "Sentinel", domain: "sentinel.example" },
+  display: { vendor: "Acme" },
+  hosts: { docs: { value: "docs.sentinel.example", on_domain: true } },
+  os_identity: { linux_service: "grdr-daemon" },
+  assets: { logo_light: "contracts/interface/brand/acme.png" },
+};
+const ROGUE = "programs/rogue/src/main.rs";
+
+function brandErrors(content, allow = {}, file = ROGUE) {
+  return validateBrandLiterals([{ file, content }], BRAND, allow);
+}
+
+test("ARCH-009 fails on a planted product name, short name or domain", () => {
+  for (const planted of ['about = "Acme Sentinel CLI"', "struct SentinelMark;", 'const URL: &str = "https://sentinel.example/x";']) {
+    const errors = brandErrors(`${planted}\n`);
+    assert.ok(errors.some((e) => e.startsWith(`ARCH-009: ${ROGUE}:1`)), `${planted}: ${errors.join("\n")}`);
+  }
+  assert.ok(brandErrors('let id = "example.sentinel.daemon";\n').some((e) => e.includes("reversed")));
+});
+
+test("ARCH-009 ignores comments, SPDX lines, tests, generated files and machine names", () => {
+  assert.deepEqual(brandErrors("// Acme Sentinel reads this\nlet s = \"grdr-daemon\";\n"), []);
+  assert.deepEqual(brandErrors("// SPDX-FileCopyrightText: Acme\n"), []);
+  assert.deepEqual(brandErrors('#[cfg(test)]\nmod tests {\n    const N: &str = "Acme Sentinel";\n}\n'), []);
+  assert.deepEqual(brandErrors('// @generated\nconst N = "Acme Sentinel";\n'), []);
+  assert.deepEqual(brandErrors("const N = 'Acme Sentinel';\n", {}, "web/apps/console/src/a.test.ts"), []);
+});
+
+test("ARCH-009 allow-list entries need an owner and must still match", () => {
+  const allow = { schema: BRAND_ALLOW_SCHEMA, allow: [{ path: ROGUE, owner: "#1", reason: "partner text" }] };
+  assert.deepEqual(brandErrors('const N = "Acme";\n', allow), []);
+  const stale = brandErrors("const N = 1;\n", allow);
+  assert.ok(stale.some((e) => e.includes("no brand literal any more")), stale.join("\n"));
+  const unowned = brandErrors('const N = "Acme";\n', { allow: [{ path: ROGUE }] });
+  assert.ok(unowned.some((e) => e.includes("needs path, owner and reason")), unowned.join("\n"));
 });

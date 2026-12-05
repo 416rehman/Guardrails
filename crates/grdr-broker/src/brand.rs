@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Dynamic brand resolution from `contracts/interface/brand/brand.toml` (`docs/design/26`).
+//! The names the broker shows, from the brand manifest (`docs/design/26`, design/36 section 2).
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::CodedError;
 use grdr_ports::LocalFsPort;
-use grdr_schema::brand::{load_embedded_brand_display, parse_brand_display_toml};
+use grdr_schema::BrandManifest;
 
 const MAX_BRAND_TOML_BYTES: u64 = 65_536;
 
@@ -27,29 +27,37 @@ impl Default for BrokerBrand {
 }
 
 impl BrokerBrand {
+    /// The built-in brand. The generated string table carries the same names when the embedded
+    /// manifest cannot be read.
     #[must_use]
     pub fn workspace_default() -> Self {
-        match load_embedded_brand_display() {
-            Ok(b) => Self {
-                product_name: b.product_name,
-                short_name: b.short_name,
-                namespace: b.namespace,
-            },
-            Err(_) => Self {
+        grdr_schema::brand::embedded().map_or_else(
+            |_| Self {
                 product_name: grdr_strings::BRAND_NAME.to_owned(),
                 short_name: grdr_strings::BRAND_SHORT_NAME.to_owned(),
-                namespace: "grdr".to_owned(),
+                namespace: String::new(),
             },
+            Self::from_manifest,
+        )
+    }
+
+    #[must_use]
+    pub fn from_manifest(brand: &BrandManifest) -> Self {
+        Self {
+            product_name: brand.identity.product_name.clone(),
+            short_name: brand.identity.short_name.clone(),
+            namespace: brand.identity.namespace.clone(),
         }
     }
 
+    /// The built-in brand shown under another product name (a co-brand).
     #[must_use]
     pub fn with_product_name(product_name: impl Into<String>) -> Self {
         let name = product_name.into();
         Self {
             product_name: name.clone(),
             short_name: name,
-            namespace: "grdr".to_owned(),
+            ..Self::workspace_default()
         }
     }
 
@@ -67,17 +75,13 @@ impl BrokerBrand {
     }
 
     pub fn from_brand_toml_str(raw: &str) -> Result<Self, CodedError> {
-        let parsed = parse_brand_display_toml(raw).map_err(|err| {
+        let brand = BrandManifest::parse(raw).map_err(|err| {
             CodedError::new(
                 "GRDR-BRK-0005",
-                err,
-                "Ensure brand.toml defines valid non-empty [identity]/[display] strings.",
+                err.to_string(),
+                "Start from the shipped brand.toml and change only its Class B and C values.",
             )
         })?;
-        Ok(Self {
-            product_name: parsed.product_name,
-            short_name: parsed.short_name,
-            namespace: parsed.namespace,
-        })
+        Ok(Self::from_manifest(&brand))
     }
 }

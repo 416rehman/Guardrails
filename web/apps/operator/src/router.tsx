@@ -21,7 +21,7 @@ import {
   Card,
   GrdrIcon,
   GrdrThemeProvider,
-  GuardrailsMark,
+  BrandMark,
   HStack,
   IconButton,
   StatusInline,
@@ -246,7 +246,7 @@ function OperatorShell() {
           <div className="brand-header">
             <div className="brand-mark">
               <div className="brand-glyph">
-                <GuardrailsMark size={18} />
+                <BrandMark size={18} />
               </div>
               {!sidebarCollapsed && (
                 <div className="brand-title">

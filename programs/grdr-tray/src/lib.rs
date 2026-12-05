@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod brand;
 pub mod ipc;
 pub mod ipc_transport;
 pub mod shell;

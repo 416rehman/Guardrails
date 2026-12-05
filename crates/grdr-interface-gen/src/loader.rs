@@ -21,7 +21,7 @@ use crate::validate::validate_bundle;
 /// Loads and validates all single-source specs under `contracts/interface/`.
 pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenError> {
     let iface = repo_root.join("contracts").join("interface");
-    let brand = load_brand(&iface.join("brand").join("brand.toml"))?;
+    let brand = load_brand(repo_root)?;
     let tokens = load_tokens(&iface)?;
     let locales = load_locales(&iface.join("strings").join("locales.toml"))?;
     let messages = load_messages(&iface.join("strings").join("src"))?;
@@ -62,20 +62,42 @@ fn read_text(path: &Path) -> Result<String, GenError> {
     })
 }
 
-fn load_brand(path: &Path) -> Result<BrandSpec, GenError> {
-    let doc = parse_toml_file(path)?;
-    let file = "contracts/interface/brand/brand.toml".to_owned();
-    let identity = req_table(&doc, "identity", &file)?;
-    let tokens = req_table(&doc, "tokens", &file)?;
+fn load_brand(repo_root: &Path) -> Result<BrandSpec, GenError> {
+    let file = grdr_schema::brand::MANIFEST_PATH;
+    let raw = read_text(&repo_root.join(file))?;
+    let brand =
+        grdr_schema::BrandManifest::parse_source(&raw).map_err(|err| GenError::Validation {
+            file: file.to_owned(),
+            detail: err.to_string(),
+        })?;
+    for (key, asset) in [
+        ("assets.logo_light", &brand.assets.logo_light),
+        ("assets.logo_dark", &brand.assets.logo_dark),
+    ] {
+        let relative = Path::new(asset);
+        let inside_repo = relative.is_relative()
+            && relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !inside_repo || !repo_root.join(relative).is_file() {
+            return Err(GenError::Validation {
+                file: file.to_owned(),
+                detail: format!("{key} `{asset}` is not a file inside the repository"),
+            });
+        }
+    }
+    let tokens = brand.tokens;
     Ok(BrandSpec {
-        product_name: req_str(identity, "product_name", &file)?,
-        short_name: req_str(identity, "short_name", &file)?,
-        accent: req_str(tokens, "accent", &file)?,
-        accent_dark: req_str(tokens, "accent_dark", &file)?,
-        surface_light: req_str(tokens, "surface_light", &file)?,
-        surface_dark: req_str(tokens, "surface_dark", &file)?,
-        font_sans: req_str(tokens, "font_sans", &file)?,
-        font_mono: req_str(tokens, "font_mono", &file)?,
+        product_name: brand.identity.product_name,
+        short_name: brand.identity.short_name,
+        accent: tokens.accent,
+        accent_dark: tokens.accent_dark,
+        surface_light: tokens.surface_light,
+        surface_dark: tokens.surface_dark,
+        font_sans: tokens.font_sans,
+        font_mono: tokens.font_mono,
+        logo_light: brand.assets.logo_light,
+        logo_dark: brand.assets.logo_dark,
     })
 }
 

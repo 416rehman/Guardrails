@@ -7,7 +7,6 @@
 use std::path::PathBuf;
 
 use grdr_schema::BrandDataDirs;
-pub use grdr_schema::brand_data_dirs;
 
 use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
@@ -75,6 +74,14 @@ pub fn current_platform() -> PlatformKind {
     } else {
         PlatformKind::Linux
     }
+}
+
+/// The directory names of the built-in brand manifest, or `None` when it cannot be read.
+#[must_use]
+pub fn brand_data_dirs() -> Option<BrandDataDirs> {
+    grdr_schema::brand::embedded()
+        .ok()
+        .map(grdr_schema::BrandManifest::data_dirs)
 }
 
 /// The directories for `profile` on this machine, or `None` when the brand manifest names none.

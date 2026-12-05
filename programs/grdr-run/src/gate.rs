@@ -41,7 +41,7 @@ use crate::floor_fallback::{
 };
 use crate::ipc_transport::{
     TimeoutConfigurableStream, boot_mono_ms, client_identity_policy, extract_server_claims,
-    probe_guardrails_scm, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
+    probe_product_services, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
     verify_unix_server_path_pre,
 };
 use crate::planner::{ContainmentStrategy, LaunchRequestSpec};
@@ -290,7 +290,7 @@ fn authorize_over_peer_ipc(
         .clamp(50, 15_000);
     let ipc_deadline = IpcDeadline::from_millis_capped(rem_ms, 15_000);
     let clock = SystemClock::new();
-    let pre_scm = probe_guardrails_scm();
+    let pre_scm = probe_product_services();
     let link = SystemConnector::default()
         .connect(
             &addr,

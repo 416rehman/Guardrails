@@ -23,7 +23,7 @@ use jiff::Timestamp;
 use crate::floor_fallback::evaluate_signed_floor;
 use crate::ipc_transport::{
     RoundError, TimeoutConfigurableStream, boot_mono_ms, client_identity_policy, default_state_dir,
-    extract_server_claims, probe_guardrails_scm, remaining_dur, resolve_service_address,
+    extract_server_claims, probe_product_services, remaining_dur, resolve_service_address,
     verify_unix_server_path_post, verify_unix_server_path_pre,
 };
 use crate::{AcpError, DecisionClient, EvalFuture, build_acp_receipt, fail_closed_receipt};
@@ -167,7 +167,7 @@ fn run_single_decide_round(
     let wall_now = clock
         .now_wall()
         .map_err(|err| RoundError::FailClosed(format!("wall clock unavailable: {err}")))?;
-    let pre_scm = probe_guardrails_scm();
+    let pre_scm = probe_product_services();
     let link = SystemConnector::default()
         .connect(
             addr,

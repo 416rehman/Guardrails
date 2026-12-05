@@ -13,7 +13,7 @@ use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, AssuranceLevel, ControlPoint, FindingClass, Mode,
     OnFailure, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, Verdict,
 };
-use grdr_schema::brand::DataClass;
+use grdr_schema::DataClass;
 use jiff::Timestamp;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

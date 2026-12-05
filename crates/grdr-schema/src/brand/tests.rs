@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use super::load::EMBEDDED_RAW;
+use super::*;
+
+/// The built-in manifest with every Class B and C name and the domain replaced, the way a
+/// partner rebuild replaces them (design/36 rename oracle).
+fn rebranded() -> String {
+    let brand = embedded().expect("embedded manifest");
+    EMBEDDED_RAW
+        .replace(&brand.identity.product_name, "Acme Sentinel")
+        .replace(&brand.identity.short_name, "Sentinel")
+        .replace(&brand.identity.publisher, "Acme")
+        .replace(&brand.identity.domain, "sentinel.acme.example")
+}
+
+fn with_line(raw: &str, from: &str, to: &str) -> String {
+    assert!(
+        raw.contains(from),
+        "fixture line `{from}` is not in the manifest"
+    );
+    raw.replacen(from, to, 1)
+}
+
+#[test]
+fn embedded_manifest_loads_with_every_table() {
+    let brand = embedded().expect("embedded manifest");
+    assert_eq!(brand.schema, BRAND_SCHEMA);
+    assert!(is_valid_brand_namespace(&brand.identity.namespace));
+    assert!(is_valid_brand_domain(&brand.identity.domain));
+    assert!(brand.hosts.docs.on_domain);
+    assert_eq!(
+        schema_base_uri(),
+        format!("https://{}/schemas/v1", brand.identity.domain)
+    );
+}
+
+#[test]
+fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
+    let brand = embedded().expect("embedded manifest");
+    let rebuilt = BrandManifest::parse(&rebranded()).expect("rebranded manifest");
+    assert_eq!(rebuilt.identity.product_name, "Acme Sentinel");
+    assert_eq!(rebuilt.identity.short_name, "Sentinel");
+    assert_eq!(rebuilt.display.vendor, "Acme");
+    assert_eq!(rebuilt.hosts.docs.value, "docs.sentinel.acme.example");
+    assert_eq!(
+        rebuilt.addresses.security.value,
+        "security@sentinel.acme.example"
+    );
+    assert_eq!(rebuilt.identity.namespace, brand.identity.namespace);
+    assert_eq!(
+        rebuilt.windows_scm_services(),
+        vec![
+            brand.os_identity.windows_daemon_service.clone(),
+            "Sentinel".to_owned(),
+            "SentinelHandover".to_owned(),
+        ]
+    );
+    assert_eq!(rebuilt.data_dirs().namespace, brand.identity.namespace);
+}
+
+#[test]
+fn a_rebrand_cannot_change_the_wire_namespace() {
+    let brand = embedded().expect("embedded manifest");
+    let raw = with_line(
+        &rebranded(),
+        &format!("namespace = \"{}\"", brand.identity.namespace),
+        "namespace = \"acme\"",
+    );
+    assert_eq!(
+        BrandManifest::parse(&raw),
+        Err(BrandError::NamespaceChanged {
+            found: "acme".to_owned(),
+            expected: brand.identity.namespace.clone(),
+        })
+    );
+}
+
+#[test]
+fn a_missing_or_unknown_key_is_refused_with_its_name() {
+    let missing = with_line(EMBEDDED_RAW, "tagline = ", "removed_tagline = ");
+    let err = BrandManifest::parse(&missing).expect_err("unknown and missing keys");
+    assert!(
+        matches!(&err, BrandError::Malformed { detail } if detail.contains("removed_tagline")),
+        "{err}"
+    );
+    assert!(err.to_string().starts_with("GRDR-BRAND-0001"));
+}
+
+#[test]
+fn a_wrong_schema_id_is_refused() {
+    let raw = with_line(EMBEDDED_RAW, BRAND_SCHEMA, "grdr.brand.v9");
+    assert!(matches!(
+        BrandManifest::parse(&raw),
+        Err(BrandError::Schema { found, .. }) if found == "grdr.brand.v9"
+    ));
+}
+
+#[test]
+fn an_empty_value_is_refused_with_its_key() {
+    let brand = embedded().expect("embedded manifest");
+    let raw = with_line(
+        EMBEDDED_RAW,
+        &format!("vendor = \"{}\"", brand.display.vendor),
+        "vendor = \" \"",
+    );
+    assert_eq!(
+        BrandManifest::parse(&raw),
+        Err(BrandError::Empty {
+            key: "display.vendor".to_owned()
+        })
+    );
+}
+
+#[test]
+fn an_invalid_namespace_or_domain_is_refused() {
+    let brand = embedded().expect("embedded manifest");
+    let bad_ns = with_line(
+        EMBEDDED_RAW,
+        &format!("namespace = \"{}\"", brand.identity.namespace),
+        "namespace = \"Bad-NS\"",
+    );
+    assert!(matches!(
+        BrandManifest::parse_source(&bad_ns),
+        Err(BrandError::Namespace { .. })
+    ));
+    let bad_domain = EMBEDDED_RAW.replace(&brand.identity.domain, "Bad_Domain");
+    assert!(matches!(
+        BrandManifest::parse(&bad_domain),
+        Err(BrandError::Domain { .. })
+    ));
+}
+
+#[test]
+fn a_domain_bound_value_off_the_domain_is_refused() {
+    let brand = embedded().expect("embedded manifest");
+    let raw = with_line(
+        EMBEDDED_RAW,
+        &format!("\"{}\", on_domain = true", brand.hosts.docs.value),
+        "\"docs.elsewhere.example\", on_domain = true",
+    );
+    assert_eq!(
+        BrandManifest::parse(&raw),
+        Err(BrandError::OffDomain {
+            key: "hosts.docs".to_owned(),
+            value: "docs.elsewhere.example".to_owned(),
+            domain: brand.identity.domain.clone(),
+        })
+    );
+}
+
+#[test]
+fn text_that_is_not_toml_is_refused() {
+    assert!(matches!(
+        BrandManifest::parse("[identity\nnamespace ="),
+        Err(BrandError::Malformed { .. })
+    ));
+}

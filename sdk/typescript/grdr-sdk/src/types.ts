@@ -52,14 +52,14 @@ export interface DecisionReceipt {
   degraded: boolean;
 }
 
-export class GuardrailsError extends Error {
+export class GrdrError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "GuardrailsError";
+    this.name = "GrdrError";
   }
 }
 
-export class ApprovalRequired extends GuardrailsError {
+export class ApprovalRequired extends GrdrError {
   readonly receipt: DecisionReceipt;
 
   constructor(receipt: DecisionReceipt) {
@@ -69,7 +69,7 @@ export class ApprovalRequired extends GuardrailsError {
   }
 }
 
-export class ActionBlocked extends GuardrailsError {
+export class ActionBlocked extends GrdrError {
   readonly receipt: DecisionReceipt;
 
   constructor(receipt: DecisionReceipt) {
@@ -89,7 +89,7 @@ export function parseVerdict(raw: string): Verdict {
   ) {
     return normalized;
   }
-  throw new GuardrailsError(`unsupported verdict value: ${raw}`);
+  throw new GrdrError(`unsupported verdict value: ${raw}`);
 }
 
 export function parseFailurePolicy(raw: string | undefined): FailurePolicy {
@@ -100,7 +100,7 @@ export function parseFailurePolicy(raw: string | undefined): FailurePolicy {
   if (normalized === "fail_closed" || normalized === "fail_open" || normalized === "local_floor") {
     return normalized;
   }
-  throw new GuardrailsError(`invalid GRDR_ON_UNREACHABLE value: ${raw}`);
+  throw new GrdrError(`invalid GRDR_ON_UNREACHABLE value: ${raw}`);
 }
 
 function canonicalSort(value: unknown): unknown {

@@ -14,7 +14,7 @@ renders = "none"
 cedar-policy = { workspace = true }
 grdr-model = { workspace = true }
 grdr-proto = { workspace = true }
-grdr-schema = { workspace = true }
+grdr-schema = { workspace = true, features = ["cedar"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

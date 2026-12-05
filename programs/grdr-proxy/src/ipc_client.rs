@@ -24,7 +24,7 @@ use jiff::Timestamp;
 use crate::floor_fallback::{evaluate_signed_floor, synthetic_deny_receipt};
 use crate::ipc_transport::{
     RoundError, TimeoutConfigurableStream, build_decide_request_frame, client_identity_policy,
-    default_state_dir, extract_server_claims, probe_guardrails_scm, remaining_dur,
+    default_state_dir, extract_server_claims, probe_product_services, remaining_dur,
     resolve_service_address, verify_unix_server_path_post, verify_unix_server_path_pre,
     wire_verdict_to_receipt,
 };
@@ -323,7 +323,7 @@ fn connect_and_open(
     let wall_now = clock
         .now_wall()
         .map_err(|e| RoundError::FailClosed(format!("wall clock unavailable: {e}")))?;
-    let pre_scm = probe_guardrails_scm();
+    let pre_scm = probe_product_services();
     let link = SystemConnector::default()
         .connect(
             addr,

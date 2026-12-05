@@ -12,8 +12,7 @@ use grdr_fastpath::{FastActionClass, FastVerdict, FloorRuleRef, evaluate_floor_e
 
 pub use host_bridge::{
     GrdrFpHostProfileC, GrdrFpInterestC, HostEvalRequest, HostEvalSummary, HostLabelStateC,
-    assess_host_profile_c, embedded_brand_manifest, eval_binary_table_with_interest,
-    eval_manifest_failsafe,
+    assess_host_profile_c, eval_binary_table_with_interest, eval_manifest_failsafe,
 };
 
 pub const MAX_FASTPATH_RULES: usize = 1024;
@@ -368,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn host_bridge_enforces_label_bundle_state_and_brand_manifest() {
+    fn host_bridge_enforces_label_bundle_state() {
         let entry = [BinaryRuleInput {
             rule_id: "r.label",
             reason: "Blocked tainted exfil",
@@ -438,7 +437,6 @@ mod tests {
             ),
             GrdrFastStatus::ErrNotEvaluable
         );
-        assert!(!embedded_brand_manifest().product_name.is_empty());
     }
 
     #[test]

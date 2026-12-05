@@ -192,8 +192,10 @@ fn handle_command_envelope(cmd: FfiCommandEnvelope) -> String {
             serialize_or_fallback(&engine.interest())
         }
         FfiCommandEnvelope::BrandManifest { brand_toml } => {
-            let dto = FfiEngine::brand_manifest(brand_toml.as_deref());
-            serialize_or_fallback(&dto)
+            match FfiEngine::brand_manifest(brand_toml.as_deref()) {
+                Ok(dto) => serialize_or_fallback(&dto),
+                Err(err) => serialize_or_fallback(&err),
+            }
         }
     }
 }

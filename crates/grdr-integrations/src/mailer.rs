@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use grdr_egress::EgressPolicy;
-use grdr_schema::brand::DataClass;
+use grdr_schema::DataClass;
 use jiff::Timestamp;
 use rustls::ClientConfig;
 use serde::{Deserialize, Serialize};

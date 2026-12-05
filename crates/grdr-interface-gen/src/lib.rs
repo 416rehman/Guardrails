@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub mod emit_brand;
 pub mod emit_contracts;
 pub mod emit_i18n;
 pub mod emit_rust;
@@ -16,6 +17,7 @@ pub mod validate_extra;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::emit_brand::{WEB_BRAND_ASSETS_PATH, render_web_brand_assets_ts};
 use crate::emit_contracts::{
     render_ansi_palette_json, render_cli_json, render_email_tokens_css, render_notifications_json,
     render_routes_json, render_rune_theme_json, render_shortcuts_json,
@@ -56,6 +58,10 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
         GeneratedArtifact {
             relative_path: "web/packages/tokens/src/index.ts",
             content: render_tokens_ts(bundle),
+        },
+        GeneratedArtifact {
+            relative_path: WEB_BRAND_ASSETS_PATH,
+            content: render_web_brand_assets_ts(bundle),
         },
         GeneratedArtifact {
             relative_path: "web/packages/i18n/src/generated.ts",

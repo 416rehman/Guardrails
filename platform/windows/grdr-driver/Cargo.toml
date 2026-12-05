@@ -33,6 +33,7 @@ wdk-panic = { version = "0.5.0", optional = true }
 wdk-sys = { version = "0.5.2", optional = true }
 
 [build-dependencies]
+grdr-schema = { path = "../../../crates/grdr-schema", default-features = false }
 grdr-windows-wire = { path = "../../../crates/grdr-windows-wire" }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 wdk-build = { version = "0.5.1", optional = true }

@@ -19,6 +19,8 @@ export default defineConfig({
     },
   },
   server: {
+    // The brand logo is imported from the brand manifest's folder, outside the web workspace.
+    fs: { allow: [webRoot, resolve(webRoot, "../contracts/interface/brand")] },
     port: 5174,
     proxy: {
       "/grdr.": {

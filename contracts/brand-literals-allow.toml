@@ -1,0 +1,472 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+# ARCH-009 exceptions: source files that still hold a brand name, domain, host or address from
+# contracts/interface/brand/brand.toml. Each entry names the issue that removes the literal and
+# why it is there. scripts/check-architecture.mjs fails on a file with a literal that is not
+# listed, and on an entry whose file has none left, so this list only shrinks.
+schema = "grdr.brand-literals-allow.v1"
+
+[[allow]]
+path = "crates/grdr-comply/src/exports.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-comply/src/oscal.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-comply/src/privacy_docs.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-comply/src/regulatory.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-comply/src/rfp.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-conformance/src/airgap_s31.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-core/src/compile.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-core/src/policy/essentials_cedar.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-export/src/codecs.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-export/src/containers.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-export/src/lib.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-identity/src/device_key_macos.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-identity/src/issuer.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-integrations/src/grc.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-integrations/src/notifications.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-integrations/src/notifications_ops.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-integrations/src/vpa.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-intel/src/codecs.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-lake/src/parquet_schema.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "crates/grdr-llm-proto/src/lib.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-model/src/eval_rules.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-schema-lint/src/codegen.rs"
+owner = "#485"
+reason = "writes the SPDX copyright line of generated files"
+
+[[allow]]
+path = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
+owner = "#288"
+reason = "Windows sensor WFP display names"
+
+[[allow]]
+path = "crates/grdr-ui-model/src/demo.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-update/src/fips_pq.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-wire/src/device_request.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-wire/src/endpoint.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-wire/src/enrolment_file.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "crates/grdr-wire/src/socket_units.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "desktop/grdr-desktop/src/app_state.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "desktop/grdr-desktop/src/ipc_transport.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "platform/browser-ext/mdm/render-mdm.mjs"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/scripts/build.mjs"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/content-bridge.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/content-notice.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/content-page-hook.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/content-webmcp.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/service-worker-config.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/ui-i18n.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/ui-options.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "platform/browser-ext/src/ui-popup.ts"
+owner = "#282"
+reason = "browser extension names, ids and MDM policy keys"
+
+[[allow]]
+path = "programs/grdr-acp/src/conductor_caps.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-approve/src/ipc_transport.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-approve/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-daemon/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-engine/src/detections.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-engine/src/types.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-hook/plugins/opencode-grdr-hook.mjs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-infer/src/normalize.rs"
+owner = "#485"
+reason = "the generic phrase \"bypass guardrails\" in a prompt-injection pattern, not the product name"
+
+[[allow]]
+path = "programs/grdr-mcp/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-mcp/src/revisions.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-mcp/src/stdio_duplex.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-proxy/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-server/src/bff/saml.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-server/src/connect_error.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-server/src/console_launch.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-server/src/exports.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr-server/src/federation/oidc.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-server/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-server/src/rpc/overview.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr-server/src/store/connect_mdm.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr-server/src/store/surfaces_exports.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr-server/src/store/surfaces_respond_playbooks.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-updater/src/compat_config.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-updater/src/legacy_key.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-updater/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr-uplink/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/airgap_bundle.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr/src/airgap_s31.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr/src/airgap_verify.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr/src/cli_dispatch.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/cli_inspect.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/cli_term.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/comply.rs"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "programs/grdr/src/doctor.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/egress.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/hook.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/main.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/runner.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/server_init.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/server_preflight.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "programs/grdr/src/server_preflight_pg_version.rs"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "sdk/tools/go-licences.mjs"
+owner = "#484"
+reason = "published SDK package names and generated headers"
+
+[[allow]]
+path = "sdk/tools/render-go.mjs"
+owner = "#484"
+reason = "published SDK package names and generated headers"
+
+[[allow]]
+path = "sdk/typescript/grdr-sdk/src/wasm.ts"
+owner = "#484"
+reason = "published SDK package names and generated headers"
+
+[[allow]]
+path = "web/apps/console/src/pages/CompliancePage.tsx"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "web/apps/console/src/pages/ConnectMdmAndIntegrations.tsx"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "web/apps/console/src/pages/RespondPage.tsx"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "web/apps/operator/src/OperatorOrgsView.tsx"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "web/apps/operator/src/OperatorSettingsView.tsx"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "web/apps/operator/src/router.tsx"
+owner = "#876"
+reason = "CLI, server, path and wire text not yet read from the brand file"
+
+[[allow]]
+path = "web/packages/api/src/client.ts"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"
+
+[[allow]]
+path = "web/packages/api/src/normalize-surfaces.ts"
+owner = "#484"
+reason = "export, compliance, packaging and MDM payload names"

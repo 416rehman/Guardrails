@@ -57,7 +57,7 @@ pub enum L0Target {
 pub enum L0Portability {
     Portable,
     PartialWithNote,
-    GuardrailsOnly,
+    NativeOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +96,7 @@ pub fn classify_l0_portability(rule: &SigmaRule) -> L0Portability {
         }
     }
     if uses_non_portable && rule.derived_from.is_none() {
-        L0Portability::GuardrailsOnly
+        L0Portability::NativeOnly
     } else if uses_non_portable {
         L0Portability::PartialWithNote
     } else {
@@ -146,9 +146,9 @@ pub fn compile_l0_target_with_host(
     host: &HostProfile,
 ) -> Result<CompiledL0Rule, DetectError> {
     let portability = classify_l0_portability(rule);
-    if portability == L0Portability::GuardrailsOnly || rule.correlation.is_some() {
+    if portability == L0Portability::NativeOnly || rule.correlation.is_some() {
         return Err(DetectError::L0Unsupported(format!(
-            "rule `{}` uses Guardrails correlation or session/verdict fields with no L0 rewrite",
+            "rule `{}` uses native correlation or session/verdict fields with no L0 rewrite",
             rule.rule_id
         )));
     }
@@ -195,7 +195,7 @@ pub fn compile_l0_target_with_host(
         portability,
         containment,
         query,
-        lineage_gap_note: "L0 ParentImage filter observes direct children of catalogued agent binaries only; deep grandchild trees require the Guardrails sensor.".into(),
+        lineage_gap_note: "L0 ParentImage filter observes direct children of catalogued agent binaries only; deep grandchild trees require the endpoint sensor.".into(),
     })
 }
 

@@ -80,7 +80,7 @@ pub fn rust_str(value: &str) -> String {
 
 fn write_locale_enum(out: &mut String, bundle: &InterfaceBundle) {
     out.push_str(
-        "/// Locale identifier supported by Guardrails desktop, CLI, and pseudo-locale CI checks (D-69).\n",
+        "/// Locale identifier supported by the desktop app, the CLI and pseudo-locale CI checks (D-69).\n",
     );
     out.push_str(
         "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]\n",

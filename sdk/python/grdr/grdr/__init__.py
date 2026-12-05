@@ -4,7 +4,7 @@
 
 from .client import (
     ClientConfig,
-    GuardrailsClient,
+    GrdrClient,
     SessionHandle,
     decide,
     declare,
@@ -27,7 +27,7 @@ from .types import (
     DecideInput,
     DecisionReceipt,
     FailurePolicy,
-    GuardrailsError,
+    GrdrError,
     McpServerDeclaration,
     ToolDeclaration,
     Verdict,
@@ -41,8 +41,8 @@ __all__ = [
     "DecideInput",
     "DecisionReceipt",
     "FailurePolicy",
-    "GuardrailsClient",
-    "GuardrailsError",
+    "GrdrClient",
+    "GrdrError",
     "McpServerDeclaration",
     "SessionHandle",
     "ToolDeclaration",

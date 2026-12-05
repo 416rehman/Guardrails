@@ -21,6 +21,7 @@ enum Section {
     Signing,
     Links,
     Adapters,
+    Repository,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +44,7 @@ impl Section {
             Self::Signing => "signing",
             Self::Links => "links",
             Self::Adapters => "adapters",
+            Self::Repository => "repository",
         }
     }
 }
@@ -265,6 +267,7 @@ fn parse_section(
         "signing" => Section::Signing,
         "links" => Section::Links,
         "adapters" => Section::Adapters,
+        "repository" => Section::Repository,
         _ => {
             return Err(cfg_err(format!(
                 "dist.toml line {line_no}: unknown section `[{hdr}]`"
@@ -308,7 +311,8 @@ fn validate_known_dist_field(
             "sigstore_oidc_issuer" | "workflow_repository" | "workflow_path" | "source_ref",
         )
         | (Section::Links, "limits")
-        | (Section::Adapters, "contrib_policy") => FieldKind::Str,
+        | (Section::Adapters, "contrib_policy")
+        | (Section::Repository, "source" | "content" | "contrib") => FieldKind::Str,
         (
             Section::Trust,
             "require_slsa_provenance" | "require_platform_signature" | "post_quantum_hybrid_ready",

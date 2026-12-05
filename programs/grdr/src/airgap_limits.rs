@@ -4,7 +4,6 @@
 
 use std::sync::OnceLock;
 
-use grdr_schema::brand::load_embedded_brand_display;
 use grdr_schema::limits::{AirgapLimits, load_embedded_limits};
 
 use crate::airgap::AirgapCliError;
@@ -24,9 +23,9 @@ pub fn airgap_limits() -> Result<&'static AirgapLimits, AirgapCliError> {
 
 /// Product name from the brand manifest, for text written into bundles.
 pub fn product_name() -> Result<String, AirgapCliError> {
-    load_embedded_brand_display()
-        .map(|brand| brand.product_name)
-        .map_err(AirgapCliError::InvalidInput)
+    grdr_schema::brand::embedded()
+        .map(|brand| brand.identity.product_name.clone())
+        .map_err(|err| AirgapCliError::InvalidInput(err.to_string()))
 }
 
 pub fn resolve_vouch_hours(requested: Option<i64>) -> Result<i64, AirgapCliError> {

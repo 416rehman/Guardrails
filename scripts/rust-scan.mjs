@@ -65,6 +65,15 @@ function blockCommentEnd(text, i) {
 // Replaces comments, string, byte-string, raw-string and char literals with spaces,
 // keeping offsets and line breaks so positions map back to the original source.
 export function maskRust(text) {
+  return maskRustSpans(text, true);
+}
+
+// Replaces only comments with spaces; literals stay as written.
+export function maskRustComments(text) {
+  return maskRustSpans(text, false);
+}
+
+function maskRustSpans(text, maskLiterals) {
   let out = "";
   let last = 0;
   let i = 0;
@@ -85,9 +94,12 @@ export function maskRust(text) {
       const prefix = text.startsWith("br", i) || text.startsWith("cr", i) ? 2 : ch === "r" ? 1 : 0;
       if (prefix > 0) end = rawStringEnd(text, i + prefix);
     }
-    if (end > i) {
+    const isComment = ch === "/";
+    if (end > i && (maskLiterals || isComment)) {
       out += text.slice(last, i) + blank(text, i, end);
       last = end;
+      i = end;
+    } else if (end > i) {
       i = end;
     } else {
       i += 1;

@@ -19,7 +19,7 @@ pub fn assert_blob_port_contract(blobs: &impl BlobPort) -> Result<(), String> {
     let p1 = TenantPath::parse(&ctx_a, "class=decision/day=2026-11-24/seg-1.bin")
         .map_err(|e| e.to_string())?;
     let meta1 = blobs
-        .put(&ctx_a, &p1, b"hello-guardrails-blob")
+        .put(&ctx_a, &p1, b"hello-tenantdata-blob")
         .map_err(|e| e.to_string())?;
     if meta1.size_bytes != 21 {
         return Err("unexpected blob size".into());
@@ -29,7 +29,7 @@ pub fn assert_blob_port_contract(blobs: &impl BlobPort) -> Result<(), String> {
         .get(&read_a, &p1)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "expected blob object".to_string())?;
-    if got.bytes != b"hello-guardrails-blob" {
+    if got.bytes != b"hello-tenantdata-blob" {
         return Err("blob bytes mismatch".into());
     }
 
@@ -44,7 +44,7 @@ pub fn assert_blob_port_contract(blobs: &impl BlobPort) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "expected range bytes".to_string())?;
-    if range != b"guardrails" {
+    if range != b"tenantdata" {
         return Err("blob range mismatch".into());
     }
 

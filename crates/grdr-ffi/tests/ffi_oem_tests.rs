@@ -157,14 +157,32 @@ fn ffi_engine_reports_not_evaluable_for_absent_host_capabilities() {
 
 #[test]
 fn ffi_brand_manifest_supports_white_label_swap() {
-    let custom_json = serde_json::json!({
-        "op": "brand_manifest",
-        "brand_toml": "schema = \"grdr.brand.v1alpha1\"\nnamespace = \"acme\"\nproduct_name = \"Acme Guard\"\nshort_name = \"Acme\"\npublisher = \"Acme Inc\"\ndomain = \"acme.example\"\ncopyright_holder = \"Acme Inc\"\n"
-    });
+    let shipped = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(grdr_schema::brand::MANIFEST_PATH),
+    )
+    .unwrap();
+    let identity = &grdr_schema::brand::embedded().unwrap().identity;
+    let rebranded = shipped
+        .replace(&identity.product_name, "Acme Guard")
+        .replace(&identity.publisher, "Acme Inc");
+    let custom_json = serde_json::json!({ "op": "brand_manifest", "brand_toml": rebranded });
     let out = evaluate_json_str(&custom_json.to_string());
     let dto: BrandManifestDto = serde_json::from_str(&out).unwrap();
     assert_eq!(dto.product_name, "Acme Guard");
     assert_eq!(dto.publisher, "Acme Inc");
+    assert_eq!(dto.namespace, identity.namespace);
+
+    let partial = serde_json::json!({
+        "op": "brand_manifest",
+        "brand_toml": "schema = \"grdr.brand.v1alpha1\"
+[identity]
+product_name = \"Acme\"
+"
+    });
+    let refused = evaluate_json_str(&partial.to_string());
+    assert!(refused.contains("GRDR-BRAND-0001"), "{refused}");
 }
 
 #[test]

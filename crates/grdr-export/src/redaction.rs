@@ -5,13 +5,12 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use grdr_crypto::sha256_hex;
-use grdr_schema::brand::{brand_identity, load_embedded_brand_display};
+use grdr_schema::BrandManifest;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::ExportError;
 
-const EMBEDDED_BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
 const EMBEDDED_SECRET_MARKERS_YAML: &str = include_str!("../patterns/secret-markers.yaml");
 const EMBEDDED_LOCATORS_YAML: &str =
     include_str!("../../../packs/credential-locator/lists/locators.yaml");
@@ -29,7 +28,7 @@ pub enum RedactionPolicy {
     MetadataOnly,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrandExportIdentity {
     pub product_name: String,
     pub short_name: String,
@@ -54,6 +53,21 @@ enum MarkerYamlSection {
     Root,
     TokenPrefixes,
     AuthHeaders,
+}
+
+impl BrandExportIdentity {
+    #[must_use]
+    pub fn from_manifest(brand: &BrandManifest) -> Self {
+        Self {
+            product_name: brand.identity.product_name.clone(),
+            short_name: brand.identity.short_name.clone(),
+            publisher: brand.identity.publisher.clone(),
+            namespace: brand.identity.namespace.clone(),
+            domain: brand.identity.domain.clone(),
+            product_uid: format!("{}-adr", brand.identity.namespace),
+            iana_pen: brand.identity.iana_pen.filter(|pen| *pen > 0),
+        }
+    }
 }
 
 impl Default for SecretMarkerPack {
@@ -168,7 +182,11 @@ impl SecretMarkerPack {
 
 #[must_use]
 pub fn embedded_brand_identity() -> &'static BrandExportIdentity {
-    DEFAULT_BRAND_IDENTITY.get_or_init(|| parse_brand_export_identity(EMBEDDED_BRAND_TOML))
+    DEFAULT_BRAND_IDENTITY.get_or_init(|| {
+        grdr_schema::brand::embedded()
+            .map(BrandExportIdentity::from_manifest)
+            .unwrap_or_default()
+    })
 }
 
 #[must_use]
@@ -299,55 +317,6 @@ pub fn is_sensitive_header_name(name: &str, pack: &SecretMarkerPack) -> bool {
         .any(|h| lower == h.trim().to_ascii_lowercase())
 }
 
-fn parse_brand_export_identity(raw_brand_toml: &str) -> BrandExportIdentity {
-    let display = load_embedded_brand_display().ok();
-    let ident = brand_identity();
-    let mut section = String::new();
-    let mut publisher = None;
-    let mut iana_pen = None;
-
-    for raw_line in raw_brand_toml.lines() {
-        let trimmed = raw_line.split('#').next().unwrap_or("").trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = sec.trim().to_owned();
-            continue;
-        }
-        let Some((key, val)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let val = val.trim();
-        if section == "identity" && key == "publisher" {
-            publisher = Some(unquote_toml_string(val));
-        } else if (section == "identity" || section == "iana") && key == "iana_pen" {
-            iana_pen = val.parse::<u32>().ok().filter(|v| *v > 0);
-        }
-    }
-
-    let product_name = display
-        .as_ref()
-        .map(|d| d.product_name.clone())
-        .unwrap_or_else(|| ident.namespace.clone());
-    let short_name = display
-        .as_ref()
-        .map(|d| d.short_name.clone())
-        .unwrap_or_else(|| product_name.clone());
-    let product_uid = format!("{}-adr", ident.namespace);
-
-    BrandExportIdentity {
-        product_name,
-        short_name,
-        publisher: publisher.unwrap_or_else(|| ident.domain.clone()),
-        namespace: ident.namespace,
-        domain: ident.domain,
-        product_uid,
-        iana_pen,
-    }
-}
-
 fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
@@ -384,8 +353,4 @@ fn unquote_yaml_scalar(raw: &str) -> String {
         return inner.to_owned();
     }
     raw.to_owned()
-}
-
-fn unquote_toml_string(raw: &str) -> String {
-    unquote_yaml_scalar(raw)
 }

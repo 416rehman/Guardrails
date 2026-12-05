@@ -12,14 +12,6 @@ publisher = "Loonaro"
 domain = "guardrailshq.com"
 description = "Open-source agent detection and response platform"
 
-[repository]
-github_owner = "416rehman"
-github_repo = "Guardrails"
-full = "416rehman/Guardrails"
-content_repo = "416rehman/Guardrails-packs"
-contrib_repo = "416rehman/Guardrails-contrib"
-container_registry = "ghcr.io/416rehman"
-
 [hosts]
 product = { value = "guardrailshq.com", on_domain = true }
 updates = { value = "updates.guardrailshq.com", on_domain = true }

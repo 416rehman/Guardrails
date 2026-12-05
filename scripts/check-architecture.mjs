@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
-// unsafe register consistency, trust-core privileged boundary, P11 plans-lint, and the D-72
-// Rust-only rule for native sources.
+// unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
+// Rust-only rule for native sources, and ARCH-009 brand literals.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,6 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { BRAND_ALLOW_FILE, BRAND_MANIFEST, isScannedSource, validateBrandLiterals } from "./brand-literals.mjs";
 import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
@@ -268,7 +269,7 @@ export function checkDesktopCryptoDeps(desktopPkg, restrictedCrypto) {
   return errors;
 }
 
-function runNegativeSelfTests(archCfg, registryCfg) {
+function runNegativeSelfTests(archCfg, registryCfg, brandCfg) {
   const brokenUpward = validateArchitectureGraph(
     [
       { name: "grdr-core", metadata: { grdr: { layer: 1, privilege: "none" } }, dependencies: [{ name: "grdr-blob", kind: null }] },
@@ -344,6 +345,10 @@ function runNegativeSelfTests(archCfg, registryCfg) {
 
   const brokenNative = validateNativeSources(["platform/windows/rogue.c", "contracts/abi/orphan.h"]);
   assert.equal(brokenNative.length, 2, "self-test must reject C sources and headers without an ABI description");
+
+  const planted = `pub const NAME: &str = "${brandCfg.identity.product_name}";\n`;
+  const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandCfg, {});
+  assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
 }
 
 function loadExtensionSources() {
@@ -379,9 +384,12 @@ function main() {
   const unsafeCfg = parseSimpleToml(unsafeText);
   const trustCoreText = readFileSync(resolve(ROOT, "security/trust-core.paths"), "utf8");
 
-  runNegativeSelfTests(archCfg, registryCfg);
+  const brandCfg = parseSimpleToml(readFileSync(resolve(ROOT, BRAND_MANIFEST), "utf8"));
+  const brandAllowCfg = parseSimpleToml(readFileSync(resolve(ROOT, BRAND_ALLOW_FILE), "utf8"));
+
+  runNegativeSelfTests(archCfg, registryCfg, brandCfg);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (14 assertions)");
+    console.log("check-architecture self-tests: OK (15 assertions)");
     return;
   }
 
@@ -402,16 +410,22 @@ function main() {
   const wsSet = new Set(meta.workspace_members);
   const wsPackages = meta.packages.filter((p) => wsSet.has(p.id));
   const sources = loadRepoSources();
+  const trackedFiles = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    .split(/\r?\n/)
+    .filter(Boolean);
 
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
     ...validatePlansConfig(plansCfg),
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
-    ...validateNativeSources(
-      execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-        .split(/\r?\n/)
-        .filter(Boolean),
+    ...validateNativeSources(trackedFiles),
+    ...validateBrandLiterals(
+      trackedFiles
+        .filter(isScannedSource)
+        .map((file) => ({ file, content: readFileSync(resolve(ROOT, file), "utf8") })),
+      brandCfg,
+      brandAllowCfg,
     ),
   ];
 

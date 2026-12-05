@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CONSOLE_NAV_GROUPS, pluralize, routeLabel, t, type ConsoleRouteId } from "@grdr/i18n";
 import {
   GrdrIcon,
-  GuardrailsMark,
+  BrandMark,
   IconButton,
   Tooltip,
   iconKeyToName,
@@ -69,7 +69,7 @@ export function SidebarNav({
       <div className="brand-header">
         <div className="brand-mark">
           <div className="brand-glyph">
-            <GuardrailsMark size={18} />
+            <BrandMark size={18} />
           </div>
           {!collapsed && (
             <div className="brand-title">

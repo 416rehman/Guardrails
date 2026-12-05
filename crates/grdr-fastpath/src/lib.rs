@@ -22,10 +22,10 @@ pub use codec::{
     evaluate_failsafe_with_manifest,
 };
 pub use host::{
-    AssuranceVerdict, FastpathBrandManifest, FastpathHostStatus, FastpathInterestView,
-    HostCapabilityState, HostEvalOutcome, HostProfile, HostRuleRequirements, LabelBundleState,
-    REQ_COMMAND_PARSER, REQ_NET_EGRESS_SENSOR, REQ_OS_FILE_SENSOR, REQ_SESSION_STORE,
-    REQ_USER_IDENTITY, evaluate_floor_with_host,
+    AssuranceVerdict, FastpathHostStatus, FastpathInterestView, HostCapabilityState,
+    HostEvalOutcome, HostProfile, HostRuleRequirements, LabelBundleState, REQ_COMMAND_PARSER,
+    REQ_NET_EGRESS_SENSOR, REQ_OS_FILE_SENSOR, REQ_SESSION_STORE, REQ_USER_IDENTITY,
+    evaluate_floor_with_host,
 };
 pub use manifest::{FailsafeRuleRow, FastpathTablesManifest};
 pub use scanner::{

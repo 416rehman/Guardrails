@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_tray::ipc::{TrayError, detect_profile, poll_daemon_or_offline};
 use grdr_tray::ipc_transport::detect_agent_caller;
@@ -43,7 +43,7 @@ enum TrayActionMode {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "grdr-tray", about = "Guardrails ADR native system tray agent")]
+#[command(name = "grdr-tray")]
 struct Cli {
     #[arg(long, value_enum, default_value = "once")]
     run_mode: TrayActionMode,
@@ -126,7 +126,26 @@ fn is_menu_snapshot(cli: &Cli) -> bool {
 fn main() -> ExitCode {
     #[cfg(windows)]
     grdr_ui_model::set_os_locale_tag(grdr_peer_os::windows_user_locale_tag());
-    let cli = Cli::parse();
+    let brand = match grdr_tray::brand::tray_brand() {
+        Ok(brand) => brand,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(2);
+        }
+    };
+    let matches = Cli::command()
+        .about(format!(
+            "{} native system tray agent",
+            brand.identity.product_name
+        ))
+        .get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return ExitCode::from(2);
+        }
+    };
     if let Some(ref url) = cli.handle_link {
         return handle_deep_link(url, &cli);
     }
@@ -220,8 +239,12 @@ fn main() -> ExitCode {
             }
         } else {
             println!(
-                "Tray: {} | daemon={} | tier={:?} | pending={}",
-                tray.status_line, polled.daemon_connected, tier, tray.pending_count
+                "{} tray: {} | daemon={} | tier={:?} | pending={}",
+                brand.identity.short_name,
+                tray.status_line,
+                polled.daemon_connected,
+                tier,
+                tray.pending_count
             );
         }
 

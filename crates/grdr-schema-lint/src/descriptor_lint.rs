@@ -25,14 +25,13 @@ pub fn check_descriptor_set(
     surfaces_toml_raw: &str,
     findings: &mut Vec<LintFinding>,
 ) -> Result<ResolvedSchemaContext, LintError> {
-    let brand = grdr_schema::parse_brand_identity_toml(brand_toml_raw);
-    if !grdr_schema::is_valid_brand_identity(&brand) {
-        return Err(LintError::ForeignDescriptorViolation {
-            file: "contracts/interface/brand/brand.toml".into(),
-            detail: "invalid or missing [identity].namespace or [identity].domain".into(),
-        });
-    }
-    let ns = brand.namespace;
+    let brand = grdr_schema::BrandManifest::parse_source(brand_toml_raw).map_err(|err| {
+        LintError::ForeignDescriptorViolation {
+            file: grdr_schema::brand::MANIFEST_PATH.into(),
+            detail: err.to_string(),
+        }
+    })?;
+    let ns = brand.identity.namespace;
     let foreign_pins = parse_foreign_files_toml(foreign_toml_raw)?;
     let ns_path_prefix = format!("{ns}/");
     let ns_pkg_prefix = format!("{ns}.");

@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Locale identifier supported by Guardrails desktop, CLI, and pseudo-locale CI checks (D-69).
+/// Locale identifier supported by the desktop app, the CLI and pseudo-locale CI checks (D-69).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Locale {

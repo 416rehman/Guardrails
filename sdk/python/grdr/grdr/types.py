@@ -44,11 +44,11 @@ class FailurePolicy(str, Enum):
         raise ValueError(f"invalid GRDR_ON_UNREACHABLE mode: {value}")
 
 
-class GuardrailsError(Exception):
+class GrdrError(Exception):
     """Base error raised by the Guardrails Agent SDK."""
 
 
-class ApprovalRequired(GuardrailsError):
+class ApprovalRequired(GrdrError):
     """Raised when an action returns verdict 'ask' and caller gating is active."""
 
     def __init__(self, receipt: DecisionReceipt) -> None:
@@ -56,7 +56,7 @@ class ApprovalRequired(GuardrailsError):
         super().__init__(f"Approval required ({receipt.rule_id or 'policy'}): {receipt.reason}")
 
 
-class ActionBlocked(GuardrailsError):
+class ActionBlocked(GrdrError):
     """Raised when an action returns verdict 'block'."""
 
     def __init__(self, receipt: DecisionReceipt) -> None:

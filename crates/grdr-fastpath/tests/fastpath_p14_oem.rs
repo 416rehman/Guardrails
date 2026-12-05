@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_fastpath::{
-    AssuranceVerdict, BinaryRuleInput, FastActionClass, FastVerdict, FastpathBrandManifest,
-    FastpathHostStatus, FastpathInterestView, FastpathTablesManifest, HostCapabilityState,
-    HostEvalOutcome, HostProfile, LABEL_CREDENTIAL_ACCESSED, LabelBundleState, PRINCIPAL_SESSION,
+    AssuranceVerdict, BinaryRuleInput, FastActionClass, FastVerdict, FastpathHostStatus,
+    FastpathInterestView, FastpathTablesManifest, HostCapabilityState, HostEvalOutcome,
+    HostProfile, LABEL_CREDENTIAL_ACCESSED, LabelBundleState, PRINCIPAL_SESSION,
     encode_binary_floor, encoded_binary_floor_size, evaluate_failsafe_with_manifest,
     evaluate_floor_with_host, scan_hook_payload_with_manifest,
 };
@@ -45,30 +45,6 @@ entries = [
     .expect("custom failsafe hit expected");
     assert_eq!(hit.rule_id, "acme.control");
     assert_eq!(hit.verdict, FastVerdict::Deny);
-}
-
-#[test]
-fn em16_brand_manifest_loads_dynamically_from_brand_toml() {
-    let embedded = FastpathBrandManifest::embedded();
-    assert_eq!(embedded.schema, "grdr.brand.v1alpha1");
-    assert!(!embedded.product_name.is_empty());
-    assert!(!embedded.publisher.is_empty());
-
-    let oem_toml = r#"
-schema = "grdr.brand.v1alpha1"
-namespace = "acme"
-product_name = "Acme Shield"
-short_name = "Shield"
-publisher = "Acme Corp"
-domain = "shield.acme.example"
-copyright_holder = "Acme Corp Authors"
-"#;
-    let swapped = FastpathBrandManifest::from_toml(oem_toml);
-    assert_eq!(swapped.namespace, "acme");
-    assert_eq!(swapped.product_name, "Acme Shield");
-    assert_eq!(swapped.short_name, "Shield");
-    assert_eq!(swapped.publisher, "Acme Corp");
-    assert_eq!(swapped.domain, "shield.acme.example");
 }
 
 #[test]

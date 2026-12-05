@@ -14,6 +14,8 @@ import { evaluateSecurityAuditFiles } from "./security-audit-check.mjs";
 import { gitOptionalBuffer, gitOptionalLine, parseRequiredNameStatusZ, printableText, resolveRepoRoot } from "./security-audit-git.mjs";
 import { evaluateVisualAuditFiles } from "./visual-audit-check.mjs";
 import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-context.mjs";
+import { BRAND_ALLOW_FILE, BRAND_MANIFEST, isScannedSource, validateBrandLiterals } from "../../scripts/brand-literals.mjs";
+import { parseSimpleToml } from "../../scripts/toml-parse.mjs";
 
 const ZERO_OID_RE = /^0+$/;
 const CHERRY_PICK_TRAILER_RE = /\n?\(cherry picked from commit [0-9a-f]{7,64}\)\s*$/i;
@@ -63,6 +65,7 @@ function evaluateCommitScopeGate(scope, env = process.env) {
   findings.push(...evaluateEngineeringScope(scope));
   findings.push(...evaluateUiFilesForScope(scope));
   findings.push(...folderClaudeFindings(scope, nonDeleted));
+  findings.push(...brandLiteralFindings(scope.rootDir, nonDeleted));
   if (shouldEnforcePerMrAuditStamps(scope.rootDir, env)) {
     findings.push(...evaluateVisualAuditFiles(nonDeleted, scope.rootDir));
     findings.push(
@@ -75,6 +78,19 @@ function evaluateCommitScopeGate(scope, env = process.env) {
     );
   }
   return findings;
+}
+
+// ARCH-009 on the committed source files; scripts/check-architecture.mjs also finds stale
+// allow-list entries, which needs the whole tree.
+function brandLiteralFindings(rootDir, files) {
+  const scanned = files.filter(isScannedSource);
+  const manifestPath = resolve(rootDir, BRAND_MANIFEST);
+  if (scanned.length === 0 || !existsSync(manifestPath)) return [];
+  const read = (path) => readFileSync(resolve(rootDir, path), "utf8");
+  const allowPath = resolve(rootDir, BRAND_ALLOW_FILE);
+  const allow = existsSync(allowPath) ? parseSimpleToml(read(BRAND_ALLOW_FILE)) : {};
+  const sources = scanned.map((file) => ({ file, content: read(file) }));
+  return validateBrandLiterals(sources, parseSimpleToml(read(BRAND_MANIFEST)), allow, { stale: false });
 }
 
 function collectStagedGateScope(rootDir, subcommand) {

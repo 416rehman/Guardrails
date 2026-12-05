@@ -333,7 +333,9 @@ pub fn send_daemon_ipc(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let service_names = grdr_schema::brand::windows_service_names();
+    let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&service_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| format!("daemon offline: {e}"))?;
@@ -351,10 +353,12 @@ pub fn send_daemon_ipc(
     #[cfg(windows)]
     let (claims, connected_ticks) = {
         let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
+        let service_names = grdr_schema::brand::windows_service_names();
+        let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &service_refs,
             &pre_scm,
         )
         .map_err(|e| format!("read Windows peer claims: {e}"))?;
@@ -439,7 +443,9 @@ pub fn send_daemon_ipc(
 pub fn detect_install_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+        let service_names = grdr_schema::brand::windows_service_names();
+        let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&service_refs)
             .into_iter()
             .any(|p| p.is_some())
             || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
