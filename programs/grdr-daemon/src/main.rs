@@ -89,7 +89,7 @@ use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
-use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
+use crate::sensor_loop::SensorThread;
 use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_launch::UplinkLauncher;
@@ -386,6 +386,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         });
     }
 
+    let sensor = SensorThread::start(device_id.clone(), hostname, state.clone())
+        .map_err(DaemonError::RuntimeFailed)?;
     let stop = Arc::new(AtomicBool::new(false));
     let listeners = start_listeners(
         profile,
@@ -411,7 +413,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .err();
 
     let clock = SystemClock::new();
-    let mut sensor = PlatformSensor::initialize(&device_id, &hostname, &state);
     let mut scheduler = SchedulerCadence::new(&device_id);
     let mut hb_seq = 1u64;
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
@@ -419,6 +420,13 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             stop.store(true, Ordering::SeqCst);
             loop_err = Some(DaemonError::RuntimeFailed(
                 "IPC listener thread exited unexpectedly".to_string(),
+            ));
+            break;
+        }
+        if sensor.is_finished() {
+            stop.store(true, Ordering::SeqCst);
+            loop_err = Some(DaemonError::RuntimeFailed(
+                "sensor thread exited unexpectedly".to_string(),
             ));
             break;
         }
@@ -453,7 +461,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         }
         supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(now_wall().as_second());
-        poll_and_dispatch_sensors(&state, &mut sensor);
         scheduler.tick(hb_seq, &state, &state_dir);
         if scheduler.handover_requested {
             if let Err(err) = notify_systemd_msg("STOPPING=1\n") {
@@ -468,6 +475,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     stop.store(true, Ordering::SeqCst);
     let stopping = report_scm_state(ScmState::StopPending, 0)
         .map_err(|err| DaemonError::RuntimeFailed(err.to_string()));
+    sensor.stop();
     proxy_slot.kill_and_wait();
     kill_slot(&state.engine);
     kill_slot(&state.uplink_child);

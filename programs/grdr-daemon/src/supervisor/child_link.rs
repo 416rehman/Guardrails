@@ -6,7 +6,8 @@
 //! answers queued requests in order, checking that each reply belongs to its request. A heartbeat
 //! waits in its own slot, served before the next queued request, so a long queue never delays
 //! supervision (design 11 section 1: heartbeats bypass credit). Callers wait only on their own
-//! reply.
+//! reply. The engine treats a decision for any epoch but the one it holds as a protocol breach and
+//! exits, so a decision is queued only behind a bundle of its own epoch.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
@@ -107,11 +108,13 @@ enum Queued {
     Wake,
 }
 
+type LinkReply = Result<Option<WireFrame>, SupervisorError>;
+
 struct LinkOp {
     frame: WireFrame,
     expect: ReplyExpectation,
     shed_after: Option<Instant>,
-    reply: Option<SyncSender<Result<Option<WireFrame>, SupervisorError>>>,
+    reply: Option<SyncSender<LinkReply>>,
 }
 
 enum HeartbeatSlot {
@@ -136,6 +139,9 @@ struct LinkShared {
     heartbeat: Mutex<HeartbeatSlot>,
     pending: AtomicU32,
     wake_queued: AtomicBool,
+    /// The last queued bundle's epoch, locked while a bundle or a decision is queued so neither
+    /// passes the other.
+    queued_epoch: Mutex<Option<u64>>,
 }
 
 impl LinkFault {
@@ -225,7 +231,7 @@ impl LinkShared {
         }
     }
 
-    fn finish_heartbeat(&self, result: &Result<Option<WireFrame>, SupervisorError>) {
+    fn finish_heartbeat(&self, result: &LinkReply) {
         *self.heartbeat() = HeartbeatSlot::Empty;
         if let Ok(Some(WireFrame {
             payload: Some(WirePayload::Heartbeat(hb)),
@@ -234,6 +240,12 @@ impl LinkShared {
         {
             self.status().acked = Some(hb.clone());
         }
+    }
+
+    fn queued_epoch(&self) -> MutexGuard<'_, Option<u64>> {
+        self.queued_epoch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn release_pending(&self) {
@@ -263,6 +275,7 @@ impl ChildLink {
             heartbeat: Mutex::new(HeartbeatSlot::Empty),
             pending: AtomicU32::new(0),
             wake_queued: AtomicBool::new(false),
+            queued_epoch: Mutex::new(None),
         });
         let worker_shared = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -350,9 +363,26 @@ impl ChildLink {
             request_id: fwd.request_id.clone(),
             attempt_id: fwd.attempt_id.clone(),
         };
+        let requested = fwd.epoch;
         let frame = WireFrame::with_payload(1, 0, WirePayload::EngineForward(fwd));
-        match self.request(frame, expect, Delivery::Shed)?.payload {
-            Some(WirePayload::EngineResult(res)) => Ok(res),
+        let reply = {
+            let queued = self.shared.queued_epoch();
+            if let Some(held) = *queued
+                && held != requested
+            {
+                return Err(SupervisorError::EpochMismatch {
+                    role: self.role.name(),
+                    requested,
+                    held,
+                });
+            }
+            self.enqueue(frame, expect, Delivery::Shed)?
+        };
+        match self.await_reply(&reply)? {
+            Some(WireFrame {
+                payload: Some(WirePayload::EngineResult(res)),
+                ..
+            }) => Ok(res),
             _ => Err(LinkFault::UnexpectedFrame.error(self.role)),
         }
     }
@@ -387,9 +417,15 @@ impl ChildLink {
     }
 
     pub(crate) fn send_bundle(&self, bundle: BundleLoadFrame) -> Result<(), SupervisorError> {
+        let epoch = bundle.epoch;
         let frame = WireFrame::with_payload(1, 0, WirePayload::BundleLoad(bundle));
-        self.submit(frame, ReplyExpectation::NoReply, Delivery::Required)
-            .map(|_| ())
+        let reply = {
+            let mut queued = self.shared.queued_epoch();
+            let reply = self.enqueue(frame, ReplyExpectation::NoReply, Delivery::Required)?;
+            *queued = Some(epoch);
+            reply
+        };
+        self.await_reply(&reply).map(|_| ())
     }
 
     /// Sends an uplink command; an empty command id is replaced so the reply can be matched.
@@ -418,12 +454,17 @@ impl ChildLink {
         self.request(frame, expect, Delivery::Shed)
     }
 
-    fn submit(
+    fn submit(&self, frame: WireFrame, expect: ReplyExpectation, delivery: Delivery) -> LinkReply {
+        let reply = self.enqueue(frame, expect, delivery)?;
+        self.await_reply(&reply)
+    }
+
+    fn enqueue(
         &self,
         frame: WireFrame,
         expect: ReplyExpectation,
         delivery: Delivery,
-    ) -> Result<Option<WireFrame>, SupervisorError> {
+    ) -> Result<Receiver<LinkReply>, SupervisorError> {
         if let Some(fault) = self.shared.fault() {
             return Err(fault.error(self.role));
         }
@@ -451,6 +492,10 @@ impl ChildLink {
                 TrySendError::Disconnected(_) => LinkFault::Closed.error(self.role),
             });
         }
+        Ok(reply_rx)
+    }
+
+    fn await_reply(&self, reply_rx: &Receiver<LinkReply>) -> LinkReply {
         match reply_rx.recv_timeout(self.budget.caller_wait()) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(SupervisorError::LinkFailed {
@@ -515,7 +560,7 @@ fn run_op<S: FrameStream>(
     channel: &mut AuthenticatedChannel<S>,
     op: &LinkOp,
     shared: &LinkShared,
-) -> Result<Option<WireFrame>, SupervisorError> {
+) -> LinkReply {
     if let Some(fault) = shared.fault() {
         return Err(fault.error(role));
     }

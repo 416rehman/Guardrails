@@ -4,7 +4,13 @@
 
 //! Live OS sensor instantiation (`SensorPort`), periodic polling, and dispatch
 //! into the daemon evaluation pipeline (`DecideRequestFrame`). Every coverage gap and
-//! every failure is published as a [`SensorReport`] instead of being swallowed.
+//! every failure is published as a [`SensorReport`] instead of being swallowed. The sensor runs
+//! on its own thread: a batch of decisions can take seconds, and child supervision must still
+//! send the heartbeats the engine and the updater exit without.
+
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 use grdr_os_clock::{Clock, SystemClock};
@@ -15,6 +21,7 @@ use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, Senso
 use crate::state::DaemonState;
 
 const MAX_SENSOR_BATCH: usize = 16;
+const SENSOR_POLL_PERIOD: Duration = Duration::from_secs(1);
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
 #[cfg(target_os = "linux")]
@@ -30,6 +37,11 @@ pub(crate) struct OsSensorSetup {
     pub(crate) polled_source: &'static str,
 }
 
+pub(crate) struct SensorThread {
+    stop: Sender<()>,
+    thread: JoinHandle<()>,
+}
+
 pub(crate) struct PlatformSensor {
     sensor: Option<OsSensor>,
     baseline: Vec<SensorReport>,
@@ -39,8 +51,46 @@ pub(crate) struct PlatformSensor {
     hook_seq: u64,
 }
 
+impl SensorThread {
+    pub(crate) fn start(
+        device_id: String,
+        device_name: String,
+        state: DaemonState,
+    ) -> Result<Self, String> {
+        let (stop, stopped) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("sensor".to_owned())
+            .spawn(move || {
+                let mut sensor = PlatformSensor::initialize(&device_id, &device_name, &state);
+                loop {
+                    poll_and_dispatch_sensors(&state, &mut sensor);
+                    if !matches!(
+                        stopped.recv_timeout(SENSOR_POLL_PERIOD),
+                        Err(RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                }
+            })
+            .map_err(|err| format!("start the sensor thread: {err}"))?;
+        Ok(Self { stop, thread })
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Stops polling once the batch in progress is dispatched.
+    pub(crate) fn stop(self) {
+        drop(self.stop);
+        if self.thread.join().is_err() {
+            tracing::warn!("sensor thread panicked");
+        }
+    }
+}
+
 impl PlatformSensor {
-    pub(crate) fn initialize(device_id: &str, device_name: &str, state: &DaemonState) -> Self {
+    fn initialize(device_id: &str, device_name: &str, state: &DaemonState) -> Self {
         let setup = os_sensor_setup(device_id, device_name, state);
         Self {
             sensor: setup.sensor,
@@ -179,7 +229,7 @@ fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> 
     }
 }
 
-pub(crate) fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
+fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
     let attempts = sensor.poll_attempts();
     let mut first_dispatch_error = None;
     if !attempts.is_empty() {

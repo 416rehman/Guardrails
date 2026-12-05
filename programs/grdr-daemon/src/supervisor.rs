@@ -40,6 +40,14 @@ pub enum SupervisorError {
     LinkFailed { role: &'static str, reason: String },
     #[error("GRDR-DAEM-0016: helper request limits are unavailable: {0}")]
     LimitsUnavailable(String),
+    #[error(
+        "GRDR-DAEM-0017: {role} holds policy epoch {held}; the request for epoch {requested} was not sent"
+    )]
+    EpochMismatch {
+        role: &'static str,
+        requested: u64,
+        held: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

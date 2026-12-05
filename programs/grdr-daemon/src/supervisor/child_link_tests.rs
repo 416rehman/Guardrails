@@ -132,6 +132,7 @@ fn run_fake_engine(
             false
         }
     };
+    let mut held_epoch = None;
     while let Ok(frame) = chan.recv_frame() {
         if matches!(behaviour, EngineBehaviour::Frozen) {
             let _ = release.recv_timeout(Duration::from_secs(20));
@@ -140,11 +141,13 @@ fn run_fake_engine(
         let reply = match frame.payload {
             Some(WirePayload::Heartbeat(hb)) => WirePayload::Heartbeat(hb),
             Some(WirePayload::BundleLoad(bundle)) => {
+                held_epoch = Some(bundle.epoch);
                 let _ = bundles.send(bundle.epoch);
                 continue;
             }
             Some(WirePayload::EngineForward(fwd)) => {
-                if !answers_request() {
+                // Like grdr-engine, a decision for another epoch than the loaded bundle's ends it.
+                if held_epoch.is_some_and(|held| held != fwd.epoch) || !answers_request() {
                     return;
                 }
                 WirePayload::EngineResult(EngineResultFrame {
@@ -688,7 +691,12 @@ fn a_bundle_is_delivered_however_long_it_queued_while_decisions_are_shed() {
     };
     let shed = {
         let link = link.clone();
-        std::thread::spawn(move || link.forward_to_engine(forward(2)))
+        std::thread::spawn(move || {
+            link.forward_to_engine(EngineForwardFrame {
+                epoch: 7,
+                ..forward(2)
+            })
+        })
     };
     assert!(slow.join().expect("slow").is_ok());
     assert!(bundle.join().expect("bundle").is_ok());
@@ -701,6 +709,43 @@ fn a_bundle_is_delivered_however_long_it_queued_while_decisions_are_shed() {
     assert_eq!(
         engine.bundle_epochs.recv_timeout(Duration::from_secs(2)),
         Ok(7)
+    );
+    assert!(matches!(
+        link.health(Instant::now()),
+        LinkHealth::Live { .. }
+    ));
+    drop(link);
+    engine.thread.join().expect("engine thread");
+}
+
+#[test]
+fn a_decision_is_never_sent_behind_a_bundle_of_another_epoch() {
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    let link =
+        ChildLink::start(ChildRole::Engine, channel, budget(Duration::from_secs(5))).expect("link");
+    link.send_bundle(BundleLoadFrame {
+        epoch: 3,
+        ..BundleLoadFrame::default()
+    })
+    .expect("bundle");
+    for stale in [2, 4] {
+        assert_eq!(
+            link.forward_to_engine(forward(stale)),
+            Err(SupervisorError::EpochMismatch {
+                role: ChildRole::Engine.name(),
+                requested: stale,
+                held: 3,
+            })
+        );
+    }
+    assert_eq!(
+        link.forward_to_engine(forward(3)).map(|res| res.epoch),
+        Ok(3)
     );
     assert!(matches!(
         link.health(Instant::now()),
