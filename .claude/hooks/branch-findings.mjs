@@ -58,7 +58,9 @@ function positiveInteger(raw, key) {
   return value;
 }
 
-export function loadRules(text) {
+// isTrustCore(path) says whether a path is in security/trust-core.paths. Without it, the entries
+// listed in dev_meta_trust_core_exclusions admit nothing (fail closed).
+export function loadRules(text, { isTrustCore } = {}) {
   const raw = JSON.parse(text);
   const exempt = raw?.exempt_from_name;
   if (!Array.isArray(exempt) || !exempt.every(isExemption)) {
@@ -82,10 +84,16 @@ export function loadRules(text) {
     );
   }
   const devMetaPaths = (rawDevMeta ?? []).map((entry) => entry.replace(/\\/g, "/").replace(/^\.\//, ""));
+  const exclusions = raw?.dev_meta_trust_core_exclusions?.entries ?? [];
+  if (!Array.isArray(exclusions) || !exclusions.every((entry) => devMetaPaths.includes(entry))) {
+    throw new Error("branch-rules.json dev_meta_trust_core_exclusions.entries must list dev_meta_paths entries");
+  }
   return {
     workBranch: WORK_BRANCH_RE,
     workBranchForm: form,
     devMetaPaths,
+    trustCoreExclusions: new Set(exclusions),
+    isTrustCore: typeof isTrustCore === "function" ? isTrustCore : undefined,
     exemptions: exempt.map(({ prefix, name, authors }) => ({
       ...(prefix === undefined ? { match: "name", value: name } : { match: "prefix", value: prefix }),
       authors: authors.map(({ login, type }) => ({ login, type })),
@@ -117,7 +125,11 @@ export function isDevMetaPath(relPath, rules) {
   const normalized = normalizeRelPath(relPath);
   if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) return false;
   if (normalized.split("/").includes("..")) return false;
-  return (rules?.devMetaPaths ?? []).some((entry) => matchesDevMetaEntry(normalized, entry));
+  const excluded = rules?.trustCoreExclusions ?? new Set();
+  const underTrustCore = () => (rules?.isTrustCore ? rules.isTrustCore(normalized) : true);
+  return (rules?.devMetaPaths ?? []).some(
+    (entry) => matchesDevMetaEntry(normalized, entry) && !(excluded.has(entry) && underTrustCore()),
+  );
 }
 
 export function isDevMetaOnlyFiles(files, rules) {

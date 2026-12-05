@@ -1,6 +1,9 @@
 {
   "rust-analyzer": {
-    "command": "rust-analyzer",
+    "command": "node",
+    "args": [
+      "${CLAUDE_PLUGIN_ROOT}/scripts/rust-analyzer.mjs"
+    ],
     "extensionToLanguage": {
       ".rs": "rust"
     },
@@ -9,13 +12,20 @@
       "cargo": {
         "targetDir": true
       },
-      "linkedProjects": ["Cargo.toml", "desktop/grdr-desktop/Cargo.toml"]
+      "linkedProjects": [
+        "Cargo.toml",
+        "desktop/grdr-desktop/Cargo.toml"
+      ]
     },
     "startupTimeout": 120000
   },
   "typescript": {
     "command": "node",
-    "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/pnpm-dlx.mjs", "typescript-language-server@6.1.0", "--stdio"],
+    "args": [
+      "${CLAUDE_PLUGIN_ROOT}/scripts/pinned-tool.mjs",
+      "typescript-language-server",
+      "--stdio"
+    ],
     "extensionToLanguage": {
       ".ts": "typescript",
       ".tsx": "typescriptreact",

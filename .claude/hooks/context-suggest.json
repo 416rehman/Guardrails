@@ -1,6 +1,11 @@
 {
   "optOutEnv": "GRDR_CONTEXT_SUGGEST",
+  "skipWhenEnv": {
+    "CLAUDE_CODE_ENTRYPOINT": "^sdk"
+  },
   "minChangedFiles": 1,
+  "rearmAfterNewFiles": 5,
+  "maxAsksPerSession": 3,
   "maxListedFiles": 8,
   "baseRef": "origin/main",
   "message": "Before you finish: did this session teach you a durable rule, gotcha or command that is not written down yet? If so, propose (do not apply) a short diff to the nearest AGENTS.md for what you touched: {files}. Only add what a future session needs and cannot read from the code; folder CLAUDE.md files stay import-only. If nothing qualifies, reply only \"No context updates.\"",

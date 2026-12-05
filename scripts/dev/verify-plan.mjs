@@ -104,7 +104,23 @@ export function planVerify(root, lane, areas = loadAreas()) {
   for (const [area, files] of claimed) {
     if (files.length > 0) steps.push(...areaSteps(root, area, files, lane.changedFiles));
   }
-  return steps;
+  return withoutRepeats(steps);
+}
+
+// Two areas can share a command (the root web suite): run it once, in the first step that has it.
+function withoutRepeats(steps) {
+  const seen = new Set();
+  return steps
+    .map((step) => ({
+      ...step,
+      commands: step.commands.filter((args) => {
+        const key = JSON.stringify(args);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }),
+    }))
+    .filter((step) => step.commands.length > 0);
 }
 
 export function formatPlan(steps) {

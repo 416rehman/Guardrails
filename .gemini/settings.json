@@ -3,9 +3,38 @@
     "fileName": [
       "AGENTS.md",
       "GEMINI.md"
-    ]
+    ],
+    "discoveryMaxDirs": 1
   },
   "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command|write_file|replace",
+        "hooks": [
+          {
+            "name": "grdr-tool-gate",
+            "type": "command",
+            "command": "node \"$GEMINI_PROJECT_DIR/.agents/hooks/gemini-tool-gate.mjs\"",
+            "timeout": 60000,
+            "description": "Branch, push, commit, structure and screenshot rules, and the skill gate, shared with Claude Code"
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "read_file|activate_skill",
+        "hooks": [
+          {
+            "name": "grdr-skill-read",
+            "type": "command",
+            "command": "node \"$GEMINI_PROJECT_DIR/.agents/hooks/gemini-tool-gate.mjs\"",
+            "timeout": 10000,
+            "description": "Records which skills the session has read for the skill gate"
+          }
+        ]
+      }
+    ],
     "AfterAgent": [
       {
         "hooks": [
@@ -14,7 +43,7 @@
             "type": "command",
             "command": "node \"$GEMINI_PROJECT_DIR/.claude/hooks/context-suggest.mjs\" --dialect gemini",
             "timeout": 15000,
-            "description": "Once per session, asks for AGENTS.md updates the session learned"
+            "description": "Asks for AGENTS.md updates the session learned, again after enough new files change"
           }
         ]
       }

@@ -28,7 +28,7 @@ test("fails closed on malformed payloads", () => {
 });
 
 test("runs as one process with exit 2 on findings", () => {
-  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(shell('"g""it" push')), encoding: "utf8" });
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(shell('"g""it" push origin HEAD:master')), encoding: "utf8" });
   assert.equal(r.status, 2);
   const ok = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(shell("ls")), encoding: "utf8" });
   assert.equal(ok.status, 0, ok.stderr);

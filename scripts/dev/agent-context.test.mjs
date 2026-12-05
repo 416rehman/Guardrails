@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkContext, contextFindings, IMPORT_ONLY, skillPaths, writeContext } from "./agent-context.mjs";
+import { checkContext, contextFindings, IMPORT_ONLY, isFolderClaudeFile, isImportOnly, skillPaths, writeContext } from "./agent-context.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
@@ -73,4 +73,13 @@ test("writeContext adds missing imports and links .agents/skills to .claude/skil
 
 test("the repository's own context files are in step", () => {
   assert.deepEqual(checkContext(REPO_ROOT), []);
+});
+
+test("only a folder CLAUDE.md is held to the single import", () => {
+  assert.equal(isFolderClaudeFile("web/CLAUDE.md"), true);
+  assert.equal(isFolderClaudeFile("CLAUDE.md"), false);
+  assert.equal(isFolderClaudeFile("web/AGENTS.md"), false);
+  assert.equal(isImportOnly("@AGENTS.md\r\n"), true);
+  assert.equal(isImportOnly("@AGENTS.md\n@../other.md\n"), false);
+  assert.equal(isImportOnly(""), false);
 });

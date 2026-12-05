@@ -15,6 +15,16 @@ const SKILLS_SOURCE = ".claude/skills";
 const SKILLS_LINK = ".agents/skills";
 const SKILL_FILE_RE = /^\.claude\/skills\/[^/]+\/SKILL\.md$/;
 
+// The commit gate and the dev-meta push check hold every folder CLAUDE.md to the single import, so
+// none can carry rules of its own.
+export function isFolderClaudeFile(relPath) {
+  return posix.basename(relPath) === "CLAUDE.md" && posix.dirname(relPath) !== ".";
+}
+
+export function isImportOnly(text) {
+  return String(text).replace(/\r\n/g, "\n") === IMPORT_ONLY;
+}
+
 export function listRepoFiles(root) {
   const out = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
     cwd: root,
@@ -53,9 +63,9 @@ export function missingImports(files) {
 export function contextFindings(files, readText) {
   const fileSet = new Set(files);
   const findings = missingImports(files).map((rel) => `${rel} is missing: Claude Code reads the AGENTS.md beside it only through it`);
-  for (const file of files.filter((f) => posix.basename(f) === "CLAUDE.md" && posix.dirname(f) !== ".")) {
+  for (const file of files.filter(isFolderClaudeFile)) {
     const dir = posix.dirname(file);
-    if (readText(file).replace(/\r\n/g, "\n") !== IMPORT_ONLY) {
+    if (!isImportOnly(readText(file))) {
       findings.push(`${file} must hold only "@AGENTS.md": write the rules in ${dir}/AGENTS.md`);
     }
     if (!fileSet.has(`${dir}/AGENTS.md`)) findings.push(`${file} imports ${dir}/AGENTS.md, which does not exist`);

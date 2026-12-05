@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-// At the first end of turn after a session changed files, asks the agent once to propose AGENTS.md
-// updates while the context is fresh. Registered for Claude Code (Stop), Codex (Stop), Gemini CLI
-// (AfterAgent) and Antigravity (Stop); context-suggest.json holds each dialect. Fails open.
+// At the end of a turn that changed files, asks the agent to propose AGENTS.md updates while the
+// context is fresh. It asks again only after enough new files changed, up to a per-session cap, so
+// a long session is asked near its end too. Registered for Claude Code (Stop), Codex (Stop),
+// Gemini CLI (AfterAgent) and Antigravity (Stop); context-suggest.json holds each dialect and the
+// limits. Fails open.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,6 +73,20 @@ function markerPath(dialectName, sessionId) {
   return join(tmpdir(), "grdr-context-suggest", `${dialectName}-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_")}`);
 }
 
+function readAsked(marker) {
+  try {
+    const state = JSON.parse(readFileSync(marker, "utf8"));
+    return { asks: Number(state.asks) || 0, files: Array.isArray(state.files) ? state.files : [] };
+  } catch {
+    return { asks: 0, files: [] };
+  }
+}
+
+function isSkipped(config, env) {
+  if (env[config.optOutEnv] === "0") return true;
+  return Object.entries(config.skipWhenEnv ?? {}).some(([name, pattern]) => typeof env[name] === "string" && new RegExp(pattern).test(env[name]));
+}
+
 export function replyFor(dialect, message) {
   switch (dialect.reply) {
     case "additionalContext":
@@ -88,27 +104,30 @@ export function replyFor(dialect, message) {
 
 export function suggest(input, dialectName, { config = loadConfig(), env = process.env, files } = {}) {
   const dialect = config.dialects[dialectName];
-  if (!dialect || input?.[dialect.continuingField] || env[config.optOutEnv] === "0") return {};
+  if (!dialect || input?.[dialect.continuingField] || isSkipped(config, env)) return {};
   const sessionId = input?.[dialect.sessionField];
   if (!sessionId) return {};
   const marker = markerPath(dialectName, sessionId);
-  if (existsSync(marker)) return {};
+  const asked = readAsked(marker);
+  if (asked.asks >= config.maxAsksPerSession) return {};
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
   const root = git(["rev-parse", "--show-toplevel"], cwd).trim();
   if (!root) return {};
   const changed = files ?? changedFiles(root, config.baseRef, sessionStartMs(input));
-  if (changed.length < config.minChangedFiles) return {};
+  const seen = new Set(asked.files);
+  const fresh = changed.filter((file) => !seen.has(file));
+  const needed = asked.asks === 0 ? config.minChangedFiles : config.rearmAfterNewFiles;
+  if (fresh.length < needed) return {};
   mkdirSync(dirname(marker), { recursive: true });
-  writeFileSync(marker, `${new Date().toISOString()}\n`);
-  const targets = nearestAgentsFiles(changed, root);
+  writeFileSync(marker, JSON.stringify({ asks: asked.asks + 1, files: [...seen, ...fresh] }));
+  const targets = nearestAgentsFiles(fresh, root);
   const listed = targets.slice(0, config.maxListedFiles).join(", ");
   const more = targets.length > config.maxListedFiles ? ` and ${targets.length - config.maxListedFiles} more` : "";
   return replyFor(dialect, config.message.replace("{files}", `${listed}${more}`));
 }
 
-function main() {
-  const flag = process.argv.indexOf("--dialect");
-  const dialectName = flag !== -1 ? process.argv[flag + 1] : "claude";
+// Exported so a launcher that finds this file from the git root (Codex) can run it.
+export function main(dialectName = "claude") {
   let reply = {};
   try {
     reply = suggest(JSON.parse(readFileSync(0, "utf8") || "{}"), dialectName);
@@ -118,4 +137,7 @@ function main() {
   process.stdout.write(Object.keys(reply).length > 0 ? JSON.stringify(reply) : NO_REPLY);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const flag = process.argv.indexOf("--dialect");
+  main(flag !== -1 ? process.argv[flag + 1] : "claude");
+}

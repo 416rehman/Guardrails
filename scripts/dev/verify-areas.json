@@ -1,5 +1,5 @@
 {
-  "about": "Per-area gates for build-pool verify. A changed file belongs to the first area whose `match` regex matches it (unless `ignore` does). `{1}` is the first capture group and the commands run once per distinct capture; `{pkg}` is the `name` in the `package` manifest; an area whose `requires` file is missing is skipped. An argument with `*` in its file name expands to the matching files; `onlyWhen` keeps a file out of that expansion unless a changed path matches its regex. The root Rust workspace crates, cargo deny and the architecture check stay in build-pool.mjs because they read Cargo metadata.",
+  "about": "Per-area gates for build-pool verify. A changed file belongs to the first area whose `match` regex matches it (unless `ignore` does). `{1}` is the first capture group and the commands run once per distinct capture; `{pkg}` is the `name` in the `package` manifest; the root web suite (`web/tsconfig.json`, `web/tests/**`) imports every package and app through aliases, so package and app areas also run the root `tsc` and `vitest`; an area whose `requires` file is missing is skipped. An argument with `*` in its file name expands to the matching files; `onlyWhen` keeps a file out of that expansion unless a changed path matches its regex. The root Rust workspace crates, cargo deny and the architecture check stay in build-pool.mjs because they read Cargo metadata.",
   "areas": [
     {
       "name": "desktop",
@@ -31,7 +31,9 @@
       "kind": "pnpm",
       "commands": [
         ["pnpm", "--dir", "web", "--filter", "...{pkg}", "run", "--if-present", "typecheck"],
-        ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "--if-present", "test"]
+        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
+        ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "--if-present", "test"],
+        ["pnpm", "--dir", "web", "exec", "vitest", "run"]
       ]
     },
     {
@@ -42,6 +44,7 @@
       "kind": "pnpm",
       "commands": [
         ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "typecheck"],
+        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
         ["pnpm", "--dir", "web", "exec", "vitest", "run"]
       ]
     },

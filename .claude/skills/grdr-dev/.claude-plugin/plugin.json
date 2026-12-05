@@ -10,6 +10,6 @@
   "license": "Apache-2.0",
   "keywords": ["guardrails", "lsp", "mcp"],
   "network": {
-    "hosts": ["registry.npmjs.org"]
+    "hosts": ["registry.npmjs.org", "static.rust-lang.org"]
   }
 }

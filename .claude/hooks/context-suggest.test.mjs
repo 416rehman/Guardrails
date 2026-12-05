@@ -47,7 +47,7 @@ test("each dialect gets the reply shape its agent continues on", () => {
   assert.deepEqual(replyFor(dialects.antigravity, "m"), { decision: "continue", reason: "m" });
 });
 
-test("asks once per session and names the nearest AGENTS.md", (t) => {
+test("asks at the first changed turn and names the nearest AGENTS.md", (t) => {
   const dir = repo(t);
   const input = claudeInput(dir);
   const first = suggest(input, "claude", { env: DEFAULT_ENV, files: ["web/src/new.ts", "scripts/x.mjs"] });
@@ -55,6 +55,34 @@ test("asks once per session and names the nearest AGENTS.md", (t) => {
   assert.match(text, /AGENTS\.md, web\/AGENTS\.md/);
   assert.match(text, /No context updates/);
   assert.deepEqual(suggest(input, "claude", { env: DEFAULT_ENV, files: ["web/src/new.ts"] }), {});
+});
+
+test("asks again only after enough new files changed, up to the session cap", (t) => {
+  const dir = repo(t);
+  const input = claudeInput(dir);
+  const opts = (files) => ({ env: DEFAULT_ENV, files });
+  const batch = (folder, n) => Array.from({ length: n }, (_, i) => `${folder}/f${i}.ts`);
+  let files = ["web/src/a.ts"];
+  assert.ok(suggest(input, "claude", opts(files)).hookSpecificOutput);
+  files = [...files, ...batch("web/src", CONFIG.rearmAfterNewFiles - 1)];
+  assert.deepEqual(suggest(input, "claude", opts(files)), {}, "too few new files to ask again");
+  files = [...files, "crates/x/lib.rs"];
+  const second = suggest(input, "claude", opts(files)).hookSpecificOutput.additionalContext;
+  assert.match(second, /AGENTS\.md, web\/AGENTS\.md/, "names the folders of the new files");
+  for (let ask = 2; ask < CONFIG.maxAsksPerSession; ask += 1) {
+    files = [...files, ...batch(`more${ask}`, CONFIG.rearmAfterNewFiles)];
+    assert.ok(suggest(input, "claude", opts(files)).hookSpecificOutput);
+  }
+  files = [...files, ...batch("last", CONFIG.rearmAfterNewFiles * 2)];
+  assert.deepEqual(suggest(input, "claude", opts(files)), {}, "never past the per-session cap");
+});
+
+test("stays quiet in headless and SDK runs", (t) => {
+  const dir = repo(t);
+  for (const entrypoint of ["sdk-cli", "sdk-ts", "sdk-py"]) {
+    assert.deepEqual(suggest(claudeInput(dir), "claude", { env: { CLAUDE_CODE_ENTRYPOINT: entrypoint }, files: ["a"] }), {});
+  }
+  assert.ok(suggest(claudeInput(dir), "claude", { env: { CLAUDE_CODE_ENTRYPOINT: "cli" }, files: ["a"] }).hookSpecificOutput);
 });
 
 test("never continues a turn that a stop hook already continued", (t) => {
@@ -106,7 +134,7 @@ test("every agent registers the hook on its end-of-turn event", () => {
   const claude = commands(read(".claude/settings.json").hooks.Stop);
   assert.ok(claude.some((c) => c.includes("context-suggest.mjs") && c.includes("--dialect claude")));
   const codex = commands(read(".codex/hooks.json").hooks.Stop);
-  assert.ok(codex.some((c) => c.includes("context-suggest.mjs") && c.includes("--dialect codex")));
+  assert.ok(codex.some((c) => c.includes("rev-parse','--show-toplevel") && c.includes("context-suggest.mjs") && c.includes("main('codex')")));
   const gemini = commands(read(".gemini/settings.json").hooks.AfterAgent);
   assert.ok(gemini.some((c) => c.includes("context-suggest.mjs") && c.includes("--dialect gemini")));
   const agy = commands(read(".agents/hooks.json")["grdr-context-suggest"].Stop);

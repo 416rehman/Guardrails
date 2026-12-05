@@ -24,7 +24,7 @@ function plan(root, changedFiles) {
   return planVerify(root, { ...NO_RUST, changedFiles });
 }
 
-test("a web package change checks that package and its dependents only", (t) => {
+test("a web package change checks that package, its dependents and the root suite that imports it", (t) => {
   const root = fixture(t, { "web/packages/ui/package.json": '{"name":"@grdr/ui"}' });
   const steps = plan(root, ["web/packages/ui/src/Button.tsx", "web/packages/ui/src/Card.tsx"]);
   assert.deepEqual(steps, [
@@ -33,10 +33,26 @@ test("a web package change checks that package and its dependents only", (t) => 
       kind: "pnpm",
       commands: [
         ["pnpm", "--dir", "web", "--filter", "...@grdr/ui", "run", "--if-present", "typecheck"],
+        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
         ["pnpm", "--dir", "web", "--filter", "@grdr/ui", "run", "--if-present", "test"],
+        ["pnpm", "--dir", "web", "exec", "vitest", "run"],
       ],
     },
   ]);
+});
+
+test("the root web suite runs once when several packages and apps change", (t) => {
+  const root = fixture(t, {
+    "web/packages/ui/package.json": '{"name":"@grdr/ui"}',
+    "web/packages/kit/package.json": '{"name":"@grdr/kit"}',
+    "web/apps/console/package.json": '{"name":"@grdr/console"}',
+  });
+  const steps = plan(root, ["web/packages/ui/src/a.tsx", "web/packages/kit/src/b.ts", "web/apps/console/src/c.tsx"]);
+  const all = steps.flatMap((s) => s.commands.map((args) => args.join(" ")));
+  assert.equal(all.filter((c) => c === "pnpm --dir web exec vitest run").length, 1);
+  assert.equal(all.filter((c) => c === "pnpm --dir web exec tsc --noEmit").length, 1);
+  assert.ok(all.includes("pnpm --dir web --filter ...@grdr/kit run --if-present typecheck"));
+  assert.ok(all.includes("pnpm --dir web --filter @grdr/console run typecheck"));
 });
 
 test("a web change outside packages and apps runs the whole web gate, and markdown runs none", (t) => {

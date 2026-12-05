@@ -2,7 +2,12 @@
   "mcpServers": {
     "playwright": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/pnpm-dlx.mjs", "@playwright/mcp@0.0.86", "--headless", "--isolated"]
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/pinned-tool.mjs",
+        "@playwright/mcp",
+        "--headless",
+        "--isolated"
+      ]
     }
   }
 }
