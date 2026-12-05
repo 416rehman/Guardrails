@@ -18,8 +18,9 @@ use crate::fs_safe;
 use grdr_blob::FilesystemBlobStore;
 use grdr_bus_log::SqliteLogBus;
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    BlobPort, BusPort, DeviceRepo, FindingRepo, KvSnapshotRepo, OrgId, PolicyRepo,
+    BlobPort, BusPort, DeviceRepo, FindingRepo, KvSnapshotRepo, OrgId, PolicyRepo, ProfileKind,
     SessionSummaryRepo, SingleCtx, TenantCtx, TenantRelPath, UserRepo,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
@@ -101,7 +102,9 @@ pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationRe
                 "Pass --postgres-dsn or set GRDR_POSTGRES_DSN.",
             )
         })?;
-        let store = PostgresRelationalStore::connect(PostgresConfig::parse_verified_dsn(dsn)?)?;
+        let policy = BackendTransportPolicy::for_profile(ProfileKind::Ha)?;
+        let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, None)?;
+        let store = PostgresRelationalStore::connect(config)?;
         store.apply_schema(grdr_ports::SchemaApply::Additive)?;
         Ok(store)
     })

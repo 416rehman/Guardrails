@@ -13,6 +13,7 @@ pub mod mem_lake;
 pub mod mem_lake_ops;
 pub mod mem_relational;
 pub mod query_eval;
+pub mod transport_cases;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;

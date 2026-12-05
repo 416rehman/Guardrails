@@ -26,6 +26,16 @@ title: Server Storage Profiles and Migrations
 | `ha` | PostgreSQL 18 (`grdr-rel-postgres`) | Relational WAL log (`grdr-bus-log` / `postgresql-log` in `contracts/support.toml`) | Local or S3-compatible object store | High-availability multi-replica team clusters |
 | `distributed` | PostgreSQL 18 (`grdr-rel-postgres`) | NATS JetStream (`grdr-bus-nats` / `2.15.2`) | AWS S3, GCS, Azure Blob, SeaweedFS, or Ceph RGW | Large enterprise fleets and regional SaaS cells |
 
+## Connect production back ends
+
+In the `ha` and `distributed` profiles the server refuses to start, and `grdr server preflight` fails, unless every network back end uses TLS that verifies the server certificate. Loopback addresses get no exception. The refusal carries `GRDR-STORE-0004` and names the setting to change. The `embedded` profile keeps its local storage and is not affected. The rule for each profile is `require_verified_tls` in `contracts/support.toml`.
+
+- **PostgreSQL**: use `sslmode=verify-full` (the default), which checks the certificate chain and the hostname. `sslmode=verify-ca` skips the hostname check, so it is accepted only when the connection URI also sets `sslrootcert` to the CA file for that database. `disable`, `prefer` and `require` are refused.
+- **NATS** (`distributed`): set `storage.bus.url` to `tls://host:port`. `nats://` is refused.
+- **S3-compatible object store**: if `storage.object_store.endpoint` is set, it must be an `https://` URL. `http://` is refused. Leave it empty to keep lake data in `storage.object_store.dir`.
+
+When `tls.ca_file` is set, PostgreSQL and NATS trust only that bundle; public and operating-system roots are not added. A PostgreSQL `sslrootcert` replaces `tls.ca_file` for that connection. Without either, the bundled public roots and the operating-system store verify the server.
+
 ## Preflight Verification
 
 Run preflight checks before starting or upgrading a deployment profile:

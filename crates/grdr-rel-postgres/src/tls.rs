@@ -19,6 +19,7 @@ use rustls::{
 
 use grdr_crypto::sha256_digest;
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 
 use crate::config::{
     CODE_PG_CONFIG, CODE_PG_WIRE, MAX_CA_PEM_BYTES, PostgresConfig, PostgresSslMode,
@@ -211,23 +212,24 @@ impl PostgresTlsContext {
 }
 
 impl PostgresConfig {
-    /// Upgrades a socket after PostgreSQL accepts SSLRequest using verify-full trust.
-    pub fn connect_verified_tls(
+    /// Upgrades a socket after PostgreSQL accepts SSLRequest, using the DSN's TLS mode once
+    /// the profile transport rule accepts it.
+    pub fn connect_tls_for_policy(
         &self,
         tcp: TcpStream,
+        policy: BackendTransportPolicy,
     ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
+        self.validate_for_policy(policy)?;
         let context = match &self.transport {
-            PostgresTransport::TcpWire { endpoint, .. }
-                if self.ssl_mode == PostgresSslMode::VerifyFull =>
-            {
+            PostgresTransport::TcpWire { endpoint, .. } => {
                 PostgresTlsContext::build(self.ssl_mode, endpoint, self.ca_cert_pem.as_deref())?
             }
-            _ => None,
+            PostgresTransport::OfflineEmbedded => None,
         };
         let context = context.ok_or_else(|| {
             CodedError::new(
                 CODE_PG_CONFIG,
-                "PostgreSQL TLS probe requires a verify-full TCP connection.",
+                "PostgreSQL TLS probe requires a TCP connection with TLS enabled.",
                 "Use a PostgreSQL DSN with sslmode=verify-full.",
             )
         })?;
@@ -548,5 +550,35 @@ mod tests {
         let b256 = tls_server_end_point_binding(&sha1_cert);
         assert_eq!(b256.len(), 32);
         assert_eq!(b256, sha256_digest(&sha1_cert).to_vec());
+    }
+
+    fn pem_of(der: &[u8]) -> String {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        format!(
+            "-----BEGIN CERTIFICATE-----
+{b64}
+-----END CERTIFICATE-----
+"
+        )
+    }
+
+    #[test]
+    fn pinned_ca_replaces_platform_roots() {
+        let mut platform = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter();
+        let (Some(pinned_ca), Some(other_public_ca)) = (platform.next(), platform.next()) else {
+            panic!("bundled WebPKI roots are empty");
+        };
+        let pinned = load_root_store(Some(&pem_of(pinned_ca))).unwrap();
+        assert_eq!(pinned.len(), 1);
+        let other = load_root_store(Some(&pem_of(other_public_ca))).unwrap();
+        let other_subject = &other.roots.first().unwrap().subject;
+        assert!(
+            !pinned
+                .roots
+                .iter()
+                .any(|anchor| &anchor.subject == other_subject)
+        );
+        assert!(load_root_store(None).unwrap().len() > 1);
     }
 }

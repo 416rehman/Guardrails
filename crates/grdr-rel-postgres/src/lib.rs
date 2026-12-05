@@ -23,6 +23,7 @@ mod scram;
 mod store;
 mod tls;
 mod tls_hash;
+mod transport_policy;
 pub mod wire;
 pub mod wire_codec;
 mod wire_repos;
@@ -30,7 +31,7 @@ mod wire_repos;
 pub use bus_pg::PostgresLogBus;
 pub use config::{
     CODE_PG_CODEC, CODE_PG_CONFIG, CODE_PG_IO, CODE_PG_MIGRATION, CODE_PG_RLS, CODE_PG_WIRE,
-    PostgresConfig, PostgresSslMode, PostgresTransport,
+    PostgresCaSource, PostgresConfig, PostgresSslMode, PostgresTransport,
 };
 pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
@@ -105,17 +106,18 @@ mod tests {
 
     #[test]
     fn server_storage_requires_full_tls_verification() {
+        let policy = grdr_ports::transport::BackendTransportPolicy::RequireVerifiedTls;
         for mode in ["disable", "prefer", "require", "verify-ca"] {
             let dsn = format!("postgres://grdr@localhost:5432/grdr?sslmode={mode}");
             let config = PostgresConfig::parse_dsn(&dsn).unwrap();
             assert_eq!(
-                config.validate_for_server().unwrap_err().code,
-                CODE_PG_CONFIG
+                config.validate_for_policy(policy).unwrap_err().code,
+                grdr_ports::transport::CODE_BACKEND_TLS
             );
         }
         let dsn = "postgres://grdr@localhost:5432/grdr?sslmode=verify-full";
         let config = PostgresConfig::parse_dsn(dsn).unwrap();
-        assert!(config.validate_for_server().is_ok());
+        assert!(config.validate_for_policy(policy).is_ok());
         assert_eq!(
             config
                 .with_ca_cert_pem("DSN roots")

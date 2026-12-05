@@ -4,6 +4,7 @@
 use clap::Parser;
 
 use grdr_ports::RELATIONAL_SCHEMA_STEPS;
+use grdr_ports::transport::BackendTransportPolicy;
 
 use super::*;
 use crate::server_cmd::ServerCommand;
@@ -46,6 +47,7 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
         ca_pem: None,
         data_dir: Some(&dir),
         mode: SchemaMode::from_flags(true, false),
+        transport_policy: BackendTransportPolicy::AdapterDefault,
     })
     .unwrap();
     assert_eq!(dry.target, SchemaTarget::Sqlite);
@@ -65,6 +67,7 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
         ca_pem: None,
         data_dir: Some(&dir),
         mode: SchemaMode::from_flags(false, false),
+        transport_policy: BackendTransportPolicy::AdapterDefault,
     })
     .unwrap();
     assert_eq!(applied.applied_now.len(), RELATIONAL_SCHEMA_STEPS.len());
@@ -76,6 +79,7 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
         ca_pem: None,
         data_dir: Some(&dir),
         mode: SchemaMode::from_flags(true, true),
+        transport_policy: BackendTransportPolicy::AdapterDefault,
     })
     .unwrap();
     assert!(again.will_apply.is_empty());
@@ -103,6 +107,7 @@ fn schema_command_needs_a_database() {
         ca_pem: None,
         data_dir: None,
         mode: SchemaMode::Additive,
+        transport_policy: BackendTransportPolicy::RequireVerifiedTls,
     })
     .unwrap_err();
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID);
@@ -117,10 +122,11 @@ fn schema_command_requires_a_verified_postgres_endpoint() {
             ca_pem: None,
             data_dir: None,
             mode,
+            transport_policy: BackendTransportPolicy::RequireVerifiedTls,
         })
         .unwrap_err();
-        assert_eq!(err.code, grdr_rel_postgres::CODE_PG_CONFIG);
-        assert!(err.message.contains("sslmode=verify-full"));
+        assert_eq!(err.code, grdr_ports::transport::CODE_BACKEND_TLS);
+        assert!(err.next_step.contains("sslmode=verify-full"));
     }
 }
 
@@ -132,6 +138,7 @@ fn schema_command_validates_both_deployment_credentials() {
         ca_pem: None,
         data_dir: None,
         mode: SchemaMode::Additive,
+        transport_policy: BackendTransportPolicy::RequireVerifiedTls,
     })
     .unwrap_err();
     assert_eq!(err.code, grdr_rel_postgres::CODE_PG_CONFIG);

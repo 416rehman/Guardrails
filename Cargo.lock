@@ -1745,6 +1745,7 @@ dependencies = [
  "grdr-os-clock",
  "grdr-peer-os",
  "grdr-ports",
+ "grdr-ports-testkit",
  "grdr-rel-postgres",
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
@@ -2441,6 +2442,7 @@ dependencies = [
 name = "grdr-ports"
 version = "0.1.0"
 dependencies = [
+ "grdr-compat",
  "grdr-model",
  "grdr-schema",
  "jiff 1.1.0",
@@ -2736,6 +2738,7 @@ dependencies = [
  "grdr-os-clock",
  "grdr-peer-os",
  "grdr-ports",
+ "grdr-ports-testkit",
  "grdr-proto",
  "grdr-rel-postgres",
  "grdr-rel-sqlite",

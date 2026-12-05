@@ -8,6 +8,7 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
     MigrationPhase, PendingMigration, ProfileKind, SchemaApply, SchemaReport, SchemaStatus,
 };
@@ -41,6 +42,7 @@ pub struct SchemaMigrateOptions<'a> {
     pub ca_pem: Option<&'a str>,
     pub data_dir: Option<&'a Path>,
     pub mode: SchemaMode,
+    pub transport_policy: BackendTransportPolicy,
 }
 
 pub struct SchemaCliOptions<'a> {
@@ -53,6 +55,7 @@ pub struct SchemaCliOptions<'a> {
 
 #[derive(Debug)]
 struct ResolvedSchemaInputs {
+    profile: ProfileKind,
     postgres_dsn: Option<Zeroizing<String>>,
     migration_dsn: Option<Zeroizing<String>>,
     ca_pem: Option<String>,
@@ -89,8 +92,11 @@ impl SchemaMode {
 
 pub fn run_cli_schema_command(cli: &SchemaCliOptions<'_>, json: bool) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
-    let resolved = match resolve_cli_schema_inputs(cli, &env) {
-        Ok(inputs) => inputs,
+    let resolved = resolve_cli_schema_inputs(cli, &env).and_then(|inputs| {
+        BackendTransportPolicy::for_profile(inputs.profile).map(|policy| (inputs, policy))
+    });
+    let (resolved, transport_policy) = match resolved {
+        Ok(resolved) => resolved,
         Err(err) => {
             eprintln!("{} (next: {})", err, err.next_step);
             return ExitCode::FAILURE;
@@ -103,6 +109,7 @@ pub fn run_cli_schema_command(cli: &SchemaCliOptions<'_>, json: bool) -> ExitCod
             ca_pem: resolved.ca_pem.as_deref(),
             data_dir: resolved.data_dir.as_deref(),
             mode: cli.mode,
+            transport_policy,
         },
         json,
     )
@@ -118,6 +125,7 @@ fn resolve_cli_schema_inputs(
         && !has_env_cfg
     {
         return Ok(ResolvedSchemaInputs {
+            profile: ProfileKind::Embedded,
             postgres_dsn: cli.postgres_dsn.map(|s| Zeroizing::new(s.to_owned())),
             migration_dsn: cli.migration_dsn.map(|s| Zeroizing::new(s.to_owned())),
             ca_pem: None,
@@ -135,6 +143,7 @@ fn resolve_cli_schema_inputs(
 
     if let Some(dir) = cli.data_dir {
         return Ok(ResolvedSchemaInputs {
+            profile: boot.profile,
             postgres_dsn: None,
             migration_dsn: None,
             ca_pem,
@@ -143,6 +152,7 @@ fn resolve_cli_schema_inputs(
     }
     if database_dsn.is_some() || migration_dsn.is_some() {
         return Ok(ResolvedSchemaInputs {
+            profile: boot.profile,
             postgres_dsn: database_dsn,
             migration_dsn,
             ca_pem,
@@ -151,6 +161,7 @@ fn resolve_cli_schema_inputs(
     }
     if boot.profile == ProfileKind::Embedded {
         return Ok(ResolvedSchemaInputs {
+            profile: boot.profile,
             postgres_dsn: None,
             migration_dsn: None,
             ca_pem: None,
@@ -198,13 +209,14 @@ pub fn migrate_schema(opts: &SchemaMigrateOptions<'_>) -> Result<SchemaMigrateRe
             PostgresRelationalStore::apply_schema_for_runtime_with_ca(
                 runtime,
                 migration,
+                opts.transport_policy,
                 opts.ca_pem,
                 apply,
             )?,
         ),
         (Some(dsn), None, None) => {
             let cfg =
-                PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(opts.ca_pem);
+                PostgresConfig::parse_dsn_for_policy(dsn, opts.transport_policy, opts.ca_pem)?;
             let store = PostgresRelationalStore::connect(cfg)?;
             (SchemaTarget::Postgres, store.apply_schema(apply)?)
         }

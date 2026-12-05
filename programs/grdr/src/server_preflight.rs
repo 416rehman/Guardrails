@@ -33,11 +33,15 @@ mod ssl_env;
 mod storage_probes;
 #[path = "server_preflight_tls.rs"]
 mod tls_probes;
+#[cfg(test)]
+#[path = "server_preflight_transport_tests.rs"]
+mod transport_tests;
 
 use std::process::ExitCode;
 
 use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
+use grdr_ports::transport::BackendTransportPolicy;
 
 pub(crate) use ssl_env::env_ssl_cert_file;
 
@@ -180,17 +184,41 @@ pub fn build_preflight_report_with_probes(
         }
     };
 
-    if let Some(profile) = parsed_profile {
+    let profile_and_policy =
+        parsed_profile.and_then(
+            |profile| match BackendTransportPolicy::for_profile(profile) {
+                Ok(policy) => Some((profile, policy)),
+                Err(err) => {
+                    checks.push(mk_check(
+                        "PF-01",
+                        "backend_transport_policy",
+                        CheckOutcome::Fail,
+                        err.message,
+                        Some(err.code),
+                        Some(err.next_step.as_str()),
+                    ));
+                    None
+                }
+            },
+        );
+
+    if let Some((profile, policy)) = profile_and_policy {
+        let probe = ha_probes::BackendProbe {
+            opts,
+            policy,
+            probe_network,
+            thresholds: &thresholds,
+        };
         match profile {
             ProfileKind::Embedded => ha_probes::check_embedded(opts, &mut checks),
             ProfileKind::Ha => {
-                ha_probes::check_postgres(opts, probe_network, &thresholds, &mut checks);
-                ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
+                probe.check_postgres(&mut checks);
+                probe.check_object_store(now_s, &mut checks);
             }
             ProfileKind::Distributed => {
-                ha_probes::check_postgres(opts, probe_network, &thresholds, &mut checks);
-                ha_probes::check_nats(opts, probe_network, &mut checks);
-                ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
+                probe.check_postgres(&mut checks);
+                probe.check_nats(&mut checks);
+                probe.check_object_store(now_s, &mut checks);
             }
         }
         if opts.backup_dir.is_some() || opts.restore_drill_marker.is_some() {

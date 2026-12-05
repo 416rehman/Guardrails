@@ -16,7 +16,8 @@ use crate::bus_mem::{
     mem_subscribe, resolve_msg_id,
 };
 use crate::config::{
-    CODE_NATS_STREAM_FULL, CODE_NATS_WIRE, NatsConfig, NatsTransportMode, subject_for,
+    CODE_NATS_CONFIG, CODE_NATS_STREAM_FULL, CODE_NATS_WIRE, NatsConfig, NatsTransportMode,
+    subject_for,
 };
 use crate::js_wire::{
     JsPullParams, ack_js_message, ensure_js_consumer, publish_js_batch, pull_js_messages,
@@ -61,7 +62,15 @@ impl NatsJetStreamBus {
 
     /// Verifies that the configured server accepts a JetStream connection.
     pub fn check_connectivity(&self) -> Result<(), CodedError> {
-        let server_url = self.inner.config.verified_server_url()?;
+        let config = &self.inner.config;
+        config.validate()?;
+        let NatsTransportMode::JetStreamTcp { server_url } = &config.transport else {
+            return Err(CodedError::new(
+                CODE_NATS_CONFIG,
+                "The in-process NATS bus has no server to check.",
+                "Set storage.bus.url to tls://host:port.",
+            ));
+        };
         self.with_jetstream_conn(server_url, |_| Ok(()))
     }
 

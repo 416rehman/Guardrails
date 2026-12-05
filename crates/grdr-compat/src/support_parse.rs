@@ -3,12 +3,23 @@
 
 //! Strict zero-dependency TOML parser for `contracts/support.toml` (`P14`, `D-71`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::codes::CompatError;
+use super::support_values::{
+    array_brackets_balanced, parse_bool, parse_err, parse_str, parse_str_array, parse_u32,
+    strip_toml_comment,
+};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Section {
+enum ProfileSection {
+    Embedded,
+    Ha,
+    Distributed,
+}
+
+#[derive(Clone, Copy)]
+enum Section {
     Root,
     ReleasePolicy,
     OsLinux,
@@ -18,6 +29,7 @@ pub(crate) enum Section {
     PlatformDb,
     PlatformBus,
     PlatformObjectStores,
+    Profile(ProfileSection),
     Agents,
     DeviceKeys,
     CompatMatrix,
@@ -61,6 +73,7 @@ pub(crate) struct SupportBuilder {
     pub(crate) max_upgrade_minor_hop: Option<u32>,
     pub(crate) rollback_window_minors: Option<u32>,
     pub(crate) postgresql_major: Option<u32>,
+    pub(crate) profile_tls: BTreeMap<String, bool>,
     pub(crate) kubernetes_supported: Option<Vec<String>>,
     pub(crate) helm_min_v3: Option<String>,
     pub(crate) helm_min_v4: Option<String>,
@@ -78,6 +91,24 @@ pub(crate) struct SupportBuilder {
     pub(crate) components: Vec<RawComponent>,
 }
 
+impl ProfileSection {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::Ha => "ha",
+            Self::Distributed => "distributed",
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Embedded => "profiles.embedded",
+            Self::Ha => "profiles.ha",
+            Self::Distributed => "profiles.distributed",
+        }
+    }
+}
+
 impl Section {
     fn tag(self) -> &'static str {
         match self {
@@ -90,6 +121,7 @@ impl Section {
             Self::PlatformDb => "platform.databases",
             Self::PlatformBus => "platform.bus",
             Self::PlatformObjectStores => "platform.object_stores",
+            Self::Profile(profile) => profile.tag(),
             Self::Agents => "agents",
             Self::DeviceKeys => "device_keys",
             Self::CompatMatrix => "compatibility_matrix",
@@ -97,10 +129,6 @@ impl Section {
             Self::ComponentItem(_) => "compatibility_matrix.components",
         }
     }
-}
-
-fn parse_err(line_no: usize, detail: &str) -> CompatError {
-    CompatError::InvalidSupportContract(format!("line {line_no}: {detail}"))
 }
 
 pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, CompatError> {
@@ -225,6 +253,9 @@ fn parse_section_header(
         "agents" => Section::Agents,
         "device_keys" => Section::DeviceKeys,
         "compatibility_matrix" => Section::CompatMatrix,
+        "profiles.embedded" => Section::Profile(ProfileSection::Embedded),
+        "profiles.ha" => Section::Profile(ProfileSection::Ha),
+        "profiles.distributed" => Section::Profile(ProfileSection::Distributed),
         _ => return Err(parse_err(line_no, &format!("unknown section `[{hdr}]`"))),
     };
     if !seen_sections.insert(next.tag()) {
@@ -274,6 +305,13 @@ fn apply_kv(
         | Section::PlatformBus
         | Section::PlatformObjectStores
         | Section::Agents => validate_aux_key(section, key, val, line_no)?,
+        Section::Profile(profile) => match key {
+            "require_verified_tls" => {
+                b.profile_tls
+                    .insert(profile.name().to_owned(), parse_bool(val, line_no)?);
+            }
+            _ => return Err(unknown_key_err(section, key, line_no)),
+        },
         Section::DeviceKeys => {
             if !b.device_keys.apply(key, parse_str(val, line_no)?) {
                 return Err(unknown_key_err(section, key, line_no));
@@ -377,144 +415,4 @@ fn unknown_key_err(section: Section, key: &str, line_no: usize) -> CompatError {
         line_no,
         &format!("unknown key `{key}` in section `{}`", section.tag()),
     )
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return line.get(..idx).unwrap_or(line),
-            _ => {}
-        }
-    }
-    line
-}
-
-fn array_brackets_balanced(val: &str) -> bool {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    let mut depth: usize = 0;
-    for ch in val.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '[' if !in_double && !in_single => depth = depth.saturating_add(1),
-            ']' if !in_double && !in_single => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    !in_double && !in_single && depth == 0
-}
-
-fn parse_str(raw: &str, line_no: usize) -> Result<String, CompatError> {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => {
-                        return Err(parse_err(
-                            line_no,
-                            &format!("unsupported escape `\\{other}`"),
-                        ));
-                    }
-                    None => return Err(parse_err(line_no, "trailing backslash in string")),
-                },
-                '"' => return Err(parse_err(line_no, "unescaped interior quote")),
-                other => out.push(other),
-            }
-        }
-        return Ok(out);
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        && !inner.contains('\'')
-    {
-        return Ok(inner.to_owned());
-    }
-    Err(parse_err(line_no, "expected quoted string"))
-}
-
-fn parse_u32(raw: &str, line_no: usize) -> Result<u32, CompatError> {
-    let t = raw.trim();
-    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(parse_err(line_no, "expected unsigned u32 integer"));
-    }
-    t.parse::<u32>()
-        .map_err(|_| parse_err(line_no, "integer out of range"))
-}
-
-fn parse_bool(raw: &str, line_no: usize) -> Result<bool, CompatError> {
-    match raw.trim() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(parse_err(line_no, "expected boolean")),
-    }
-}
-
-fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, CompatError> {
-    let trimmed = raw.trim();
-    let Some(inner) = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .map(str::trim)
-    else {
-        return Err(parse_err(line_no, "expected string array"));
-    };
-    if inner.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    let mut elem_start: usize = 0;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in inner.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            ',' if !in_double && !in_single => {
-                let piece = inner.get(elem_start..idx).unwrap_or("").trim();
-                if piece.is_empty() {
-                    return Err(parse_err(line_no, "empty element in array"));
-                }
-                out.push(parse_str(piece, line_no)?);
-                elem_start = idx.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-    let tail = inner.get(elem_start..).unwrap_or("").trim();
-    if !tail.is_empty() {
-        out.push(parse_str(tail, line_no)?);
-    }
-    Ok(out)
 }

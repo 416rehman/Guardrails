@@ -9,6 +9,7 @@ pub mod codes;
 pub mod manifest_compat;
 pub mod support;
 mod support_parse;
+mod support_values;
 pub mod upgrade_path;
 
 use std::fmt;

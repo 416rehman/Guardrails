@@ -54,6 +54,15 @@ embedded = "sqlite-log"
 ha = "postgresql-log"
 distributed = "nats-jetstream-2.15.2"
 
+[profiles.embedded]
+require_verified_tls = false
+
+[profiles.ha]
+require_verified_tls = true
+
+[profiles.distributed]
+require_verified_tls = true
+
 [platform.object_stores]
 tier1 = ["aws-s3", "gcs", "azure-blob", "seaweedfs-4.53", "ceph-rgw"]
 tier2 = ["s3-compatible-conformant"]

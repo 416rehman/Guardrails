@@ -20,6 +20,7 @@ pub mod schema_migration;
 mod schema_steps;
 pub mod server_boot;
 pub mod tenant;
+pub mod transport;
 
 use serde::{Deserialize, Serialize};
 

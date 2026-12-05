@@ -107,6 +107,8 @@ mod surfaces_respond_webauthn;
 mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
+#[cfg(test)]
+mod transport_parity_tests;
 pub(crate) mod users;
 
 pub(crate) use surfaces_operator::OperatorView;
@@ -137,12 +139,12 @@ use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
 use persistence::EmbeddedStorage;
+pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
-pub use profile::{StorageBackend, validate_backend_endpoints};
 pub use state_types::DeviceOwner;
 pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
@@ -190,17 +192,17 @@ impl AppState {
         backend: StorageBackend,
         demo_seed: bool,
     ) -> Result<Self, CodedError> {
-        Self::init_with_boot_trust(profile, backend, demo_seed, None, None)
+        Self::init_with_boot_trust(profile, backend, demo_seed, BackendTrust::default())
     }
 
     pub fn init_with_boot_trust(
         profile: ProfileKind,
         backend: StorageBackend,
         demo_seed: bool,
-        ca_pem: Option<&str>,
-        bus_credentials: Option<&str>,
+        trust: BackendTrust<'_>,
     ) -> Result<Self, CodedError> {
-        validate_backend_endpoints(profile, &backend)?;
+        validate_backend_endpoints(profile, &backend, trust)?;
+        let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
         let signing_key = match &backend {
@@ -243,7 +245,8 @@ impl AppState {
                 state_dir,
                 object_store_dir,
                 postgres_dsn,
-                ca_pem,
+                policy,
+                trust,
             )?)),
             StorageBackend::Distributed {
                 postgres_dsn,
@@ -255,8 +258,8 @@ impl AppState {
                 object_store_dir,
                 postgres_dsn,
                 nats_url,
-                ca_pem,
-                bus_credentials,
+                policy,
+                trust,
             )?)),
         };
 

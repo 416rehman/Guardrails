@@ -54,7 +54,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, BackendTrust, StorageBackend};
 use crate::tls_listener::Transport;
 
 const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
@@ -246,8 +246,11 @@ async fn main() -> ExitCode {
         profile,
         backend,
         args.demo_seed,
-        ca_pem.as_deref(),
-        bus_credentials.as_deref().map(String::as_str),
+        BackendTrust {
+            ca_pem: ca_pem.as_deref(),
+            bus_credentials: bus_credentials.as_deref().map(String::as_str),
+            object_store_endpoint: boot.object_store.endpoint.as_deref(),
+        },
     ) {
         Ok(s) => s,
         Err(err) => {

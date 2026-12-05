@@ -3,7 +3,7 @@
 
 //! Support contract data model and builder backed by `contracts/support.toml` (`P14`, `D-71`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,7 @@ use super::{CompatEntry, CompatMatrix, ProtocolCapability, SemVer, VersionRange}
 
 pub const EMBEDDED_SUPPORT_TOML: &str = include_str!("../../../contracts/support.toml");
 const EXPECTED_SUPPORT_SCHEMA: &str = "grdr.support.v1alpha1";
+pub(crate) const CANONICAL_PROFILES: [&str; 3] = ["embedded", "ha", "distributed"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleasePolicy {
@@ -78,6 +79,7 @@ pub struct SupportContract {
     pub manifest_schema: String,
     pub release_policy: ReleasePolicy,
     pub platform: PlatformBaseline,
+    pub profile_tls: BTreeMap<String, bool>,
     pub device_keys: DeviceKeysSupport,
     pub compatibility_matrix: CompatibilityMatrixContract,
 }
@@ -119,6 +121,14 @@ impl DeviceKeySupportStatus {
 }
 
 impl SupportContract {
+    pub fn requires_verified_tls(&self, profile: &str) -> Result<bool, CompatError> {
+        self.profile_tls.get(profile).copied().ok_or_else(|| {
+            CompatError::InvalidSupportContract(format!(
+                "profiles.{profile}.require_verified_tls is missing"
+            ))
+        })
+    }
+
     #[must_use]
     pub fn to_compat_matrix(&self) -> CompatMatrix {
         CompatMatrix {
@@ -313,6 +323,14 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         ));
     }
 
+    for profile in CANONICAL_PROFILES {
+        if !b.profile_tls.contains_key(profile) {
+            return Err(CompatError::InvalidSupportContract(format!(
+                "missing required field `profiles.{profile}.require_verified_tls`"
+            )));
+        }
+    }
+
     let device_keys = DeviceKeysSupport {
         windows_tpm: DeviceKeySupportStatus::parse(
             &req_field(b.device_keys.windows_tpm, "device_keys.windows_tpm")?,
@@ -347,6 +365,7 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         manifest_schema,
         release_policy,
         platform,
+        profile_tls: b.profile_tls,
         device_keys,
         compatibility_matrix: CompatibilityMatrixContract {
             protocol_version,

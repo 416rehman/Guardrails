@@ -68,6 +68,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 grdr = { path = ".", features = ["test-caller-override"] }
 grdr-model = { workspace = true, features = ["testkit"] }
+grdr-ports-testkit = { workspace = true }
 
 [lints]
 workspace = true

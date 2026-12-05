@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Per-profile back-end transport rule declared in `contracts/support.toml`.
+
+use grdr_compat::load_embedded_support_contract;
+use grdr_model::CodedError;
+use serde::{Deserialize, Serialize};
+
+use crate::ProfileKind;
+
+pub const CODE_BACKEND_TLS: &str = "GRDR-STORE-0004";
+
+/// Whether a profile may reach PostgreSQL, NATS and S3 without verified TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendTransportPolicy {
+    /// The adapter's own connection settings decide (development and `embedded`).
+    AdapterDefault,
+    /// Only TLS that verifies the peer certificate against configured anchors is accepted.
+    #[default]
+    RequireVerifiedTls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendConnection {
+    Postgres,
+    Nats,
+    S3,
+}
+
+/// What a back-end connection setting does to authenticate its peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerVerification {
+    VerifiedTls,
+    Unverified,
+}
+
+impl BackendTransportPolicy {
+    /// Reads `profiles.<profile>.require_verified_tls` from the embedded support contract.
+    pub fn for_profile(profile: ProfileKind) -> Result<Self, CodedError> {
+        let required = load_embedded_support_contract()
+            .and_then(|contract| contract.requires_verified_tls(profile.as_str()))
+            .map_err(|err| {
+                CodedError::new(
+                    CODE_BACKEND_TLS,
+                    err.to_string(),
+                    "Install a server build with a valid contracts/support.toml.",
+                )
+            })?;
+        Ok(if required {
+            Self::RequireVerifiedTls
+        } else {
+            Self::AdapterDefault
+        })
+    }
+
+    /// Refuses a connection whose settings do not verify its peer when the policy requires it.
+    pub fn check(
+        self,
+        backend: BackendConnection,
+        verification: PeerVerification,
+    ) -> Result<(), CodedError> {
+        if self == Self::AdapterDefault || verification == PeerVerification::VerifiedTls {
+            return Ok(());
+        }
+        let (name, setting) = match backend {
+            BackendConnection::Postgres => (
+                "PostgreSQL",
+                "Set sslmode=verify-full, or sslmode=verify-ca with sslrootcert, in GRDR_POSTGRES_DSN or --postgres-dsn.",
+            ),
+            BackendConnection::Nats => (
+                "NATS",
+                "Set storage.bus.url (GRDR_NATS_URL or --nats-url) to tls://host:port.",
+            ),
+            BackendConnection::S3 => (
+                "S3",
+                "Set storage.object_store.endpoint (GRDR_OBJECT_STORE_ENDPOINT) to an https:// URL.",
+            ),
+        };
+        Err(CodedError::new(
+            CODE_BACKEND_TLS,
+            format!("This profile requires verified TLS for {name}."),
+            setting,
+        ))
+    }
+}
+
+/// Classifies an S3 endpoint URL: only `https://` verifies the peer.
+pub fn s3_endpoint_verification(endpoint: &str) -> PeerVerification {
+    let scheme = endpoint.trim().split_once("://").map(|(scheme, _)| scheme);
+    if scheme.is_some_and(|s| s.eq_ignore_ascii_case("https")) {
+        PeerVerification::VerifiedTls
+    } else {
+        PeerVerification::Unverified
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_follows_support_contract() {
+        assert_eq!(
+            BackendTransportPolicy::for_profile(ProfileKind::Embedded).unwrap(),
+            BackendTransportPolicy::AdapterDefault
+        );
+        for profile in [ProfileKind::Ha, ProfileKind::Distributed] {
+            assert_eq!(
+                BackendTransportPolicy::for_profile(profile).unwrap(),
+                BackendTransportPolicy::RequireVerifiedTls
+            );
+        }
+    }
+
+    #[test]
+    fn check_refuses_only_unverified_under_required_policy() {
+        for backend in [
+            BackendConnection::Postgres,
+            BackendConnection::Nats,
+            BackendConnection::S3,
+        ] {
+            for verification in [PeerVerification::VerifiedTls, PeerVerification::Unverified] {
+                assert!(
+                    BackendTransportPolicy::AdapterDefault
+                        .check(backend, verification)
+                        .is_ok()
+                );
+            }
+            assert!(
+                BackendTransportPolicy::RequireVerifiedTls
+                    .check(backend, PeerVerification::VerifiedTls)
+                    .is_ok()
+            );
+            let err = BackendTransportPolicy::RequireVerifiedTls
+                .check(backend, PeerVerification::Unverified)
+                .unwrap_err();
+            assert_eq!(err.code, CODE_BACKEND_TLS);
+        }
+    }
+
+    #[test]
+    fn s3_only_https_counts_as_verified() {
+        assert_eq!(
+            s3_endpoint_verification("https://s3.example.com"),
+            PeerVerification::VerifiedTls
+        );
+        assert_eq!(
+            s3_endpoint_verification(" HTTPS://s3.example.com "),
+            PeerVerification::VerifiedTls
+        );
+        for endpoint in ["http://127.0.0.1:9000", "s3.example.com", "ftp://x", ""] {
+            assert_eq!(
+                s3_endpoint_verification(endpoint),
+                PeerVerification::Unverified
+            );
+        }
+    }
+}
