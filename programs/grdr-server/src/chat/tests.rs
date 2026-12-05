@@ -13,7 +13,7 @@ use grdr_model::{
 use jiff::Timestamp;
 use tower::ServiceExt as _;
 
-use super::{ChatCallbackSpec, parse_callbacks};
+use super::{ChatCallbackSpec, parse_callbacks, parse_callbacks_for_org};
 use crate::auth::ServerSecurityConfig;
 use crate::routes;
 use crate::store::organisation_tests::FIXTURE_ID;
@@ -310,6 +310,15 @@ fn the_callbacks_file_accepts_only_the_console_tenant_and_unique_ids() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_callback_id_declared_for_two_organisations_is_refused_for_both() {
+    let mut other = spec();
+    other.organisation_id = "org_other".to_owned();
+    let text = serde_json::to_string(&vec![spec(), other]).expect("json");
+    assert!(parse_callbacks_for_org(&text, FIXTURE_ID).is_err());
+    assert!(parse_callbacks_for_org(&text, "org_other").is_err());
 }
 
 #[tokio::test]

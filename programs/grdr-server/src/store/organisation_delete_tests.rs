@@ -23,7 +23,9 @@ use super::organisation::{Organisation, OrganisationDirectory, OrganisationState
 use super::surfaces_comply_seed::ensure_compliance_seeded;
 use super::users::DirectoryUserRecord;
 use super::{AppState, StorageBackend};
-use crate::auth::{DEVICE_INGEST, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, DEVICE_INGEST, PrincipalIdentity, ServerSecurityConfig,
+};
 
 const PEOPLE: &str = "/grdr.api.tenancy.v1alpha1.UserService/ListUsers";
 const FINDINGS: &str = "/grdr.api.response.v1alpha1.ResponseService/ListFindings";
@@ -51,6 +53,21 @@ async fn call(router: &Router, path: &str, token: &str, body: Value) -> (StatusC
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+/// Adds a second operator, `operator-2`, so a deletion can get its second approval.
+pub(crate) fn with_second_operator(mut security: ServerSecurityConfig) -> ServerSecurityConfig {
+    security.principal_tokens.insert(
+        "operator-2".into(),
+        PrincipalIdentity {
+            tenant_id: crate::bff::OPERATOR_TENANT.into(),
+            principal_id: "opr_second".into(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["operator:*".into()],
+            assurance: ConfirmAssertion::None,
+        },
+    );
+    security
 }
 
 fn open_disk(dir: &Path) -> AppState {
@@ -221,11 +238,11 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
         .join(format!("org={}", org.as_str()));
     assert!(organisation_rows(&dir, &org) > 0);
 
-    let security = ServerSecurityConfig {
+    let security = with_second_operator(ServerSecurityConfig {
         api_token: Some("console".into()),
         operator_token: Some("operator".into()),
         ..Default::default()
-    };
+    });
     let operator =
         crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
     let console = crate::routes::build_console_router_with_security(app.clone(), None, security);
@@ -258,10 +275,19 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
     assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
     assert!(tenant_blobs.is_dir());
 
-    // Released: the request schedules deletion and nothing is destroyed yet.
+    // Released: one operator's request waits for a second operator; asking again alone is
+    // refused, and the second operator's request schedules deletion. Nothing is destroyed yet.
     set_legal_hold(&app, &org, HoldLifecycle::Released).await;
     let (status, body) = call(&operator, DELETE, "operator", delete.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_ACTIVE");
+    assert_eq!(body["organisation"]["deletionProposedBy"], "operator-admin");
+    let (status, body) = call(&operator, DELETE, "operator", delete.clone()).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert!(body.to_string().contains("GRDR-ORG-0004"), "{body}");
+    let (status, body) = call(&operator, DELETE, "operator-2", delete.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["organisation"]["deletionProposedBy"], "");
     assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_DELETING");
     assert!(
         !body["organisation"]["shredAfter"]
@@ -325,8 +351,14 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
     assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_ACTIVE");
 
     // Past the window the sweep shreds: key first, then rows in every file, blobs and keys.
-    let (status, _) = call(&operator, DELETE, "operator", delete.clone()).await;
-    assert_eq!(status, StatusCode::OK);
+    for approver in ["operator-2", "operator"] {
+        let (status, _) = call(&operator, DELETE, approver, delete.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(
+        app.organisation_directory.get(&org).unwrap().unwrap().state,
+        OrganisationState::Deleting
+    );
     let window = i64::from(app.limits.server.tenancy.deletion_cancel_window_days);
     let later = Timestamp::now()
         .checked_add(SignedDuration::from_secs((window + 1) * 86_400))

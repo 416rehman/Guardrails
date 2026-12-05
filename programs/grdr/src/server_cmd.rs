@@ -993,7 +993,8 @@ mod tests {
         assert!(live_ok.checks.iter().any(|c| {
             c.name == "relational_schema"
                 && c.outcome == CheckOutcome::Pass
-                && c.detail.contains("Pending: 0001_expand_core_tables")
+                && c.detail
+                    .contains("Pending: 0001_expand_organisation_scoped_tables")
         }));
 
         let _ = std::fs::remove_dir_all(&base);

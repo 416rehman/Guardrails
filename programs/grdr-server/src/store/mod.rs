@@ -21,9 +21,16 @@ pub(crate) mod kv;
 mod operator_audit;
 pub(crate) mod operator_state;
 pub(crate) mod organisation;
+mod organisation_copy;
 mod organisation_delete;
 #[cfg(test)]
-mod organisation_delete_tests;
+pub(crate) mod organisation_delete_tests;
+#[cfg(test)]
+mod organisation_fence_tests;
+#[cfg(test)]
+mod organisation_isolation_tests;
+mod organisation_lifecycle;
+mod organisation_purge;
 #[cfg(test)]
 pub(crate) mod organisation_tests;
 mod overview;

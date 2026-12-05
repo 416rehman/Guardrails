@@ -26,8 +26,13 @@ struct SharedDeadLetter {
     sealed: String,
 }
 
+/// The organisations whose outbox rows a shared worker reads; the organisation directory in
+/// production, so the tenant role never lists another organisation itself.
+pub(crate) type OrganisationSource = Arc<dyn Fn() -> Result<Vec<OrgId>, CodedError> + Send + Sync>;
+
 pub(super) struct SharedOutbox {
     pub(super) postgres: Arc<PostgresRelationalStore>,
+    pub(super) organisations: OrganisationSource,
     key: AeadKey,
     pub(super) signer: SigningKeypair,
 }
@@ -128,6 +133,7 @@ impl OutboxStore {
 impl SharedOutbox {
     pub(super) fn open(
         postgres: Arc<PostgresRelationalStore>,
+        organisations: OrganisationSource,
         key: AeadKey,
     ) -> Result<Self, CodedError> {
         let candidate = SigningKeypair::generate().map_err(|_| protected_data_error())?;
@@ -143,6 +149,7 @@ impl SharedOutbox {
         let signer = SigningKeypair::from_seed_b64(decoded).map_err(|_| protected_data_error())?;
         Ok(Self {
             postgres,
+            organisations,
             key,
             signer,
         })
@@ -200,7 +207,7 @@ impl SharedOutbox {
         &self,
     ) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
         let mut destinations = Vec::new();
-        for org in self.postgres.outbox_organisations()? {
+        for org in (self.organisations)()? {
             let ctx = SingleCtx::new(org.clone());
             for json in self
                 .postgres

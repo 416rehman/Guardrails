@@ -31,8 +31,6 @@ const LEDGER_SQL: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TEXT NOT NULL
 );";
 
-const LEGACY_CORE_NAME: &str = "0001_initial_embedded_schema";
-
 const LEDGER_SELECT_SQL: &str = "SELECT version, name, phase, release, requires, applied_at
      FROM schema_migrations ORDER BY version ASC";
 
@@ -289,29 +287,6 @@ fn migrate_connection(
             "Verify no other process holds the database open for writing.",
         )
     })?;
-    if apply != SchemaApply::Inspect && ledger_column_count(&tx)? == 3 {
-        let applied = read_ledger(&tx)?;
-        SchemaStatus::compute(catalogue, applied)?.ensure_runnable()?;
-        tx.execute_batch(
-            "ALTER TABLE schema_migrations ADD COLUMN phase TEXT;
-             ALTER TABLE schema_migrations ADD COLUMN release TEXT;
-             ALTER TABLE schema_migrations ADD COLUMN requires INTEGER;",
-        )
-        .map_err(ledger_err)?;
-        tx.execute(
-            "UPDATE schema_migrations SET name = ?1, phase = ?2, release = ?3, requires = ?4
-             WHERE version = ?5 AND name = ?6",
-            rusqlite::params![
-                STEP_CORE_TABLES.name,
-                STEP_CORE_TABLES.phase.as_str(),
-                STEP_CORE_TABLES.release,
-                STEP_CORE_TABLES.requires,
-                STEP_CORE_TABLES.version,
-                LEGACY_CORE_NAME,
-            ],
-        )
-        .map_err(ledger_err)?;
-    }
     let report = run_schema(&mut SqliteLedger { tx: &tx }, catalogue, apply)?;
     tx.commit().map_err(|e| {
         CodedError::new(
@@ -356,17 +331,6 @@ pub(crate) fn read_ledger(conn: &Connection) -> Result<Vec<MigrationRecord>, Cod
                 "Restore the relational database from a backup.",
             )
         })?;
-        if columns == 3 && version == STEP_CORE_TABLES.version && name == LEGACY_CORE_NAME {
-            out.push(MigrationRecord {
-                version,
-                name: STEP_CORE_TABLES.name.into(),
-                phase: STEP_CORE_TABLES.phase,
-                release: STEP_CORE_TABLES.release.into(),
-                requires: STEP_CORE_TABLES.requires,
-                applied_at,
-            });
-            continue;
-        }
         out.push(MigrationRecord::from_stored(
             version,
             name,

@@ -33,6 +33,9 @@ mod outbox_capacity_tests;
 #[path = "outbox_egress_tests.rs"]
 mod outbox_egress_tests;
 #[cfg(test)]
+#[path = "outbox_lifecycle_tests.rs"]
+mod outbox_lifecycle_tests;
+#[cfg(test)]
 #[path = "outbox_retry_tests.rs"]
 mod outbox_retry_tests;
 #[cfg(test)]
@@ -52,6 +55,8 @@ pub(crate) mod secret_api;
 mod secrets;
 #[path = "outbox_settlement.rs"]
 mod settlement;
+#[path = "outbox_shred.rs"]
+mod shred;
 #[path = "outbox_store.rs"]
 pub mod store;
 #[path = "outbox_tuning.rs"]
@@ -102,11 +107,28 @@ pub struct OutboxWorker {
     openbao: Option<Arc<OpenBaoSecretStore>>,
     wake_notify: Arc<Notify>,
     pub(super) loop_started: AtomicBool,
+    /// Set when the organisation that built this worker is shredded; its loop then stops.
+    retired: AtomicBool,
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
     directory: Option<Arc<crate::store::organisation::OrganisationDirectory>>,
     owner_org: Option<OrgId>,
+}
+
+/// The organisations a shared worker serves: every directory entry that still holds data.
+fn directory_organisations(
+    directory: Arc<crate::store::organisation::OrganisationDirectory>,
+) -> store::OrganisationSource {
+    Arc::new(move || {
+        let now = jiff::Timestamp::now();
+        Ok(directory
+            .list()?
+            .into_iter()
+            .filter(|org| org.has_tenant_data() && !org.writes_fenced(now))
+            .map(|org| org.id)
+            .collect())
+    })
 }
 
 impl OutboxWorker {
@@ -168,6 +190,7 @@ impl OutboxWorker {
                 journal,
                 OutboxStore::shared(
                     pg.clone(),
+                    directory_organisations(Arc::clone(&state.organisation_directory)),
                     bootstrap::read_shared_key(state.outbox_key_file.as_deref())?,
                 )?,
             )
@@ -222,6 +245,7 @@ impl OutboxWorker {
             openbao: None,
             wake_notify: Arc::new(Notify::new()),
             loop_started: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             keystore_usable: AtomicBool::new(true),
             secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
@@ -233,18 +257,6 @@ impl OutboxWorker {
     pub(crate) fn evict_organisation(&self, org_id: &OrgId) -> Result<(), CodedError> {
         self.lock_engine()?.orgs.remove(org_id);
         Ok(())
-    }
-
-    pub(crate) fn evict_organisation_workers(org_id: &OrgId) {
-        let Some(registry) = OUTBOX_WORKERS.get() else {
-            return;
-        };
-        if let Ok(mut guard) = registry.lock() {
-            guard.retain(|_, worker| {
-                let _ = worker.evict_organisation(org_id);
-                worker.owner_org.as_ref() != Some(org_id)
-            });
-        }
     }
 
     pub fn ensure_background_loop(self: &Arc<Self>, app_state: AppState) {
@@ -275,19 +287,17 @@ impl OutboxWorker {
                     _ = worker.wake_notify.notified() => {}
                     _ = tokio::time::sleep(interval) => {}
                 }
+                if worker.retired.load(Ordering::SeqCst) {
+                    break;
+                }
                 let drain_result = if app_state.outbox_mode() == OutboxMode::Shared {
                     worker.drain_once().await
                 } else {
-                    match app_state.organisation_directory.get(app_state.org_id()) {
+                    match app_state.organisation_directory.current(app_state.org_id()) {
                         Ok(Some(org))
                             if org.state
                                 == crate::store::organisation::OrganisationState::Active => {}
-                        Ok(Some(org))
-                            if org.state
-                                == crate::store::organisation::OrganisationState::Suspended =>
-                        {
-                            continue;
-                        }
+                        Ok(Some(org)) if org.has_tenant_data() => continue,
                         Ok(_) => break,
                         Err(err) => {
                             tracing::error!(code = %err.code, "outbox organisation state check failed");

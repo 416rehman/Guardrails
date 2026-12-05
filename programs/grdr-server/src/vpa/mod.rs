@@ -22,6 +22,7 @@ use grdr_ports::OrgId;
 
 pub(crate) use declared::{VpaInstance, VpaVendor};
 pub use declared::{VpaInstanceSpec, declared_instance_orgs, declared_instances_scoped};
+pub(crate) use declared::{duplicate_instance, instance_owners};
 
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;

@@ -149,6 +149,9 @@ pub struct OrganisationRecord {
     #[prost(string, tag = "8")]
     #[serde(alias = "deletion_requested_by")]
     pub deletion_requested_by: String,
+    #[prost(string, tag = "9")]
+    #[serde(alias = "deletion_proposed_by")]
+    pub deletion_proposed_by: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

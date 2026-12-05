@@ -39,6 +39,9 @@ message OrganisationRecord {
   string shred_after = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Principal that requested the deletion; empty unless deleting or deleted.
   string deletion_requested_by = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Operator who asked for the deletion and waits for a second, different operator to confirm
+  // it; empty when no deletion awaits confirmation.
+  string deletion_proposed_by = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -194,8 +197,11 @@ service OrganisationService {
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
-  // Schedules deletion: the organisation turns read-only and is shredded, key first, once the
-  // cancel window ends and no legal hold pins it.
+  // Asks for deletion. When a second operator must confirm, the first call only records the
+  // request and a different operator's call moves the organisation to deleting. While deleting
+  // it behaves as suspended: the owner can read and export, sensors still check in and upload,
+  // and changes are refused. When the cancel window ends every request is refused, and once no
+  // legal hold pins it the organisation is shredded, credentials and key first.
   rpc DeleteOrganisation(DeleteOrganisationRequest) returns (DeleteOrganisationResponse) {
     option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
@@ -203,7 +209,8 @@ service OrganisationService {
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
-  // Withdraws a scheduled deletion before the shred date.
+  // Withdraws a deletion request that awaits a second operator, or a scheduled deletion before
+  // its shred date.
   rpc CancelOrganisationDeletion(CancelOrganisationDeletionRequest) returns (CancelOrganisationDeletionResponse) {
     option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;

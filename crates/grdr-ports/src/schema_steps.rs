@@ -86,7 +86,7 @@ CREATE INDEX IF NOT EXISTS idx_device_last_seen
 
 pub const STEP_CORE_TABLES: MigrationStep = MigrationStep {
     version: 1,
-    name: "0001_expand_core_tables",
+    name: "0001_expand_organisation_scoped_tables",
     phase: MigrationPhase::Expand,
     release: "0.1.0",
     requires: 0,
@@ -110,7 +110,7 @@ pub const STEP_DEVICE_LAST_SEEN_INDEX: MigrationStep = MigrationStep {
 
 pub const STEP_JOBS_AND_OUTBOX: MigrationStep = MigrationStep {
     version: 4,
-    name: "0004_expand_jobs_and_outbox",
+    name: "0004_expand_organisation_scoped_jobs_and_outbox",
     phase: MigrationPhase::Expand,
     release: "0.1.0",
     requires: 0,

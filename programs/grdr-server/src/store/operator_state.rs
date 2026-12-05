@@ -134,7 +134,6 @@ impl TenantPurgeControl for AppTenantPurgeControl {
             {
                 store.retire_key();
             }
-            crate::store::outbox::OutboxWorker::evict_organisation_workers(org);
         })
     }
 

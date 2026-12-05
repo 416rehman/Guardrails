@@ -236,15 +236,9 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
     let check_org = app.org_id().clone();
     let check_dir = app.organisation_directory.clone();
     let org_stream_open = move || {
-        check_dir.get(&check_org).is_ok_and(|org| {
-            org.is_some_and(|o| {
-                matches!(
-                    o.state,
-                    crate::store::organisation::OrganisationState::Active
-                        | crate::store::organisation::OrganisationState::Suspended
-                )
-            })
-        })
+        check_dir
+            .get(&check_org)
+            .is_ok_and(|org| org.is_some_and(|o| o.has_tenant_data()))
     };
     if !org_stream_open() {
         return Err(Error::Forbidden);

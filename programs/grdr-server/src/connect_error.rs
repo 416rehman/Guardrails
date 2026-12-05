@@ -195,6 +195,7 @@ impl ApiError {
                 err.code.as_str(),
                 crate::store::organisation::CODE_ORGANISATION_SHRED_EARLY
                     | crate::store::organisation::CODE_ORGANISATION_HELD
+                    | crate::store::organisation::CODE_ORGANISATION_SECOND_OPERATOR
             ) {
                 (
                     ConnectCode::FailedPrecondition,

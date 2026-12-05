@@ -183,13 +183,42 @@ pub fn declared_instance_orgs()
             "Fix the VPA instances file.",
         )
     })?;
-    let mut map = std::collections::BTreeMap::new();
-    for spec in instances {
-        if let Ok(org) = grdr_ports::OrgId::new(spec.organisation_id) {
-            map.insert(spec.instance_id, org);
+    instance_owners(
+        instances
+            .into_iter()
+            .map(|spec| (spec.instance_id, spec.organisation_id)),
+        "VPA instance",
+    )
+}
+
+/// Maps each declared webhook instance to its organisation. An instance id declared twice
+/// would route one organisation's webhooks to another, so it is refused anywhere in the file.
+pub(crate) fn instance_owners(
+    declared: impl IntoIterator<Item = (String, String)>,
+    kind: &str,
+) -> Result<std::collections::BTreeMap<String, grdr_ports::OrgId>, CodedError> {
+    let mut owners = std::collections::BTreeMap::new();
+    for (instance_id, organisation_id) in declared {
+        let org = grdr_ports::OrgId::new(&organisation_id).map_err(|_| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("{kind} `{instance_id}` names an invalid organisation."),
+                "Set organisation_id to the organisation's org_ identifier.",
+            )
+        })?;
+        if owners.insert(instance_id.clone(), org).is_some() {
+            return Err(duplicate_instance(kind, &instance_id));
         }
     }
-    Ok(map)
+    Ok(owners)
+}
+
+pub(crate) fn duplicate_instance(kind: &str, instance_id: &str) -> CodedError {
+    CodedError::new(
+        CODE_INVALID_INPUT,
+        format!("{kind} `{instance_id}` is declared twice."),
+        "Give each instance its own id across every organisation.",
+    )
 }
 
 pub(crate) fn parse_instances_scoped(
@@ -205,19 +234,17 @@ pub(crate) fn parse_instances_scoped(
             "Fix the VPA instances file.",
         )
     })?;
+    let mut seen = BTreeSet::new();
+    for instance in &instances {
+        if !seen.insert(instance.instance_id.clone()) {
+            return Err(duplicate_instance("VPA instance", &instance.instance_id));
+        }
+    }
     if filter_shared {
         instances.retain(|spec| spec.organisation_id == org.as_str());
     }
-    let mut seen = BTreeSet::new();
     for instance in &instances {
         instance.validate(limits, org)?;
-        if !seen.insert(instance.instance_id.clone()) {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                format!("VPA instance `{}` is declared twice.", instance.instance_id),
-                "Give each instance its own id.",
-            ));
-        }
     }
     Ok(instances)
 }

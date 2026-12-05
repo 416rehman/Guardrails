@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::CodedError;
-use grdr_ports::{FencingToken, OrgId, SingleCtx};
+use grdr_ports::{FencingToken, SingleCtx};
 
 use crate::PostgresRelationalStore;
 use crate::jobs::{job_scope, strings};
@@ -190,29 +190,8 @@ impl PostgresRelationalStore {
                 strings([org.into(), destination.into(), reason.into()]),
             ),
         };
-        self.execute_wire_statements(
-            &scope,
-            &[
-                WireStatement {
-                    sql: "INSERT INTO outbox_schedule (organisation_id) VALUES ($1)
-                        ON CONFLICT (organisation_id) DO NOTHING",
-                    params: strings([org.into()]),
-                },
-                WireStatement { sql, params },
-            ],
-        )?;
+        self.execute_wire_statements(&scope, &[WireStatement { sql, params }])?;
         Ok(())
-    }
-
-    pub fn outbox_organisations(&self) -> Result<Vec<OrgId>, CodedError> {
-        self.statement_rows(
-            &[],
-            "SELECT organisation_id FROM outbox_schedule ORDER BY organisation_id",
-            Vec::new(),
-        )?
-        .into_iter()
-        .map(|row| OrgId::new(required_column(row)?))
-        .collect()
     }
 
     pub fn outbox_metadata(

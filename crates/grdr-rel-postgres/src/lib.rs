@@ -96,6 +96,29 @@ mod tests {
     }
 
     #[test]
+    fn a_ledger_written_by_earlier_migration_sql_is_refused() {
+        let row = |name: &str, requires: Option<&str>| {
+            crate::schema_pg::record_from_text(&[
+                Some("1".into()),
+                Some(name.into()),
+                Some("expand".into()),
+                Some("0.1.0".into()),
+                requires.map(Into::into),
+                Some("2026-01-01".into()),
+            ])
+            .unwrap()
+        };
+        for earlier in [
+            row("0001_expand_core_tables_and_rls", None),
+            row("0001_expand_core_tables", Some("0")),
+        ] {
+            let err =
+                grdr_ports::SchemaStatus::compute(POSTGRES_MIGRATIONS, vec![earlier]).unwrap_err();
+            assert_eq!(err.code, grdr_ports::CODE_MIGRATION_DIVERGED);
+        }
+    }
+
+    #[test]
     fn postgres_offline_passes_relational_port_contract() {
         let store = PostgresRelationalStore::open_offline().unwrap();
         grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
@@ -568,7 +591,7 @@ mod tests {
         assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
 
         let runtime_sql = schema_pg::runtime_role_sql_for_test();
-        assert!(runtime_sql.contains("'outbox_schedule'"));
+        assert!(!runtime_sql.contains("outbox_schedule"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
         assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
         assert!(runtime_sql.contains("pg_database AS db"));

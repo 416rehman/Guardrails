@@ -464,10 +464,14 @@ pub struct ServerRelationalLimits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerTenancyLimits {
     pub confirm_interval_s: u64,
+    pub directory_copy_life_ms: u64,
     pub copy_life_days: u32,
     pub pitr_window_days: u32,
     pub erasure_cancel_window_days: u32,
     pub deletion_cancel_window_days: u32,
+    pub deletion_approvers: u32,
+    pub deletion_proposal_hours: u32,
+    pub shred_fence_s: u64,
     pub payment_retry_days: u32,
     pub suspended_grace_days: u32,
     pub free_inactive_days: u32,

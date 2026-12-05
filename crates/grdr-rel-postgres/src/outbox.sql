@@ -38,11 +38,6 @@ CREATE TABLE IF NOT EXISTS grdr_job_lease (
     expiry BIGINT NOT NULL
 );
 
--- The scheduler enumerates organisation IDs before opening tenant-scoped transactions.
-CREATE TABLE IF NOT EXISTS outbox_schedule (
-    organisation_id TEXT PRIMARY KEY
-);
-
 CREATE TABLE IF NOT EXISTS grdr_delivery_key (
     singleton BOOLEAN PRIMARY KEY CHECK (singleton),
     sealed_seed TEXT NOT NULL

@@ -169,12 +169,14 @@ impl AppState {
     }
 
     /// Starts the delivery worker, first bringing the destinations file's egress settings into
-    /// force, each change audited before it is saved.
+    /// force, each change audited before it is saved. The worker runs while the organisation
+    /// holds data and delivers only while it is active, so resuming the organisation or
+    /// cancelling its deletion brings delivery back without a server restart.
     pub async fn start_outbox_delivery(&self) -> Result<(), CodedError> {
         if !self
             .organisation_directory
             .get(self.org_id())?
-            .is_some_and(|org| org.state == super::organisation::OrganisationState::Active)
+            .is_some_and(|org| org.has_tenant_data())
         {
             return Ok(());
         }

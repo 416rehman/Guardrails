@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use grdr_model::{CodedError, error::CODE_STORE_IO};
 use grdr_ports::{CODE_TENANT_INVALID_ID, CODE_TENANT_SCOPE_MISMATCH, OrgId};
@@ -19,6 +21,7 @@ const MAX_NAME_BYTES: usize = 128;
 pub(crate) const CODE_ORGANISATION_SHRED_EARLY: &str = "GRDR-ORG-0001";
 pub(crate) const CODE_ORGANISATION_HELD: &str = "GRDR-ORG-0002";
 pub(crate) const CODE_ORGANISATION_CONFIRMATION: &str = "GRDR-ORG-0003";
+pub(crate) const CODE_ORGANISATION_SECOND_OPERATOR: &str = "GRDR-ORG-0004";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +40,8 @@ pub(crate) struct Organisation {
     pub lifecycle_audit: Vec<LifecycleAudit>,
     #[serde(default)]
     pub deletion: Option<PendingDeletion>,
+    #[serde(default)]
+    pub deletion_proposal: Option<DeletionProposal>,
     /// The client request that created the organisation, so a retried create returns it.
     #[serde(default)]
     pub request_id: Option<String>,
@@ -51,13 +56,27 @@ pub(crate) struct PendingDeletion {
     pub resume_state: OrganisationState,
 }
 
+/// A deletion one operator asked for, waiting for a second operator (design 32).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct DeletionProposal {
+    pub proposed_by: String,
+    pub proposed_at: Timestamp,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LifecycleChange {
     Suspend,
     Resume,
+    ProposeDeletion,
     RequestDeletion { shred_after: Timestamp },
     CancelDeletion,
     Shred { now: Timestamp },
+}
+
+/// What a lifecycle change did: only a `Changed` organisation is audited and announced.
+pub(crate) enum LifecycleOutcome {
+    Changed(Organisation),
+    Unchanged(Organisation),
 }
 
 /// Where the bootstrap organisation name may come from when none is configured.
@@ -74,9 +93,24 @@ pub(crate) struct LifecycleAudit {
     pub time: Timestamp,
 }
 
-pub(crate) enum OrganisationDirectory {
+pub(crate) struct OrganisationDirectory {
+    pub(super) backend: DirectoryBackend,
+    pub(super) copy: std::sync::RwLock<Option<TenancyCopy>>,
+    /// Bumped whenever this replica drops the copy, so a read that started earlier is discarded.
+    pub(super) generation: std::sync::atomic::AtomicU64,
+    pub(super) copy_life: Duration,
+    pub(super) confirm_interval: Duration,
+}
+
+pub(super) enum DirectoryBackend {
     Embedded(Mutex<Connection>),
     Postgres(PostgresOrganisationDirectory),
+}
+
+/// This replica's copy of the directory (design 21 `TenancyTable`).
+pub(super) struct TenancyCopy {
+    pub(super) confirmed_at: Instant,
+    pub(super) records: BTreeMap<OrgId, Organisation>,
 }
 
 impl Organisation {
@@ -102,6 +136,7 @@ impl Organisation {
             created_at: Timestamp::now(),
             lifecycle_audit: Vec::new(),
             deletion: None,
+            deletion_proposal: None,
             request_id: None,
         })
     }
@@ -140,6 +175,16 @@ impl Organisation {
         self.state != OrganisationState::Deleted
     }
 
+    /// Whether the cancel window of a pending deletion has ended. Every replica then refuses the
+    /// organisation's requests and background writes, by its own clock, ahead of the shred.
+    pub(crate) fn writes_fenced(&self, now: Timestamp) -> bool {
+        self.state == OrganisationState::Deleting
+            && self
+                .deletion
+                .as_ref()
+                .is_some_and(|pending| pending.shred_after <= now)
+    }
+
     fn apply(&self, change: LifecycleChange, actor: &str) -> Result<Option<Self>, CodedError> {
         use OrganisationState::{Active, Deleted, Deleting, Suspended};
         let mut next = self.clone();
@@ -150,8 +195,20 @@ impl Organisation {
             | (LifecycleChange::Shred { .. }, Deleted) => return Ok(None),
             (LifecycleChange::Suspend, Active) => next.state = Suspended,
             (LifecycleChange::Resume, Suspended) => next.state = Active,
+            (LifecycleChange::ProposeDeletion, Active | Suspended) => {
+                next.deletion_proposal = Some(DeletionProposal {
+                    proposed_by: actor.into(),
+                    proposed_at: Timestamp::now(),
+                });
+            }
+            (LifecycleChange::CancelDeletion, Active | Suspended)
+                if self.deletion_proposal.is_some() =>
+            {
+                next.deletion_proposal = None;
+            }
             (LifecycleChange::RequestDeletion { shred_after }, Active | Suspended) => {
                 next.state = Deleting;
+                next.deletion_proposal = None;
                 next.deletion = Some(PendingDeletion {
                     requested_by: actor.into(),
                     requested_at: Timestamp::now(),
@@ -227,9 +284,11 @@ impl OrganisationDirectory {
         dsn: &str,
         ca_pem: Option<&str>,
     ) -> Result<Self, CodedError> {
-        Ok(Self::Postgres(PostgresOrganisationDirectory::connect(
-            PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem),
-        )?))
+        Self::with_backend(DirectoryBackend::Postgres(
+            PostgresOrganisationDirectory::connect(
+                PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem),
+            )?,
+        ))
     }
 
     pub(crate) fn open_embedded(dir: Option<&Path>) -> Result<Self, CodedError> {
@@ -250,7 +309,7 @@ impl OrganisationDirectory {
              );",
         )
         .map_err(storage_error)?;
-        Ok(Self::Embedded(Mutex::new(conn)))
+        Self::with_backend(DirectoryBackend::Embedded(Mutex::new(conn)))
     }
 
     pub(crate) fn bootstrap(
@@ -269,24 +328,25 @@ impl OrganisationDirectory {
 
     pub(super) fn insert_initial(&self, org: &Organisation) -> Result<(), CodedError> {
         let record = serde_json::to_string(&org).map_err(storage_error)?;
-        match self {
-            Self::Embedded(conn) => {
+        match &self.backend {
+            DirectoryBackend::Embedded(conn) => {
                 lock(conn)?.execute(
                     "INSERT INTO organisation (organisation_id, initial, record) VALUES (?1, 1, ?2)
                      ON CONFLICT (initial) DO NOTHING",
                     params![org.id.as_str(), record],
                 ).map_err(storage_error)?;
             }
-            Self::Postgres(store) => {
+            DirectoryBackend::Postgres(store) => {
                 store.bootstrap(&org.id, &record)?;
             }
         }
+        self.forget();
         Ok(())
     }
 
     pub(crate) fn initial(&self) -> Result<Option<Organisation>, CodedError> {
-        let record: Option<String> = match self {
-            Self::Embedded(conn) => lock(conn)?
+        let record: Option<String> = match &self.backend {
+            DirectoryBackend::Embedded(conn) => lock(conn)?
                 .query_row(
                     "SELECT record FROM organisation WHERE initial = 1",
                     [],
@@ -294,26 +354,30 @@ impl OrganisationDirectory {
                 )
                 .optional()
                 .map_err(storage_error)?,
-            Self::Postgres(store) => store.initial()?,
+            DirectoryBackend::Postgres(store) => store.initial()?,
         };
         decode(record)
     }
 
     pub(crate) fn create(&self, org: &Organisation) -> Result<(), CodedError> {
         let record = serde_json::to_string(org).map_err(storage_error)?;
-        match self {
-            Self::Embedded(_) => Err(CodedError::new(
+        match &self.backend {
+            DirectoryBackend::Embedded(_) => Err(CodedError::new(
                 grdr_model::error::CODE_CONFLICT,
                 "Embedded storage supports one organisation.",
                 "Use PostgreSQL storage for multiple organisations.",
             )),
-            Self::Postgres(store) => store.insert(&org.id, &record),
+            DirectoryBackend::Postgres(store) => {
+                store.insert(&org.id, &record)?;
+                self.forget();
+                Ok(())
+            }
         }
     }
 
     pub(crate) fn get(&self, org: &OrgId) -> Result<Option<Organisation>, CodedError> {
-        let record: Option<String> = match self {
-            Self::Embedded(conn) => lock(conn)?
+        let record: Option<String> = match &self.backend {
+            DirectoryBackend::Embedded(conn) => lock(conn)?
                 .query_row(
                     "SELECT record FROM organisation WHERE organisation_id = ?1",
                     [org.as_str()],
@@ -321,7 +385,7 @@ impl OrganisationDirectory {
                 )
                 .optional()
                 .map_err(storage_error)?,
-            Self::Postgres(store) => store.record(org)?,
+            DirectoryBackend::Postgres(store) => store.record(org)?,
         };
         let record = decode(record)?;
         if record.as_ref().is_some_and(|record| &record.id != org) {
@@ -333,8 +397,8 @@ impl OrganisationDirectory {
     }
 
     pub(crate) fn list(&self) -> Result<Vec<Organisation>, CodedError> {
-        match self {
-            Self::Embedded(conn) => {
+        match &self.backend {
+            DirectoryBackend::Embedded(conn) => {
                 let conn = lock(conn)?;
                 let mut stmt = conn
                     .prepare("SELECT record FROM organisation ORDER BY organisation_id")
@@ -346,7 +410,7 @@ impl OrganisationDirectory {
                     .map_err(storage_error)?;
                 records.iter().map(|record| decode_record(record)).collect()
             }
-            Self::Postgres(store) => store
+            DirectoryBackend::Postgres(store) => store
                 .list()?
                 .iter()
                 .map(|record| decode_record(record))
@@ -354,12 +418,13 @@ impl OrganisationDirectory {
         }
     }
 
+    /// Applies a lifecycle change; `Unchanged` when the organisation is already there.
     pub(crate) fn change(
         &self,
         org: &OrgId,
         change: LifecycleChange,
         actor: &str,
-    ) -> Result<Organisation, CodedError> {
+    ) -> Result<LifecycleOutcome, CodedError> {
         let record = self.get(org)?.ok_or_else(|| {
             CodedError::new(
                 grdr_model::error::CODE_NOT_FOUND,
@@ -368,17 +433,18 @@ impl OrganisationDirectory {
             )
         })?;
         let Some(next) = record.apply(change, actor)? else {
-            return Ok(record);
+            return Ok(LifecycleOutcome::Unchanged(record));
         };
         let previous = serde_json::to_string(&record).map_err(storage_error)?;
         let updated = serde_json::to_string(&next).map_err(storage_error)?;
-        let applied = match self {
-            Self::Embedded(conn) => lock(conn)?.execute(
+        let applied = match &self.backend {
+            DirectoryBackend::Embedded(conn) => lock(conn)?.execute(
                 "UPDATE organisation SET record = ?3 WHERE organisation_id = ?1 AND record = ?2",
                 params![org.as_str(), previous, updated],
             ).map_err(storage_error)? == 1,
-            Self::Postgres(store) => store.compare_and_set(org, &previous, &updated)?,
+            DirectoryBackend::Postgres(store) => store.compare_and_set(org, &previous, &updated)?,
         };
+        self.forget();
         if !applied {
             return Err(CodedError::new(
                 grdr_model::error::CODE_CONFLICT,
@@ -386,24 +452,25 @@ impl OrganisationDirectory {
                 "Read the current organisation state and retry.",
             ));
         }
-        Ok(next)
+        Ok(LifecycleOutcome::Changed(next))
     }
 
     #[cfg(test)]
     pub(crate) fn insert_test_organisation(&self, org: &Organisation) -> Result<(), CodedError> {
         let record = serde_json::to_string(org).map_err(storage_error)?;
-        match self {
-            Self::Embedded(conn) => {
+        match &self.backend {
+            DirectoryBackend::Embedded(conn) => {
                 lock(conn)?
                     .execute(
                         "INSERT INTO organisation (organisation_id, initial, record) VALUES (?1, NULL, ?2)",
                         params![org.id.as_str(), record],
                     )
                     .map_err(storage_error)?;
-                Ok(())
             }
-            Self::Postgres(store) => store.insert(&org.id, &record),
+            DirectoryBackend::Postgres(store) => store.insert(&org.id, &record)?,
         }
+        self.forget();
+        Ok(())
     }
 }
 

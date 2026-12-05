@@ -102,13 +102,12 @@ pub(crate) fn declared_chat_instance_orgs()
             "Fix the chat callbacks file.",
         )
     })?;
-    let mut map = std::collections::BTreeMap::new();
-    for spec in specs {
-        if let Ok(org) = grdr_ports::OrgId::new(spec.organisation_id) {
-            map.insert(spec.instance_id, org);
-        }
-    }
-    Ok(map)
+    crate::vpa::instance_owners(
+        specs
+            .into_iter()
+            .map(|spec| (spec.instance_id, spec.organisation_id)),
+        "Chat callback",
+    )
 }
 
 pub(crate) fn parse_callbacks_for_org(
@@ -122,10 +121,18 @@ pub(crate) fn parse_callbacks_for_org(
             "Fix the chat callbacks file.",
         )
     })?;
-    specs.retain(|spec| spec.organisation_id == expected_org);
     let mut seen = BTreeSet::new();
     for spec in &specs {
-        if spec.instance_id.is_empty() || !seen.insert(spec.instance_id.clone()) {
+        if !seen.insert(spec.instance_id.clone()) {
+            return Err(crate::vpa::duplicate_instance(
+                "Chat callback",
+                &spec.instance_id,
+            ));
+        }
+    }
+    specs.retain(|spec| spec.organisation_id == expected_org);
+    for spec in &specs {
+        if spec.instance_id.is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
                 format!("Chat callback `{}` is not valid.", spec.instance_id),

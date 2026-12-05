@@ -20896,6 +20896,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.operator.v1alpha1.OrganisationRecord.deletion_proposed_by",
+      "package": "grdr.operator.v1alpha1",
+      "message": "OrganisationRecord",
+      "field": "deletion_proposed_by",
+      "number": 9,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.operator.v1alpha1.OrganisationRecord.deletion_requested_by",
       "package": "grdr.operator.v1alpha1",
       "message": "OrganisationRecord",

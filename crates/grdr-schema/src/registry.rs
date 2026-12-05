@@ -20914,6 +20914,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         sealable: false,
     },
     RegistryFieldSpec {
+        path: "grdr.operator.v1alpha1.OrganisationRecord.deletion_proposed_by",
+        package: "grdr.operator.v1alpha1",
+        message: "OrganisationRecord",
+        field: "deletion_proposed_by",
+        number: 9,
+        data_class: DataClass::Identifier,
+        content_kind: None,
+        commitment_class: CommitmentClass::Identifier,
+        policy_readable: false,
+        sealable: false,
+    },
+    RegistryFieldSpec {
         path: "grdr.operator.v1alpha1.OrganisationRecord.deletion_requested_by",
         package: "grdr.operator.v1alpha1",
         message: "OrganisationRecord",

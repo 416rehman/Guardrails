@@ -46,15 +46,9 @@ const TENANT_SCOPE: &str = "EXISTS (
     SELECT FROM tenant_tables AS relation CROSS JOIN reachable_roles AS role
     WHERE pg_has_role(role.oid, relation.relowner, 'MEMBER')
        OR has_table_privilege(role.oid, relation.oid, 'TRUNCATE')
-       OR (
-           NOT (
-               relation.relname = 'outbox_schedule'
-               AND relation.relnamespace = to_regnamespace(current_schema())
-               AND relation.relkind = 'r'
-               AND pg_table_is_visible(relation.oid)
-           )
-           AND (NOT relation.relrowsecurity OR NOT relation.relforcerowsecurity OR NOT pg_table_is_visible(relation.oid))
-       )
+       OR NOT relation.relrowsecurity
+       OR NOT relation.relforcerowsecurity
+       OR NOT pg_table_is_visible(relation.oid)
 ) OR EXISTS (
     SELECT FROM pg_catalog.pg_class AS dir CROSS JOIN reachable_roles AS role
     WHERE (dir.relnamespace = to_regnamespace(current_schema()) OR pg_table_is_visible(dir.oid))
@@ -289,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn role_scope_and_migrations_enforce_member_outbox_schedule_and_delete_rls() {
+    fn role_scope_and_migrations_force_rls_on_every_tenant_table_and_delete() {
         let tenant_sql = PostgresRelationalStore::role_scope_sql_for_test(false);
         let operator_sql = PostgresRelationalStore::role_scope_sql_for_test(true);
         for sql in [&tenant_sql, &operator_sql] {
@@ -300,8 +294,10 @@ mod tests {
             assert!(!sql.contains("'SET'"));
             assert!(!sql.contains("'organisation'::regclass"));
         }
-        assert!(tenant_sql.contains("relation.relname = 'outbox_schedule'"));
-        assert!(!operator_sql.contains("outbox_schedule"));
+        for sql in [&tenant_sql, &operator_sql] {
+            assert!(!sql.contains("outbox_schedule"));
+        }
+        assert!(tenant_sql.contains("OR NOT relation.relforcerowsecurity"));
 
         let core_sql = crate::POSTGRES_MIGRATIONS[0].sql;
         assert!(
@@ -309,7 +305,7 @@ mod tests {
         );
 
         let outbox_sql = crate::POSTGRES_MIGRATIONS[3].sql;
-        assert!(outbox_sql.contains("CREATE TABLE IF NOT EXISTS outbox_schedule"));
+        assert!(!outbox_sql.contains("outbox_schedule"));
         assert!(outbox_sql.contains("'grdr_job_step'"));
     }
 }

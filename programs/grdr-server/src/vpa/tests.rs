@@ -376,6 +376,35 @@ fn instances_are_validated_when_the_file_is_read() {
     assert!(parse(vec![spec(anthropic(), vec![slow])]).is_err());
 }
 
+#[test]
+fn an_instance_id_declared_for_two_organisations_is_refused() {
+    let limits = &tuning().expect("tuning").integrations;
+    let org = grdr_ports::OrgId::new(FIXTURE_ID).expect("org");
+    let mine = spec(anthropic(), Vec::new());
+    let mut theirs = spec(anthropic(), Vec::new());
+    theirs.organisation_id = "org_other".to_owned();
+    let text = serde_json::to_string(&vec![mine.clone(), theirs.clone()]).expect("json");
+    assert!(parse_instances_scoped(&text, limits, &org, true).is_err());
+
+    let owners = super::instance_owners(
+        [mine, theirs]
+            .into_iter()
+            .map(|spec| (spec.instance_id, spec.organisation_id)),
+        "VPA instance",
+    );
+    assert_eq!(
+        owners.unwrap_err().code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert!(
+        super::instance_owners(
+            [("hooks-a".to_owned(), "not an org".to_owned())],
+            "VPA instance"
+        )
+        .is_err()
+    );
+}
+
 #[tokio::test]
 async fn an_entra_access_token_that_carries_a_uti_and_no_jti_is_accepted_for_its_lifetime() {
     let jwks = format!(

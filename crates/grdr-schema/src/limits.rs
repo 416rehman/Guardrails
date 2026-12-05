@@ -411,10 +411,14 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         },
         tenancy: ServerTenancyLimits {
             confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,
+            directory_copy_life_ms: req_u64(sections, t, "directory_copy_life_ms")?,
             copy_life_days: req_u32(sections, t, "copy_life_days")?,
             pitr_window_days: req_u32(sections, t, "pitr_window_days")?,
             erasure_cancel_window_days: req_u32(sections, t, "erasure_cancel_window_days")?,
             deletion_cancel_window_days: req_u32(sections, t, "deletion_cancel_window_days")?,
+            deletion_approvers: req_u32(sections, t, "deletion_approvers")?,
+            deletion_proposal_hours: req_u32(sections, t, "deletion_proposal_hours")?,
+            shred_fence_s: req_u64(sections, t, "shred_fence_s")?,
             payment_retry_days: req_u32(sections, t, "payment_retry_days")?,
             suspended_grace_days: req_u32(sections, t, "suspended_grace_days")?,
             free_inactive_days: req_u32(sections, t, "free_inactive_days")?,
@@ -673,6 +677,30 @@ mod tests {
         assert!(matches!(
             parse_limits_toml(&missing),
             Err(LimitsError::MissingKey { .. })
+        ));
+    }
+
+    #[test]
+    fn deletion_approvers_is_a_one_or_two_person_rule() {
+        let cfg = load_embedded_limits().expect("embedded limits parse");
+        assert_eq!(cfg.server.tenancy.deletion_approvers, 2);
+        for value in ["0", "3"] {
+            let edited = EMBEDDED_LIMITS_TOML.replace(
+                "deletion_approvers = 2",
+                &format!("deletion_approvers = {value}"),
+            );
+            assert!(matches!(
+                parse_limits_toml(&edited),
+                Err(LimitsError::InvalidBound { .. })
+            ));
+        }
+        let zero_copy_life = EMBEDDED_LIMITS_TOML.replace(
+            "directory_copy_life_ms = 5000",
+            "directory_copy_life_ms = 0",
+        );
+        assert!(matches!(
+            parse_limits_toml(&zero_copy_life),
+            Err(LimitsError::InvalidBound { .. })
         ));
     }
 

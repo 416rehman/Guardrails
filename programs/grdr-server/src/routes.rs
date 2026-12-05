@@ -9,6 +9,8 @@ pub mod mcp_server;
 pub mod rest;
 #[path = "tenant_dispatch.rs"]
 mod tenant_dispatch;
+#[path = "tenant_open.rs"]
+mod tenant_open;
 
 use std::path::PathBuf;
 

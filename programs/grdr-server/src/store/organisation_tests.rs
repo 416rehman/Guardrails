@@ -399,11 +399,12 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
         Some(&directory_dsn),
     )
     .unwrap();
-    let mut security = ServerSecurityConfig {
-        api_token: Some("a".into()),
-        operator_token: Some("operator".into()),
-        ..Default::default()
-    };
+    let mut security =
+        super::organisation_delete_tests::with_second_operator(ServerSecurityConfig {
+            api_token: Some("a".into()),
+            operator_token: Some("operator".into()),
+            ..Default::default()
+        });
     let operator =
         crate::routes::build_operator_router_with_security(state.clone(), None, security.clone());
     let (status, created) = post(&operator, CREATE, "operator", json!({"name":"B"})).await;
@@ -451,7 +452,7 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
         },
     );
     let federation = crate::federation::FederationState::from_app(state.clone());
-    let console = crate::routes::build_tenant_listener(state, None, security, federation);
+    let console = crate::routes::build_tenant_listener(state.clone(), None, security, federation);
     let (status, _) = post_with_headers(
         &console,
         DEVICE_CHECKIN,
@@ -495,11 +496,22 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
         post(&console, MUTATION, "b", json!({})).await.0,
         StatusCode::FORBIDDEN
     );
-    let (status, deleted) = post(&operator, DELETE, "operator", target).await;
-    assert_eq!(status, StatusCode::OK, "{deleted}");
+    let delete = json!({"organisationId": b.as_str(), "confirmation": b.as_str()});
+    for approver in ["operator", "operator-2"] {
+        let (status, deleted) = post(&operator, DELETE, approver, delete.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{deleted}");
+    }
+    let window = i64::from(state.limits.server.tenancy.deletion_cancel_window_days);
+    let past_window = Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs((window + 1) * 86_400))
+        .unwrap();
     assert_eq!(
-        deleted["organisation"]["state"],
-        "ORGANISATION_STATE_DELETED"
+        state
+            .operator_plane
+            .sweep_deletions(past_window)
+            .await
+            .unwrap(),
+        vec![b.clone()]
     );
     assert_eq!(
         post(&console, PEOPLE, "b", json!({})).await.0,
@@ -804,11 +816,11 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
     }
     let tenant_audit_before = app.inner.read().await.audit.clone();
 
-    let security = ServerSecurityConfig {
+    let security = super::organisation_delete_tests::with_second_operator(ServerSecurityConfig {
         api_token: Some("console".into()),
         operator_token: Some("operator".into()),
         ..Default::default()
-    };
+    });
     let operator = crate::routes::build_operator_router_with_security(app.clone(), None, security);
 
     // 1. Primary org key is listed in ListDeploymentKeys; embedded storage rejects extra Create.
@@ -832,11 +844,11 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         let multi_op = crate::routes::build_operator_router_with_security(
             multi.clone(),
             None,
-            ServerSecurityConfig {
+            super::organisation_delete_tests::with_second_operator(ServerSecurityConfig {
                 api_token: Some("console".into()),
                 operator_token: Some("operator".into()),
                 ..Default::default()
-            },
+            }),
         );
         let second = super::organisation::Organisation::new(
             "Second Multi Co",
@@ -881,17 +893,19 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
             .0,
             StatusCode::OK
         );
-        assert_eq!(
-            post(
-                &multi_op,
-                DELETE,
-                "operator",
-                json!({"organisationId": second.id.as_str(), "confirmation": second.id.as_str()})
-            )
-            .await
-            .0,
-            StatusCode::OK
-        );
+        for approver in ["operator", "operator-2"] {
+            assert_eq!(
+                post(
+                    &multi_op,
+                    DELETE,
+                    approver,
+                    json!({"organisationId": second.id.as_str(), "confirmation": second.id.as_str()})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            );
+        }
         let window = i64::from(multi.limits.server.tenancy.deletion_cancel_window_days);
         let past_window = jiff::Timestamp::now()
             .checked_add(jiff::SignedDuration::from_secs((window + 1) * 86_400))
@@ -976,17 +990,19 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         .0,
         StatusCode::OK
     );
-    assert_eq!(
-        post(
-            &operator,
-            DELETE,
-            "operator",
-            json!({"organisationId": app.org_id().as_str(), "confirmation": app.org_id().as_str()})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
+    for approver in ["operator", "operator-2"] {
+        assert_eq!(
+            post(
+                &operator,
+                DELETE,
+                approver,
+                json!({"organisationId": app.org_id().as_str(), "confirmation": app.org_id().as_str()})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
     let (st, listed_after) = post(
         &operator,
         "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
@@ -1023,4 +1039,58 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
     drop(operator);
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_organisation_hint_without_a_credential_is_answered_like_no_hint() {
+    let app = tenant("A", "acc_a");
+    let security = ServerSecurityConfig {
+        api_token: Some("console".into()),
+        ..Default::default()
+    };
+    let federation = crate::federation::FederationState::from_app(app.clone());
+    let console = crate::routes::build_tenant_listener(app, None, security, federation);
+    let answer = |(status, body): (StatusCode, Value)| (status, body["message"].clone());
+    let baseline = answer(post_with_headers(&console, PEOPLE, [], json!({})).await);
+    assert_eq!(baseline.0, StatusCode::UNAUTHORIZED);
+    let unknown = "org_01jzzzzzzzzzzzzzzzzzzzzzzz";
+    let hinted = post_with_headers(
+        &console,
+        PEOPLE,
+        [("x-grdr-org", unknown.into())],
+        json!({}),
+    )
+    .await;
+    assert_eq!(answer(hinted), baseline);
+    let queried = post_with_headers(
+        &console,
+        &format!("{PEOPLE}?org_id={unknown}"),
+        [],
+        json!({}),
+    )
+    .await;
+    assert_eq!(answer(queried), baseline);
+}
+
+#[test]
+fn the_directory_copy_follows_changes_made_on_this_replica() {
+    let app = tenant("A", "acc_a");
+    let directory = &app.organisation_directory;
+    let before = directory.current(app.org_id()).unwrap().unwrap();
+    assert_eq!(before.state, super::organisation::OrganisationState::Active);
+    directory
+        .change(
+            app.org_id(),
+            super::organisation::LifecycleChange::Suspend,
+            "operator-admin",
+        )
+        .unwrap();
+    let after = directory.current(app.org_id()).unwrap().unwrap();
+    assert_eq!(
+        after.state,
+        super::organisation::OrganisationState::Suspended
+    );
+    let missing = OrgId::new("org_01jzzzzzzzzzzzzzzzzzzzzzzz").unwrap();
+    assert!(directory.current(&missing).unwrap().is_none());
+    assert_eq!(directory.confirm().unwrap().len(), 1);
 }

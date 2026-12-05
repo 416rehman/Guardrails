@@ -149,13 +149,7 @@ impl FederationState {
             .organisation_directory
             .get(self.app.org_id())
             .map_err(|e| FedError(ApiError::from_coded(e)))?;
-        if matches!(
-            state.as_ref().map(|o| o.state),
-            Some(
-                crate::store::organisation::OrganisationState::Active
-                    | crate::store::organisation::OrganisationState::Suspended
-            )
-        ) {
+        if state.as_ref().is_some_and(|org| org.has_tenant_data()) {
             return Ok(());
         }
         Err(FedError(crate::rpc::permission_denied_err(

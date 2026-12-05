@@ -61,6 +61,7 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                 format!("Created organisation {} ({})", org.id, org.name),
             )?;
             state.organisation_directory.create(&org)?;
+            let _ = state.org_lifecycle_tx.send(org.id.clone());
             Ok((
                 CreateOrganisationResponse {
                     organisation: Some(project(org)),
@@ -144,16 +145,12 @@ pub async fn suspend(State(state): State<OperatorPlaneState>, request: Request<B
         request,
         |state, auth, req: SuspendOrganisationRequest| async move {
             let org = OrgId::new(req.organisation_id)?;
-            state.record_org_audit(
-                "operator.organisation.suspended",
-                &auth.principal_id,
-                &org,
-                format!("Suspended organisation {org}"),
-            )?;
-            let record = state.organisation_directory.change(
+            let record = state.change_organisation(
                 &org,
                 LifecycleChange::Suspend,
                 &auth.principal_id,
+                "operator.organisation.suspended",
+                |_| format!("Suspended organisation {org}"),
             )?;
             Ok((
                 SuspendOrganisationResponse {
@@ -173,16 +170,12 @@ pub async fn resume(State(state): State<OperatorPlaneState>, request: Request<Bo
         request,
         |state, auth, req: ResumeOrganisationRequest| async move {
             let org = OrgId::new(req.organisation_id)?;
-            state.record_org_audit(
-                "operator.organisation.resumed",
-                &auth.principal_id,
-                &org,
-                format!("Resumed organisation {org}"),
-            )?;
-            let record = state.organisation_directory.change(
+            let record = state.change_organisation(
                 &org,
                 LifecycleChange::Resume,
                 &auth.principal_id,
+                "operator.organisation.resumed",
+                |_| format!("Resumed organisation {org}"),
             )?;
             Ok((
                 ResumeOrganisationResponse {
@@ -269,6 +262,11 @@ fn project(org: Organisation) -> OrganisationRecord {
             )
         })
         .unwrap_or_default();
+    let deletion_proposed_by = org
+        .deletion_proposal
+        .as_ref()
+        .map(|proposal| proposal.proposed_by.clone())
+        .unwrap_or_default();
     OrganisationRecord {
         organisation_id: org.id.to_string(),
         name: org.name,
@@ -280,5 +278,6 @@ fn project(org: Organisation) -> OrganisationRecord {
         created_at: org.created_at.to_string(),
         shred_after,
         deletion_requested_by,
+        deletion_proposed_by,
     }
 }

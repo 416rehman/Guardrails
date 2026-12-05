@@ -18,34 +18,46 @@ use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
 use crate::auth::{
-    AuthPlane, DEVICE_CHECKIN, DEVICE_INGEST, ENROLL_HEADER, ServerSecurityConfig, bearer_token,
-    live_ticket, single_header,
+    DEVICE_CHECKIN, DEVICE_INGEST, ENROLL_HEADER, ServerSecurityConfig, bearer_token, live_ticket,
+    single_header,
 };
 use crate::auth_principals::{resolve_console_principal, resolve_enrolment_principal};
 use crate::bff::Bff;
 use crate::connect_codec::extract_request_id;
-use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::connect_error::{WireEncoding, encode_connect_error};
 use crate::federation::FederationState;
-use crate::fleet_reply::load_or_create_deployment_id;
 use crate::routes::build_console_router_with_federation;
-use crate::rpc::permission_denied_err;
 use crate::store::AppState;
-use crate::store::profile::{StorageBackend, organisation_state_dir};
 
 const REST_INGEST_PATH: &str = "/v1/ingest";
 
-struct TenantListener {
-    primary: AppState,
-    primary_router: Router,
-    primary_bff: Option<Arc<Bff>>,
-    federation: FederationState,
-    others: Arc<Mutex<BTreeMap<OrgId, Router>>>,
-    other_bffs: Arc<Mutex<BTreeMap<OrgId, Arc<Bff>>>>,
-    federations: Arc<Mutex<BTreeMap<OrgId, FederationState>>>,
-    deployment_orgs: Arc<Mutex<BTreeMap<String, OrgId>>>,
-    webhook_orgs: Arc<Mutex<BTreeMap<String, OrgId>>>,
-    web_dir: Option<PathBuf>,
-    security: ServerSecurityConfig,
+/// Serves every organisation on one listener. Each organisation holding data is opened once, by
+/// the reconcile loop or by its first request, and requests are routed to it by credential or
+/// hint.
+pub(super) struct TenantListener {
+    pub(super) primary: AppState,
+    pub(super) primary_router: Router,
+    pub(super) primary_bff: Option<Arc<Bff>>,
+    pub(super) federation: FederationState,
+    pub(super) others: Arc<Mutex<BTreeMap<OrgId, Router>>>,
+    pub(super) other_bffs: Mutex<BTreeMap<OrgId, Arc<Bff>>>,
+    pub(super) federations: Mutex<BTreeMap<OrgId, FederationState>>,
+    pub(super) deployment_orgs: Mutex<BTreeMap<String, OrgId>>,
+    /// `None` marks an instance id declared for two organisations: it is never routed.
+    pub(super) webhook_orgs: Mutex<BTreeMap<String, Option<OrgId>>>,
+    /// Held while an organisation opens, so the routing maps above are never locked across it.
+    pub(super) opening: Mutex<()>,
+    pub(super) web_dir: Option<PathBuf>,
+    pub(super) security: ServerSecurityConfig,
+}
+
+/// Where a request said it belongs. Only a verified credential may be refused outright; a hint
+/// that names no organisation holding data goes to the primary router, which answers it exactly
+/// as it answers a request with no hint, so a hint never tells a caller which organisations
+/// exist.
+pub(super) enum Target {
+    Credential(String),
+    Hint(String),
 }
 
 pub(crate) fn build_tenant_listener(
@@ -68,76 +80,120 @@ pub(crate) fn build_tenant_listener(
         primary.org_id().clone(),
     );
     let mut webhook_map = BTreeMap::new();
-    if let Ok(vpa) = crate::vpa::declared_instance_orgs() {
-        webhook_map.extend(vpa);
-    }
-    if let Ok(chat) = crate::chat::declared_chat_instance_orgs() {
-        webhook_map.extend(chat);
+    for declared in [
+        crate::vpa::declared_instance_orgs(),
+        crate::chat::declared_chat_instance_orgs(),
+    ] {
+        match declared {
+            Ok(owners) => route_webhooks(&mut webhook_map, owners),
+            Err(err) => {
+                tracing::error!(code = %err.code, "Declared webhook instances are not routed")
+            }
+        }
     }
     let mut fed_map = BTreeMap::new();
     fed_map.insert(primary.org_id().clone(), federation.clone());
 
-    Router::new()
-        .fallback(dispatch)
-        .with_state(Arc::new(TenantListener {
-            primary,
-            primary_router,
-            primary_bff,
-            federation,
-            others,
-            other_bffs: Arc::new(Mutex::new(BTreeMap::new())),
-            federations: Arc::new(Mutex::new(fed_map)),
-            deployment_orgs: Arc::new(Mutex::new(deployment_map)),
-            webhook_orgs: Arc::new(Mutex::new(webhook_map)),
-            web_dir,
-            security,
-        }))
+    let listener = Arc::new(TenantListener {
+        primary,
+        primary_router,
+        primary_bff,
+        federation,
+        others,
+        other_bffs: Mutex::new(BTreeMap::new()),
+        federations: Mutex::new(fed_map),
+        deployment_orgs: Mutex::new(deployment_map),
+        webhook_orgs: Mutex::new(webhook_map),
+        opening: Mutex::new(()),
+        web_dir,
+        security,
+    });
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(listener.clone().reconcile_forever());
+    }
+    Router::new().fallback(dispatch).with_state(listener)
+}
+
+/// Adds instances to the webhook routing map. VPA instances and chat callbacks share the map, so
+/// an id that already routes to a different organisation is unrouted for good rather than
+/// overwritten: neither organisation's webhooks may reach the other, even after one reopens.
+pub(super) fn route_webhooks(
+    map: &mut BTreeMap<String, Option<OrgId>>,
+    owners: impl IntoIterator<Item = (String, OrgId)>,
+) {
+    for (instance, org) in owners {
+        match map.get(&instance) {
+            Some(None) => {}
+            Some(Some(owner)) if owner != &org => {
+                map.insert(instance.clone(), None);
+                tracing::error!(
+                    instance = %instance,
+                    "A webhook instance id is declared for two organisations, so it is not routed; give each instance its own id"
+                );
+            }
+            _ => {
+                map.insert(instance, Some(org));
+            }
+        }
+    }
 }
 
 async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Request) -> Response {
     let default_org = listener.primary.org_id().clone();
     let path = request.uri().path().to_owned();
 
-    let resolved_id =
-        if let Some(id) = resolve_credential_org(&listener, &request, &path, &default_org) {
-            Some(id)
-        } else if is_device_route(&path) {
-            resolve_device_org(&listener, request.headers()).await
-        } else if let Some(ticket) = live_ticket(&request) {
-            ticket
-                .split_once('.')
-                .and_then(|(id, _)| OrgId::new(id).ok())
-                .map(|id| id.to_string())
-        } else if let Some(id) =
-            resolve_bff_org(&listener, request.headers(), request.uri().query()).await
-        {
-            Some(id)
-        } else if let Some(instance) = adapter_instance_id(&path) {
-            let found = listener.webhook_orgs.lock().await.get(&instance).cloned();
-            found
-                .map(|id| id.to_string())
-                .or_else(|| explicit_org_hint(request.headers(), request.uri().query()))
-        } else if is_federation_route(&path) {
-            match explicit_org_hint(request.headers(), request.uri().query()) {
-                Some(id) => Some(id),
-                None if matches!(
-                    path.as_str(),
-                    "/oauth2/token" | "/oauth2/device_authorization"
-                ) =>
-                {
-                    let (req, body_org) = resolve_federation_body_org(&listener, request).await;
-                    request = req;
-                    body_org
-                }
-                None => None,
+    let target = if let Some(id) = resolve_credential_org(&listener, &request, &path, &default_org)
+    {
+        Some(Target::Credential(id))
+    } else if is_device_route(&path) {
+        resolve_device_org(&listener, request.headers())
+            .await
+            .map(Target::Hint)
+    } else if let Some(ticket) = live_ticket(&request) {
+        ticket
+            .split_once('.')
+            .and_then(|(id, _)| OrgId::new(id).ok())
+            .map(|id| Target::Hint(id.to_string()))
+    } else if let Some(id) =
+        resolve_bff_org(&listener, request.headers(), request.uri().query()).await
+    {
+        Some(Target::Hint(id))
+    } else if let Some(instance) = adapter_instance_id(&path) {
+        let found = listener
+            .webhook_orgs
+            .lock()
+            .await
+            .get(&instance)
+            .cloned()
+            .flatten();
+        found
+            .map(|id| id.to_string())
+            .or_else(|| explicit_org_hint(request.headers(), request.uri().query()))
+            .map(Target::Hint)
+    } else if is_federation_route(&path) {
+        match explicit_org_hint(request.headers(), request.uri().query()) {
+            Some(id) => Some(Target::Hint(id)),
+            None if matches!(
+                path.as_str(),
+                "/oauth2/token" | "/oauth2/device_authorization"
+            ) =>
+            {
+                let (req, body_org) = resolve_federation_body_org(&listener, request).await;
+                request = req;
+                body_org.map(Target::Hint)
             }
-        } else {
-            None
-        };
+            None => None,
+        }
+    } else {
+        None
+    };
 
-    let router = match resolved_id {
-        Some(id) if id != default_org.as_str() => listener.for_credential(id).await,
-        _ => Ok(listener.primary_router.clone()),
+    let router = match target {
+        Some(Target::Credential(id) | Target::Hint(id)) if id == default_org.as_str() => {
+            Ok(listener.primary_router.clone())
+        }
+        Some(target) => listener.router_for(target).await,
+        None => Ok(listener.primary_router.clone()),
     };
     let router = match router {
         Ok(router) => router,
@@ -177,46 +233,11 @@ fn resolve_credential_org(
 async fn resolve_device_org(listener: &TenantListener, headers: &HeaderMap) -> Option<String> {
     if let Some(cert) = single_header(headers, "grdr-cert")
         && let Some(dep_id) = TransportKeyCertificate::deployment_id_from_header_b64(cert)
+        && let Some(org) = listener.deployment_orgs.lock().await.get(&dep_id).cloned()
     {
-        if let Some(org) = listener.deployment_orgs.lock().await.get(&dep_id).cloned() {
-            return Some(org.to_string());
-        }
-        if let Some(org) = discover_org_by_deployment_id(listener, &dep_id).await {
-            return Some(org.to_string());
-        }
+        return Some(org.to_string());
     }
     explicit_org_hint(headers, None)
-}
-
-async fn discover_org_by_deployment_id(
-    listener: &TenantListener,
-    target_dep_id: &str,
-) -> Option<OrgId> {
-    let root_state_dir = match &listener.primary.operator_plane.backend {
-        StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
-            state_dir
-        }
-        _ => return None,
-    };
-    let orgs = listener.primary.organisation_directory.list().ok()?;
-    for org in orgs {
-        if !org.has_tenant_data() || &org.id == listener.primary.org_id() {
-            continue;
-        }
-        if let Ok(org_dir) = organisation_state_dir(root_state_dir, &org.id)
-            && org_dir.join("deployment.id").is_file()
-            && let Ok(dep_id) = load_or_create_deployment_id(Some(&org_dir))
-            && dep_id == target_dep_id
-        {
-            listener
-                .deployment_orgs
-                .lock()
-                .await
-                .insert(dep_id, org.id.clone());
-            return Some(org.id);
-        }
-    }
-    None
 }
 
 async fn resolve_bff_org(
@@ -341,107 +362,48 @@ fn adapter_instance_id(path: &str) -> Option<String> {
     None
 }
 
-impl TenantListener {
-    async fn for_credential(&self, id: String) -> Result<Router, ApiError> {
-        let id = OrgId::new(id).map_err(|_| denied())?;
-        let mut others = self.others.lock().await;
-        let record = self
-            .primary
-            .organisation_directory
-            .get(&id)?
-            .ok_or_else(denied)?;
-        if !record.has_tenant_data() {
-            self.evict_secondary(&id, &mut others).await;
-            return Err(denied());
-        }
-        if let Some(router) = others.get(&id) {
-            return Ok(router.clone());
-        }
-        let backend = self.primary.operator_plane.backend.for_organisation(&id)?;
-        let app = AppState::open_organisation_with_operator(
-            backend,
-            record,
-            self.primary.organisation_directory.clone(),
-            self.primary.operator_plane.clone(),
-            false,
-            self.primary.boot_ca_pem.as_deref(),
-            self.primary
-                .boot_bus_credentials
-                .as_deref()
-                .map(|secret| secret.as_str()),
-        )?;
-        if let Some(store) = &app.storage {
-            self.primary.register_active_storage(&id, store);
-        }
-        if let Err(err) = app.start_vpa_hooks() {
-            tracing::warn!(organisation = %id, code = %err.code, "Inference hooks did not start");
-        }
-        if let Err(err) = app.start_chat_callbacks() {
-            tracing::warn!(organisation = %id, code = %err.code, "Chat callbacks did not start");
-        }
-        {
-            let mut deps = self.deployment_orgs.lock().await;
-            deps.insert(app.fleet_replies.deployment_id().to_owned(), id.clone());
-        }
-        {
-            let mut hooks = self.webhook_orgs.lock().await;
-            for inst in app.vpa_instance_ids() {
-                hooks.insert(inst, id.clone());
-            }
-            for inst in app.chat_instance_ids() {
-                hooks.insert(inst, id.clone());
-            }
-        }
-        let federation = self.federation.for_organisation(app.clone()).await?;
-        self.federations
-            .lock()
-            .await
-            .insert(id.clone(), federation.clone());
-        app.start_outbox_delivery().await?;
-        let mut security = self.security.clone();
-        security.api_token = None;
-        security.console_launch = None;
-        security.enroll_token = None;
-        if let Some(base_bff) = self.primary_bff.as_deref()
-            && let Ok(org_bff) = Bff::for_organisation(base_bff, app.clone())
-        {
-            let org_bff = Arc::new(org_bff);
-            self.other_bffs
-                .lock()
-                .await
-                .insert(id.clone(), org_bff.clone());
-            security.bff = Some(org_bff);
-        }
-        security
-            .principal_tokens
-            .retain(|_, p| p.plane == AuthPlane::Operator || p.tenant_id == id.as_str());
-        security
-            .principal_token_hashes
-            .retain(|_, p| p.plane == AuthPlane::Operator || p.tenant_id == id.as_str());
-        let router =
-            build_console_router_with_federation(app, self.web_dir.clone(), security, federation);
-        others.insert(id, router.clone());
-        Ok(router)
-    }
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
 
-    async fn evict_secondary(&self, id: &OrgId, others: &mut BTreeMap<OrgId, Router>) {
-        others.remove(id);
-        self.other_bffs.lock().await.remove(id);
-        self.federations.lock().await.remove(id);
-        self.deployment_orgs
-            .lock()
-            .await
-            .retain(|_, owner| owner != id);
-        self.webhook_orgs
-            .lock()
-            .await
-            .retain(|_, owner| owner != id);
-    }
-}
+    use grdr_ports::OrgId;
 
-fn denied() -> ApiError {
-    permission_denied_err(
-        "The organisation is unavailable to this credential.",
-        "Use a credential for an active organisation.",
-    )
+    use super::route_webhooks;
+
+    #[test]
+    fn an_instance_id_shared_by_a_vpa_instance_and_a_chat_callback_is_not_routed() {
+        let a = OrgId::new("org_a").unwrap();
+        let b = OrgId::new("org_b").unwrap();
+        let mut map = BTreeMap::new();
+        route_webhooks(
+            &mut map,
+            [
+                ("hooks-1".to_owned(), a.clone()),
+                ("hooks-2".to_owned(), a.clone()),
+            ],
+        );
+        route_webhooks(
+            &mut map,
+            [
+                ("hooks-1".to_owned(), b.clone()),
+                ("chat-1".to_owned(), b.clone()),
+            ],
+        );
+        assert_eq!(map.get("hooks-1"), Some(&None));
+        assert_eq!(map.get("hooks-2"), Some(&Some(a.clone())));
+        assert_eq!(map.get("chat-1"), Some(&Some(b.clone())));
+        route_webhooks(&mut map, [("hooks-2".to_owned(), a.clone())]);
+        assert_eq!(
+            map.get("hooks-2"),
+            Some(&Some(a.clone())),
+            "the same owner again is kept"
+        );
+        map.retain(|_, owner| owner.as_ref() != Some(&a));
+        route_webhooks(&mut map, [("hooks-1".to_owned(), b.clone())]);
+        assert_eq!(
+            map.get("hooks-1"),
+            Some(&None),
+            "a contested id stays unrouted when one organisation reopens"
+        );
+    }
 }

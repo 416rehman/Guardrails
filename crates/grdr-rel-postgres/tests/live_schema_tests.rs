@@ -231,7 +231,7 @@ fn live_postgres_start_upgrade_and_rollback() {
 
     for (priv_name, table_name) in [
         ("TRIGGER", "delegation_snapshot"),
-        ("TRUNCATE", "outbox_schedule"),
+        ("TRUNCATE", "outbox_dlq"),
         ("REFERENCES", "grdr_job_lease"),
     ] {
         owner

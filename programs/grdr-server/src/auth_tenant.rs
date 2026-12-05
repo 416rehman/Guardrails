@@ -6,7 +6,7 @@ use axum::http::Method;
 
 use crate::connect_error::ApiError;
 use crate::store::AppState;
-use crate::store::organisation::OrganisationState;
+use crate::store::organisation::{Organisation, OrganisationState};
 
 use super::{DEVICE_INGEST, LIVE_EVENTS};
 
@@ -17,9 +17,9 @@ pub(crate) fn check_console_admission(app: &AppState, request: &Request) -> Resu
     {
         return Ok(());
     }
-    match app.organisation_directory.get(app.org_id()) {
+    match app.organisation_directory.current(app.org_id()) {
         Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
-        Ok(Some(org)) if restricted(org.state) && suspended_route(request) => Ok(()),
+        Ok(Some(org)) if restricted(&org) && suspended_route(request) => Ok(()),
         Ok(_) => Err(crate::rpc::permission_denied_err(
             "This operation is unavailable for the organisation's current state.",
             "Check the organisation's lifecycle state.",
@@ -33,10 +33,10 @@ pub(crate) fn check_device_admission(
     path: &str,
     has_enrol_token: bool,
 ) -> Result<(), ApiError> {
-    match app.organisation_directory.get(app.org_id()) {
+    match app.organisation_directory.current(app.org_id()) {
         Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
         Ok(Some(org))
-            if restricted(org.state)
+            if restricted(&org)
                 && !has_enrol_token
                 && matches!(
                     path,
@@ -53,12 +53,15 @@ pub(crate) fn check_device_admission(
     }
 }
 
-/// `deleting` behaves as `suspended` so the owner can still read and export (design 21 s13).
-fn restricted(state: OrganisationState) -> bool {
-    matches!(
-        state,
-        OrganisationState::Suspended | OrganisationState::Deleting
-    )
+/// `deleting` behaves as `suspended` so the owner can still read and export (design 21 s13),
+/// until the cancel window ends: from then on nothing is admitted, so no write lands after the
+/// shred purges the organisation.
+fn restricted(org: &Organisation) -> bool {
+    match org.state {
+        OrganisationState::Suspended => true,
+        OrganisationState::Deleting => !org.writes_fenced(jiff::Timestamp::now()),
+        _ => false,
+    }
 }
 
 fn suspended_route(request: &Request) -> bool {

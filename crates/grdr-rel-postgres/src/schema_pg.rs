@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -9,9 +8,8 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use grdr_model::CodedError;
 use grdr_ports::{
-    CODE_MIGRATION_LOCK_TIMEOUT, DialectMigration, MigrationPhase, MigrationRecord, MigrationStep,
-    RelationalStorePort, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
-    STEP_JOBS_AND_OUTBOX, SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema,
+    CODE_MIGRATION_LOCK_TIMEOUT, DialectMigration, MigrationRecord, MigrationStep,
+    RelationalStorePort, SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema,
 };
 
 use crate::config::{CODE_PG_CONFIG, CODE_PG_MIGRATION, CODE_PG_RLS};
@@ -188,31 +186,8 @@ $ledger$;";
 
 pub(crate) const PG_LEDGER_SELECT_SQL: &str =
     "SELECT version::text, name, phase, to_jsonb(m)->>'release',
-            to_jsonb(m)->>'requires', applied_at::text, (NOT (to_jsonb(m) ? 'requires'))::text
+            to_jsonb(m)->>'requires', applied_at::text
      FROM schema_migrations AS m ORDER BY version ASC";
-
-const LEGACY_STEPS: &[(&str, MigrationPhase, &MigrationStep)] = &[
-    (
-        "0001_expand_core_tables_and_rls",
-        MigrationPhase::Expand,
-        &STEP_CORE_TABLES,
-    ),
-    (
-        "0002_expand_entity_search_index",
-        MigrationPhase::Expand,
-        &STEP_ENTITY_SEARCH,
-    ),
-    (
-        "0003_contract_active_device_index",
-        MigrationPhase::Contract,
-        &STEP_DEVICE_LAST_SEEN_INDEX,
-    ),
-    (
-        "0004_expand_jobs_and_outbox",
-        MigrationPhase::Expand,
-        &STEP_JOBS_AND_OUTBOX,
-    ),
-];
 
 const OFFLINE_LEDGER_SQL: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -235,65 +210,6 @@ struct OfflineLedger<'t> {
 struct LockTiming {
     wait: Duration,
     poll: Duration,
-}
-
-impl PgLedger<'_> {
-    fn upgrade_legacy(&mut self, catalogue: &[DialectMigration]) -> Result<(), CodedError> {
-        let rows = self.conn.simple_query(
-            "SELECT (count(*) > 0 AND NOT bool_or(attname = 'requires'))::text
-             FROM pg_attribute
-             WHERE attrelid = (
-                 SELECT oid FROM pg_class
-                 WHERE relnamespace = to_regnamespace(current_schema())
-                   AND relname = 'schema_migrations'
-                   AND relkind = 'r'
-             )
-               AND attnum > 0 AND NOT attisdropped",
-        )?;
-        if first_cell(&rows) != Some("true") {
-            return Ok(());
-        }
-
-        SchemaStatus::compute(catalogue, self.applied()?)?.ensure_runnable()?;
-        let mut sql = String::from(
-            "BEGIN;
-             ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS release TEXT;
-             ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS requires INTEGER;
-             DO $ledger_acl$
-             DECLARE
-                 acl record;
-                 grantee_sql text;
-             BEGIN
-                 FOR acl IN
-                     SELECT DISTINCT grants.grantee, grants.privilege_type
-                     FROM pg_class AS ledger CROSS JOIN LATERAL aclexplode(ledger.relacl) AS grants
-                     WHERE ledger.relnamespace = to_regnamespace(current_schema())
-                       AND ledger.relname = 'schema_migrations'
-                       AND grants.grantee <> ledger.relowner AND grants.privilege_type <> 'SELECT'
-                 LOOP
-                     grantee_sql := CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
-                                         ELSE quote_ident(pg_get_userbyid(acl.grantee)) END;
-                     EXECUTE format('REVOKE %s ON schema_migrations FROM %s', acl.privilege_type, grantee_sql);
-                 END LOOP;
-             END $ledger_acl$;",
-        );
-        for (old_name, _, step) in LEGACY_STEPS {
-            let _ = write!(
-                sql,
-                "UPDATE schema_migrations SET name = '{}', phase = '{}', release = '{}', requires = {}
-                 WHERE version = {} AND name = '{}';",
-                sql_literal(step.name),
-                step.phase.as_str(),
-                sql_literal(step.release),
-                step.requires,
-                step.version,
-                sql_literal(old_name),
-            );
-        }
-        sql.push_str("COMMIT;");
-        self.conn.simple_query(&sql)?;
-        Ok(())
-    }
 }
 
 impl SchemaLedger for PgLedger<'_> {
@@ -482,9 +398,6 @@ impl PostgresRelationalStore {
                         acquire_schema_lock(conn, timing)?;
                     }
                     let mut ledger = PgLedger { conn };
-                    if timing.is_some() {
-                        ledger.upgrade_legacy(catalogue)?;
-                    }
                     run_schema(&mut ledger, catalogue, apply)
                 })
             }
@@ -584,20 +497,6 @@ pub(crate) fn record_from_text(cols: &[Option<String>]) -> Result<MigrationRecor
     let release = text(3);
     let requires = text(4).trim().parse::<u32>().ok();
     let applied_at = text(5);
-    if text(6) == "true"
-        && let Some((_, _, step)) = LEGACY_STEPS.iter().find(|(old_name, old_phase, step)| {
-            *old_name == name && old_phase.as_str() == phase && step.version == version
-        })
-    {
-        return Ok(MigrationRecord {
-            version,
-            name: step.name.into(),
-            phase: step.phase,
-            release: step.release.into(),
-            requires: step.requires,
-            applied_at: applied_at.into(),
-        });
-    }
     Ok(MigrationRecord::from_stored(
         version,
         name.into(),

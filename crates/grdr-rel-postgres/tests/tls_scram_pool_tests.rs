@@ -1249,7 +1249,7 @@ fn postgres_pool_pins_search_path_resets_discard_all_and_evicts_failed_reset() {
 }
 
 #[test]
-fn postgres_role_verification_and_wire_purge_cover_outbox_schedule_and_bus_message() {
+fn postgres_role_verification_and_wire_purge_cover_every_tenant_table() {
     use grdr_rel_postgres::PostgresOrganisationDirectory;
 
     let ip: IpAddr = "127.0.0.1".parse().unwrap();
@@ -1337,8 +1337,10 @@ fn postgres_role_verification_and_wire_purge_cover_outbox_schedule_and_bus_messa
     assert!(
         queries
             .iter()
-            .any(|q| q.contains("pg_has_role(oid, 'MEMBER')") && q.contains("outbox_schedule")),
-        "verify_tenant_role must exclude outbox_schedule using MEMBER check"
+            .any(|q| q.contains("pg_has_role(oid, 'MEMBER')")
+                && q.contains("relforcerowsecurity")
+                && !q.contains("outbox_schedule")),
+        "verify_tenant_role must require FORCE RLS on every tenant table"
     );
     assert!(
         queries
