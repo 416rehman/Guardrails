@@ -8,7 +8,6 @@ use std::process::ExitCode;
 
 use axum::Router;
 use grdr_crypto::{FipsSelfTestReport, FipsStartupMode, FipsTlsPolicy};
-#[cfg(test)]
 use grdr_model::CodedError;
 #[cfg(test)]
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig};
@@ -20,12 +19,14 @@ use zeroize::Zeroizing;
 use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::bff::Bff;
 use crate::bff::config::{Listeners, console_public_url};
+use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::pollers::PollerSourceSpec;
 use crate::store::AppState;
+use crate::store::outbox::bootstrap::DeclaredOutbox;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
+use crate::vpa::{VpaInstanceSpec, declared_instances};
 use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
-
-type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
 
 /// Which realms offer a browser sign-in.
 #[derive(Clone, Copy)]
@@ -358,11 +359,44 @@ pub(crate) fn set_console_url(
     Ok(())
 }
 
+/// The operator's integration files, read and checked before any port opens, so a malformed
+/// file refuses the start without listening.
+pub(crate) struct Integrations {
+    outbox: DeclaredOutbox,
+    vpa_hooks: Vec<VpaInstanceSpec>,
+    chat_callbacks: Vec<ChatCallbackSpec>,
+    poller_sources: Vec<PollerSourceSpec>,
+}
+
+/// Logs why `step` failed and fails the start.
+fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
+    move |err| {
+        error!(code = %err.code, message = %err.message, "{step}");
+        ExitCode::FAILURE
+    }
+}
+
+pub(crate) fn read_integrations(state: &AppState) -> Result<Integrations, ExitCode> {
+    Ok(Integrations {
+        outbox: state
+            .declared_outbox_delivery()
+            .map_err(failed("Failed starting outbox delivery worker"))?,
+        vpa_hooks: declared_instances()
+            .map_err(failed("Failed loading the vendor hook instances"))?,
+        chat_callbacks: declared_callbacks()
+            .map_err(failed("Failed loading the chat callback instances"))?,
+        poller_sources: state
+            .declared_poller_sources()
+            .map_err(failed("Failed starting the pollers"))?,
+    })
+}
+
 /// Registers the startup enrolment key and starts background feed, outbox, webhook, and
 /// poller workers once listeners are bound, so a start refused at bind writes nothing.
 pub(crate) async fn start_runtime_services(
     state: &AppState,
     enroll_token: Option<&str>,
+    integrations: Integrations,
 ) -> Result<(), ExitCode> {
     if let Some(token) = enroll_token
         && let Err(err) = state.register_bootstrap_deployment_key(token)
@@ -370,47 +404,29 @@ pub(crate) async fn start_runtime_services(
         error!(code = %err.code, "Failed to register the server enrollment key");
         return Err(ExitCode::FAILURE);
     }
-    if let Err(err) = state.start_event_feed().await {
-        error!(code = %err.code, message = %err.message, "Failed starting the event feed");
-        return Err(ExitCode::FAILURE);
-    }
-    if let Err(err) = state.start_outbox_delivery().await {
-        error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
-        return Err(ExitCode::FAILURE);
-    }
+    state
+        .start_event_feed()
+        .await
+        .map_err(failed("Failed starting the event feed"))?;
+    state
+        .start_outbox_delivery(integrations.outbox)
+        .await
+        .map_err(failed("Failed starting outbox delivery worker"))?;
     tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
         state.clone(),
     ));
-    start_ingest_workers(state)
-}
-
-fn start_ingest_workers(state: &AppState) -> Result<(), ExitCode> {
-    let workers: [(&str, StartWorkerFn, &str); 3] = [
-        (
-            "Vendor hook instances loaded",
-            AppState::start_vpa_hooks,
-            "Failed loading the vendor hook instances",
-        ),
-        (
-            "Chat callback instances loaded",
-            AppState::start_chat_callbacks,
-            "Failed loading the chat callback instances",
-        ),
-        (
-            "Poller sources started",
-            AppState::start_pollers,
-            "Failed starting the pollers",
-        ),
-    ];
-    for (ok_msg, start_fn, err_msg) in workers {
-        match start_fn(state) {
-            Ok(count) => info!(count, "{ok_msg}"),
-            Err(err) => {
-                error!(code = %err.code, message = %err.message, "{err_msg}");
-                return Err(ExitCode::FAILURE);
-            }
-        }
-    }
+    let count = state
+        .start_vpa_hooks(integrations.vpa_hooks)
+        .map_err(failed("Failed loading the vendor hook instances"))?;
+    info!(count, "Vendor hook instances loaded");
+    let count = state
+        .start_chat_callbacks(integrations.chat_callbacks)
+        .map_err(failed("Failed loading the chat callback instances"))?;
+    info!(count, "Chat callback instances loaded");
+    let count = state
+        .start_pollers(integrations.poller_sources)
+        .map_err(failed("Failed starting the pollers"))?;
+    info!(count, "Poller sources started");
     Ok(())
 }
 

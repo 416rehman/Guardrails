@@ -51,6 +51,10 @@ fn server_command() -> Command {
         "GRDR_OPERATOR_TLS_KEY_FILE",
         "GRDR_OPERATOR_HOST",
         "GRDR_OPERATOR_CLIENT_CA_FILE",
+        "GRDR_OUTBOX_DESTINATIONS_FILE",
+        "GRDR_VPA_INSTANCES_FILE",
+        "GRDR_CHAT_CALLBACKS_FILE",
+        "GRDR_POLLER_SOURCES_FILE",
     ] {
         command.env_remove(key);
     }
@@ -401,6 +405,75 @@ async fn network_listeners_check_credentials_before_binding() {
             "Failed resolving a listen address",
             "Open the Console once",
         ] {
+            assert!(!logs.contains(absent), "unexpected `{absent}`; logs={logs}");
+        }
+    }
+    drop(held_listener);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn integration_files_and_the_management_listen_are_checked_before_binding() {
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+    let malformed = dir.join("malformed.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&malformed, b"not json").unwrap();
+    let held_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_listen = held_listener.local_addr().unwrap().to_string();
+    let cases = [
+        (
+            Some("GRDR_OUTBOX_DESTINATIONS_FILE"),
+            vec!["--ephemeral-outbox"],
+            "Failed starting outbox delivery worker",
+        ),
+        (
+            Some("GRDR_VPA_INSTANCES_FILE"),
+            vec![],
+            "Failed loading the vendor hook instances",
+        ),
+        (
+            Some("GRDR_CHAT_CALLBACKS_FILE"),
+            vec![],
+            "Failed loading the chat callback instances",
+        ),
+        (
+            Some("GRDR_POLLER_SOURCES_FILE"),
+            vec![],
+            "Failed starting the pollers",
+        ),
+        (
+            None,
+            vec!["--management-bind", "not-a-host.invalid:9000"],
+            "Failed resolving a listen address",
+        ),
+    ];
+    for (file_env, args, expected) in &cases {
+        let mut command = server(&held_listen, "127.0.0.1:0");
+        if let Some(key) = file_env {
+            command.env(key, &malformed);
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            command
+                .env("RUST_LOG", "error")
+                .args(args)
+                .stdout(Stdio::piped())
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!output.status.success());
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            logs.contains(expected),
+            "expected `{expected}`; logs={logs}"
+        );
+        for absent in ["Failed binding a listener", "Open the Console once"] {
             assert!(!logs.contains(absent), "unexpected `{absent}`; logs={logs}");
         }
     }

@@ -109,13 +109,17 @@ pub struct OutboxWorker {
 
 impl OutboxWorker {
     pub fn for_app_state(state: &AppState) -> Result<Arc<Self>, CodedError> {
-        Self::with_declaration(state, || {
-            if state.outbox_mode() == OutboxMode::Shared {
-                bootstrap::check_shared_serving_config()?;
-                return Ok(DeclaredOutbox::default());
-            }
-            declared_outbox()
-        })
+        Self::with_declaration(state, || Self::serving_declaration(state))
+    }
+
+    /// What a serving process declares: a shared replica reads its delivery settings from
+    /// PostgreSQL, so it refuses a destinations file.
+    pub(crate) fn serving_declaration(state: &AppState) -> Result<DeclaredOutbox, CodedError> {
+        if state.outbox_mode() == OutboxMode::Shared {
+            bootstrap::check_shared_serving_config()?;
+            return Ok(DeclaredOutbox::default());
+        }
+        declared_outbox()
     }
 
     pub(super) async fn apply_shared_declaration(state: &AppState) -> Result<(), CodedError> {

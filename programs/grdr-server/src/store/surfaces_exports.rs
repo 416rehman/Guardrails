@@ -20,6 +20,7 @@ use grdr_ports::SingleCtx;
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
 use self::outbox::OutboxWorker;
+use self::outbox::bootstrap::DeclaredOutbox;
 use self::outbox::dispatch::OutboxDispatchPayload;
 use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
 use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
@@ -163,16 +164,24 @@ impl AppState {
             .await
     }
 
-    /// Starts the delivery worker, first bringing the destinations file's egress settings into
-    /// force, each change audited before it is saved.
-    pub async fn start_outbox_delivery(&self) -> Result<(), CodedError> {
+    /// The destinations file this server delivers to, or none when delivery is disabled.
+    pub fn declared_outbox_delivery(&self) -> Result<DeclaredOutbox, CodedError> {
+        if self.outbox_mode() == OutboxMode::Disabled {
+            return Ok(DeclaredOutbox::default());
+        }
+        OutboxWorker::serving_declaration(self)
+    }
+
+    /// Starts the delivery worker, first bringing the declared egress settings into force, each
+    /// change audited before it is saved.
+    pub async fn start_outbox_delivery(&self, declared: DeclaredOutbox) -> Result<(), CodedError> {
         if self.outbox_mode() == OutboxMode::Disabled {
             tracing::warn!(
                 "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
             );
             return Ok(());
         }
-        let worker = OutboxWorker::for_app_state(self)?;
+        let worker = OutboxWorker::with_declaration(self, || Ok(declared))?;
         if self.outbox_mode() != OutboxMode::Shared {
             self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
                 .await?;

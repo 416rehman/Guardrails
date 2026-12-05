@@ -208,6 +208,7 @@ pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedE
         .into_iter()
         .map(|d| {
             validate_secret_refs(&d.destination)?;
+            d.destination.feed.validate(&d.destination.sink_kind)?;
             Ok((resolve_org_id(&d.organisation_id)?, d.destination))
         })
         .collect::<Result<_, CodedError>>()?;

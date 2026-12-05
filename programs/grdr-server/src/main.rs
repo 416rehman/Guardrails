@@ -412,6 +412,10 @@ async fn main() -> ExitCode {
     if let Err(code) = startup::set_console_url(&state, feed_console_url) {
         return code;
     }
+    let integrations = match startup::read_integrations(&state) {
+        Ok(integrations) => integrations,
+        Err(code) => return code,
+    };
 
     let bound = match listeners::bind(&planned).await {
         Ok(bound) => bound,
@@ -426,9 +430,7 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    // The bound address differs from the checked one when a port-0 listen learns its port or
-    // a later resolved address binds after the first fails; the launch realm and the
-    // federation issuer follow the bound one.
+    // A port-0 listen learns its port once bound; the host checks already passed for its IP.
     if console_address != planned.console.addr() {
         if local_launch
             && browser
@@ -443,7 +445,8 @@ async fn main() -> ExitCode {
         }
     }
     if let Err(code) =
-        startup::start_runtime_services(&state, security.enroll_token.as_deref()).await
+        startup::start_runtime_services(&state, security.enroll_token.as_deref(), integrations)
+            .await
     {
         return code;
     }
