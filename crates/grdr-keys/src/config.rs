@@ -15,8 +15,9 @@ use grdr_schema::limits::ServerKeysLimits;
 
 use crate::aws_kms::AwsKms;
 use crate::aws_sdk::AwsSdkKms;
+use crate::cloud::RotationWait;
 use crate::gcp_kms::{GcpKms, check_key_name};
-use crate::gcp_sdk::GcpSdkKms;
+use crate::gcp_rest::GcpRestKms;
 use crate::local::{LocalRootKeys, LocalRootSource};
 use crate::openbao::OpenBaoTransit;
 use crate::openbao_http::{HttpTransit, OpenBaoEndpoint};
@@ -55,11 +56,17 @@ pub enum KeyBackendConfig {
     AwsKms {
         /// Key ARN, `arn:aws:kms:<region>:<account>:key/<key id>`; aliases are refused.
         key_arn: String,
+        /// Replaces the regional endpoint, for a FIPS or VPC interface endpoint.
+        #[serde(default)]
+        endpoint: Option<Url>,
     },
     /// A Google Cloud KMS key. Credentials come from Application Default Credentials.
     GcpKms {
         /// `projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>`.
         key_name: String,
+        /// Replaces `https://cloudkms.googleapis.com/`, for Private Service Connect.
+        #[serde(default)]
+        endpoint: Option<Url>,
     },
 }
 
@@ -122,14 +129,16 @@ pub fn open_key_port(
             port.verify()?;
             Ok(Arc::new(port))
         }
-        KeyBackendConfig::AwsKms { key_arn } => {
-            let port = AwsKms::new(AwsSdkKms::new(key_arn, limits)?, key_arn)?;
+        KeyBackendConfig::AwsKms { key_arn, endpoint } => {
+            let api = AwsSdkKms::new(key_arn, endpoint.as_ref(), limits)?;
+            let port = AwsKms::new(api, key_arn, RotationWait::from_limits(limits))?;
             port.verify()?;
             Ok(Arc::new(port))
         }
-        KeyBackendConfig::GcpKms { key_name } => {
+        KeyBackendConfig::GcpKms { key_name, endpoint } => {
             check_key_name(key_name)?;
-            let port = GcpKms::new(GcpSdkKms::new(limits)?, key_name)?;
+            let api = GcpRestKms::new(endpoint.as_ref(), limits)?;
+            let port = GcpKms::new(api, key_name, RotationWait::from_limits(limits))?;
             port.verify()?;
             Ok(Arc::new(port))
         }

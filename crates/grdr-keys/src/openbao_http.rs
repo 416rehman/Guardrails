@@ -15,8 +15,9 @@ use zeroize::Zeroizing;
 use grdr_crypto::{CryptoError, KeyFileScope, read_verified_key_bytes};
 use grdr_ports::KeyError;
 
+use crate::http_reply::{ReplyError, read_capped, require_https};
 use crate::openbao::{TransitMethod, TransitReply, TransitTransport};
-use crate::runtime::ClientRuntime;
+use crate::runtime::{ClientRuntime, call_deadline};
 
 const TOKEN_HEADER: &str = "x-vault-token";
 const NAMESPACE_HEADER: &str = "x-vault-namespace";
@@ -50,9 +51,13 @@ pub struct HttpTransit {
 
 impl HttpTransit {
     pub fn new(endpoint: OpenBaoEndpoint) -> Result<Self, KeyError> {
-        validate_address(&endpoint.address)?;
+        require_https(&endpoint.address, "OpenBao address")?;
         let client = build_client(&endpoint)?;
-        let runtime = ClientRuntime::new("grdr-keys-openbao", endpoint.client_threads)?;
+        let runtime = ClientRuntime::new(
+            "grdr-keys-openbao",
+            endpoint.client_threads,
+            call_deadline(endpoint.connect_timeout_ms, endpoint.request_timeout_ms),
+        )?;
         Ok(Self {
             endpoint,
             client,
@@ -105,7 +110,8 @@ impl TransitTransport for HttpTransit {
         let max_bytes = self.endpoint.max_response_bytes;
         let body = body.cloned();
         self.runtime
-            .run(async move { execute(&client, max_bytes, method, url, headers, body).await })?
+            .run(async move { execute(&client, max_bytes, method, url, headers, body).await })
+            .map_err(|e| e.into_key_error("OpenBao"))?
     }
 }
 
@@ -126,20 +132,12 @@ async fn execute(
         .await
         .map_err(|e| unavailable(&format!("request failed: {e}")))?;
     let status = resp.status().as_u16();
-    let mut buf = Zeroizing::new(Vec::new());
-    while let Some(chunk) = resp
-        .chunk()
+    let buf = read_capped(&mut resp, max_bytes)
         .await
-        .map_err(|e| unavailable(&format!("reading reply failed: {e}")))?
-    {
-        let next_len = u64::try_from(buf.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
-        if next_len > max_bytes {
-            return Err(unavailable(
-                "reply exceeds server.keys.kms_max_response_bytes",
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
+        .map_err(|e| match e {
+            ReplyError::Read => unavailable("reading the reply failed"),
+            ReplyError::TooLarge => unavailable("reply exceeds server.keys.kms_max_response_bytes"),
+        })?;
     let body = if buf.is_empty() {
         Value::Null
     } else {
@@ -182,24 +180,6 @@ fn build_client(endpoint: &OpenBaoEndpoint) -> Result<Client, KeyError> {
             "Check the TLS settings.",
         )
     })
-}
-
-/// HTTPS is required; plain HTTP is accepted only on loopback (the OpenBao dev server).
-fn validate_address(address: &Url) -> Result<(), KeyError> {
-    let loopback = match address.host() {
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    };
-    match address.scheme() {
-        "https" => Ok(()),
-        "http" if loopback => Ok(()),
-        _ => Err(KeyError::invalid(
-            format!("OpenBao address {address} must use https."),
-            "Use an https:// address; plain http is allowed only on loopback.",
-        )),
-    }
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Zeroizing<Vec<u8>>, KeyError> {
@@ -282,9 +262,12 @@ mod tests {
             "http://localhost:8200",
         ];
         for raw in ok {
-            assert!(validate_address(&Url::parse(raw).unwrap()).is_ok(), "{raw}");
+            assert!(
+                require_https(&Url::parse(raw).unwrap(), "address").is_ok(),
+                "{raw}"
+            );
         }
         let bad = Url::parse("http://bao.example:8200").unwrap();
-        assert!(validate_address(&bad).is_err());
+        assert!(require_https(&bad, "address").is_err());
     }
 }

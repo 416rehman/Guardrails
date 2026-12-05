@@ -3,25 +3,28 @@
 
 //! `kms`/Google Cloud KMS root key back end. Encrypt, decrypt and rotate run against one
 //! symmetric Cloud KMS key named by its resource name; the key never leaves Cloud KMS. The
-//! AAD travels as `additionalAuthenticatedData`.
+//! binding travels as `additionalAuthenticatedData`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 
-use grdr_ports::{KeyBackendKind, KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret};
+use grdr_ports::{
+    KeyBackendKind, KeyError, KeyFailure, KeyPort, RootBinding, SecretBytes, WrappedRootSecret,
+};
 
-use crate::cloud::{CloudFault, KmsCall, prove_aad_binding};
+use crate::cloud::{CloudFault, KmsCall, RotationWait, TransportFault, prove_binding};
 use crate::foreign_key;
+use crate::gcp_fault::{FAILED_PRECONDITION, PERMISSION_DENIED, classify, version_state_failure};
 
-const PROBE_DOMAIN: &[u8] = b"grdr.keys.gcp_kms.probe.v1";
 const ENCRYPT_DECRYPT: &str = "ENCRYPT_DECRYPT";
 const SYMMETRIC_ALGORITHM: &str = "GOOGLE_SYMMETRIC_ENCRYPTION";
 const ENABLED: &str = "ENABLED";
+const GENERATING: [&str; 2] = ["PENDING_GENERATION", "PENDING_IMPORT"];
 const NAME_LABELS: [&str; 4] = ["projects", "locations", "keyRings", "cryptoKeys"];
-const VERSION_SEGMENT: &str = "/cryptoKeyVersions/";
+pub(crate) const VERSION_SEGMENT: &str = "/cryptoKeyVersions/";
 
-/// The parts of `GetCryptoKey` the start-up check reads, as Cloud KMS spells them. A key
-/// without a primary version has empty `primary_*` fields.
+/// The parts of `GetCryptoKey` the back end reads, as Cloud KMS spells them. A key without
+/// a primary version has empty `primary_*` fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcpKeyInfo {
     pub purpose: String,
@@ -29,7 +32,8 @@ pub struct GcpKeyInfo {
     pub primary_algorithm: String,
 }
 
-/// The Cloud KMS calls the back end makes, each on the crypto key resource name.
+/// The Cloud KMS calls the back end makes. `encrypt` and `decrypt` check Cloud KMS's CRC32C
+/// integrity fields both ways and that the version that encrypted belongs to `key_name`.
 pub trait GcpKmsApi: Send + Sync {
     fn get_crypto_key(&self, key_name: &str) -> Result<GcpKeyInfo, CloudFault>;
     fn encrypt(&self, key_name: &str, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CloudFault>;
@@ -39,8 +43,11 @@ pub trait GcpKmsApi: Send + Sync {
         aad: &[u8],
         ciphertext: &[u8],
     ) -> Result<SecretBytes, CloudFault>;
-    /// Creates a key version and returns its resource name.
+    /// Creates a key version and returns its resource name. Software keys are usually
+    /// `ENABLED` at once; HSM and external versions start `PENDING_GENERATION`.
     fn create_version(&self, key_name: &str) -> Result<String, CloudFault>;
+    /// The state of a key version, named by its resource name.
+    fn version_state(&self, version_name: &str) -> Result<String, CloudFault>;
     fn set_primary_version(&self, key_name: &str, version_id: &str) -> Result<(), CloudFault>;
 }
 
@@ -48,38 +55,68 @@ pub struct GcpKms<A: GcpKmsApi> {
     api: A,
     key_name: String,
     key_ref: String,
+    rotation: RotationWait,
 }
 
 impl<A: GcpKmsApi> GcpKms<A> {
-    pub fn new(api: A, key_name: &str) -> Result<Self, KeyError> {
+    pub fn new(api: A, key_name: &str, rotation: RotationWait) -> Result<Self, KeyError> {
         check_key_name(key_name)?;
         Ok(Self {
             api,
             key_name: key_name.into(),
             key_ref: format!("gcp-kms:{key_name}"),
+            rotation,
         })
     }
 
     /// Checks the key before first use: symmetric, for encrypt and decrypt, with an enabled
-    /// primary version; then proves with a probe that the AAD is enforced.
+    /// primary version; then proves with a probe that the AAD is enforced. Keys in Cloud EKM
+    /// (`EXTERNAL`, `EXTERNAL_VPC`) are accepted: a fault in the external key manager is
+    /// `Unavailable`, never a revocation.
     pub fn verify(&self) -> Result<(), KeyError> {
         let info = self
             .api
             .get_crypto_key(&self.key_name)
-            .map_err(|f| fault(KmsCall::Describe, f))?;
+            .map_err(|f| self.fault(KmsCall::Describe, f))?;
         if info.purpose != ENCRYPT_DECRYPT || info.primary_algorithm != SYMMETRIC_ALGORITHM {
             return Err(unsafe_key("is not a symmetric encrypt and decrypt key"));
         }
         if info.primary_state != ENABLED {
-            return Err(KeyError::denied(
-                format!(
-                    "The Cloud KMS key's primary version is {}.",
-                    info.primary_state
-                ),
-                "Enable or restore the primary key version in Cloud KMS.",
-            ));
+            return Err(state_error(&info.primary_state));
         }
-        prove_aad_binding(self, PROBE_DOMAIN, unsafe_key)
+        prove_binding(self, unsafe_key)
+    }
+
+    /// Turns a failed call into the organisation-facing error. `FAILED_PRECONDITION` covers
+    /// a version the owner disabled or destroyed, but also a version still being generated,
+    /// an external key manager fault and a Key Access Justifications refusal; only the
+    /// primary version's own state tells them apart.
+    fn fault(&self, call: KmsCall, fault: CloudFault) -> KeyError {
+        match fault {
+            CloudFault::Service(code) if code == FAILED_PRECONDITION => self.failed_precondition(),
+            CloudFault::Service(code) => service_error(call, &code),
+            CloudFault::Transport(fault) => transport_error(fault),
+        }
+    }
+
+    fn failed_precondition(&self) -> KeyError {
+        match self.api.get_crypto_key(&self.key_name) {
+            Ok(info) if version_state_failure(&info.primary_state) == KeyFailure::Denied => {
+                state_error(&info.primary_state)
+            }
+            Ok(_) => KeyError::unavailable(
+                "Cloud KMS answered FAILED_PRECONDITION while the key's primary version is \
+                 usable: a version still being generated, an external key manager fault or a \
+                 Key Access Justifications refusal.",
+                "Check the key's external key manager and justification policy; the server \
+                 retries. A record wrapped under an older version stays unavailable while \
+                 that version is disabled.",
+            ),
+            Err(_) => KeyError::unavailable(
+                "Cloud KMS answered FAILED_PRECONDITION and the key's state could not be read.",
+                "Check the key's versions in Cloud KMS; the server retries.",
+            ),
+        }
     }
 }
 
@@ -92,11 +129,15 @@ impl<A: GcpKmsApi> KeyPort for GcpKms<A> {
         &self.key_ref
     }
 
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+    fn root_wrap(
+        &self,
+        binding: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
         let ciphertext = self
             .api
-            .encrypt(&self.key_name, aad, secret)
-            .map_err(|f| fault(KmsCall::Encrypt, f))?;
+            .encrypt(&self.key_name, &binding.aad(), secret)
+            .map_err(|f| self.fault(KmsCall::Encrypt, f))?;
         Ok(WrappedRootSecret {
             backend: KeyBackendKind::GcpKms,
             key_ref: self.key_ref.clone(),
@@ -106,7 +147,7 @@ impl<A: GcpKmsApi> KeyPort for GcpKms<A> {
 
     fn root_unwrap(
         &self,
-        aad: &[u8],
+        binding: &RootBinding<'_>,
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::GcpKms || wrapped.key_ref != self.key_ref {
@@ -116,26 +157,47 @@ impl<A: GcpKmsApi> KeyPort for GcpKms<A> {
             .decode(wrapped.ciphertext.as_bytes())
             .map_err(|_| altered())?;
         self.api
-            .decrypt(&self.key_name, aad, &ciphertext)
-            .map_err(|f| fault(KmsCall::Decrypt, f))
+            .decrypt(&self.key_name, &binding.aad(), &ciphertext)
+            .map_err(|f| self.fault(KmsCall::Decrypt, f))
     }
 
-    /// Creates a key version and makes it primary; earlier versions keep decrypting.
+    /// Creates a key version, waits within `kms_rotation_timeout_s` until it is `ENABLED`,
+    /// and makes it primary; earlier versions keep decrypting.
     fn rotate_root(&self) -> Result<u32, KeyError> {
-        let created = self
-            .api
-            .create_version(&self.key_name)
-            .map_err(|f| fault(KmsCall::Rotate, f))?;
-        let version_id = created
-            .strip_prefix(self.key_name.as_str())
-            .and_then(|rest| rest.strip_prefix(VERSION_SEGMENT))
-            .ok_or_else(|| malformed("a version of another key"))?;
+        let rotate = |f| self.fault(KmsCall::Rotate, f);
+        let created = self.api.create_version(&self.key_name).map_err(rotate)?;
+        let version_id = version_id(&self.key_name, &created)
+            .ok_or_else(|| transport_error(TransportFault::MalformedReply))?;
         let version = version_id
             .parse::<u32>()
-            .map_err(|_| malformed("a version id that is not a number"))?;
+            .map_err(|_| transport_error(TransportFault::MalformedReply))?;
+        let mut state = String::new();
+        let settled = self
+            .rotation
+            .until(|| {
+                state = self.api.version_state(&created)?;
+                Ok(!GENERATING.contains(&state.as_str()))
+            })
+            .map_err(rotate)?;
+        if !settled {
+            return Err(KeyError::unavailable(
+                "The new Cloud KMS key version was not ready within \
+                 server.keys.kms_rotation_timeout_s.",
+                "Cloud KMS finishes the version on its own; rotate again once it is enabled.",
+            ));
+        }
+        if state != ENABLED {
+            return Err(KeyError::unavailable(
+                format!(
+                    "The new Cloud KMS key version is {}, not ENABLED.",
+                    plain(&state)
+                ),
+                "Check the key's protection level and external key manager, then rotate again.",
+            ));
+        }
         self.api
             .set_primary_version(&self.key_name, version_id)
-            .map_err(|f| fault(KmsCall::Rotate, f))?;
+            .map_err(rotate)?;
         Ok(version)
     }
 }
@@ -157,6 +219,14 @@ pub(crate) fn check_key_name(name: &str) -> Result<(), KeyError> {
     ))
 }
 
+/// The version id of `version_name` when it names a version of `key_name`.
+pub(crate) fn version_id<'a>(key_name: &str, version_name: &'a str) -> Option<&'a str> {
+    version_name
+        .strip_prefix(key_name)
+        .and_then(|rest| rest.strip_prefix(VERSION_SEGMENT))
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_resource_id(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -164,25 +234,23 @@ fn is_resource_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn fault(call: KmsCall, fault: CloudFault) -> KeyError {
-    let (failure, message) = match &fault {
-        CloudFault::Service(code) => (classify(call, code), format!("Cloud KMS answered {code}.")),
-        CloudFault::Transport(detail) => (
-            KeyFailure::Unavailable,
-            format!("Cloud KMS is unreachable: {detail}."),
+fn service_error(call: KmsCall, code: &str) -> KeyError {
+    let message = format!("Cloud KMS answered {code}.");
+    match classify(call, code) {
+        KeyFailure::Unavailable if code == PERMISSION_DENIED => KeyError::unavailable(
+            message,
+            "Check that IAM still grants the server's service account the key roles; the \
+             server retries. Withdrawn access keeps the organisation key-unavailable: to \
+             revoke for good, the key owner disables or destroys the key's versions.",
         ),
-    };
-    match failure {
         KeyFailure::Unavailable => KeyError::unavailable(
             message,
             "Check that Cloud KMS is reachable and that the server's Google Cloud credentials \
              are valid and allowed to use the key; the server retries.",
         ),
-        KeyFailure::Denied => KeyError::denied(
-            message,
-            "The Cloud KMS key version was disabled, destroyed or scheduled for destruction; \
-             restore it.",
-        ),
+        KeyFailure::Denied => {
+            KeyError::denied(message, "The Cloud KMS key is gone; restore access to it.")
+        }
         KeyFailure::Integrity => altered(),
         KeyFailure::Invalid => KeyError::invalid(
             message,
@@ -192,36 +260,45 @@ fn fault(call: KmsCall, fault: CloudFault) -> KeyError {
     }
 }
 
-/// `Denied` is kept for answers about the key itself (`FAILED_PRECONDITION`: the version is
-/// disabled, destroyed or scheduled for destruction; or the key is gone after a successful
-/// start), the only failures that can come from a key owner revoking it. Credentials,
-/// permissions, quota and service faults are transient and never count toward deletion.
-/// `NOT_FOUND` at start is a wrong name; `INVALID_ARGUMENT` on decrypt is a ciphertext or AAD
-/// that does not authenticate.
-fn classify(call: KmsCall, code: &str) -> KeyFailure {
-    match code {
-        "FAILED_PRECONDITION" => KeyFailure::Denied,
-        "NOT_FOUND" if call == KmsCall::Describe => KeyFailure::Invalid,
-        "NOT_FOUND" => KeyFailure::Denied,
-        "INVALID_ARGUMENT" if call == KmsCall::Decrypt => KeyFailure::Integrity,
-        "INVALID_ARGUMENT" | "OUT_OF_RANGE" | "UNIMPLEMENTED" | "ALREADY_EXISTS" => {
-            KeyFailure::Invalid
-        }
-        _ => KeyFailure::Unavailable,
+fn transport_error(fault: TransportFault) -> KeyError {
+    KeyError::unavailable(
+        format!("Cloud KMS {}.", fault.describe()),
+        "Check that Cloud KMS is reachable and that the server's Application Default \
+         Credentials load; the server retries.",
+    )
+}
+
+/// A primary version that is not `ENABLED`: `Denied` when the owner disabled or destroyed
+/// it, otherwise a version that is still being generated, imported or externally destroyed.
+fn state_error(state: &str) -> KeyError {
+    let message = format!("The Cloud KMS key's primary version is {}.", plain(state));
+    match version_state_failure(state) {
+        KeyFailure::Denied => KeyError::denied(
+            message,
+            "Enable or restore the primary key version in Cloud KMS.",
+        ),
+        _ => KeyError::unavailable(
+            message,
+            "Wait for the version to finish, or check its external key manager; the server \
+             retries.",
+        ),
     }
+}
+
+/// The state as written by Cloud KMS when it is a plain enum name.
+fn plain(state: &str) -> &str {
+    let plain = !state.is_empty()
+        && state.len() <= 48
+        && state
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    if plain { state } else { "in an unknown state" }
 }
 
 fn altered() -> KeyError {
     KeyError::integrity(
         "Wrapped key did not authenticate under the Cloud KMS key.",
         "Check that the record belongs to this organisation and was not altered.",
-    )
-}
-
-fn malformed(detail: &str) -> KeyError {
-    KeyError::unavailable(
-        format!("Cloud KMS reply was malformed: it named {detail}."),
-        "Retry; check that the server talks to Cloud KMS.",
     )
 }
 
@@ -236,37 +313,11 @@ fn unsafe_key(detail: &str) -> KeyError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn classifies_cloud_kms_answers() {
-        use KmsCall::{Decrypt, Describe, Encrypt, Rotate};
-        assert_eq!(classify(Decrypt, "FAILED_PRECONDITION"), KeyFailure::Denied);
-        assert_eq!(classify(Encrypt, "NOT_FOUND"), KeyFailure::Denied);
-        assert_eq!(classify(Describe, "NOT_FOUND"), KeyFailure::Invalid);
-        assert_eq!(classify(Decrypt, "INVALID_ARGUMENT"), KeyFailure::Integrity);
-        assert_eq!(classify(Encrypt, "INVALID_ARGUMENT"), KeyFailure::Invalid);
-        for transient in [
-            "PERMISSION_DENIED",
-            "UNAUTHENTICATED",
-            "RESOURCE_EXHAUSTED",
-            "UNAVAILABLE",
-            "DEADLINE_EXCEEDED",
-            "INTERNAL",
-            "ABORTED",
-            "UNKNOWN",
-        ] {
-            assert_eq!(
-                classify(Rotate, transient),
-                KeyFailure::Unavailable,
-                "{transient}"
-            );
-        }
-    }
+    const KEY: &str = "projects/p-1/locations/global/keyRings/grdr/cryptoKeys/root";
 
     #[test]
     fn accepts_crypto_key_names_only() {
-        assert!(
-            check_key_name("projects/p-1/locations/global/keyRings/grdr/cryptoKeys/root").is_ok()
-        );
+        assert!(check_key_name(KEY).is_ok());
         for bad in [
             "projects/p/locations/global/keyRings/grdr/cryptoKeys/root/cryptoKeyVersions/1",
             "projects/p/locations/global/keyRings/grdr",
@@ -276,6 +327,22 @@ mod tests {
             "",
         ] {
             assert!(check_key_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_version_ids_of_this_key_only() {
+        assert_eq!(
+            version_id(KEY, &format!("{KEY}/cryptoKeyVersions/12")),
+            Some("12")
+        );
+        for other in [
+            format!("{KEY}x/cryptoKeyVersions/1"),
+            format!("{KEY}/cryptoKeyVersions/"),
+            format!("{KEY}/cryptoKeyVersions/1/x"),
+            "projects/q/locations/global/keyRings/grdr/cryptoKeys/root/cryptoKeyVersions/1".into(),
+        ] {
+            assert_eq!(version_id(KEY, &other), None, "{other}");
         }
     }
 }

@@ -72,7 +72,7 @@ pub use jobs::{
 };
 pub use keys::{
     CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
-    KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret,
+    KeyError, KeyFailure, KeyPort, RootBinding, SecretBytes, WrappedRootSecret,
 };
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, PolicyRepo,
