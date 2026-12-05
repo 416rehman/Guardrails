@@ -807,13 +807,32 @@ fn the_next_pass_runs_no_later_than_the_token_expiry() {
         }),
         observed: None,
     };
-    assert_eq!(lease::Watch::default().next_pass(interval), interval);
-    assert_eq!(watching(now + 5_000).next_pass(interval), interval);
-    assert!(watching(now + 5).next_pass(interval) <= Duration::from_secs(5));
+    assert_eq!(lease::Watch::default().next_pass(interval, false), interval);
+    assert_eq!(watching(now + 5_000).next_pass(interval, false), interval);
+    assert!(watching(now + 5).next_pass(interval, false) <= Duration::from_secs(5));
     assert_eq!(
-        watching(now - 1).next_pass(interval),
+        watching(now - 1).next_pass(interval, false),
         Duration::from_secs(1)
     );
+    assert_eq!(watching(now - 1).next_pass(interval, true), interval);
+}
+
+#[test]
+fn a_token_file_that_cannot_be_written_is_retried_after_a_whole_interval() {
+    let dir = TempDir::new();
+    let blocker = dir.0.join("not-a-directory");
+    std::fs::write(&blocker, b"").unwrap();
+    let (_app, bff) =
+        operator(Delivery::replica(blocker.join(TOKEN_FILE), "pod-a".into()).unwrap());
+    let interval = Duration::from_secs(30);
+    let mut watch = lease::Watch::default();
+    let first = lease::tend(&bff, &mut watch);
+    assert!(first.is_err());
+    assert_eq!(watch.next_pass(interval, first.is_err()), interval);
+    // The record the failed delivery left is expired and unheld: the next pass fails the same way.
+    let second = lease::tend(&bff, &mut watch);
+    assert!(second.is_err());
+    assert_eq!(watch.next_pass(interval, second.is_err()), interval);
 }
 
 #[test]
