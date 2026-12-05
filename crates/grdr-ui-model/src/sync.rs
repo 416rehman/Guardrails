@@ -241,6 +241,7 @@ pub fn build_offline_vm(
             active_grants: Vec::new(),
             pending_widening: None,
             pause_state: PauseState::Active,
+            pause_confirm_from: None,
             last_sync_label: "not yet synced".to_owned(),
         },
     }
@@ -498,11 +499,17 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
     app.settings.status_detail = sanitized_detail;
     app.settings.install_profile = input.install_profile;
     app.settings.organization_name = sanitized_org;
-    app.settings.pause_state = if input.kill_switch_active {
+    let reported_pause = if input.kill_switch_active {
         PauseState::Paused
     } else {
         PauseState::Active
     };
+    let confirming = app.settings.pause_state == PauseState::PendingConfirm
+        && app.settings.pause_confirm_from == Some(reported_pause);
+    if !confirming {
+        app.settings.pause_state = reported_pause;
+        app.settings.pause_confirm_from = None;
+    }
     app.settings.active_grants = input
         .grants
         .into_iter()

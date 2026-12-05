@@ -1413,6 +1413,9 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
 
 const FLEET_SERVER: &str = "https://fleet.guardrails.test";
 const FLEET_STATUS_POLLS: u64 = 30;
+/// Test-only IPC deadline; the product `endpoint.ipc.read_timeout_ms` is unchanged. A daemon
+/// started in a debug build on a loaded host can exceed it before answering its first request.
+const TEST_IPC_DEADLINE: Duration = Duration::from_secs(30);
 const FLEET_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 fn enrolled_record_json() -> Result<String, serde_json::Error> {
@@ -2576,7 +2579,7 @@ fn open_service_channel(
     let mut nonce = [0u8; 32];
     grdr_wire::fill_random_bytes(&mut nonce)?;
     let res = open(
-        ProtoIpcStream::new(link),
+        ProtoIpcStream::with_timeouts(link, TEST_IPC_DEADLINE, TEST_IPC_DEADLINE),
         &claims,
         connected_at,
         &test_client_policy()?,
