@@ -505,6 +505,11 @@ GRDR-TENANT-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.
 GRDR-TLS-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/tls_listener.rs" }
 GRDR-TRAY-0001 = { owner = "grdr-tray", file = "programs/grdr-tray/src/main.rs" }
 GRDR-TRAY-0002 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
+GRDR-UNINSTALL-0001 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }
+GRDR-UNINSTALL-0002 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }
+GRDR-UNINSTALL-0003 = { owner = "grdr", file = "programs/grdr/src/uninstall.rs" }
+GRDR-UNINSTALL-0004 = { owner = "grdr", file = "programs/grdr/src/uninstall.rs" }
+GRDR-UNINSTALL-0005 = { owner = "grdr", file = "programs/grdr/src/uninstall_plan.rs" }
 GRDR-UPD-0001 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs" }
 GRDR-UPD-0002 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs", shared_with = ["grdr"] }
 GRDR-UPD-0003 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs" }
