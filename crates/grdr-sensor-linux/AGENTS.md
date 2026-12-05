@@ -33,7 +33,7 @@ Layers 0 to 2. `aya` (Linux only) for the kernel object; `h2`, `http`, `bytes`, 
 
 ## How to test
 - `cargo test --locked -p grdr-sensor-linux`
-- With a built kernel object, as root and with bpffs mounted (the object build command is in `bpf/grdr-sensor-linux-bpf/AGENTS.md`): `GRDR_KERNEL_OBJECT=<object> cargo test -p grdr-sensor-linux --test kernel_programs -- --test-threads=1`. Set `GRDR_REQUIRE_KERNEL_TESTS=1` and the tests fail, not skip, when the object is missing; the `kernel-object` workflow does so on x86_64 and aarch64.
+- With a built kernel object, as root and with bpffs mounted (the object build command is in `bpf/grdr-sensor-linux-bpf/AGENTS.md`): `GRDR_KERNEL_OBJECT=<object> cargo test -p grdr-sensor-linux --test kernel_programs -- --test-threads=1`. `grdr-kernel-object-sign --object <file> --sequence <n>` (the release job; seed on standard input) writes the signed manifest and signature beside an object. Set `GRDR_REQUIRE_KERNEL_TESTS=1` and the tests fail, not skip, when the object is missing; the `kernel-object` workflow does so on x86_64 and aarch64.
 - Oracle: the kernel verifier, and the shared decision functions of the object crate (`evaluate`, `net_maps`), whose host tests the privileged test repeats against a real kernel. CRI is checked against an in-process `h2` server.
 - Fuzz targets (`fuzz/fuzz_targets`): `fuzz_sensor_linux_ring_frame` (the ring decoder), `fuzz_sensor_linux_dns` (the DNS packet parser and bailiwick filter), `fuzz_sensor_linux_fanotify` (event metadata), `fuzz_sensor_linux_seccheck` (gVisor seccheck lines) and `fuzz_sensor_linux_cri` (the CRI response frame). No differential target yet: no second implementation exists.
 
