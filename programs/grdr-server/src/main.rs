@@ -390,11 +390,11 @@ async fn main() -> ExitCode {
     }
     let needs_launch_link = local_launch && !sign_in.console;
     if needs_launch_link
-        && let Err(code) = startup::check_console_launch(&browser, planned.console.addr())
+        && let Err(code) = startup::check_console_launch(&browser, &planned.console)
     {
         return code;
     }
-    let public_origin = match startup::console_origin(&browser, &boot, planned.console.addr()) {
+    let public_origin = match startup::console_origin(&browser, &boot, &planned.console) {
         Ok(origin) => origin,
         Err(code) => return code,
     };
@@ -431,9 +431,10 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    // A port-0 listen learns its port once bound. Only the port moves, so nothing refuses here.
+    // A port-0 listen learns its port once bound, and a listen name may bind a later address.
+    // The checks judged every such address, so nothing refuses here.
     if console_address != planned.console.addr() {
-        browser.move_local_console(console_address.port());
+        browser.move_local_console(console_address);
         if origin_follows_listen {
             federation
                 .set_issuer(format!("http://{console_address}"))

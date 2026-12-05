@@ -469,7 +469,7 @@ async fn integration_files_and_the_management_listen_are_checked_before_binding(
     let outbox = "Invalid outbox delivery settings";
     /// The environment, the arguments and the refusal a start logs.
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
-    let cases: [Case; 7] = [
+    let cases: [Case; 6] = [
         (
             &[("GRDR_OUTBOX_DESTINATIONS_FILE", malformed)],
             &["--ephemeral-outbox"],
@@ -503,11 +503,6 @@ async fn integration_files_and_the_management_listen_are_checked_before_binding(
             &[("GRDR_POLLER_SOURCES_FILE", malformed)],
             &[],
             "Invalid poller sources file",
-        ),
-        (
-            &[],
-            &["--management-bind", "not-a-host.invalid:9000"],
-            "Failed resolving a listen address",
         ),
     ];
     for (envs, args, expected) in &cases {

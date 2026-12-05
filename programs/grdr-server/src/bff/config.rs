@@ -181,13 +181,14 @@ impl Listeners {
         Ok(())
     }
 
-    /// Moves the embedded launch realm to the port its port-0 listen bound. Only the port
-    /// changes, so every check the realm passed before bind still holds and nothing can refuse.
-    pub(crate) fn move_local_console(&mut self, port: u16) {
+    /// Moves the embedded launch realm to the address its listen bound: the real port of a
+    /// port-0 listen, or another loopback address of a listen name. The checks before bind
+    /// judged every such address, so nothing can refuse.
+    pub(crate) fn move_local_console(&mut self, address: SocketAddr) {
         if let Some(bff) = self.console.as_mut()
             && !bff.configured_origin
         {
-            *bff = Arc::new(bff.on_port(port));
+            *bff = Arc::new(bff.on_address(address));
         }
     }
 

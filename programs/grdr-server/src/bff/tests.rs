@@ -415,13 +415,23 @@ fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once
     )
     .unwrap();
     assert!(local.console_takes_launch(planned));
-    local.move_local_console(bound.port());
+    local.move_local_console(bound);
     let console = local.console.as_deref().unwrap();
     assert_eq!(console.origin().as_str(), "http://127.0.0.1:41234/");
     assert_eq!(console.authority, "127.0.0.1:41234");
     assert!(crate::console_launch::launch_reaches(
         console.origin(),
         bound
+    ));
+
+    let fallback: std::net::SocketAddr = "[::1]:41234".parse().unwrap();
+    local.move_local_console(fallback);
+    let console = local.console.as_deref().unwrap();
+    assert_eq!(console.origin().as_str(), "http://[::1]:41234/");
+    assert_eq!(console.authority, "[::1]:41234");
+    assert!(crate::console_launch::launch_reaches(
+        console.origin(),
+        fallback
     ));
 }
 

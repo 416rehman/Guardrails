@@ -75,7 +75,8 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time::Instant;
 
 use self::bootstrap::{
-    DeclaredOutbox, OutboxInputs, declared_outbox, open_journal_and_store, storage_key_for_state,
+    DeclaredOutbox, OutboxInputs, declared_outbox, open_journal_and_store, shared_parts,
+    storage_key_for_state,
 };
 use self::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary, empty_snapshot,
@@ -162,18 +163,19 @@ impl OutboxWorker {
             return Ok(Arc::clone(existing));
         }
         let inputs = prepare()?;
-        let (journal, store) = match (
+        let shared = shared_parts(
             state
                 .storage
                 .as_ref()
                 .and_then(|storage| storage.postgres()),
             inputs.shared_key,
-        ) {
-            (Some(pg), Some(shared_key)) => {
+        )?;
+        let (journal, store) = match shared {
+            Some((pg, shared_key)) => {
                 let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
                 (journal, OutboxStore::shared(pg.clone(), shared_key)?)
             }
-            _ => open_journal_and_store(&state.backend)?,
+            None => open_journal_and_store(&state.backend)?,
         };
         let mut built = Self::new(
             key.clone(),

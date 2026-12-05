@@ -20,6 +20,7 @@ use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::bff::Bff;
 use crate::bff::config::{Listeners, console_public_url};
 use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::listeners::ListenAddress;
 use crate::pollers::PollerSourceSpec;
 use crate::store::AppState;
 use crate::store::outbox::bootstrap::OutboxInputs;
@@ -162,16 +163,22 @@ pub(crate) fn check_credentials(
     Ok(())
 }
 
-/// The Console public origin for `listen`, logging why it is refused.
+/// The Console public origin for the address `listen` is checked on, logging why it is
+/// refused. Every other address the listen may bind must give a valid origin too.
 pub(crate) fn console_origin(
     browser: &Listeners,
     boot: &BootConfig,
-    listen: SocketAddr,
+    listen: &ListenAddress,
 ) -> Result<String, ExitCode> {
-    console_public_url(browser, boot, listen).map_err(|err| {
+    let refuse = |err: CodedError| {
         error!(code = %err.code, message = %err.message, "Invalid Console origin");
         ExitCode::FAILURE
-    })
+    };
+    let origin = console_public_url(browser, boot, listen.addr()).map_err(refuse)?;
+    for addr in listen.all().skip(1) {
+        console_public_url(browser, boot, addr).map_err(refuse)?;
+    }
+    Ok(origin)
 }
 
 /// Gates the Console listener's key on the devices that pin it, after reading the switch the
@@ -325,12 +332,13 @@ pub(crate) async fn provision_outbox_secret_from_stdin(state: &AppState, target:
 }
 
 /// Refuses a start whose one-time Console launch link could not be redeemed: the Console
-/// realm must be plain HTTP on the Console listen address. Runs before any port opens.
+/// realm must be plain HTTP on every address the Console listen may bind. Runs before any
+/// port opens.
 pub(crate) fn check_console_launch(
     browser: &Listeners,
-    console_address: SocketAddr,
+    console: &ListenAddress,
 ) -> Result<(), ExitCode> {
-    if browser.console_takes_launch(console_address) {
+    if console.all().all(|addr| browser.console_takes_launch(addr)) {
         return Ok(());
     }
     error!(

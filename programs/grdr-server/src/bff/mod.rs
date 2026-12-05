@@ -302,11 +302,13 @@ impl Bff {
         &self.origin
     }
 
-    /// This realm on `port`. A realm origin is an http(s) URL with a host, which always takes
-    /// a port.
-    pub(super) fn on_port(&self, port: u16) -> Self {
+    /// This realm on `address`. A realm origin is an http(s) URL with a host, which always
+    /// takes an IP host and a port.
+    pub(super) fn on_address(&self, address: std::net::SocketAddr) -> Self {
         let mut moved = self.clone();
-        if moved.origin.set_port(Some(port)).is_ok() {
+        if moved.origin.set_ip_host(address.ip()).is_ok()
+            && moved.origin.set_port(Some(address.port())).is_ok()
+        {
             moved.origin_text = moved.origin.origin().ascii_serialization();
             moved.authority = moved
                 .origin_text

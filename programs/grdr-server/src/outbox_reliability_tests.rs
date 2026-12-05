@@ -438,6 +438,21 @@ fn outbox_shared_key_reads_configured_boot_path() {
 }
 
 #[test]
+fn a_shared_outbox_needs_both_postgres_and_its_key() {
+    use super::bootstrap::shared_parts;
+    assert_eq!(shared_parts(Some(1), Some(2)).unwrap(), Some((1, 2)));
+    assert_eq!(shared_parts::<u8, u8>(None, None).unwrap(), None);
+    let no_key = shared_parts(Some(1), None::<u8>).unwrap_err();
+    assert!(no_key.message.contains("outbox key"), "{}", no_key.message);
+    let no_postgres = shared_parts(None::<u8>, Some(2)).unwrap_err();
+    assert!(
+        no_postgres.message.contains("PostgreSQL"),
+        "{}",
+        no_postgres.message
+    );
+}
+
+#[test]
 fn public_url_https_supplies_feed_console_base_url() {
     let mut settings = grdr_server_config::BootSettings::load(
         None,

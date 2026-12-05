@@ -123,26 +123,47 @@ pub fn missing_postgres() -> CodedError {
     )
 }
 
+/// The PostgreSQL store and shared key a shared outbox is built from, or `None` for a local
+/// one. A shared store needs both, so either alone is refused.
+pub(super) fn shared_parts<P, K>(
+    pg: Option<P>,
+    key: Option<K>,
+) -> Result<Option<(P, K)>, CodedError> {
+    match (pg, key) {
+        (Some(pg), Some(key)) => Ok(Some((pg, key))),
+        (Some(_), None) => Err(missing_shared_key()),
+        (None, Some(_)) => Err(missing_postgres()),
+        (None, None) => Ok(None),
+    }
+}
+
+fn missing_shared_key() -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        "The shared outbox key file is missing or unreadable.",
+        "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private file containing the same 32-byte key on every replica.",
+    )
+}
+
 pub(super) fn read_shared_key(configured: Option<&Path>) -> Result<AeadKey, CodedError> {
-    let invalid = || {
-        CodedError::new(
-            CODE_STORE_IO,
-            "The shared outbox key file is missing or unreadable.",
-            "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private file containing the same 32-byte key on every replica.",
-        )
-    };
     let env_path = configured
         .is_none()
         .then(|| std::env::var_os(OUTBOX_KEY_FILE_ENV))
         .flatten();
     let path = configured
         .or(env_path.as_deref().map(Path::new))
-        .ok_or_else(invalid)?;
-    let mut file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| invalid())?;
+        .ok_or_else(missing_shared_key)?;
+    let mut file =
+        grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| missing_shared_key())?;
     let mut key = Zeroizing::new([0_u8; 32]);
-    file.read_exact(key.as_mut()).map_err(|_| invalid())?;
-    if file.read(&mut [0_u8; 1]).map_err(|_| invalid())? != 0 {
-        return Err(invalid());
+    file.read_exact(key.as_mut())
+        .map_err(|_| missing_shared_key())?;
+    if file
+        .read(&mut [0_u8; 1])
+        .map_err(|_| missing_shared_key())?
+        != 0
+    {
+        return Err(missing_shared_key());
     }
     Ok(AeadKey::from_bytes(*key))
 }

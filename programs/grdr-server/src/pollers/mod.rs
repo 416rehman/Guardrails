@@ -191,7 +191,13 @@ impl AppState {
     ) -> Result<usize, CodedError> {
         let count = sources.len();
         if count > 0 {
-            let worker = worker.map_or_else(|| OutboxWorker::for_app_state(self), Ok)?;
+            let worker = worker.ok_or_else(|| {
+                CodedError::new(
+                    grdr_model::error::CODE_STORE_IO,
+                    "Poller sources started without the delivery worker built at start.",
+                    "Restart grdr-server.",
+                )
+            })?;
             Poller::new(self, worker, sources)?.spawn();
         }
         Ok(count)

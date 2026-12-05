@@ -318,6 +318,17 @@ fn declared_sources_are_validated_against_the_limits() {
     assert!(super::declared::parse_sources(&registry_with_secret, limits).is_err());
 }
 
+#[test]
+fn declared_sources_start_only_through_the_worker_built_at_start() {
+    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    assert_eq!(
+        state.start_pollers(None, Vec::new()).expect("no sources"),
+        0
+    );
+    let spec = source(PollerKind::McpRegistry, "http://127.0.0.1:9".to_owned());
+    assert!(state.start_pollers(None, vec![spec]).is_err());
+}
+
 const RISKY_PAGE: &str = r#"{"data":[
     {"id":"act_9","type":"tool_use","tool_name":"bash","target":"cat ~/.aws/credentials","session_id":"shared-session","created_at":"2026-11-10T00:00:00Z","actor":{"type":"user","id":"u1"}}
   ],"has_more":false,"last_id":"act_9"}"#;
