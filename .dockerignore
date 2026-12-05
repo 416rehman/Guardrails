@@ -1,16 +1,31 @@
-.git
-.github
-.claude
-.agents
-target
-node_modules
-web/node_modules
-web/apps/*/dist*
-web/packages/*/dist*
-deploy/terraform
-deploy/helm
-deploy/packaging
-deploy/compose
-docs
-*.log
-*.png
+# The one list of files an image build may read. Containerfile.server and
+# Containerfile.node-sensor COPY from this context, so a folder is added here and nowhere else.
+*
+
+# Cargo workspace
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+!programs
+!bpf
+!contracts
+!packs
+!spec
+
+# Files the crates embed from outside their own folders
+!docs/ops/bounds.toml
+!deploy/release/dist.toml
+!deploy/docker/server.toml
+
+# Console and Operator web build, and the browser extension data the Console imports
+!web
+!platform/browser-ext/package.json
+!platform/browser-ext/data
+
+# Build output and local state, in any folder
+**/target
+**/node_modules
+**/dist
+**/dist-*
+**/*.log

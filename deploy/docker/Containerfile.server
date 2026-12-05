@@ -9,6 +9,7 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-builder
 WORKDIR /src/web
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+COPY platform/browser-ext/package.json /src/platform/browser-ext/
 COPY web/apps/console/package.json ./apps/console/
 COPY web/packages/api/package.json ./packages/api/
 COPY web/packages/i18n/package.json ./packages/i18n/
@@ -31,13 +32,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY crates ./crates
-COPY programs ./programs
-COPY contracts ./contracts
-COPY bpf ./bpf
-COPY packs ./packs
-COPY deploy/release/dist.toml ./deploy/release/dist.toml
+# The build context is the allow list in .dockerignore, so every folder the crates embed is present.
+COPY . ./
 
 RUN case "${TARGETARCH}" in \
       amd64) MUSL_TARGET="x86_64-unknown-linux-musl" ;; \
