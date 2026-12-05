@@ -136,6 +136,7 @@ pub struct DaemonData {
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
     pub last_refusal: Option<CheckinRefusal>,
+    pub server_pins: crate::server_pins::ServerPinState,
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
     pub local_store: LocalStore,

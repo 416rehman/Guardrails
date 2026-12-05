@@ -218,6 +218,20 @@ pub struct DeviceCheckinRequest {
     pub device_public_key: Option<TrustedKeyInfo>,
     #[serde(default)]
     pub last_refusal: Option<CheckinRefusal>,
+    /// Whether this endpoint pins the server certificate, and which published keys it accepts.
+    /// `None` only from endpoints that predate the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_tls: Option<ServerTlsReport>,
+}
+
+/// The server certificate keys an endpoint accepts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerTlsReport {
+    /// The endpoint accepts only pinned server certificate keys.
+    pub pinning: bool,
+    /// The published keys (SHA-256 hex of each public key) the endpoint accepts.
+    #[serde(default)]
+    pub accepted_pins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +262,9 @@ pub struct DeviceCheckinResponse {
     pub server_time: Timestamp,
     #[serde(default)]
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    /// SHA-256 hashes of the serving server certificate key, then the next one while it waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls_pins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

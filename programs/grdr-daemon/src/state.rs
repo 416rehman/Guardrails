@@ -303,6 +303,7 @@ impl DaemonState {
             kill_switch,
             last_checkin_server_s,
             last_refusal: None,
+            server_pins: Default::default(),
             data_dir,
             state_dir,
             local_store,
