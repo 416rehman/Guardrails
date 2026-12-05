@@ -32,6 +32,10 @@ impl ServerRelational {
         let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, ca_pem)?;
         let store = PostgresRelationalStore::connect(config)?;
         store.check_runtime_schema()?;
+        grdr_server_config::state_layout::refuse_unfinished_import(
+            &store,
+            jiff::Timestamp::now().as_millisecond(),
+        )?;
         Ok(Self::Postgres(std::sync::Arc::new(store)))
     }
 

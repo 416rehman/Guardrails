@@ -13,6 +13,7 @@ use grdr_rel_postgres::{
 };
 
 use crate::server_preflight::pg_scram::{authenticate_pg, query_pg_epoch, query_pg_rows};
+use crate::server_preflight::pg_version::{probe_postgres_version, probe_unfinished_import};
 use crate::server_preflight::probe_types::{
     ErrCodeSlot, PgClockProbe, PreflightCheck, PreflightThresholds, ProbeOutcomeKind,
     RawProbeResult, current_unix_s, raw_to_check,
@@ -76,6 +77,16 @@ pub(super) fn probe_postgres(
                 peer_binding.as_deref(),
                 thresholds,
             );
+            if auth.is_ok() {
+                checks.push(raw_to_check(probe_postgres_version(
+                    &mut tls_stream,
+                    thresholds,
+                )));
+                checks.push(raw_to_check(probe_unfinished_import(
+                    &mut tls_stream,
+                    thresholds,
+                )));
+            }
             match (auth, clock_probe) {
                 (Ok(()), PgClockProbe::Skip) => {
                     checks.push(check_postgres_schema(&mut tls_stream, thresholds));

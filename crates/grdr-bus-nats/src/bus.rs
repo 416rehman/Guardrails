@@ -19,6 +19,7 @@ use crate::config::{
     CODE_NATS_CONFIG, CODE_NATS_STREAM_FULL, CODE_NATS_WIRE, NatsConfig, NatsTransportMode,
     subject_for,
 };
+use crate::js_account::{JetStreamAccountReport, query_js_account};
 use crate::js_wire::{
     JsPullParams, ack_js_message, ensure_js_consumer, publish_js_batch, pull_js_messages,
     query_js_head_offset, query_js_lag,
@@ -60,8 +61,8 @@ impl NatsJetStreamBus {
         &self.inner.config
     }
 
-    /// Verifies that the configured server accepts a JetStream connection.
-    pub fn check_connectivity(&self) -> Result<(), CodedError> {
+    /// Connects under the profile transport rule and asks JetStream for the account's limits.
+    pub fn check_connectivity(&self) -> Result<JetStreamAccountReport, CodedError> {
         let config = &self.inner.config;
         config.validate()?;
         let NatsTransportMode::JetStreamTcp { server_url } = &config.transport else {
@@ -71,7 +72,7 @@ impl NatsJetStreamBus {
                 "Set storage.bus.url to tls://host:port.",
             ));
         };
-        self.with_jetstream_conn(server_url, |_| Ok(()))
+        self.with_jetstream_conn(server_url, query_js_account)
     }
 
     pub fn subject_history(

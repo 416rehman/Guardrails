@@ -6,8 +6,10 @@
 mod bus;
 mod bus_mem;
 pub mod config;
+mod js_account;
 mod js_api;
 mod js_wire;
+mod listener_probe;
 pub mod nkey;
 mod tls;
 pub mod wire;
@@ -19,6 +21,8 @@ pub use config::{
     ListenerPolicy, NatsAuthConfig, NatsConfig, NatsDiscardPolicy, NatsListenerGuard,
     NatsTlsHandshake, NatsTransportMode, jetstream_stream_name, subject_for,
 };
+pub use js_account::JetStreamAccountReport;
+pub use listener_probe::open_listener_ports;
 pub use nkey::{NKeyCredentialBundle, encode_user_seed, parse_nats_creds, public_nkey_from_seed};
 pub use wire_codec::NatsWireState;
 

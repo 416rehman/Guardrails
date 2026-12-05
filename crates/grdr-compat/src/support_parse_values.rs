@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use super::codes::CompatError;
+//! Scalar and array values of the support contract's TOML subset.
 
-pub(super) fn parse_err(line_no: usize, detail: &str) -> CompatError {
-    CompatError::InvalidSupportContract(format!("line {line_no}: {detail}"))
-}
+use super::parse_err;
+use crate::codes::CompatError;
 
 pub(super) fn strip_toml_comment(line: &str) -> &str {
     let mut in_double = false;

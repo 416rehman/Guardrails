@@ -1734,6 +1734,7 @@ dependencies = [
  "grdr-blob",
  "grdr-bus-log",
  "grdr-bus-nats",
+ "grdr-compat",
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
@@ -2279,6 +2280,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-keys"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "grdr-crypto",
+ "grdr-ports",
+ "grdr-ports-testkit",
+ "grdr-schema",
+ "jiff 1.1.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "grdr-lake"
 version = "0.1.0"
 dependencies = [
@@ -2448,6 +2468,7 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

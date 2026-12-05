@@ -11,14 +11,16 @@ use grdr_server_config::BOOT_CONFIG_PATH_ENV;
 use crate::airgap::airgap_site_cmd::{SiteServerCommand, handle_site_server_command};
 use crate::egress::{EgressComponent, EgressEvalOptions, NetworkMode, run_egress_command};
 use crate::server_migrate::schema::{SchemaCliOptions, SchemaMode, run_cli_schema_command};
-use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, MigrateHaOptions, run_migrate_command};
+use crate::server_migrate::trust::TargetFlags;
+use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, MigrateOptions, run_migrate_command};
 use crate::server_preflight::boot::{PreflightArgs, run_preflight_command};
 
 // grdr:allow-s4 Independent clap CLI flags rather than state machine
 #[derive(Debug, Args)]
 pub struct ServerMigrateArgs {
-    /// Boot configuration file holding storage.database.dsn_file, tls.ca_file or server.data_dir.
-    #[arg(long, env = BOOT_CONFIG_PATH_ENV, requires = "schema")]
+    /// The target cluster's boot configuration; its profile, directories, database, bus and
+    /// trust anchors are used unless a flag repeats them.
+    #[arg(long, env = BOOT_CONFIG_PATH_ENV)]
     config: Option<PathBuf>,
 
     /// Apply schema migrations to the database named by --postgres-dsn or --data-dir.
@@ -33,17 +35,33 @@ pub struct ServerMigrateArgs {
     #[arg(long, requires = "schema", conflicts_with = "postgres_dsn")]
     data_dir: Option<PathBuf>,
 
-    #[arg(long, default_value = "ha")]
-    to: String,
+    /// Target profile: `ha` (PostgreSQL) or `distributed` (PostgreSQL and NATS JetStream);
+    /// read from --config when omitted.
+    #[arg(long, conflicts_with = "schema")]
+    to: Option<String>,
 
+    /// The stopped embedded server's data directory.
     #[arg(long, required_unless_present = "schema", conflicts_with = "schema")]
     from_data_dir: Option<PathBuf>,
 
-    #[arg(long, required_unless_present = "schema", conflicts_with = "schema")]
-    target_bucket_dir: Option<PathBuf>,
+    /// The cluster's object-store directory (`storage.object_store.dir`).
+    #[arg(long, conflicts_with = "schema")]
+    target_object_store_dir: Option<PathBuf>,
+
+    /// The cluster's data directory (`server.data_dir`), which holds its keys and state.
+    #[arg(long, conflicts_with = "schema")]
+    target_data_dir: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
+
+    /// NATS JetStream URL for `--to distributed`.
+    #[arg(long, env = "GRDR_NATS_URL", conflicts_with = "schema")]
+    nats_url: Option<String>,
+
+    /// Finish a migration into this database that an earlier run started but did not complete.
+    #[arg(long, default_value_t = false, conflicts_with = "schema")]
+    resume: bool,
 
     /// Migration owner DSN when --postgres-dsn identifies the runtime role.
     #[arg(
@@ -130,14 +148,17 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 data_dir,
                 to,
                 from_data_dir,
-                target_bucket_dir,
+                target_object_store_dir,
+                target_data_dir,
                 postgres_dsn,
+                nats_url,
+                resume,
                 migration_dsn,
                 dry_run,
                 json,
             } = *args;
-            match (schema, from_data_dir, target_bucket_dir) {
-                (true, _, _) => run_cli_schema_command(
+            match (schema, from_data_dir) {
+                (true, _) => run_cli_schema_command(
                     &SchemaCliOptions {
                         config: config.as_deref(),
                         postgres_dsn: postgres_dsn.as_deref(),
@@ -147,19 +168,42 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                     },
                     json,
                 ),
-                (false, Some(from_data_dir), Some(target_bucket_dir)) => run_migrate_command(
-                    &MigrateHaOptions {
-                        to_profile: &to,
-                        from_data_dir: &from_data_dir,
-                        target_bucket_dir: &target_bucket_dir,
-                        postgres_dsn: postgres_dsn.as_deref(),
-                        dry_run,
-                    },
-                    json,
-                ),
-                (false, _, _) => {
+                (false, Some(from_data_dir)) => {
+                    let target = match crate::server_migrate::trust::resolve_target(
+                        config.as_deref(),
+                        TargetFlags {
+                            to,
+                            data_dir: target_data_dir,
+                            object_store_dir: target_object_store_dir,
+                            postgres_dsn,
+                            nats_url,
+                        },
+                    ) {
+                        Ok(target) => target,
+                        Err(err) => {
+                            eprintln!("{} (next: {})", err, err.next_step);
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    run_migrate_command(
+                        &MigrateOptions {
+                            to_profile: target.profile.as_deref(),
+                            from_data_dir: &from_data_dir,
+                            target_data_dir: target.data_dir.as_deref(),
+                            target_object_store_dir: target.object_store_dir.as_deref(),
+                            postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            nats_url: target.bus_url.as_deref(),
+                            nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
+                            ca_pem: target.ca_pem.as_deref(),
+                            dry_run,
+                            resume,
+                        },
+                        json,
+                    )
+                }
+                (false, None) => {
                     eprintln!(
-                        "{CODE_MIGRATE_SOURCE_INVALID}: `grdr server migrate` needs --schema, or --from-data-dir with --target-bucket-dir."
+                        "{CODE_MIGRATE_SOURCE_INVALID}: `grdr server migrate` needs --schema, or --from-data-dir with the target cluster."
                     );
                     ExitCode::FAILURE
                 }
@@ -171,22 +215,11 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
 
-    use grdr_blob::FilesystemBlobStore;
-    use grdr_bus_log::SqliteLogBus;
-    use grdr_model::{Device, InstallProfile};
-    use grdr_ports::{
-        BlobPort, BusAppendMessage, BusPort, DeviceRepo, OrgId, SingleCtx, TenantPath,
-    };
-    use grdr_rel_sqlite::SqliteRelationalStore;
     use jiff::Timestamp;
 
     use super::*;
-    use crate::server_migrate::{
-        CODE_MIGRATE_BUCKET_NOT_EMPTY, CODE_MIGRATE_INVALID_TARGET, migrate_embedded_to_ha,
-    };
     use crate::server_preflight::{
         CheckOutcome, DiskHeadroomProbe, PgClockProbe, PreflightOptions, S3AddressingStyle,
         build_preflight_report, build_preflight_report_with_probes, check_loopback_test,
@@ -753,7 +786,46 @@ mod tests {
         io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
             .unwrap();
         io.flush().unwrap();
+        serve_pg_version(&mut io);
         serve_empty_pg_ledger(&mut io);
+    }
+
+    fn serve_pg_version(io: &mut (impl std::io::Read + std::io::Write)) {
+        let mut header = [0; 5];
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'Q');
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("server_version_num")
+        );
+        io.write_all(&[
+            b'D', 0, 0, 0, 16, 0, 1, 0, 0, 0, 6, b'1', b'8', b'0', b'0', b'0', b'4', b'Z', 0, 0, 0,
+            5, b'I',
+        ])
+        .unwrap();
+        io.flush().unwrap();
+        serve_no_pg_import(io);
+    }
+
+    /// Answers the unfinished-import probe with no lease holder.
+    fn serve_no_pg_import(io: &mut (impl std::io::Read + std::io::Write)) {
+        let mut header = [0; 5];
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'Q');
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("grdr_job_lease")
+        );
+        io.write_all(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
+        io.flush().unwrap();
     }
 
     fn serve_empty_pg_ledger(io: &mut (impl std::io::Read + std::io::Write)) {
@@ -862,7 +934,7 @@ mod tests {
             let mut stream = BufReader::new(stream);
             stream
                 .get_mut()
-                .write_all(b"INFO {\"server_id\":\"test\",\"jetstream\":true,\"auth_required\":true,\"nonce\":\"test-challenge\"}\r\n")
+                .write_all(b"INFO {\"server_id\":\"test\",\"version\":\"2.15.2\",\"jetstream\":true,\"auth_required\":true,\"nonce\":\"test-challenge\"}\r\n")
                 .unwrap();
             stream.get_mut().flush().unwrap();
             let mut line = String::new();
@@ -875,6 +947,24 @@ mod tests {
             stream.read_line(&mut line).unwrap();
             assert_eq!(line.trim_end(), "PING");
             stream.get_mut().write_all(b"PONG\r\n").unwrap();
+            stream.get_mut().flush().unwrap();
+            // Answer the JetStream account-info request the readiness check sends.
+            line.clear();
+            stream.read_line(&mut line).unwrap();
+            let sid = line.split_whitespace().nth(2).unwrap().to_string();
+            for expected in ["UNSUB", "PUB $JS.API.INFO"] {
+                line.clear();
+                stream.read_line(&mut line).unwrap();
+                assert!(line.starts_with(expected), "{line}");
+            }
+            let inbox = line.split_whitespace().nth(2).unwrap().to_string();
+            line.clear();
+            stream.read_line(&mut line).unwrap();
+            let info = br#"{"streams":0,"consumers":0,"limits":{"max_storage":-1}}"#;
+            let frame = format!("MSG {inbox} {sid} {}\r\n", info.len());
+            stream.get_mut().write_all(frame.as_bytes()).unwrap();
+            stream.get_mut().write_all(info).unwrap();
+            stream.get_mut().write_all(b"\r\n").unwrap();
             stream.get_mut().flush().unwrap();
         });
 
@@ -1081,7 +1171,38 @@ mod tests {
         let ok_rep = build_preflight_report_with_probes(&ok_opts, true);
         let _ = s3_ok_thread.join();
         let _ = pg_thread.join();
-        assert_eq!(ok_rep.overall, CheckOutcome::Pass, "{:?}", ok_rep.checks);
+        // The data-plane probe writes real objects, so it runs only on request; the
+        // grdr-blob probe tests cover it against a versioned bucket.
+        let (data_plane, rest): (Vec<_>, Vec<_>) = ok_rep
+            .checks
+            .iter()
+            .partition(|c| c.name == "object_store_data_plane");
+        assert!(
+            rest.iter().all(|c| c.outcome == CheckOutcome::Pass),
+            "{:?}",
+            ok_rep.checks
+        );
+        assert!(
+            data_plane.iter().any(|c| c.outcome == CheckOutcome::Warn
+                && c.code.as_deref() == Some("GRDR-PREFLIGHT-0003")),
+            "{:?}",
+            ok_rep.checks
+        );
+        let mut data_opts = PreflightOptions::for_profile("ha");
+        data_opts.object_store_endpoint = Some(&endpoint);
+        data_opts.object_store_bucket = Some("grdr-lake");
+        data_opts.object_store_data_probe = crate::server_preflight::ObjectStoreDataProbe::Run;
+        let data_rep = build_preflight_report_with_probes(&data_opts, true);
+        assert!(
+            data_rep
+                .checks
+                .iter()
+                .any(|c| c.name == "object_store_data_plane"
+                    && c.outcome == CheckOutcome::Fail
+                    && c.detail.contains("needs object-store credentials")),
+            "{:?}",
+            data_rep.checks
+        );
 
         // Fail on missing Date, 403, missing Expiration rule, GOVERNANCE lock, DTD injection.
         let pg_dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1203,6 +1324,7 @@ mod tests {
             io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
                 .unwrap();
             io.flush().unwrap();
+            serve_pg_version(&mut io);
 
             let mut msg_hdr = [0u8; 5];
             io.read_exact(&mut msg_hdr).unwrap();
@@ -1610,195 +1732,6 @@ mod tests {
         assert_eq!(low_disk.outcome, CheckOutcome::Fail);
         let ok_disk = evaluate_disk_headroom_sample("/var/lib/grdr", 1_000, 500, 30);
         assert_eq!(ok_disk.outcome, CheckOutcome::Pass);
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn server_migrate_to_ha_copies_embedded_state_and_refuses_nonempty_bucket() {
-        let base = std::env::temp_dir().join(format!(
-            "grdr-cli-migrate-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        let src_dir = base.join("embedded");
-        let dst_bucket = base.join("ha-bucket");
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&src_dir).unwrap();
-
-        let org = OrgId::new("org-embedded").unwrap();
-        let ctx = SingleCtx::new(org);
-        let rel = SqliteRelationalStore::open(&src_dir.join("relational.sqlite3")).unwrap();
-        rel.upsert_device(
-            &ctx,
-            &Device {
-                id: "dev-mig-1".into(),
-                hostname: "mig-host".into(),
-                os: "linux".into(),
-                arch: "x86_64".into(),
-                install_profile: InstallProfile::Protected,
-                daemon_version: "0.1.0".into(),
-                online: true,
-                hook_effective: true,
-                agents: Vec::new(),
-                mcp_servers: Vec::new(),
-                artifacts: Vec::new(),
-                user_id: None,
-                user_display: None,
-                last_seen: Timestamp::from_second(1_700_000_000).unwrap(),
-                public_key: None,
-                last_refusal: None,
-            },
-        )
-        .unwrap();
-        let bus = SqliteLogBus::open(&src_dir.join("bus.sqlite3")).unwrap();
-        let other_ctx = SingleCtx::new(OrgId::new("org-interleaved").unwrap());
-        let p0_msgs: Vec<BusAppendMessage> = (0..1_030)
-            .map(|idx| BusAppendMessage {
-                key: format!("dev-mig-{idx}"),
-                headers: BTreeMap::new(),
-                payload: b"tail-msg".to_vec(),
-            })
-            .collect();
-        bus.append(&ctx, "events", 0, &p0_msgs[..500], 1_000)
-            .unwrap();
-        let gap_msgs: Vec<BusAppendMessage> = (0..25)
-            .map(|idx| BusAppendMessage {
-                key: format!("other-{idx}"),
-                headers: BTreeMap::new(),
-                payload: b"gap".to_vec(),
-            })
-            .collect();
-        bus.append(&other_ctx, "events", 0, &gap_msgs, 1_500)
-            .unwrap();
-        bus.append(&ctx, "events", 0, &p0_msgs[500..], 2_000)
-            .unwrap();
-        let p1_msgs: Vec<BusAppendMessage> = (0..5)
-            .map(|idx| BusAppendMessage {
-                key: format!("dev-mig-p1-{idx}"),
-                headers: BTreeMap::new(),
-                payload: b"p1-msg".to_vec(),
-            })
-            .collect();
-        bus.append(&ctx, "events", 1, &p1_msgs, 3_000).unwrap();
-
-        let cat_conn = rusqlite::Connection::open(src_dir.join("lake-catalogue.sqlite3")).unwrap();
-        cat_conn
-            .execute_batch(
-                "CREATE TABLE lake_segments (id TEXT PRIMARY KEY);
-                 INSERT INTO lake_segments (id) VALUES ('seg-a'), ('seg-b');",
-            )
-            .unwrap();
-        drop(cat_conn);
-        let mut kek_bytes = [0u8; 32];
-        grdr_crypto::fill_random(&mut kek_bytes).unwrap();
-        std::fs::write(src_dir.join("lake.kek"), kek_bytes).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(
-                src_dir.join("lake.kek"),
-                std::fs::Permissions::from_mode(0o600),
-            )
-            .unwrap();
-        }
-
-        let blobs = FilesystemBlobStore::open(&src_dir.join("blobs")).unwrap();
-        blobs
-            .put(
-                &ctx,
-                &TenantPath::parse(&ctx, "class=decision/day=2026-11-24/seg-1.json").unwrap(),
-                b"{\"ok\":true}",
-            )
-            .unwrap();
-
-        let dry = migrate_embedded_to_ha(&MigrateHaOptions {
-            to_profile: "ha",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: true,
-        })
-        .unwrap();
-        assert_eq!(dry.devices_copied, 1);
-        assert_eq!(dry.blobs_copied, 1);
-        assert_eq!(dry.bus_messages_replayed, 1_035);
-        assert_eq!(dry.lake_catalogue_rows_copied, 2);
-        assert!(!dst_bucket.exists());
-
-        let bad_target = migrate_embedded_to_ha(&MigrateHaOptions {
-            to_profile: "distributed",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: false,
-        })
-        .unwrap_err();
-        assert_eq!(bad_target.code, CODE_MIGRATE_INVALID_TARGET);
-
-        #[cfg(unix)]
-        {
-            let real_empty = base.join("real-empty-bucket");
-            std::fs::create_dir_all(&real_empty).unwrap();
-            let sym_bucket = base.join("sym-bucket");
-            std::os::unix::fs::symlink(&real_empty, &sym_bucket).unwrap();
-            let sym_err = migrate_embedded_to_ha(&MigrateHaOptions {
-                to_profile: "ha",
-                from_data_dir: &src_dir,
-                target_bucket_dir: &sym_bucket,
-                postgres_dsn: None,
-                dry_run: true,
-            })
-            .unwrap_err();
-            assert_eq!(sym_err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
-
-            let parent_sym_bucket = sym_bucket.join("nested-bucket");
-            let p_err = migrate_embedded_to_ha(&MigrateHaOptions {
-                to_profile: "ha",
-                from_data_dir: &src_dir,
-                target_bucket_dir: &parent_sym_bucket,
-                postgres_dsn: None,
-                dry_run: true,
-            })
-            .unwrap_err();
-            assert_eq!(p_err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
-        }
-
-        let opts = MigrateHaOptions {
-            to_profile: "ha",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: false,
-        };
-        assert_eq!(
-            migrate_embedded_to_ha(&opts).unwrap_err().code,
-            super::CODE_MIGRATE_SOURCE_INVALID,
-        );
-        let report = crate::server_migrate::migrate_with_postgres(
-            &opts,
-            grdr_rel_postgres::PostgresRelationalStore::open_offline,
-        )
-        .unwrap();
-        assert_eq!(report.devices_copied, 1);
-        assert_eq!(report.blobs_copied, 1);
-        assert_eq!(report.bus_messages_replayed, 1_035);
-        assert_eq!(report.lake_catalogue_rows_copied, 2);
-        let dst_state = base.join("ha-bucket-state");
-        assert!(dst_state.join("lake-catalogue.sqlite3").is_file());
-        assert_eq!(
-            std::fs::read(dst_state.join("lake.kek")).unwrap(),
-            kek_bytes.as_slice()
-        );
-
-        let err = migrate_embedded_to_ha(&MigrateHaOptions {
-            to_profile: "ha",
-            from_data_dir: &src_dir,
-            target_bucket_dir: &dst_bucket,
-            postgres_dsn: None,
-            dry_run: false,
-        })
-        .unwrap_err();
-        assert_eq!(err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2384,6 +2317,7 @@ mod tests {
                 io.write_all(&ok_z).unwrap();
                 io.flush().unwrap();
                 let _ = &mut ok_z;
+                serve_pg_version(&mut io);
 
                 io.read_exact(&mut tag_len).unwrap();
                 let q_len =

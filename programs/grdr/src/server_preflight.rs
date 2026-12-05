@@ -13,14 +13,20 @@ mod der_parse;
 mod disk_probes;
 #[path = "server_preflight_ha.rs"]
 mod ha_probes;
+#[path = "server_preflight_nats.rs"]
+mod nats_probes;
 #[path = "server_preflight_pg_scram.rs"]
 mod pg_scram;
 #[path = "server_preflight_pg_tls.rs"]
 mod pg_tls_probes;
+#[path = "server_preflight_pg_version.rs"]
+mod pg_version;
 #[path = "server_preflight_types.rs"]
 mod probe_types;
 #[path = "server_preflight_s3_auth.rs"]
 mod s3_auth;
+#[path = "server_preflight_s3_data.rs"]
+mod s3_data;
 #[path = "server_preflight_s3_http.rs"]
 mod s3_http;
 #[path = "server_preflight_s3.rs"]
@@ -50,8 +56,8 @@ use probe_types::{
     push_raw, raw_to_check,
 };
 pub use probe_types::{
-    CheckOutcome, DiskHeadroomProbe, PgClockProbe, PreflightOptions, PreflightReport,
-    S3AddressingStyle,
+    CheckOutcome, DiskHeadroomProbe, ObjectStoreDataProbe, PgClockProbe, PreflightOptions,
+    PreflightReport, S3AddressingStyle,
 };
 
 pub fn run_preflight(opts: &PreflightOptions<'_>, json: bool, strict: bool) -> ExitCode {

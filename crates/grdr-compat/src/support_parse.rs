@@ -6,9 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::codes::CompatError;
-use super::support_values::{
-    array_brackets_balanced, parse_bool, parse_err, parse_str, parse_str_array, parse_u32,
-    strip_toml_comment,
+
+#[path = "support_parse_values.rs"]
+mod values;
+
+use values::{
+    array_brackets_balanced, parse_bool, parse_str, parse_str_array, parse_u32, strip_toml_comment,
 };
 
 #[derive(Clone, Copy)]
@@ -28,6 +31,7 @@ enum Section {
     PlatformK8s,
     PlatformDb,
     PlatformBus,
+    PlatformNats,
     PlatformObjectStores,
     Profile(ProfileSection),
     Agents,
@@ -77,6 +81,9 @@ pub(crate) struct SupportBuilder {
     pub(crate) kubernetes_supported: Option<Vec<String>>,
     pub(crate) helm_min_v3: Option<String>,
     pub(crate) helm_min_v4: Option<String>,
+    pub(crate) nats_distributed: Option<String>,
+    pub(crate) nats_unused_listener_ports: Option<Vec<String>>,
+    pub(crate) object_store_server_headers: Option<Vec<String>>,
     pub(crate) protocol_version: Option<String>,
     pub(crate) wire_major: Option<u32>,
     pub(crate) schema_rev: Option<u32>,
@@ -120,6 +127,7 @@ impl Section {
             Self::PlatformK8s => "platform.kubernetes",
             Self::PlatformDb => "platform.databases",
             Self::PlatformBus => "platform.bus",
+            Self::PlatformNats => "platform.nats",
             Self::PlatformObjectStores => "platform.object_stores",
             Self::Profile(profile) => profile.tag(),
             Self::Agents => "agents",
@@ -129,6 +137,10 @@ impl Section {
             Self::ComponentItem(_) => "compatibility_matrix.components",
         }
     }
+}
+
+fn parse_err(line_no: usize, detail: &str) -> CompatError {
+    CompatError::InvalidSupportContract(format!("line {line_no}: {detail}"))
 }
 
 pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, CompatError> {
@@ -249,6 +261,7 @@ fn parse_section_header(
         "platform.kubernetes" => Section::PlatformK8s,
         "platform.databases" => Section::PlatformDb,
         "platform.bus" => Section::PlatformBus,
+        "platform.nats" => Section::PlatformNats,
         "platform.object_stores" => Section::PlatformObjectStores,
         "agents" => Section::Agents,
         "device_keys" => Section::DeviceKeys,
@@ -299,12 +312,25 @@ fn apply_kv(
             "postgresql_major" => b.postgresql_major = Some(parse_u32(val, line_no)?),
             _ => validate_aux_key(section, key, val, line_no)?,
         },
-        Section::OsLinux
-        | Section::OsWindows
-        | Section::OsMacos
-        | Section::PlatformBus
-        | Section::PlatformObjectStores
-        | Section::Agents => validate_aux_key(section, key, val, line_no)?,
+        Section::PlatformBus => match key {
+            "distributed" => b.nats_distributed = Some(parse_str(val, line_no)?),
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::PlatformNats => match key {
+            "unused_listener_ports" => {
+                b.nats_unused_listener_ports = Some(parse_str_array(val, line_no)?)
+            }
+            _ => return Err(unknown_key_err(section, key, line_no)),
+        },
+        Section::PlatformObjectStores => match key {
+            "tier1_server_headers" => {
+                b.object_store_server_headers = Some(parse_str_array(val, line_no)?)
+            }
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::OsLinux | Section::OsWindows | Section::OsMacos | Section::Agents => {
+            validate_aux_key(section, key, val, line_no)?
+        }
         Section::Profile(profile) => match key {
             "require_verified_tls" => {
                 b.profile_tls
@@ -393,7 +419,7 @@ fn validate_aux_key(
         | (Section::OsMacos, "notarisation_status" | "endpoint_security_status")
         | (Section::PlatformK8s, "server_pod_security_standard")
         | (Section::PlatformDb, "sqlite_embedded_via" | "cnpg_reference_version")
-        | (Section::PlatformBus, "embedded" | "ha" | "distributed") => AuxKind::Str,
+        | (Section::PlatformBus, "embedded" | "ha") => AuxKind::Str,
         _ => return Err(unknown_key_err(section, key, line_no)),
     };
     match kind {

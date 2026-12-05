@@ -47,8 +47,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "92fee1c610b8afa5e73141326e7f0d299d9631d7d79daa11bb48bf6fa59bfbe9",
-      "bytes": 3290
+      "sha256": "fd12139ed9519dc8a70d1bd52a390f25ba0cb952ee4a09d1d9f93a7b035aa331",
+      "bytes": 5861
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -209,14 +209,14 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "521cb64641b1fbcdd3fb88f64e8558e795487e23aae6d66b7897882fd40b7e2b",
-      "bytes": 44431
+      "sha256": "2174f1bc8fd1183bc8f8b920678a4afd8647a12f63bce403b0c7714bf29c7e67",
+      "bytes": 45317
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "d724b5d1ebb7d27eb68e9da9de0164a0e453f2e002ed919e5eccfd2bb41cf9e9",
-      "bytes": 2127
+      "sha256": "f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208",
+      "bytes": 2149
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
