@@ -24,7 +24,8 @@ use crate::codec::{
 };
 use crate::detections::DetectorBridge;
 use crate::types::{
-    CompiledDownPayload, EngineError, SnapshotRestoreEnvelope, TrustKeysSyncEnvelope,
+    CompiledDownPayload, EngineError, IntelPackSource, IntelPacksSyncReport,
+    SnapshotRestoreEnvelope, TrustKeysSyncEnvelope,
 };
 
 #[path = "pipeline_eval.rs"]
@@ -42,7 +43,7 @@ pub(crate) struct StatelessEngine {
     bundle: VerifiedBundle,
     policy: Engine,
     latest_snapshot: EngineSnapshot,
-    pub(crate) detector: DetectorBridge,
+    detector: DetectorBridge,
     trusted_keys: Vec<TrustedKeyInfo>,
     enforce_signatures: bool,
     eval_counts: BTreeMap<String, u64>,
@@ -54,6 +55,10 @@ pub(crate) struct StatelessEngine {
 }
 
 impl StatelessEngine {
+    pub(crate) fn sync_org_intel(&mut self, packs: &[IntelPackSource]) -> IntelPacksSyncReport {
+        self.detector.sync_org_intel(packs)
+    }
+
     pub(crate) fn new(
         default_device_id: String,
         max_sessions: usize,
