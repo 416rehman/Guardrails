@@ -530,6 +530,32 @@ fn a_running_replica_takes_over_a_token_whose_holder_is_gone() {
 }
 
 #[test]
+fn a_replica_that_loses_the_takeover_names_the_new_holder_once() {
+    let (dir_a, dir_b, dir_c) = (TempDir::new(), TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    let pod_c = replica(&app, replica_file(&dir_c, "pod-c"));
+    assert!(shows_file(&pod_a));
+    let (mut seen_b, mut seen_c) = (Default::default(), Default::default());
+    assert!(tended(&pod_b, &mut seen_b).is_none());
+    assert!(tended(&pod_c, &mut seen_c).is_none());
+    let stale = version(&pod_a);
+
+    lapse(&pod_b, &mut seen_b);
+    assert!(matches!(
+        tended(&pod_b, &mut seen_b),
+        Some(Notice::File { .. })
+    ));
+    let delivery = pod_c.bootstrap.as_ref().unwrap();
+    assert!(matches!(
+        lease::reissue(&pod_c, delivery, Expect::Version(stale), &mut seen_c).unwrap(),
+        lease::Tended::Open(Some(Notice::Replica { host, .. })) if host == "pod-b"
+    ));
+    assert!(tended(&pod_c, &mut seen_c).is_none());
+    assert!(!dir_c.token_file().exists());
+}
+
+#[test]
 fn a_replica_started_after_the_holder_left_reissues_after_one_lease() {
     let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
     let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));

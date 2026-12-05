@@ -50,6 +50,13 @@ struct Token {
     token: String,
 }
 
+/// The open token after an issue attempt, whichever replica won the write.
+struct Issued {
+    /// The live token's digest, absent once the slot is spent.
+    digest: Option<String>,
+    notice: Option<Notice>,
+}
+
 #[derive(Deserialize, Serialize)]
 struct Registration {
     digest: String,
@@ -94,7 +101,7 @@ pub(crate) fn initialize(bff: &Bff) -> Result<Option<Notice>, Error> {
             return Ok(None);
         }
     };
-    issue(bff, delivery, expect)
+    issue(bff, delivery, expect).map(|issued| issued.notice)
 }
 
 fn read(bff: &Bff) -> Result<Option<Versioned<Bootstrap>>, Error> {
@@ -116,7 +123,7 @@ fn locate(
     Ok(delivery.locate(digest, expiry, holder))
 }
 
-fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice>, Error> {
+fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Issued, Error> {
     let token = Zeroizing::new(random()?);
     let digest = sha256_hex(token.as_bytes());
     let issued_at = Timestamp::now().as_second();
@@ -133,7 +140,10 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice
         Err(KvError::Storage(_)) => return Err(Error::Unavailable),
     };
     match delivery.deliver(token, expiry) {
-        Ok(notice) => Ok(Some(notice)),
+        Ok(notice) => Ok(Issued {
+            digest: Some(digest),
+            notice: Some(notice),
+        }),
         Err(error) => {
             let undelivered = Bootstrap::Available {
                 digest,
@@ -149,7 +159,7 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice
 }
 
 /// Another replica issued a token first: name where it is instead of replacing it.
-fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Option<Notice>, Error> {
+fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Issued, Error> {
     let Some(Versioned {
         value:
             Bootstrap::Available {
@@ -160,12 +170,19 @@ fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Option<Notice>, Er
         ..
     }) = read(bff)?
     else {
-        return Ok(None);
+        return Ok(Issued {
+            digest: None,
+            notice: None,
+        });
     };
-    match locate(delivery, &digest, expires_at, holder.as_ref())? {
-        Located::Readable(notice) => Ok(Some(notice)),
-        Located::Shown | Located::Lost => Ok(None),
-    }
+    let notice = match locate(delivery, &digest, expires_at, holder.as_ref())? {
+        Located::Readable(notice) => Some(notice),
+        Located::Shown | Located::Lost => None,
+    };
+    Ok(Issued {
+        digest: Some(digest),
+        notice,
+    })
 }
 
 /// The record version while `digest` is still the live, unexpired token.

@@ -96,7 +96,7 @@ pub(super) fn tend(bff: &Bff, watch: &mut Watch) -> Result<Tended, Error> {
         return Ok(Tended::Enrolled);
     };
     let Some(Versioned { version, value }) = read(bff)? else {
-        return issue(bff, delivery, Expect::Absent).map(Tended::Open);
+        return reissue(bff, delivery, Expect::Absent, watch);
     };
     let (digest, expires_at, holder) = match value {
         Bootstrap::Enrolled(_) => {
@@ -113,7 +113,7 @@ pub(super) fn tend(bff: &Bff, watch: &mut Watch) -> Result<Tended, Error> {
     let lapsed = watch.lapsed(version, lease(bff));
     let live = holder.filter(|_| !lapsed);
     match locate(delivery, &digest, expires_at, live.as_ref())? {
-        Located::Lost => issue(bff, delivery, Expect::Version(version)).map(Tended::Open),
+        Located::Lost => reissue(bff, delivery, Expect::Version(version), watch),
         Located::Readable(notice @ Notice::Replica { .. }) => {
             let moved = previous.is_some_and(|previous| previous != digest);
             Ok(Tended::Open(moved.then_some(notice)))
@@ -123,6 +123,19 @@ pub(super) fn tend(bff: &Bff, watch: &mut Watch) -> Result<Tended, Error> {
             Ok(Tended::Open(None))
         }
     }
+}
+
+/// Issues a new token and remembers the one now live, so a replica that lost the write to
+/// another names the new holder once rather than again on its next pass.
+pub(super) fn reissue(
+    bff: &Bff,
+    delivery: &Delivery,
+    expect: Expect,
+    watch: &mut Watch,
+) -> Result<Tended, Error> {
+    let issued = issue(bff, delivery, expect)?;
+    watch.digest = issued.digest;
+    Ok(Tended::Open(issued.notice))
 }
 
 fn renew(
