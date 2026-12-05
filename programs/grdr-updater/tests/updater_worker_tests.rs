@@ -83,7 +83,7 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
 
     let mut child = ChildGuard(
         Command::new(exe)
-            .args(["daemon-worker", "--state-root"])
+            .args(["daemon-worker", "--install-profile", "user", "--state-root"])
             .arg(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
 use grdr_peer_os::fs_open::{
@@ -374,10 +375,9 @@ pub(crate) fn build_updater_args(
     state_dir: &Path,
     data_dir: &Path,
     deployment_id: Option<&str>,
-    is_protected: bool,
+    install_profile: InstallProfile,
 ) -> Result<Vec<String>, DaemonError> {
     let updater_root = state_dir.join("updater-slots");
-    let install_profile = if is_protected { "protected" } else { "user" };
     let mut args = vec![
         "daemon-worker".to_string(),
         "--state-root".to_string(),
@@ -385,7 +385,7 @@ pub(crate) fn build_updater_args(
         "--authority".to_string(),
         "self".to_string(),
         "--install-profile".to_string(),
-        install_profile.to_string(),
+        install_profile.as_str().to_string(),
     ];
     let proj_root = data_dir.join("project-root.json");
     if proj_root.is_file() {
@@ -421,7 +421,16 @@ pub(crate) fn build_updater_spec(
         role: ChildRole::Updater,
         uplink_origin: None,
         bin_path: updater_bin.to_path_buf(),
-        extra_args: build_updater_args(state_dir, data_dir, deployment_id, is_protected)?,
+        extra_args: build_updater_args(
+            state_dir,
+            data_dir,
+            deployment_id,
+            if is_protected {
+                InstallProfile::Protected
+            } else {
+                InstallProfile::User
+            },
+        )?,
         work_dir: state_dir.to_path_buf(),
         ladder_path: data_dir.join("updater-ladder.bin"),
         protected_profile: is_protected,
@@ -492,10 +501,21 @@ mod tests {
         std::fs::write(data_dir.join("project-root.json"), b"{}").unwrap();
         std::fs::write(data_dir.join("deployment-root.json"), b"{}").unwrap();
 
-        let args = build_updater_args(&state_dir, &data_dir, Some("dep-prod-1"), false).unwrap();
+        let args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            Some("dep-prod-1"),
+            InstallProfile::User,
+        )
+        .unwrap();
         assert!(args.windows(2).any(|w| w == ["--install-profile", "user"]));
-        let protected_args =
-            build_updater_args(&state_dir, &data_dir, Some("dep-prod-1"), true).unwrap();
+        let protected_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            Some("dep-prod-1"),
+            InstallProfile::Protected,
+        )
+        .unwrap();
         assert!(
             protected_args
                 .windows(2)
@@ -517,7 +537,7 @@ mod tests {
         );
         for bad in ["", "   ", " dep-1", "dep 1", "dep\t1"] {
             assert!(
-                build_updater_args(&state_dir, &data_dir, Some(bad), false).is_err(),
+                build_updater_args(&state_dir, &data_dir, Some(bad), InstallProfile::User).is_err(),
                 "invalid deployment_id `{bad}` must fail closed instead of being ignored"
             );
         }

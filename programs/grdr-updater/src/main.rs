@@ -45,8 +45,8 @@ enum UpdaterCommand {
         #[arg(long, default_value = "self")]
         authority: String,
         /// Install profile (`user` or `protected`); decides where the journal key lives.
-        #[arg(long, default_value = "user")]
-        install_profile: String,
+        #[arg(long)]
+        install_profile: InstallProfile,
         #[arg(long)]
         slot: String,
         #[arg(long)]
@@ -75,8 +75,8 @@ enum UpdaterCommand {
         #[arg(long, default_value = "self")]
         authority: String,
         /// Install profile (`user` or `protected`); decides where the journal key lives.
-        #[arg(long, default_value = "user")]
-        install_profile: String,
+        #[arg(long)]
+        install_profile: InstallProfile,
         #[arg(long)]
         project_root_json: Option<PathBuf>,
         #[arg(long)]
@@ -121,7 +121,6 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             window_ms,
         } => {
             let parsed_auth = parse_authority(&authority)?;
-            let profile = parse_install_profile(&install_profile)?;
             if parsed_auth == UpdateAuthority::Image {
                 return Err("UpdateAuthority::Image forbids binary handover".to_string());
             }
@@ -139,9 +138,12 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             if parsed_auth == UpdateAuthority::SelfManaged
                 || path_exists_nofollow(&journal_path).map_err(|e| e.to_string())?
             {
-                let signer =
-                    load_journal_signer(profile, &state_root, JournalKeyCreation::ExistingJournal)
-                        .map_err(|e| e.to_string())?;
+                let signer = load_journal_signer(
+                    install_profile,
+                    &state_root,
+                    JournalKeyCreation::ExistingOnly,
+                )
+                .map_err(|e| e.to_string())?;
                 let mgr =
                     SlotActivationManager::open_existing(state_root.clone(), parsed_auth, signer)
                         .map_err(|e| e.to_string())?;
@@ -210,7 +212,6 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             deployment_id,
         } => {
             let parsed_auth = parse_authority(&authority)?;
-            let profile = parse_install_profile(&install_profile)?;
             if let Some(ref dep_id) = deployment_id {
                 grdr_update::validate_deployment_id(dep_id).map_err(|e| e.to_string())?;
             }
@@ -242,7 +243,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 &state_root,
                 UpdaterWorkerConfig {
                     authority: parsed_auth,
-                    install_profile: profile,
+                    install_profile,
                     project_root,
                     deployment_root,
                     deployment_id,
@@ -258,15 +259,5 @@ fn parse_authority(authority: &str) -> Result<UpdateAuthority, String> {
         "managed" => Ok(UpdateAuthority::Managed),
         "image" => Ok(UpdateAuthority::Image),
         _ => Err(format!("invalid update authority '{authority}'")),
-    }
-}
-
-fn parse_install_profile(profile: &str) -> Result<InstallProfile, String> {
-    match profile.to_ascii_lowercase().as_str() {
-        "user" => Ok(InstallProfile::User),
-        "protected" => Ok(InstallProfile::Protected),
-        _ => Err(format!(
-            "invalid install profile '{profile}' (expected user or protected)"
-        )),
     }
 }

@@ -16,6 +16,9 @@ use crate::fs_safe::{
     read_bounded_bytes,
 };
 use crate::p7_delta::max_bytes_for_pack;
+use crate::signed_state::{
+    SLOT_A_BINARY_FILE, SLOT_B_BINARY_FILE, SLOT_JOURNAL_FILE, slot_binary_exists,
+};
 use crate::slot_journal::{
     initial_slot_journal, load_verified_journal, persist_signed_journal, sync_slot_state_floor,
     validate_channel_name, validate_sha256_hex,
@@ -53,7 +56,7 @@ impl SlotActivationManager {
         initial_bytes: &[u8],
     ) -> Result<Self, UpdaterError> {
         ensure_safe_dir(&state_root)?;
-        let journal_path = state_root.join("slots.journal.json");
+        let journal_path = state_root.join(SLOT_JOURNAL_FILE);
         if path_exists_nofollow(&journal_path)? {
             return Err(UpdaterError::SlotTransitionInvalid {
                 detail: "refusing init_new when slots.journal.json already exists".to_string(),
@@ -84,7 +87,7 @@ impl SlotActivationManager {
         journal_signer: SigningKeypair,
     ) -> Result<Self, UpdaterError> {
         ensure_safe_dir(&state_root)?;
-        let journal_path = state_root.join("slots.journal.json");
+        let journal_path = state_root.join(SLOT_JOURNAL_FILE);
         if !path_exists_nofollow(&journal_path)? {
             return Err(UpdaterError::SlotTransitionInvalid {
                 detail: "missing signed slots.journal.json".to_string(),
@@ -113,7 +116,7 @@ impl SlotActivationManager {
         ensure_safe_dir(&state_root)?;
         let initial_sha = initial_sha256.into();
         validate_sha256_hex(&initial_sha)?;
-        let journal_path = state_root.join("slots.journal.json");
+        let journal_path = state_root.join(SLOT_JOURNAL_FILE);
 
         if path_exists_nofollow(&journal_path)? {
             let journal = load_verified_journal(&journal_path, authority, &journal_signer)?;
@@ -133,9 +136,7 @@ impl SlotActivationManager {
             return Ok(mgr);
         }
 
-        if path_exists_nofollow(&state_root.join("slot_a.bin"))?
-            || path_exists_nofollow(&state_root.join("slot_b.bin"))?
-        {
+        if slot_binary_exists(&state_root)? {
             return Err(UpdaterError::SlotTransitionInvalid {
                 detail: "refusing initial journal creation when slot binaries already exist"
                     .to_string(),
@@ -492,8 +493,8 @@ impl SlotActivationManager {
     #[must_use]
     pub fn slot_binary_path(&self, slot: UpdateSlot) -> PathBuf {
         let name = match slot {
-            UpdateSlot::SlotA => "slot_a.bin",
-            UpdateSlot::SlotB => "slot_b.bin",
+            UpdateSlot::SlotA => SLOT_A_BINARY_FILE,
+            UpdateSlot::SlotB => SLOT_B_BINARY_FILE,
         };
         self.state_root.join(name)
     }
