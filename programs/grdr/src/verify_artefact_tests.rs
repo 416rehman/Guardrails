@@ -315,3 +315,49 @@ fn json_failure_carries_the_refusal_code_and_reason() {
     assert!(other.get("code").is_none() && other.get("reason").is_none());
     let _ = std::fs::remove_dir_all(&inputs.dir);
 }
+
+#[derive(clap::Parser)]
+struct TestCli {
+    #[command(flatten)]
+    args: VerifyArtefactCliArgs,
+}
+
+fn parse_args(overrides: &[&str]) -> VerifyArtefactCliArgs {
+    use clap::Parser;
+    let base = [
+        "grdr",
+        "--artefact",
+        "a",
+        "--bundle",
+        "b",
+        "--trusted-root",
+        "t",
+    ];
+    TestCli::try_parse_from(base.iter().chain(overrides))
+        .unwrap()
+        .args
+}
+
+#[test]
+fn an_empty_identity_override_is_refused() {
+    for flag in [
+        "--expected-issuer",
+        "--expected-repository",
+        "--expected-workflow",
+        "--expected-ref",
+        "--expected-builder-id",
+        "--expected-build-type",
+    ] {
+        for empty in ["", "  "] {
+            let err = parse_args(&[flag, empty]).release_identity().unwrap_err();
+            assert!(
+                matches!(&err, AirgapCliError::InvalidInput(m) if m.contains(flag)),
+                "{flag} {empty:?}: {err:?}"
+            );
+        }
+    }
+    let identity = parse_args(&["--expected-builder-id", "builder"])
+        .release_identity()
+        .unwrap();
+    assert_eq!(identity.builder_id, "builder");
+}

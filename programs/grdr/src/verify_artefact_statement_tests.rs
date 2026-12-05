@@ -130,3 +130,33 @@ fn a_ref_prefix_pin_accepts_any_ref_below_it() {
         .unwrap() = json!("refs/tags/v1.2.3");
     check_statement(&statement(SLSA_PROVENANCE_V1, predicate), &pinned).unwrap();
 }
+
+#[test]
+fn provenance_missing_a_claim_is_refused_even_when_the_pin_is_empty() {
+    let pointers = [
+        "/runDetails/builder/id",
+        "/buildDefinition/buildType",
+        "/buildDefinition/externalParameters/workflow/repository",
+        "/buildDefinition/externalParameters/workflow/ref",
+        "/buildDefinition/externalParameters/workflow/path",
+    ];
+    let mut pinned = identity();
+    pinned.builder_id.clear();
+    pinned.build_type.clear();
+    for pointer in pointers {
+        let mut removed = provenance();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        removed
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        let mut blank = provenance();
+        *blank.pointer_mut(pointer).unwrap() = json!("");
+        for predicate in [removed, blank] {
+            let err = check_statement(&statement(SLSA_PROVENANCE_V1, predicate), &pinned);
+            assert_eq!(refusal(err), SigstoreRefusal::Statement, "{pointer}");
+        }
+    }
+}

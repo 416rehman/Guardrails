@@ -28,16 +28,23 @@ struct ProvenanceClaims<'a> {
 }
 
 impl<'a> ProvenanceClaims<'a> {
-    fn read(predicate: &'a Value) -> Self {
-        let text = |pointer: &str| predicate.pointer(pointer).and_then(Value::as_str);
+    /// Every claim must be a non-empty string; a provenance that omits one proves nothing about it.
+    fn read(predicate: &'a Value) -> Result<Self, AirgapCliError> {
+        let text = |pointer: &str| {
+            predicate
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .filter(|claim| !claim.is_empty())
+                .ok_or_else(|| refuse(format_args!("SLSA provenance names no `{pointer}` claim")))
+        };
         let workflow = "/buildDefinition/externalParameters/workflow";
-        Self {
-            builder_id: text("/runDetails/builder/id").unwrap_or_default(),
-            build_type: text("/buildDefinition/buildType").unwrap_or_default(),
-            repository: text(&format!("{workflow}/repository")).unwrap_or_default(),
-            source_ref: text(&format!("{workflow}/ref")).unwrap_or_default(),
-            workflow_path: text(&format!("{workflow}/path")).unwrap_or_default(),
-        }
+        Ok(Self {
+            builder_id: text("/runDetails/builder/id")?,
+            build_type: text("/buildDefinition/buildType")?,
+            repository: text(&format!("{workflow}/repository"))?,
+            source_ref: text(&format!("{workflow}/ref"))?,
+            workflow_path: text(&format!("{workflow}/path"))?,
+        })
     }
 }
 
@@ -72,7 +79,7 @@ pub fn check_statement(
 }
 
 fn check_provenance(predicate: &Value, identity: &ReleaseIdentity) -> Result<(), AirgapCliError> {
-    let claims = ProvenanceClaims::read(predicate);
+    let claims = ProvenanceClaims::read(predicate)?;
     if claims.builder_id != identity.builder_id {
         return Err(refuse(format_args!(
             "SLSA builder `{}` is not the pinned `{}`",

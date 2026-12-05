@@ -106,25 +106,40 @@ impl VerifyArtefactCliArgs {
         let signing = load_embedded_dist_manifest()
             .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
             .signing;
+        let pick = |name: &str, over: &Option<String>, pinned: String| match over {
+            Some(value) if value.trim().is_empty() => Err(AirgapCliError::InvalidInput(format!(
+                "--{name} must not be empty"
+            ))),
+            Some(value) => Ok(value.clone()),
+            None => Ok(pinned),
+        };
         Ok(ReleaseIdentity {
-            issuer: self.expected_issuer.clone().unwrap_or(signing.oidc_issuer),
-            repository: self
-                .expected_repository
-                .clone()
-                .unwrap_or(signing.repository),
-            workflow_path: self
-                .expected_workflow
-                .clone()
-                .unwrap_or(signing.workflow_path),
-            source_ref: self.expected_ref.clone().unwrap_or(signing.source_ref),
-            builder_id: self
-                .expected_builder_id
-                .clone()
-                .unwrap_or(signing.slsa_builder_id),
-            build_type: self
-                .expected_build_type
-                .clone()
-                .unwrap_or(signing.slsa_build_type),
+            issuer: pick(
+                "expected-issuer",
+                &self.expected_issuer,
+                signing.oidc_issuer,
+            )?,
+            repository: pick(
+                "expected-repository",
+                &self.expected_repository,
+                signing.repository,
+            )?,
+            workflow_path: pick(
+                "expected-workflow",
+                &self.expected_workflow,
+                signing.workflow_path,
+            )?,
+            source_ref: pick("expected-ref", &self.expected_ref, signing.source_ref)?,
+            builder_id: pick(
+                "expected-builder-id",
+                &self.expected_builder_id,
+                signing.slsa_builder_id,
+            )?,
+            build_type: pick(
+                "expected-build-type",
+                &self.expected_build_type,
+                signing.slsa_build_type,
+            )?,
         })
     }
 }
