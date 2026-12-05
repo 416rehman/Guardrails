@@ -16,6 +16,7 @@ mod io_safe_fs;
 mod manifest_lint;
 mod manifest_toml;
 pub mod pack_lint;
+mod permission_lint;
 pub mod proto_lint;
 mod proto_option_lex;
 mod proto_source_parity;
@@ -166,6 +167,7 @@ pub fn lint_repo_root(root: &Path) -> Result<LintReport, LintError> {
 
     let (ctx, capture_cfg, reclass) =
         run_descriptor_and_capture_checks(&canon_root, &proto_dir, &brand_raw, &mut findings)?;
+    permission_lint::check_rest_permissions(&canon_root, &mut findings)?;
     if let Err(drift) =
         sync_or_check_generated_artifacts(&canon_root, &ctx, &capture_cfg, &reclass, true)
     {

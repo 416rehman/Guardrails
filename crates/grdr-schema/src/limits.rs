@@ -422,6 +422,9 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
                 t,
                 "structural_default_retention_days",
             )?,
+            custom_roles_max: req_u32(sections, t, "custom_roles_max")?,
+            custom_role_cache_secs: req_u32(sections, t, "custom_role_cache_secs")?,
+            custom_role_cache_entries: req_u32(sections, t, "custom_role_cache_entries")?,
         },
         preflight: ServerPreflightLimits {
             backup_max_age_hours: req_u32(sections, p, "backup_max_age_hours")?,

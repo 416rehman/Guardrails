@@ -21,6 +21,40 @@ use super::super::surfaces_types::{DisclosureRecord, ReidLifecycle, Reidentifica
 use super::push_compliance_audit;
 
 impl AppState {
+    /// Refuses approving a re-identification the caller asked for (D-55 invariant 2). A request
+    /// that does not exist is left to the approval itself to report.
+    pub(crate) async fn require_reidentification_decider(
+        &self,
+        auth: &AuthContext,
+        request_id: &str,
+    ) -> Result<(), crate::connect_error::ApiError> {
+        let requester = self
+            .inner
+            .read()
+            .await
+            .surfaces
+            .compliance
+            .as_ref()
+            .and_then(|c| {
+                c.reid_requests
+                    .iter()
+                    .find(|r| r.request_id == request_id && r.organisation == auth.tenant_id)
+                    .map(|r| r.requester.clone())
+            });
+        let Some(requester) = requester else {
+            return Ok(());
+        };
+        crate::access::require_on(
+            self,
+            auth,
+            crate::access::perm::REIDENTIFY_APPROVE,
+            crate::access::Target::Requested {
+                id: request_id,
+                requester: &requester,
+            },
+        )
+    }
+
     pub async fn request_reidentification(
         &self,
         req: RequestReidentificationRequest,

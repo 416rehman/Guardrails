@@ -416,7 +416,7 @@ impl AppState {
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "privacy:read",
+            crate::access::perm::PRIVACY_SETTINGS_READ,
             "privacy.updated",
             format!("Privacy mode changed to {:?}", updated.identity_mode),
             None,

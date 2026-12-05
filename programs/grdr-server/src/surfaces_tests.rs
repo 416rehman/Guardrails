@@ -60,7 +60,8 @@ fn test_security() -> ServerSecurityConfig {
                 principal_id: id.to_owned(),
                 tenant_id: "org-default".to_owned(),
                 plane: AuthPlane::Console,
-                scopes: vec!["*".into()],
+                kind: crate::auth::PrincipalKind::ServiceAccount,
+                roles: crate::access::builtin_roles_without_response(),
                 assurance: ConfirmAssertion::ConfirmedIntent,
             },
         );
@@ -71,7 +72,8 @@ fn test_security() -> ServerSecurityConfig {
             principal_id: "dpo@acme.example".to_owned(),
             tenant_id: "org-default".to_owned(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -81,7 +83,8 @@ fn test_security() -> ServerSecurityConfig {
             principal_id: "op-stepup@acme.example".to_owned(),
             tenant_id: "operator-realm".to_owned(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:*".into(), "keys:read".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["platform-operator".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -91,7 +94,8 @@ fn test_security() -> ServerSecurityConfig {
             principal_id: "admin@beta.example".to_owned(),
             tenant_id: "org-tenant-b".to_owned(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -381,7 +385,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_self_reid, StatusCode::BAD_REQUEST);
+    assert_eq!(st_self_reid, StatusCode::FORBIDDEN);
 
     let (st_bob, _) = post_raw_json(
         &console_app,

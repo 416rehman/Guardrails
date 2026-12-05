@@ -38,7 +38,7 @@ function installSurfacesMock(opts?: {
         return jsonResp({ code: "unauthenticated", message: "Sign in required" }, 401);
       }
       return jsonResp({
-        account: { id: "operator", tenant: "org-default", scopes: ["operator:read", "operator:write"] },
+        account: { id: "operator", tenant: "org-default", roles: ["platform-operator"] },
         sign_in_method: "passkey",
         csrf_token: "test-csrf-token",
         expires_at: 2_000_000_000,

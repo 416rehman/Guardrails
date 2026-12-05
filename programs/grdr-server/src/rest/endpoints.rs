@@ -7,6 +7,7 @@
 use std::sync::OnceLock;
 
 use axum::http::Method;
+use grdr_schema::access::{Realm, catalogue};
 use serde::{Deserialize, Serialize};
 
 use super::rate_limit::TrafficClass;
@@ -107,6 +108,9 @@ pub struct EndpointSpec {
     pub terraform: Vec<TerraformBinding>,
     #[serde(default)]
     pub traffic_class: Option<TrafficClass>,
+    /// The catalogue permission a caller needs; every non-public operation names one.
+    #[serde(default)]
+    pub permission: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,6 +222,23 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
         )));
     }
     for endpoint in &manifest.endpoints {
+        let realm = match endpoint.plane {
+            EndpointPlane::Public => None,
+            EndpointPlane::Console => Some(Realm::Console),
+            EndpointPlane::Operator => Some(Realm::Operator),
+            EndpointPlane::Device => Some(Realm::Device),
+        };
+        let declared = endpoint
+            .permission
+            .as_deref()
+            .and_then(|id| catalogue().ok()?.permission(id))
+            .map(|p| p.realm);
+        if declared != realm {
+            return Err(EndpointManifestError(format!(
+                "`{}` must name a catalogue permission of its plane, and only a non-public operation names one",
+                endpoint.operation_id
+            )));
+        }
         for binding in &endpoint.terraform {
             binding.validate(&endpoint.operation_id)?;
         }
@@ -321,10 +342,30 @@ mod tests {
     }
 
     #[test]
+    fn every_operation_names_a_permission_of_its_plane() {
+        let entry = |plane: &str, permission: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s","plane":"{plane}"{permission}}}]}}"#
+            )
+        };
+        assert!(parse_manifest(&entry("console", r#","permission":"audit.read""#)).is_ok());
+        assert!(parse_manifest(&entry("public", "")).is_ok());
+        for bad in [
+            entry("console", ""),
+            entry("console", r#","permission":"audit.everything""#),
+            entry("console", r#","permission":"setting.write""#),
+            entry("operator", r#","permission":"audit.read""#),
+            entry("public", r#","permission":"audit.read""#),
+        ] {
+            assert!(parse_manifest(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn terraform_bindings_are_validated() {
         let wrap = |binding: &str| {
             format!(
-                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"post","path":"/a","summary":"s","terraform":{binding}}}]}}"#
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"post","path":"/a","summary":"s","permission":"policy.draft.write","terraform":{binding}}}]}}"#
             )
         };
         assert!(

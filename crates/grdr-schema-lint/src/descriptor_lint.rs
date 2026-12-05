@@ -52,7 +52,7 @@ pub fn check_descriptor_set(
 
     let (dc_num_to_wire, ck_num_to_wire, dc_wire_to_num, ck_wire_to_num) =
         extract_options_enums(options_file, &resolved_ext, findings)?;
-    let (method_scope_tag, method_mcp_tag) = extract_method_option_tags(options_file);
+    let (method_permission_tag, method_mcp_tag) = extract_method_option_tags(options_file);
 
     let map_entries = collect_map_entries(set, findings);
     let msg_by_fqn = collect_messages_by_fqn(set);
@@ -119,7 +119,7 @@ pub fn check_descriptor_set(
         options_ext: resolved_ext,
         dc_wire_to_num,
         ck_wire_to_num,
-        method_scope_tag,
+        method_permission_tag,
         method_mcp_tag,
         fields,
         enums,
@@ -127,18 +127,18 @@ pub fn check_descriptor_set(
 }
 
 fn extract_method_option_tags(options_file: &FileDescriptor) -> (i32, i32) {
-    let mut scope_tag = 0;
+    let mut permission_tag = 0;
     let mut mcp_tag = 0;
     for ext in &options_file.extensions {
         if ext.extendee == ".google.protobuf.MethodOptions" {
-            if ext.name == "scope" {
-                scope_tag = ext.number;
+            if ext.name == "permission" {
+                permission_tag = ext.number;
             } else if ext.name == "mcp_exposed" {
                 mcp_tag = ext.number;
             }
         }
     }
-    (scope_tag, mcp_tag)
+    (permission_tag, mcp_tag)
 }
 
 fn collect_map_entries<'a>(

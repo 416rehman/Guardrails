@@ -34,21 +34,8 @@ const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_LENGTH: usize = TOKEN_BYTES * 2;
 const LAUNCH_STYLE: &str = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }";
-const LOCAL_SCOPES: &[&str] = &[
-    "activity:read",
-    "audit:read",
-    "compliance:read",
-    "integrations:read",
-    "inventory:read",
-    "keys:read",
-    "overview:read",
-    "policy:read",
-    crate::routes::gitops::PROPOSAL_SCOPE,
-    "privacy:read",
-    "response:read",
-    "review:read",
-    "users:read",
-];
+/// The local Console reads everything and proposes policy changes; it never approves or acts.
+const LOCAL_ROLES: &[&str] = &["auditor", "policy-contributor"];
 const LAUNCH_SCRIPT: &str = r##"
 const token = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
@@ -121,6 +108,8 @@ impl ConsoleLaunch {
         }
         let origin = url.origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
+        bff.bind_sign_in(&launch_account(), &SignIn::LocalConsole)
+            .ok()?;
         let access = LaunchToken {
             digest: sha256_digest(token.as_bytes()),
             expires_at: Instant::now()
@@ -210,17 +199,18 @@ impl ConsoleLaunch {
         }
         let cookie = self
             .bff
-            .issue_session(
-                Account {
-                    id: LAUNCH_PRINCIPAL_ID.into(),
-                    tenant: DEFAULT_TENANT.into(),
-                    scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
-                },
-                SignIn::LocalConsole,
-            )
+            .issue_session(launch_account(), SignIn::LocalConsole)
             .ok()?;
         *access = None;
         Some(cookie)
+    }
+}
+
+fn launch_account() -> Account {
+    Account {
+        id: LAUNCH_PRINCIPAL_ID.into(),
+        tenant: DEFAULT_TENANT.into(),
+        roles: LOCAL_ROLES.iter().map(ToString::to_string).collect(),
     }
 }
 

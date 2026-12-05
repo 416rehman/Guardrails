@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod authzen_resources;
 mod enrol;
 mod enrol_json;
 mod enrol_validate;

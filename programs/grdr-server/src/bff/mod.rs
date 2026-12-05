@@ -25,7 +25,9 @@ use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind, single_header,
+};
 use crate::auth_principals::parse_confirm_assertion;
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
@@ -44,7 +46,8 @@ pub(crate) const OPERATOR_TENANT: &str = "operator-realm";
 pub(crate) struct Account {
     pub id: String,
     pub tenant: String,
-    pub scopes: Vec<String>,
+    /// Built-in or custom roles bound to the account.
+    pub roles: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -237,15 +240,19 @@ impl Bff {
         } else {
             parse_confirm_assertion(request.headers(), ConfirmAssertion::None)
         };
+        let account = session.value.account;
+        let roles = self.app.role_bindings.roles(&account.tenant, &account.id);
         let auth = AuthContext {
-            principal_id: session.value.account.id,
-            tenant_id: session.value.account.tenant,
-            scopes: session.value.account.scopes,
+            principal_id: account.id,
+            tenant_id: account.tenant,
             plane,
+            kind: PrincipalKind::Person,
+            roles,
+            token_scopes: None,
             confirmation,
         };
         if plane == AuthPlane::Operator && operator_policy::requires_passkey(request.uri().path()) {
-            operator_policy::authorize_revision(&auth, proof_age)?;
+            operator_policy::authorize_revision(&self.app, &auth, proof_age)?;
         }
         Ok(Some(auth))
     }
@@ -272,6 +279,39 @@ impl Bff {
             BrowserPlane::Console => account.tenant == DEFAULT_TENANT,
             BrowserPlane::Operator => account.tenant == OPERATOR_TENANT,
         }
+    }
+
+    /// Registers the roles of the account a sign-in names in the one binding store. Accounts of
+    /// the sign-in providers were registered when their configuration loaded, so this only adds
+    /// the built-in sign-ins, and refuses an account whose roles differ from its binding.
+    pub(crate) fn bind_sign_in(&self, account: &Account, source: &SignIn) -> Result<(), Error> {
+        let binding = crate::access::Binding {
+            kind: PrincipalKind::Person,
+            roles: account.roles.clone(),
+        };
+        let source = match source {
+            SignIn::LocalConsole => crate::access::BindingSource::LocalConsole,
+            SignIn::OperatorBootstrap => crate::access::BindingSource::OperatorBootstrap,
+            SignIn::Oidc(_) | SignIn::Saml(_) => crate::access::BindingSource::BrowserSignIn,
+            #[cfg(test)]
+            SignIn::Test => {
+                self.app
+                    .role_bindings
+                    .rebind(&account.tenant, &account.id, binding);
+                return Ok(());
+            }
+        };
+        self.app
+            .role_bindings
+            .bind(source, &account.tenant, &account.id, binding)
+            .map_err(|conflict| {
+                tracing::error!(
+                    code = crate::access::CODE_ROLE_BINDING_CONFLICT,
+                    %conflict,
+                    "Refused a sign-in"
+                );
+                Error::Forbidden
+            })
     }
 
     fn accepts_sign_in(&self, account: &Account, source: &SignIn) -> bool {

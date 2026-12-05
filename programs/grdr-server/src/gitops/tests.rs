@@ -22,7 +22,8 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             principal_id: "alice".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -32,7 +33,8 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             principal_id: "carol".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -42,7 +44,8 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             principal_id: "bob".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -52,7 +55,8 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             principal_id: "dave".into(),
             tenant_id: "org-2".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -62,7 +66,8 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             principal_id: "agent:triage".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:propose".into()],
+            kind: crate::auth::PrincipalKind::AgentSession,
+            roles: vec!["policy-contributor".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -78,7 +83,8 @@ pub(super) fn test_security() -> ServerSecurityConfig {
                 principal_id: principal.into(),
                 tenant_id: "operator-realm".into(),
                 plane: AuthPlane::Operator,
-                scopes: vec!["policy:read".into(), "policy:write".into()],
+                kind: crate::auth::PrincipalKind::ServiceAccount,
+                roles: vec!["gitops-operator".into()],
                 assurance,
             },
         );

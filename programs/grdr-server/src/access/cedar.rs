@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! One Cedar decision: the caller as a principal that is a member of its roles, each role a
+//! member of the permissions it grants, evaluated against the realm's base policy set.
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use cedar_policy::{
+    Authorizer, Context, Decision, Entities, EntityUid, PolicySet, Request, Schema,
+};
+use grdr_schema::access::{Catalogue, Permission, Realm};
+use grdr_schema::cedar::CedarPlane;
+use serde_json::{Map, Value, json};
+
+use super::{Denial, GrantedRole, Target};
+use crate::auth::{AuthContext, CONSOLE_ADMIN_ID, PrincipalKind};
+
+const DEPLOYMENT_ID: &str = "deployment";
+/// The Cedar type of each kind of caller. These types carry the `subject` they stand for.
+const PRINCIPAL_TYPES: &[(Realm, PrincipalKind, &str)] = &[
+    (Realm::Console, PrincipalKind::Person, "Account"),
+    (
+        Realm::Console,
+        PrincipalKind::ServiceAccount,
+        "ServiceAccount",
+    ),
+    (Realm::Console, PrincipalKind::AgentSession, "AgentSession"),
+    (Realm::Operator, PrincipalKind::Person, "OperatorUser"),
+    (
+        Realm::Operator,
+        PrincipalKind::ServiceAccount,
+        "OperatorServiceAccount",
+    ),
+];
+
+/// The compiled Cedar of one realm, built once from the catalogue embedded in this build.
+struct RealmCedar {
+    namespace: &'static str,
+    schema: Schema,
+    policies: PolicySet,
+}
+
+static CONSOLE: LazyLock<Option<RealmCedar>> =
+    LazyLock::new(|| RealmCedar::load(CedarPlane::Console, "Grdr::Console"));
+static OPERATOR: LazyLock<Option<RealmCedar>> =
+    LazyLock::new(|| RealmCedar::load(CedarPlane::Operator, "Grdr::Operator"));
+
+impl RealmCedar {
+    fn load(plane: CedarPlane, namespace: &'static str) -> Option<Self> {
+        let schema = grdr_schema::cedar::parse_schema(plane).ok()?;
+        let policies = grdr_schema::access_cedar::realm_policy_set(plane).ok()?;
+        Some(Self {
+            namespace,
+            schema,
+            policies,
+        })
+    }
+
+    fn of(realm: Realm) -> Option<&'static Self> {
+        match realm {
+            Realm::Console => CONSOLE.as_ref(),
+            Realm::Operator => OPERATOR.as_ref(),
+            Realm::Device => None,
+        }
+    }
+
+    fn uid(&self, kind: &str, id: &str) -> Value {
+        json!({ "type": format!("{}::{kind}", self.namespace), "id": id })
+    }
+
+    /// The entity every resource of the realm sits in: the organisation or the deployment.
+    fn root(&self, realm: Realm, auth: &AuthContext) -> Value {
+        match realm {
+            Realm::Console => self.uid("Organisation", &auth.tenant_id),
+            Realm::Operator | Realm::Device => self.uid("Deployment", DEPLOYMENT_ID),
+        }
+    }
+
+    fn root_type(&self, realm: Realm) -> &'static str {
+        match realm {
+            Realm::Console => "Organisation",
+            Realm::Operator | Realm::Device => "Deployment",
+        }
+    }
+
+    fn principal_type(&self, realm: Realm, kind: PrincipalKind) -> Option<&'static str> {
+        PRINCIPAL_TYPES
+            .iter()
+            .find(|(r, k, _)| *r == realm && *k == kind)
+            .map(|(_, _, name)| *name)
+    }
+}
+
+/// Loads both realms, so a broken catalogue stops the server at start rather than refusing
+/// every request later.
+pub(crate) fn preflight() -> Result<(), String> {
+    for (realm, name) in [(Realm::Console, "Console"), (Realm::Operator, "Operator")] {
+        if RealmCedar::of(realm).is_none() {
+            return Err(format!(
+                "GRDR-AUTH-0500: the {name} access policy did not load from the permission catalogue"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn evaluate(
+    catalogue: &Catalogue,
+    entry: &Permission,
+    auth: &AuthContext,
+    granted: &[GrantedRole],
+    target: Target<'_>,
+    proof_age_s: i64,
+) -> Result<(), Denial> {
+    let cedar = RealmCedar::of(entry.realm).ok_or(Denial::Unavailable)?;
+    let principal_type = cedar
+        .principal_type(entry.realm, auth.kind)
+        .ok_or(Denial::Missing)?;
+    let principal = cedar.uid(principal_type, &auth.principal_id);
+    let resource = Resource::of(cedar, entry, auth, target);
+    let entities = entities(
+        cedar,
+        catalogue,
+        entry.realm,
+        auth,
+        &principal,
+        granted,
+        &resource,
+    );
+    let entities = Entities::from_json_value(entities, Some(&cedar.schema))
+        .map_err(|_| Denial::Unavailable)?;
+    let action: EntityUid = format!("{}::Action::\"{}\"", cedar.namespace, entry.id)
+        .parse()
+        .map_err(|_| Denial::Unavailable)?;
+    let context = Context::from_json_value(
+        json!({ "person_proof_age_s": proof_age_s }),
+        Some((&cedar.schema, &action)),
+    )
+    .map_err(|_| Denial::Unavailable)?;
+    let request = Request::new(
+        EntityUid::from_json(principal).map_err(|_| Denial::Unavailable)?,
+        action,
+        EntityUid::from_json(resource.uid).map_err(|_| Denial::Unavailable)?,
+        context,
+        Some(&cedar.schema),
+    )
+    .map_err(|_| Denial::Missing)?;
+    let response = Authorizer::new().is_authorized(&request, &cedar.policies, &entities);
+    if response.decision() == Decision::Allow {
+        return Ok(());
+    }
+    Err(response
+        .diagnostics()
+        .reason()
+        .filter_map(|id| cedar.policies.policy(id))
+        .find_map(|policy| {
+            Some(Denial::Forbidden {
+                reason: policy.annotation("reason")?.to_owned(),
+                message: policy.annotation("message")?.to_owned(),
+                fix: policy.annotation("fix")?.to_owned(),
+            })
+        })
+        .unwrap_or(Denial::Missing))
+}
+
+/// The resource of a request: the organisation or deployment itself, or a record inside it.
+struct Resource {
+    uid: Value,
+    /// The entity to add, unless the resource is the root already in the entity list.
+    entity: Option<Value>,
+}
+
+impl Resource {
+    fn of(cedar: &RealmCedar, entry: &Permission, auth: &AuthContext, target: Target<'_>) -> Self {
+        let root = cedar.root(entry.realm, auth);
+        if entry.resource == cedar.root_type(entry.realm) {
+            return Self {
+                uid: root,
+                entity: None,
+            };
+        }
+        let (id, mut attrs) = match target {
+            Target::Collection => (auth.tenant_id.as_str(), json!({})),
+            Target::Named { id } => (id, json!({})),
+            Target::PolicyChange { id, author } => (id, json!({ "author": author })),
+            Target::Requested { id, requester } => (id, json!({ "requester": requester })),
+        };
+        if PRINCIPAL_TYPES
+            .iter()
+            .any(|(_, _, name)| *name == entry.resource)
+        {
+            attrs = json!({ "subject": id });
+        }
+        let uid = cedar.uid(&entry.resource, id);
+        Self {
+            entity: Some(json!({ "uid": uid, "attrs": attrs, "parents": [root] })),
+            uid,
+        }
+    }
+}
+
+fn entities(
+    cedar: &RealmCedar,
+    catalogue: &Catalogue,
+    realm: Realm,
+    auth: &AuthContext,
+    principal: &Value,
+    granted: &[GrantedRole],
+    resource: &Resource,
+) -> Value {
+    let realm_permission = |id: &str| catalogue.permission(id).is_some_and(|p| p.realm == realm);
+    let mut permissions = BTreeSet::new();
+    let mut out = Vec::new();
+    for role in granted {
+        let parents: Vec<Value> = role
+            .permissions
+            .iter()
+            .filter(|p| realm_permission(p))
+            .map(|p| {
+                permissions.insert(p.clone());
+                cedar.uid("Permission", p)
+            })
+            .collect();
+        out.push(json!({ "uid": cedar.uid("Role", &role.id), "attrs": {}, "parents": parents }));
+    }
+    let mut principal_parents: Vec<Value> = granted
+        .iter()
+        .map(|role| cedar.uid("Role", &role.id))
+        .collect();
+    let root = cedar.root(realm, auth);
+    if realm == Realm::Console {
+        principal_parents.push(root.clone());
+    }
+    out.push(json!({ "uid": root, "attrs": {}, "parents": [] }));
+    for p in permissions {
+        out.push(json!({ "uid": cedar.uid("Permission", &p), "attrs": {}, "parents": [] }));
+    }
+    let mut principal_attrs = Map::new();
+    principal_attrs.insert("subject".into(), Value::String(auth.principal_id.clone()));
+    if realm == Realm::Console
+        && auth.kind == PrincipalKind::ServiceAccount
+        && auth.principal_id == CONSOLE_ADMIN_ID
+    {
+        principal_attrs.insert("deployment_credential".into(), Value::Bool(true));
+    }
+    out.push(json!({ "uid": principal, "attrs": principal_attrs, "parents": principal_parents }));
+    out.extend(resource.entity.clone());
+    Value::Array(out)
+}

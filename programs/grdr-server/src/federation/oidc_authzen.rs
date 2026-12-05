@@ -10,16 +10,22 @@ use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
 use grdr_identity::spiffe::{AgentLifecycle, SpiffeId};
 use grdr_identity::standards_adapters::TransactionTokenClaims;
 use grdr_identity::token_exchange::GrdrAccessClaims;
+use grdr_schema::access::Realm;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::auth::AuthContext;
+use crate::access::RoleBindings;
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
+use crate::store::AppState;
 
 use super::runtime::{
-    api_bad_request, api_denied, api_unauthorized, require_console_scope, tenant_trust_domain,
+    api_bad_request, api_denied, api_unauthorized, require_console_permission, tenant_trust_domain,
 };
 use super::types::{FedError, FederationState, TenantFederationState};
+
+const EVALUATE: &str = crate::access::perm::ACCESS_EVALUATE;
+const EVALUATE_ANY: &str = crate::access::perm::ACCESS_EVALUATE_ANY;
 
 #[derive(Debug, Deserialize)]
 pub struct TransactionTokenRequest {
@@ -80,7 +86,8 @@ pub async fn post_transaction_token(
     Json(req): Json<TransactionTokenRequest>,
 ) -> Result<Json<TransactionTokenResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx =
+        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
     let dpop_hdr = headers
@@ -182,16 +189,17 @@ pub async fn post_transaction_token(
     }))
 }
 
+/// AuthZEN 1.0 evaluation (`POST /access/v1/evaluation`): the Console's Cedar decision for a
+/// user or agent subject, from the roles bound to it in the caller's organisation.
 pub async fn post_authzen_evaluate(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<AuthZenEvaluationRequest>,
 ) -> Result<Json<AuthZenEvaluationResponse>, FedError> {
     st.ensure_healthy()?;
-    let caller = require_console_scope(auth.as_deref(), "identity:read")?;
-    let is_registered_gateway = caller.allows_scope("gateway:delegate")
-        || caller.principal_id == crate::auth::CONSOLE_ADMIN_ID;
-    if !is_registered_gateway && req.subject.id != caller.principal_id {
+    let caller = require_console_permission(&st.app, auth.as_deref(), EVALUATE)?;
+    let delegated = crate::access::permits(&st.app, caller, EVALUATE_ANY);
+    if !delegated && req.subject.id != caller.principal_id {
         return Err(api_denied(
             "ordinary caller cannot assert another AuthZEN subject.id",
         ));
@@ -199,68 +207,123 @@ pub async fn post_authzen_evaluate(
 
     let rt = st.runtime.read().await;
     let tenant = rt.tenant(&caller.tenant_id);
-    let decision = evaluate_authzen_decision(tenant, caller, &req);
+    let subjects = Subjects {
+        tenant,
+        bindings: &st.app.role_bindings,
+        caller,
+        delegated,
+    };
+    let decision = evaluate_authzen_decision(&st.app, &subjects, &req).await;
     Ok(Json(AuthZenEvaluationResponse {
         decision,
         context: serde_json::json!({
             "caller_principal": caller.principal_id,
             "tenant_id": caller.tenant_id,
-            "gateway_delegated": is_registered_gateway,
+            "gateway_delegated": delegated,
             "resource": req.resource.id,
             "request_context": req.context,
         }),
     }))
 }
 
-fn evaluate_authzen_decision(
-    tenant: Option<&TenantFederationState>,
-    caller: &AuthContext,
-    req: &AuthZenEvaluationRequest,
-) -> bool {
-    if req.action.name.trim().is_empty()
-        || req.subject.subject_type.trim().is_empty()
-        || req.resource.resource_type.trim().is_empty()
-    {
-        return false;
+/// Who a decision may be made for: the caller, and with `access.evaluate.any` any principal
+/// bound in its organisation.
+pub(crate) struct Subjects<'a> {
+    pub tenant: Option<&'a TenantFederationState>,
+    pub bindings: &'a RoleBindings,
+    pub caller: &'a AuthContext,
+    pub delegated: bool,
+}
+
+impl Subjects<'_> {
+    /// The roles of a user or service subject.
+    fn principal(&self, id: &str) -> Option<AuthContext> {
+        if id == self.caller.principal_id {
+            return Some(self.caller.clone());
+        }
+        if !self.delegated {
+            return None;
+        }
+        let binding = self.bindings.get(&self.caller.tenant_id, id)?;
+        Some(self.context(id, binding.kind, binding.roles))
     }
-    let Some(tenant_state) = tenant else {
-        return false;
-    };
-    let check_instance_id = |id: &str| -> Option<bool> {
-        let resolved_spiffe = tenant_state.alias_map.resolve_enrolled_id(id);
-        let inst = tenant_state.instances.values().find(|inst| {
+
+    /// An agent acts as an agent session with its active sponsor's roles.
+    fn agent(&self, id: &str) -> Option<AuthContext> {
+        let tenant = self.tenant?;
+        let resolved_spiffe = tenant.alias_map.resolve_enrolled_id(id);
+        let inst = tenant.instances.values().find(|inst| {
             inst.agi_id == id
                 || inst.spiffe_id.as_str() == id
                 || resolved_spiffe.is_some_and(|sp| inst.spiffe_id.as_str() == sp)
         })?;
-        let active_sponsor = inst
+        let sponsor = inst
             .sponsor
             .as_ref()
-            .is_some_and(|sp| sp.state == SponsorState::Active);
-        Some(inst.lifecycle == AgentLifecycle::Active && active_sponsor)
-    };
+            .filter(|sp| sp.state == SponsorState::Active)?;
+        if inst.lifecycle != AgentLifecycle::Active {
+            return None;
+        }
+        let roles = self.principal(&sponsor.sponsor_id)?.roles;
+        Some(self.context(&inst.agi_id, PrincipalKind::AgentSession, roles))
+    }
 
-    if req.subject.subject_type == "agent" {
-        return check_instance_id(&req.subject.id).unwrap_or(false);
+    fn context(&self, id: &str, kind: PrincipalKind, roles: Vec<String>) -> AuthContext {
+        AuthContext {
+            principal_id: id.to_owned(),
+            tenant_id: self.caller.tenant_id.clone(),
+            plane: AuthPlane::Console,
+            kind,
+            roles,
+            token_scopes: None,
+            confirmation: ConfirmAssertion::None,
+        }
     }
-    if req.subject.subject_type != "user" {
+}
+
+/// True only when the action is a Console permission, the resource is of the type it governs and
+/// exists in the caller's organisation, and Cedar allows the subject to take it. Unknown actions,
+/// resources and subjects are refused.
+pub(crate) async fn evaluate_authzen_decision(
+    app: &AppState,
+    subjects: &Subjects<'_>,
+    req: &AuthZenEvaluationRequest,
+) -> bool {
+    let Some(permission) = crate::access::permission(req.action.name.trim()) else {
         return false;
-    }
-    if req.subject.id != caller.principal_id
-        && !caller.allows_scope("gateway:delegate")
-        && caller.principal_id != crate::auth::CONSOLE_ADMIN_ID
+    };
+    if permission.realm != Realm::Console
+        || permission.resource != req.resource.resource_type
+        || req.resource.id.trim().is_empty()
     {
         return false;
     }
-    for ctx_key in ["agi_id", "session_spiffe_id"] {
-        if let Some(raw_val) = req.context.get(ctx_key) {
-            let Some(id_val) = raw_val.as_str() else {
-                return false;
-            };
-            if !check_instance_id(id_val).unwrap_or(false) {
-                return false;
-            }
+    let subject = match req.subject.subject_type.as_str() {
+        "agent" => subjects.agent(&req.subject.id),
+        "user" => {
+            let in_active_session = ["agi_id", "session_spiffe_id"].iter().all(|key| {
+                req.context
+                    .get(key)
+                    .is_none_or(|raw| raw.as_str().is_some_and(|id| subjects.agent(id).is_some()))
+            });
+            subjects
+                .principal(&req.subject.id)
+                .filter(|_| in_active_session)
         }
-    }
-    true
+        _ => None,
+    };
+    let Some(subject) = subject else {
+        return false;
+    };
+    let Some(resource) = super::authzen_resources::resolve(
+        app,
+        &subjects.caller.tenant_id,
+        &req.resource.resource_type,
+        &req.resource.id,
+    )
+    .await
+    else {
+        return false;
+    };
+    crate::access::decide(app, &subject, &permission.id, resource.target()).is_ok()
 }

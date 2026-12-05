@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod access;
 mod aip;
 mod auth;
+mod auth_context;
 mod auth_principals;
 mod bff;
 mod boot_config;
@@ -288,6 +290,10 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
+    if let Err(message) = access::preflight() {
+        error!(message = %message, "The permission catalogue did not load");
+        return ExitCode::FAILURE;
+    }
     let bound = match listeners::bind(&boot).await {
         Ok(bound) => bound,
         Err(failure) => {
@@ -306,6 +312,14 @@ async fn main() -> ExitCode {
 
     if let Err(reason) = device_auth::parse_trusted_proxies(&args.trusted_proxies) {
         error!(code = CODE_STARTUP_AUTH, reason = %reason, "Invalid --trusted-proxies entry");
+        return ExitCode::FAILURE;
+    }
+
+    if let Err(conflict) = state
+        .role_bindings
+        .bind_principals(principals.by_token_sha256.values())
+    {
+        error!(code = access::CODE_ROLE_BINDING_CONFLICT, %conflict, "Conflicting role bindings");
         return ExitCode::FAILURE;
     }
 
@@ -396,6 +410,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    access::custom_roles::warn_unresolved(&state);
     let console_sign_in = browser
         .console
         .as_deref()

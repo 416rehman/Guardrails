@@ -16,8 +16,8 @@ use grdr_proto::canonical::{
     identity, ingest, inventory, local, operator, provider,
 };
 use grdr_proto::common::{
-    ALL_METHODS, AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo,
-    RateClass, RevisionMeta, SURFACES_AND_OPERATOR_METHODS,
+    AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo, RateClass,
+    RevisionMeta, served_methods,
 };
 use grdr_proto::descriptor::{
     DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
@@ -103,7 +103,7 @@ fn resolve_method_option_tags(
             .ok_or_else(|| format!("MethodOptions.{k} missing"))
     };
     Ok((
-        get("scope")?,
+        get("permission")?,
         get("audit")?,
         get("rate_class")?,
         get("confirm")?,
@@ -127,14 +127,11 @@ fn ensure_eq<T: PartialEq + core::fmt::Debug>(a: &T, b: &T, ctx: &str) -> Result
 #[test]
 fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), String> {
     let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
-    let (scope_tag, audit_tag, rate_tag, confirm_tag, mcp_tag, idem_tag) =
+    let (permission_tag, audit_tag, rate_tag, confirm_tag, mcp_tag, idem_tag) =
         resolve_method_option_tags(&set)?;
 
     let mut rust_methods = BTreeMap::new();
-    for entry in ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-    {
+    for entry in served_methods() {
         let prev = rust_methods.insert((entry.service, entry.method), entry);
         ensure(
             prev.is_none(),
@@ -165,9 +162,9 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     )
                 })?;
 
-                let scope = read_string_option(&method.raw_options, scope_tag)
+                let permission = read_string_option(&method.raw_options, permission_tag)
                     .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("missing scope on {}.{}", svc_fqn, method.name))?;
+                    .ok_or_else(|| format!("missing permission on {}.{}", svc_fqn, method.name))?;
                 let audit = read_varint_option(&method.raw_options, audit_tag)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing audit on {}.{}", svc_fqn, method.name))?;
@@ -186,9 +183,9 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     .unwrap_or(0);
 
                 ensure_eq(
-                    &scope.as_str(),
-                    &rust.scope,
-                    &format!("scope drift on {}.{}", svc_fqn, method.name),
+                    &permission.as_str(),
+                    &rust.permission,
+                    &format!("permission drift on {}.{}", svc_fqn, method.name),
                 )?;
                 ensure_eq(
                     &audit_wire_to_rust(audit)?,

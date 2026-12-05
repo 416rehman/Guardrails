@@ -15,6 +15,35 @@ use grdr_model::{
 use super::AppState;
 
 impl AppState {
+    /// Refuses a decision on an Exception by the agent session that asked for it (D-55
+    /// invariant 2). An approval that does not exist is left to the decision itself to report.
+    pub(crate) async fn require_approval_decider(
+        &self,
+        auth: &crate::auth::AuthContext,
+        approval_id: &str,
+    ) -> Result<(), crate::connect_error::ApiError> {
+        let requester = self
+            .inner
+            .read()
+            .await
+            .approvals
+            .iter()
+            .find(|a| a.id == approval_id)
+            .map(|a| a.session_id.clone());
+        let Some(requester) = requester else {
+            return Ok(());
+        };
+        crate::access::require_on(
+            self,
+            auth,
+            crate::access::perm::EXCEPTION_APPROVE,
+            crate::access::Target::Requested {
+                id: approval_id,
+                requester: &requester,
+            },
+        )
+    }
+
     pub async fn decide_approval(
         &self,
         approval_id: &str,
@@ -140,7 +169,7 @@ impl AppState {
 
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "approval.decided",
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
             None,
@@ -192,7 +221,7 @@ impl AppState {
 
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "finding.updated",
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
             None,
@@ -245,7 +274,7 @@ impl AppState {
 
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "kill_switch.updated",
             "Kill switch state updated".into(),
             None,

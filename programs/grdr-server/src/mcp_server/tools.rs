@@ -449,7 +449,7 @@ fn sample_row_is_self_lineage(
 }
 
 pub fn has_scope(auth: &AuthContext, required: &str) -> bool {
-    auth.allows_scope(required) || auth.allows_scope("*")
+    auth.has_token_scope(required)
 }
 
 pub(crate) fn str_arg(args: &Value, key: &str) -> Result<String, ApiError> {

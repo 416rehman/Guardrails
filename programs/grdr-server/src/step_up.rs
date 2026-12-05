@@ -35,8 +35,6 @@ pub const CODE_STEP_UP_KEY: &str = "GRDR-AUTH-0003";
 const NS_STEP_UP: &str = "step_up_challenges";
 const NONCE_BYTES: usize = 32;
 const CHALLENGE_POLICY: RestPolicy = RestPolicy {
-    scope: "step-up:challenge",
-    alt_scope: None,
     assurance: AssuranceRule::None,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::ConsoleOnly,
@@ -223,7 +221,9 @@ mod tests {
             principal_id: "dpo".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
+            token_scopes: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         }
     }

@@ -9,8 +9,10 @@ People who write policies and packs, and the tools that check them.
 ## What is here
 
 - `v1alpha1.cedarschema`: the endpoint plane, namespace `Grdr`. It defines the types a decision is made about (a session or process as the principal, actions such as `file.write`, `exec` or `net.request`, and resources such as paths, executables and configuration targets) and the context fields a rule may read.
-- `console_v1alpha1.cedarschema`: the Console plane, namespace `Grdr::Console`: who may see and change what in the web Console (organisations, groups, users, service accounts, policy packs and so on).
-- `operator_v1alpha1.cedarschema`: the Operator plane, kept separate from the Console.
+- `console_v1alpha1.cedarschema`: the entity types of the Console plane, namespace `Grdr::Console`: organisations, users, service accounts, agent sessions, roles, permissions and the records they act on.
+- `operator_v1alpha1.cedarschema`: the entity types of the Operator plane, namespace `Grdr::Operator`, kept separate from the Console.
+
+The actions of the Console and Operator planes are not written here. `grdr-schema` generates one action per permission in [`contracts/access/permissions.toml`](../access/), so the permission catalogue is the only list of them.
 
 The schemas are embedded in the program by [`grdr-schema`](../../crates/grdr-schema/).
 

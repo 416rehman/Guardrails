@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! The catalogue permissions server code names directly, beyond the `permission` of each RPC
+//! method and REST manifest entry. Code names a permission only through these constants; a test
+//! fails any other permission literal in the server's sources and any constant missing from the
+//! catalogue, so a typo cannot become a silent deny.
+
+pub(crate) const ACCESS_EVALUATE: &str = "access.evaluate";
+pub(crate) const ACCESS_EVALUATE_ANY: &str = "access.evaluate.any";
+pub(crate) const DEVICE_ENROL: &str = "device.enrol";
+pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";
+pub(crate) const FINDING_READ: &str = "finding.read";
+pub(crate) const IDP_MANAGE: &str = "idp.manage";
+pub(crate) const IDP_READ: &str = "idp.read";
+pub(crate) const INVENTORY_READ: &str = "inventory.read";
+pub(crate) const POLICY_CHANGE_APPROVE: &str = "policy.change.approve";
+pub(crate) const POLICY_DRAFT_WRITE: &str = "policy.draft.write";
+pub(crate) const POLICY_READ: &str = "policy.read";
+pub(crate) const PRIVACY_SETTINGS_READ: &str = "privacy.settings.read";
+pub(crate) const REIDENTIFY_APPROVE: &str = "reidentify.approve";
+#[cfg(test)]
+pub(crate) const RESPONSE_EXECUTE: &str = "response.execute";
+pub(crate) const RESPONSE_EXECUTE_WIDE: &str = "response.execute.wide";
+pub(crate) const ROLE_READ: &str = "role.read";
+pub(crate) const SESSION_METADATA_READ: &str = "session.metadata.read";
+pub(crate) const SETTING_WRITE: &str = "setting.write";
+
+#[cfg(test)]
+pub(crate) const ALL: &[&str] = &[
+    ACCESS_EVALUATE,
+    ACCESS_EVALUATE_ANY,
+    DEVICE_ENROL,
+    EXCEPTION_APPROVE,
+    FINDING_READ,
+    IDP_MANAGE,
+    IDP_READ,
+    INVENTORY_READ,
+    POLICY_CHANGE_APPROVE,
+    POLICY_DRAFT_WRITE,
+    POLICY_READ,
+    PRIVACY_SETTINGS_READ,
+    REIDENTIFY_APPROVE,
+    RESPONSE_EXECUTE,
+    RESPONSE_EXECUTE_WIDE,
+    ROLE_READ,
+    SESSION_METADATA_READ,
+    SETTING_WRITE,
+];

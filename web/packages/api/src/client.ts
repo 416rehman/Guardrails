@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
+import { roleApi } from "./client-roles";
 import { surfaceApi } from "./client-surfaces";
 import {
   normAgent,
@@ -545,4 +546,5 @@ export const api = {
       }),
     ),
   ...surfaceApi,
+  ...roleApi,
 };

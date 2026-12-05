@@ -139,11 +139,11 @@ pub(super) fn update_passkey(
     Ok(())
 }
 
-fn account() -> Account {
+pub(super) fn account() -> Account {
     Account {
         id: BOOTSTRAP_PRINCIPAL_ID.into(),
         tenant: OPERATOR_TENANT.into(),
-        scopes: vec!["operator:*".into(), "keys:read".into()],
+        roles: vec![crate::access::PLATFORM_OPERATOR_ROLE.into()],
     }
 }
 

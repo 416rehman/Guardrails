@@ -37,7 +37,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 
 use crate::auth::{
-    AuthContext, AuthLayerState, require_console_auth, require_dedicated_operator_auth,
+    AuthContext, AuthLayerState, AuthPlane, require_console_auth, require_dedicated_operator_auth,
 };
 use crate::store::AppState;
 
@@ -74,6 +74,10 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
             auth_state.app.clone(),
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            permission_middleware,
+        ))
         .route_layer(middleware::from_fn_with_state(
             auth_state,
             require_console_auth,
@@ -93,12 +97,59 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
             auth_state.app.clone(),
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            permission_middleware,
+        ))
         .route_layer(middleware::from_fn_with_state(
             auth_state,
             require_dedicated_operator_auth,
         ));
 
     Router::new().nest("/v1", protected)
+}
+
+/// Every operation runs only when the caller may exercise the catalogue permission its manifest
+/// entry names; an operation the manifest does not describe is refused.
+async fn permission_middleware(
+    State(app): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let Some(auth) = request.extensions().get::<AuthContext>() else {
+        return idempotency_error_response(
+            "UNAUTHENTICATED",
+            StatusCode::UNAUTHORIZED,
+            "Authentication context required.",
+        );
+    };
+    let Some(endpoint) = find_endpoint(request.method(), request.uri().path()) else {
+        return idempotency_error_response(
+            "OPERATION_NOT_FOUND",
+            StatusCode::NOT_FOUND,
+            "No operation is declared for this method and path.",
+        );
+    };
+    let own_plane = match auth.plane {
+        AuthPlane::Console => EndpointPlane::Console,
+        AuthPlane::Operator => EndpointPlane::Operator,
+        AuthPlane::Device => EndpointPlane::Device,
+    };
+    if endpoint.plane != own_plane {
+        // Not mounted on this listener: the router answers it.
+        return next.run(request).await;
+    }
+    let Some(permission) = endpoint.permission.as_deref() else {
+        return idempotency_error_response(
+            "PERMISSION_UNDECLARED",
+            StatusCode::FORBIDDEN,
+            "This operation names no permission, so it is refused.",
+        );
+    };
+    if let Err(err) = crate::access::require(&app, auth, permission) {
+        return crate::routes::gitops::api_error_json_response(&err);
+    }
+    next.run(request).await
 }
 
 /// AIP-154: a mutation naming `If-Match` is refused when the resource's etag has moved on.

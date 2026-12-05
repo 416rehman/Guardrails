@@ -103,8 +103,8 @@ extend google.protobuf.EnumValueOptions {
 }
 
 extend google.protobuf.MethodOptions {
-  // Required authorisation scope string checked on method invocation.
-  string scope = 50001;
+  // Catalogue permission (contracts/access/permissions.toml) a caller needs to invoke the method.
+  string permission = 50001;
   // Audit trail category emitted for invocations of this method.
   AuditClass audit = 50002;
   // Rate-limiting class controlling token-bucket shedding.

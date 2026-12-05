@@ -98,6 +98,7 @@
       "get": {
         "summary": "Control plane overview metrics",
         "operationId": "get_overview",
+        "x-grdr-permission": "overview.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -131,6 +132,7 @@
       "post": {
         "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key",
         "operationId": "issue_step_up_challenge",
+        "x-grdr-permission": "step_up.request",
         "responses": {
           "200": {
             "description": "Success",
@@ -165,6 +167,7 @@
         "summary": "Gateway Guardrail decision evaluation",
         "operationId": "guard",
         "x-grdr-agent-runtime": true,
+        "x-grdr-permission": "verdict.evaluate",
         "responses": {
           "200": {
             "description": "Success",
@@ -205,6 +208,7 @@
           }
         ],
         "x-grdr-agent-runtime": true,
+        "x-grdr-permission": "device.self.ingest",
         "responses": {
           "200": {
             "description": "Success",
@@ -278,6 +282,7 @@
             "data_source": "grdr_devices"
           }
         ],
+        "x-grdr-permission": "inventory.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -351,6 +356,7 @@
             "data_source": "grdr_agents"
           }
         ],
+        "x-grdr-permission": "inventory.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -424,6 +430,7 @@
             "data_source": "grdr_mcp_servers"
           }
         ],
+        "x-grdr-permission": "inventory.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -492,6 +499,7 @@
         ],
         "x-grdr-items-field": "artifacts",
         "x-grdr-paginated": true,
+        "x-grdr-permission": "inventory.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -560,6 +568,7 @@
         ],
         "x-grdr-items-field": "sessions",
         "x-grdr-paginated": true,
+        "x-grdr-permission": "session.metadata.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -603,6 +612,7 @@
             }
           }
         ],
+        "x-grdr-permission": "session.metadata.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -671,6 +681,7 @@
         ],
         "x-grdr-items-field": "findings",
         "x-grdr-paginated": true,
+        "x-grdr-permission": "finding.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -723,6 +734,7 @@
             }
           }
         ],
+        "x-grdr-permission": "finding.update",
         "responses": {
           "200": {
             "description": "Success",
@@ -791,6 +803,7 @@
         ],
         "x-grdr-items-field": "incidents",
         "x-grdr-paginated": true,
+        "x-grdr-permission": "finding.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -859,6 +872,7 @@
         ],
         "x-grdr-items-field": "approvals",
         "x-grdr-paginated": true,
+        "x-grdr-permission": "finding.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -911,6 +925,7 @@
             }
           }
         ],
+        "x-grdr-permission": "exception.approve",
         "responses": {
           "200": {
             "description": "Success",
@@ -944,6 +959,7 @@
       "get": {
         "summary": "Get kill switch state",
         "operationId": "get_kill_switch",
+        "x-grdr-permission": "finding.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -986,6 +1002,7 @@
             }
           }
         ],
+        "x-grdr-permission": "response.execute",
         "responses": {
           "200": {
             "description": "Success",
@@ -1054,6 +1071,7 @@
         ],
         "x-grdr-items-field": "entries",
         "x-grdr-paginated": true,
+        "x-grdr-permission": "audit.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -1122,6 +1140,7 @@
         ],
         "x-grdr-items-field": "users",
         "x-grdr-paginated": true,
+        "x-grdr-permission": "account.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -1161,6 +1180,7 @@
             "data_source": "grdr_policy_packs"
           }
         ],
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -1194,6 +1214,7 @@
       "get": {
         "summary": "List Browser AI policies",
         "operationId": "list_browser_policies",
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -1246,6 +1267,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -1290,6 +1312,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -1342,6 +1365,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -1392,6 +1416,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -1444,6 +1469,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -1487,6 +1513,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -1521,6 +1548,7 @@
         "summary": "List GitOps policy changes",
         "operationId": "list_policy_changes",
         "x-grdr-items-field": "changes",
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -1570,6 +1598,7 @@
             "id_field": "change.id"
           }
         ],
+        "x-grdr-permission": "policy.change.propose",
         "responses": {
           "200": {
             "description": "Success",
@@ -1619,6 +1648,7 @@
             "role": "read"
           }
         ],
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -1662,6 +1692,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.change.propose",
         "responses": {
           "200": {
             "description": "Success",
@@ -1705,6 +1736,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.change.propose",
         "responses": {
           "200": {
             "description": "Success",
@@ -1757,6 +1789,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.change.propose",
         "responses": {
           "200": {
             "description": "Success",
@@ -1809,6 +1842,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.change.approve",
         "responses": {
           "200": {
             "description": "Success",
@@ -1861,6 +1895,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.change.approve",
         "responses": {
           "200": {
             "description": "Success",
@@ -1913,6 +1948,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.change.propose",
         "responses": {
           "200": {
             "description": "Success",
@@ -1965,6 +2001,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.change.approve",
         "responses": {
           "200": {
             "description": "Success",
@@ -2007,6 +2044,7 @@
             "role": "read"
           }
         ],
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2057,6 +2095,7 @@
             "id_field": "binding.repoUrl"
           }
         ],
+        "x-grdr-permission": "gitops.manage",
         "responses": {
           "200": {
             "description": "Success",
@@ -2102,6 +2141,7 @@
           }
         ],
         "x-grdr-plane": "operator",
+        "x-grdr-permission": "gitops.manage",
         "responses": {
           "200": {
             "description": "Success",
@@ -2147,6 +2187,7 @@
           }
         ],
         "x-grdr-plane": "operator",
+        "x-grdr-permission": "gitops.manage",
         "responses": {
           "200": {
             "description": "Success",
@@ -2180,6 +2221,7 @@
       "get": {
         "summary": "Export the signed policy bundle for Git or Terraform",
         "operationId": "get_gitops_bundle",
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2219,6 +2261,7 @@
             "data_source": "grdr_webhook_endpoints"
           }
         ],
+        "x-grdr-permission": "integration.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2268,6 +2311,7 @@
             "id_field": "endpoint.id"
           }
         ],
+        "x-grdr-permission": "integration.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -2317,6 +2361,7 @@
             "role": "read"
           }
         ],
+        "x-grdr-permission": "integration.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2373,6 +2418,7 @@
             "role": "update"
           }
         ],
+        "x-grdr-permission": "integration.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -2429,6 +2475,7 @@
             "role": "delete"
           }
         ],
+        "x-grdr-permission": "integration.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -2481,6 +2528,7 @@
             }
           }
         ],
+        "x-grdr-permission": "integration.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -2533,6 +2581,7 @@
             }
           }
         ],
+        "x-grdr-permission": "integration.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -2567,6 +2616,7 @@
         "summary": "Poll signed export change feed",
         "operationId": "list_change_feed",
         "x-grdr-items-field": "events",
+        "x-grdr-permission": "integration.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2610,6 +2660,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2662,6 +2713,7 @@
             }
           }
         ],
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -2696,6 +2748,7 @@
         "summary": "List integrations",
         "operationId": "list_integrations",
         "x-grdr-items-field": "integrations",
+        "x-grdr-permission": "integration.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2734,6 +2787,7 @@
             "data_source": "grdr_deployment_keys"
           }
         ],
+        "x-grdr-permission": "keys.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2783,6 +2837,7 @@
             "id_field": "key.id"
           }
         ],
+        "x-grdr-permission": "device.enrol",
         "responses": {
           "200": {
             "description": "Success",
@@ -2832,6 +2887,7 @@
             "role": "read"
           }
         ],
+        "x-grdr-permission": "keys.read",
         "responses": {
           "200": {
             "description": "Success",
@@ -2888,6 +2944,7 @@
             "role": "delete"
           }
         ],
+        "x-grdr-permission": "device.enrol",
         "responses": {
           "200": {
             "description": "Success",
@@ -2933,6 +2990,7 @@
           }
         ],
         "x-grdr-plane": "operator",
+        "x-grdr-permission": "gitops.manage",
         "responses": {
           "200": {
             "description": "Success",
@@ -2986,6 +3044,7 @@
           }
         ],
         "x-grdr-plane": "operator",
+        "x-grdr-permission": "gitops.manage",
         "responses": {
           "200": {
             "description": "Success",
@@ -3039,6 +3098,7 @@
           }
         ],
         "x-grdr-plane": "operator",
+        "x-grdr-permission": "gitops.manage",
         "responses": {
           "200": {
             "description": "Success",
@@ -3074,6 +3134,7 @@
       "service": "grdr.api.overview.v1alpha1.OverviewService",
       "method": "GetHealth",
       "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
+      "permission": "overview.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3081,6 +3142,7 @@
       "service": "grdr.api.overview.v1alpha1.OverviewService",
       "method": "GetOverview",
       "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
+      "permission": "overview.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3088,6 +3150,7 @@
       "service": "grdr.api.overview.v1alpha1.OverviewService",
       "method": "ListKeys",
       "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
+      "permission": "keys.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3095,6 +3158,7 @@
       "service": "grdr.api.overview.v1alpha1.OverviewService",
       "method": "ExportOcsf",
       "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
+      "permission": "audit.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3102,6 +3166,7 @@
       "service": "grdr.api.overview.v1alpha1.OverviewService",
       "method": "ExportAuditJsonl",
       "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+      "permission": "audit.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3109,6 +3174,7 @@
       "service": "grdr.api.overview.v1alpha1.OverviewService",
       "method": "IssueLiveTicket",
       "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
+      "permission": "overview.read",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3116,6 +3182,7 @@
       "service": "grdr.api.verdict.v1alpha1.VerdictService",
       "method": "Evaluate",
       "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+      "permission": "verdict.evaluate",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3123,6 +3190,7 @@
       "service": "grdr.api.verdict.v1alpha1.VerdictService",
       "method": "EvaluateBrowser",
       "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+      "permission": "verdict.evaluate",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3130,6 +3198,7 @@
       "service": "grdr.api.verdict.v1alpha1.VerdictService",
       "method": "IngestBatch",
       "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+      "permission": "device.self.ingest",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3137,6 +3206,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "ListPacks",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
+      "permission": "policy.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3144,6 +3214,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "CreateRule",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+      "permission": "policy.draft.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3151,6 +3222,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "UpdateRule",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
+      "permission": "policy.draft.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3158,6 +3230,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "DeleteRule",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
+      "permission": "policy.draft.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3165,6 +3238,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "UpdateRuleMode",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
+      "permission": "policy.draft.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3172,6 +3246,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "ReplayRule",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
+      "permission": "policy.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3179,6 +3254,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "ListBrowserPolicies",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
+      "permission": "policy.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3186,6 +3262,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "UpdateBrowserPolicy",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
+      "permission": "policy.draft.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3193,6 +3270,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "ListDevices",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
+      "permission": "inventory.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3200,6 +3278,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "EnrolDevice",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice",
+      "permission": "device.self.enrol",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3207,6 +3286,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "RotateDeviceKey",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RotateDeviceKey",
+      "permission": "device.self.rotate_key",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3214,6 +3294,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "RevokeDevice",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+      "permission": "device.manage",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3221,6 +3302,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "AllowDeviceReenrolment",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+      "permission": "device.manage",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3228,6 +3310,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "DeviceCheckin",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
+      "permission": "device.self.checkin",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3235,6 +3318,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "ListAgents",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
+      "permission": "inventory.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3242,6 +3326,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "ListMcpServers",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
+      "permission": "inventory.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3249,6 +3334,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "ListArtifacts",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
+      "permission": "inventory.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3256,6 +3342,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "GetConnectConfig",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
+      "permission": "inventory.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3263,6 +3350,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "CreateDeploymentKey",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
+      "permission": "device.enrol",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3270,6 +3358,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "RevokeDeploymentKey",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
+      "permission": "device.enrol",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3277,6 +3366,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "RenderMdmConfig",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
+      "permission": "inventory.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3284,6 +3374,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "ListIntegrations",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations",
+      "permission": "integration.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3291,6 +3382,7 @@
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "CheckIntegrationReadiness",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+      "permission": "integration.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3298,6 +3390,7 @@
       "service": "grdr.api.activity.v1alpha1.SessionService",
       "method": "ListSessions",
       "connectPath": "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+      "permission": "session.metadata.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3305,6 +3398,7 @@
       "service": "grdr.api.activity.v1alpha1.SessionService",
       "method": "GetSession",
       "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+      "permission": "session.metadata.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3312,6 +3406,7 @@
       "service": "grdr.api.activity.v1alpha1.SessionService",
       "method": "GetQuerySchema",
       "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
+      "permission": "session.metadata.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3319,6 +3414,7 @@
       "service": "grdr.api.activity.v1alpha1.SessionService",
       "method": "GetQueryEntities",
       "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
+      "permission": "session.metadata.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3326,6 +3422,7 @@
       "service": "grdr.api.activity.v1alpha1.SessionService",
       "method": "GetQueryUserIntent",
       "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
+      "permission": "session.metadata.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3333,6 +3430,7 @@
       "service": "grdr.api.activity.v1alpha1.SessionService",
       "method": "SampleQuery",
       "connectPath": "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
+      "permission": "session.metadata.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3340,6 +3438,7 @@
       "service": "grdr.api.tenancy.v1alpha1.UserService",
       "method": "ListUsers",
       "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",
+      "permission": "account.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3347,6 +3446,7 @@
       "service": "grdr.api.tenancy.v1alpha1.UserService",
       "method": "GetUser",
       "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
+      "permission": "account.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3354,6 +3454,7 @@
       "service": "grdr.api.tenancy.v1alpha1.UserService",
       "method": "GetPrivacyConfig",
       "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig",
+      "permission": "privacy.settings.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3361,6 +3462,7 @@
       "service": "grdr.api.tenancy.v1alpha1.UserService",
       "method": "UpdatePrivacyConfig",
       "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
+      "permission": "privacy.settings.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3368,6 +3470,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "ListApprovals",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
+      "permission": "finding.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3375,6 +3478,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "DecideApproval",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
+      "permission": "exception.approve",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3382,6 +3486,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "ListFindings",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListFindings",
+      "permission": "finding.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3389,6 +3494,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "UpdateFinding",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
+      "permission": "finding.update",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3396,6 +3502,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "ListIncidents",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListIncidents",
+      "permission": "finding.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": true
     },
@@ -3403,6 +3510,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "GetKillSwitch",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+      "permission": "finding.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3410,6 +3518,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "SetKillSwitch",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+      "permission": "response.execute",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3417,6 +3526,7 @@
       "service": "grdr.api.response.v1alpha1.ResponseService",
       "method": "ListAuditEvents",
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+      "permission": "audit.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3424,6 +3534,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "ExplainReceipt",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
+      "permission": "overview.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3431,6 +3542,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "ListReviewQueue",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
+      "permission": "policy.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3438,6 +3550,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "DecideReviewCluster",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+      "permission": "policy.draft.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3445,6 +3558,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "GetComplianceWorkspace",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
+      "permission": "compliance.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3452,6 +3566,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "UpdateCompliancePolicy",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+      "permission": "compliance.settings.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3459,6 +3574,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "CreateLegalHold",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
+      "permission": "legal_hold.manage",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3466,6 +3582,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "ApproveLegalHold",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+      "permission": "legal_hold.manage",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3473,6 +3590,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "ExportComplianceArtifact",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ExportComplianceArtifact",
+      "permission": "compliance.export",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3480,6 +3598,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "PushGrcEvidence",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/PushGrcEvidence",
+      "permission": "compliance.export",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3487,6 +3606,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "RequestReidentification",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification",
+      "permission": "reidentify.request",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3494,6 +3614,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "ApproveReidentification",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
+      "permission": "reidentify.approve",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3501,6 +3622,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "CompleteFirstRun",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
+      "permission": "policy.draft.write",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3508,6 +3630,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "GetProviderWorkspace",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
+      "permission": "report.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
@@ -3515,6 +3638,7 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "SwitchProviderOrg",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+      "permission": "delegation.use",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3522,11 +3646,44 @@
       "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
       "method": "AdvanceProviderRing",
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
+      "permission": "baseline.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.RoleService",
+      "method": "ListRoles",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
+      "permission": "role.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.RoleService",
+      "method": "CreateRole",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.RoleService",
+      "method": "UpdateRole",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.RoleService",
+      "method": "DeleteRole",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
+      "permission": "role.assign",
       "idempotency": "Unknown",
       "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 39,
+  "x-grdr-descriptor-files": 40,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

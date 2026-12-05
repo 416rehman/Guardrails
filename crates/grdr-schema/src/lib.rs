@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod access;
+pub mod access_cedar;
 pub mod brand;
 pub mod brand_dirs;
 pub mod capture;
