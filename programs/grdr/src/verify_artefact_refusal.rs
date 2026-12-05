@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Why `grdr verify-artefact` refused a Sigstore bundle. Each reason carries its own code, so an
-//! operator or a script can tell an altered artefact from a wrong signer, a certificate outside its
-//! validity, or a bundle without transparency-log proof.
+//! Why `grdr verify-artefact` refused a Sigstore bundle. Each reason carries its own code and a
+//! stable reason name, so an operator or a script can tell an altered artefact from a wrong signer,
+//! a certificate outside its validity, or a bundle without transparency-log proof.
 
 use std::fmt;
 
 use sigstore_verify::bundle::Error as BundleError;
-use sigstore_verify::{CertificateError, Error};
+use sigstore_verify::{CertificateError, Error, TransparencyLogError};
+
+use crate::airgap::AirgapCliError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigstoreRefusal {
@@ -19,6 +21,7 @@ pub enum SigstoreRefusal {
     Timestamp,
     Bundle,
     TrustedRoot,
+    Statement,
 }
 
 impl SigstoreRefusal {
@@ -32,6 +35,22 @@ impl SigstoreRefusal {
             Self::Timestamp => "GRDR-AIRGAP-0013",
             Self::Bundle => "GRDR-AIRGAP-0014",
             Self::TrustedRoot => "GRDR-AIRGAP-0015",
+            Self::Statement => "GRDR-AIRGAP-0016",
+        }
+    }
+
+    /// Stable name of the reason for `--json` output.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::ArtefactMismatch => "artefact-mismatch",
+            Self::SignerIdentity => "signer-identity",
+            Self::CertificateChain => "certificate-chain",
+            Self::CertificateValidity => "certificate-validity",
+            Self::TransparencyLog => "transparency-log",
+            Self::Timestamp => "timestamp",
+            Self::Bundle => "bundle",
+            Self::TrustedRoot => "trusted-root",
+            Self::Statement => "statement",
         }
     }
 
@@ -51,21 +70,24 @@ impl SigstoreRefusal {
             Self::Timestamp => "the bundle carries no trusted signing time",
             Self::Bundle => "the Sigstore bundle is malformed or of an unsupported kind",
             Self::TrustedRoot => "the Sigstore trusted root cannot be used",
+            Self::Statement => {
+                "the signed statement is neither a release signature nor SLSA v1 provenance of the pinned build"
+            }
         }
     }
 
     pub fn of(error: &Error) -> Self {
         match error {
-            Error::ArtifactMismatch(_)
-            | Error::SignatureInvalid(_)
-            | Error::UnsupportedArtifact(_)
-            | Error::ArtifactRead(_) => Self::ArtefactMismatch,
+            Error::ArtifactMismatch(_) | Error::SignatureInvalid(_) => Self::ArtefactMismatch,
             Error::IdentityMismatch { .. } | Error::IssuerMismatch { .. } => Self::SignerIdentity,
             Error::Certificate(
                 CertificateError::Expired { .. }
                 | CertificateError::NotYetValid { .. }
                 | CertificateError::NoValidAuthority { .. },
-            ) => Self::CertificateValidity,
+            )
+            | Error::TransparencyLog(TransparencyLogError::IntegratedTime(_)) => {
+                Self::CertificateValidity
+            }
             Error::Certificate(_) => Self::CertificateChain,
             Error::TransparencyLog(_)
             | Error::Bundle(
@@ -86,12 +108,38 @@ impl SigstoreRefusal {
         }
     }
 
-    pub fn refuse(self, detail: impl fmt::Display) -> crate::airgap::AirgapCliError {
-        crate::airgap::AirgapCliError::Sigstore {
+    pub fn refuse(self, detail: impl fmt::Display) -> AirgapCliError {
+        AirgapCliError::Sigstore {
             refusal: self,
-            detail: detail.to_string(),
+            detail: terminal_safe(&detail.to_string()),
         }
     }
+}
+
+/// The refusal for a failed `sigstore-verify` call. A failure to read the artefact is an I/O
+/// error, not a verdict on the bundle.
+pub fn refusal_for(error: &Error) -> AirgapCliError {
+    match error {
+        Error::ArtifactRead(io) => AirgapCliError::Io {
+            path: "artefact".into(),
+            detail: terminal_safe(&io.to_string()),
+        },
+        other => SigstoreRefusal::of(other).refuse(other),
+    }
+}
+
+/// Detail text quotes the bundle and certificate, which an attacker writes. Control and
+/// bidirectional-override characters are escaped so it cannot rewrite the operator's terminal.
+pub fn terminal_safe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl fmt::Display for SigstoreRefusal {
@@ -99,3 +147,7 @@ impl fmt::Display for SigstoreRefusal {
         write!(f, "{}: {}", self.code(), self.summary())
     }
 }
+
+#[cfg(test)]
+#[path = "verify_artefact_refusal_tests.rs"]
+mod tests;

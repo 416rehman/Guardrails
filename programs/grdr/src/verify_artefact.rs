@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use sigstore_verify::types::Artifact;
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::verify_artefact_refusal::SigstoreRefusal;
 use crate::airgap::verify_artefact_sigstore::{ReleaseIdentity, verify_sigstore_bundle};
 pub use crate::airgap::verify_artefact_tuf::VerifyArtefactTufInputs;
 use crate::airgap::verify_artefact_tuf::{
@@ -76,6 +77,12 @@ pub struct VerifyArtefactCliArgs {
     /// Source ref the release was built from; a value ending in `/` pins a prefix. Defaults to this build's distribution data.
     #[arg(long)]
     pub expected_ref: Option<String>,
+    /// SLSA v1 builder id a provenance bundle must name; defaults to this build's distribution data.
+    #[arg(long)]
+    pub expected_builder_id: Option<String>,
+    /// SLSA v1 build type a provenance bundle must name; defaults to this build's distribution data.
+    #[arg(long)]
+    pub expected_build_type: Option<String>,
     #[arg(long, default_value_t = false)]
     pub require_platform_signature: bool,
     #[arg(long, default_value_t = false)]
@@ -110,6 +117,14 @@ impl VerifyArtefactCliArgs {
                 .clone()
                 .unwrap_or(signing.workflow_path),
             source_ref: self.expected_ref.clone().unwrap_or(signing.source_ref),
+            builder_id: self
+                .expected_builder_id
+                .clone()
+                .unwrap_or(signing.slsa_builder_id),
+            build_type: self
+                .expected_build_type
+                .clone()
+                .unwrap_or(signing.slsa_build_type),
         })
     }
 }
@@ -224,10 +239,9 @@ pub fn verify_artefact_offline(
     match req.trusted_root_sha256 {
         Some(pin) => {
             if !constant_time_eq(pin.as_bytes(), trusted_root_sha256.as_bytes()) {
-                return Err(UpdateError::UnauthorizedRoot(format!(
+                return Err(SigstoreRefusal::TrustedRoot.refuse(format_args!(
                     "Sigstore trusted root sha256:{trusted_root_sha256} is not pinned: does not match --trusted-root-sha256"
-                ))
-                .into());
+                )));
             }
         }
         None => {
@@ -236,20 +250,19 @@ pub fn verify_artefact_offline(
                 trusted_root_is_pinned_by_targets(targets, &trusted_root_sha256, trusted_root_len)
             });
             if !pinned_by_tuf {
-                return Err(UpdateError::UnauthorizedRoot(format!(
+                return Err(SigstoreRefusal::TrustedRoot.refuse(format_args!(
                     "Sigstore trusted root sha256:{trusted_root_sha256} is not pinned: pass --trusted-root-sha256 or verify it as a designated TUF target"
-                ))
-                .into());
+                )));
             }
         }
     }
 
     let bundle_raw = read_file_bounded(req.bundle, limits.max_meta_json_bytes)?;
     let bundle_json = std::str::from_utf8(&bundle_raw).map_err(|e| {
-        UpdateError::MalformedMetadata(format!("Sigstore bundle is not UTF-8: {e}"))
+        SigstoreRefusal::Bundle.refuse(format_args!("Sigstore bundle is not UTF-8: {e}"))
     })?;
     let trusted_root_json = std::str::from_utf8(&trusted_root_raw).map_err(|e| {
-        UpdateError::MalformedMetadata(format!("trusted_root.json is not UTF-8: {e}"))
+        SigstoreRefusal::TrustedRoot.refuse(format_args!("trusted_root.json is not UTF-8: {e}"))
     })?;
     let evidence = verify_sigstore_bundle(
         Artifact::from_blob(&artefact_bytes),
@@ -305,17 +318,25 @@ pub fn verify_artefact_offline(
     })
 }
 
+/// The `--json` failure document. A Sigstore refusal carries its code and reason name, so a script
+/// never parses the message.
+fn failure_json(err: &AirgapCliError) -> serde_json::Value {
+    let mut doc = serde_json::json!({
+        "apiVersion": "grdr.cli.v1alpha1",
+        "type": "verify.artefact",
+        "verified": false,
+        "error": err.to_string(),
+    });
+    if let (AirgapCliError::Sigstore { refusal, .. }, Some(fields)) = (err, doc.as_object_mut()) {
+        fields.insert("code".into(), refusal.code().into());
+        fields.insert("reason".into(), refusal.reason().into());
+    }
+    doc
+}
+
 fn report_verify_failure(err: &AirgapCliError, json: bool) -> ExitCode {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "apiVersion": "grdr.cli.v1alpha1",
-                "type": "verify.artefact",
-                "verified": false,
-                "error": err.to_string(),
-            })
-        );
+        println!("{}", failure_json(err));
     } else {
         eprintln!("{err}");
     }
@@ -333,4 +354,4 @@ const fn platform_status_label(status: PlatformSignatureStatus) -> &'static str 
 
 #[cfg(test)]
 #[path = "verify_artefact_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Offline Sigstore bundle verification through `sigstore-verify`: Fulcio chain, signed certificate
 //! timestamp, Rekor inclusion proof, checkpoint and promise, RFC 3161 timestamps, then the release
-//! workflow identity the certificate attests.
+//! workflow identity the certificate attests and the statement the bundle signs.
 
 use grdr_update::UpdateError;
 use jiff::Timestamp;
@@ -11,7 +11,8 @@ use sigstore_verify::types::{Artifact, Bundle};
 use sigstore_verify::{IdentityMatcher, VerificationPolicy, Verifier};
 
 use crate::airgap::AirgapCliError;
-use crate::airgap::verify_artefact_refusal::SigstoreRefusal;
+use crate::airgap::verify_artefact_refusal::{SigstoreRefusal, refusal_for};
+use crate::airgap::verify_artefact_statement::check_signed_statement;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseIdentity {
@@ -19,6 +20,10 @@ pub struct ReleaseIdentity {
     pub repository: String,
     pub workflow_path: String,
     pub source_ref: String,
+    /// SLSA v1 `runDetails.builder.id` a provenance bundle must name.
+    pub builder_id: String,
+    /// SLSA v1 `buildDefinition.buildType` a provenance bundle must name.
+    pub build_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +81,11 @@ fn expected_repository_host(issuer: &str) -> Option<String> {
     }
 }
 
-fn repository_matches(repository_uri: &str, expected_repository: &str, issuer: &str) -> bool {
+pub(crate) fn repository_matches(
+    repository_uri: &str,
+    expected_repository: &str,
+    issuer: &str,
+) -> bool {
     let Some((actual_host, actual_path)) = parse_https_origin_path(repository_uri) else {
         return false;
     };
@@ -94,7 +103,7 @@ fn repository_matches(repository_uri: &str, expected_repository: &str, issuer: &
 }
 
 /// A pinned ref matches exactly; a pin ending in `/` matches non-empty refs below it.
-fn ref_matches(actual: &str, pin: &str) -> bool {
+pub(crate) fn ref_matches(actual: &str, pin: &str) -> bool {
     if pin.ends_with('/') {
         actual
             .strip_prefix(pin)
@@ -136,7 +145,7 @@ fn has_safe_workflow_chars(path: &str) -> bool {
         && !path.chars().any(char::is_whitespace)
 }
 
-fn validated_workflow_path(workflow_path: &str) -> Result<&str, UpdateError> {
+pub(crate) fn validated_workflow_path(workflow_path: &str) -> Result<&str, UpdateError> {
     let trimmed = workflow_path.trim_start_matches('/');
     if !has_safe_workflow_chars(trimmed) {
         return Err(UpdateError::UnauthorizedRoot(
@@ -212,8 +221,13 @@ pub fn verify_sigstore_bundle(
 ) -> Result<SigstoreEvidence, AirgapCliError> {
     let trusted_root = TrustedRoot::from_json(trusted_root_json)
         .map_err(|e| SigstoreRefusal::TrustedRoot.refuse(e))?;
+    if trusted_root.certificate_authorities.is_empty() {
+        return Err(SigstoreRefusal::TrustedRoot
+            .refuse("the trusted root names no Fulcio certificate authority"));
+    }
     let bundle = Bundle::from_json(bundle_json).map_err(|e| SigstoreRefusal::Bundle.refuse(e))?;
-    let verifier = Verifier::new(&trusted_root).map_err(|e| SigstoreRefusal::of(&e).refuse(&e))?;
+    let verifier =
+        Verifier::new(&trusted_root).map_err(|e| SigstoreRefusal::TrustedRoot.refuse(e))?;
     let policy = match exact_expected_signer_uri(identity)? {
         Some(expected_uri) => {
             VerificationPolicy::new(IdentityMatcher::Uri(expected_uri), identity.issuer.as_str())
@@ -222,7 +236,7 @@ pub fn verify_sigstore_bundle(
     };
     let result = verifier
         .verify(artefact, &bundle, &policy)
-        .map_err(|e| SigstoreRefusal::of(&e).refuse(&e))?;
+        .map_err(|e| refusal_for(&e))?;
 
     if !(result.certificate_verified() && result.sct_verified()) {
         return Err(SigstoreRefusal::CertificateChain
@@ -251,6 +265,7 @@ pub fn verify_sigstore_bundle(
         claims.source_repository_ref.as_deref(),
         identity,
     )?;
+    check_signed_statement(&bundle, identity)?;
     let signed_at = result
         .verified_timestamps()
         .first()
@@ -328,6 +343,8 @@ mod tests {
             repository: "416rehman/Guardrails".into(),
             workflow_path: ".github/workflows/release.yml".into(),
             source_ref: "refs/heads/main".into(),
+            builder_id: String::new(),
+            build_type: String::new(),
         };
         let signer =
             "https://github.com/416rehman/Guardrails/.github/workflows/release.yml@refs/heads/main";

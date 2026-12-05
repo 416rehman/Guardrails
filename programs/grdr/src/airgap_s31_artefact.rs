@@ -25,6 +25,9 @@ const VECTOR_ISSUER: &str = "https://token.actions.githubusercontent.com";
 const VECTOR_REPOSITORY: &str = "kubewarden/kubewarden-controller";
 const VECTOR_WORKFLOW: &str = ".github/workflows/release.yml";
 const VECTOR_REF: &str = "refs/tags/";
+/// The vector is a cosign signature, not provenance, so the SLSA pins are never consulted.
+const VECTOR_BUILDER: &str = "https://github.com/actions/runner/github-hosted";
+const VECTOR_BUILD_TYPE: &str = "https://actions.github.io/buildtypes/workflow/v1";
 
 /// A copy of a committed vector with one edit applied.
 fn edited(
@@ -82,6 +85,19 @@ fn bundle_with_altered_payload() -> Result<String, AirgapCliError> {
     })
 }
 
+fn trusted_root_with_corrupt_log_key() -> Result<String, AirgapCliError> {
+    edited(TRUSTED_ROOT, |root| {
+        let logs = root
+            .pointer_mut("/tlogs")
+            .and_then(serde_json::Value::as_array_mut);
+        for log in logs.into_iter().flatten() {
+            if let Some(raw) = log.pointer_mut("/publicKey/rawBytes") {
+                *raw = serde_json::json!("AAAA");
+            }
+        }
+    })
+}
+
 fn bundle_without_inclusion_proof() -> Result<String, AirgapCliError> {
     edited(COSIGN_BUNDLE, |bundle| {
         let entries = bundle
@@ -101,6 +117,8 @@ fn vector_identity() -> ReleaseIdentity {
         repository: VECTOR_REPOSITORY.into(),
         workflow_path: VECTOR_WORKFLOW.into(),
         source_ref: VECTOR_REF.into(),
+        builder_id: VECTOR_BUILDER.into(),
+        build_type: VECTOR_BUILD_TYPE.into(),
     }
 }
 
@@ -140,6 +158,7 @@ pub fn s31_verify_artefact_offline_and_forgeries(
     let without_fulcio_ca = trusted_root_without_certificate_authorities()?;
     let expired_authorities = trusted_root_with_expired_certificate_authorities()?;
     let without_inclusion_proof = bundle_without_inclusion_proof()?;
+    let corrupt_log_key = trusted_root_with_corrupt_log_key()?;
     let identity_with = |edit: &dyn Fn(&mut ReleaseIdentity)| {
         let mut identity = vector_identity();
         edit(&mut identity);
@@ -215,7 +234,7 @@ pub fn s31_verify_artefact_offline_and_forgeries(
         ),
         (
             "trust root without a Fulcio CA",
-            SigstoreRefusal::CertificateValidity,
+            SigstoreRefusal::TrustedRoot,
             verify_vector(
                 SUBJECT_SHA256,
                 COSIGN_BUNDLE,
@@ -230,6 +249,16 @@ pub fn s31_verify_artefact_offline_and_forgeries(
                 SUBJECT_SHA256,
                 COSIGN_BUNDLE,
                 &expired_authorities,
+                &vector_identity(),
+            ),
+        ),
+        (
+            "trust root with a corrupt log key",
+            SigstoreRefusal::TrustedRoot,
+            verify_vector(
+                SUBJECT_SHA256,
+                COSIGN_BUNDLE,
+                &corrupt_log_key,
                 &vector_identity(),
             ),
         ),

@@ -41,6 +41,13 @@ that the file is a signed target of the project. It never reads the expected wor
 you hand it. A different publisher needs `--expected-issuer`, `--expected-repository` and
 `--expected-workflow` on the command line.
 
+The same command verifies the SLSA v1 provenance bundle the release publishes. It accepts a signed
+statement only when it is a cosign signature of the file or SLSA v1 provenance whose builder id,
+build type, repository, workflow and ref are the ones pinned in `dist.toml` (`slsa_builder_id`,
+`slsa_build_type`); `--expected-builder-id` and `--expected-build-type` override the first two for a
+different publisher. With `--json`, a refusal also carries `code` and `reason` (for example
+`"reason": "signer-identity"`), so a script need not parse the message.
+
 When it refuses a file, the code says why:
 
 | Code | Meaning |
@@ -48,11 +55,14 @@ When it refuses a file, the code says why:
 | `GRDR-AIRGAP-0008` | The file is not the one the bundle signs (altered or swapped file, or altered bundle). |
 | `GRDR-AIRGAP-0009` | The file was signed, but not by the pinned release workflow, repository, ref or issuer. |
 | `GRDR-AIRGAP-0010` | The signing certificate does not chain to a Fulcio authority in the trusted root, or its SCT is invalid. |
-| `GRDR-AIRGAP-0011` | The signing certificate, or every authority that could have issued it, was not valid at the signing time. |
+| `GRDR-AIRGAP-0011` | The signing certificate, or every authority that could have issued it, was not valid at the signing time, or the log recorded it outside that time. |
 | `GRDR-AIRGAP-0012` | The transparency-log proof is missing or invalid (inclusion proof, checkpoint or promise). |
 | `GRDR-AIRGAP-0013` | The bundle has no trusted signing time (RFC 3161 timestamp or log time). |
 | `GRDR-AIRGAP-0014` | The bundle is malformed or of a kind this build cannot verify. |
-| `GRDR-AIRGAP-0015` | The `trusted_root.json` cannot be used. |
+| `GRDR-AIRGAP-0015` | The `trusted_root.json` is not pinned, cannot be parsed, or names no Fulcio authority or unusable log keys. |
+| `GRDR-AIRGAP-0016` | The bundle signs a statement that is neither a cosign signature nor SLSA v1 provenance of the pinned builder, build type, repository, workflow and ref. |
+
+A file the command cannot read is reported as `GRDR-AIRGAP-0001`.
 
 ## Importing a bundle
 

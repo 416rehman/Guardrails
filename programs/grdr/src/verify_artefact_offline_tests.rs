@@ -2,19 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Offline verification opens no socket. The test runs itself again as a child under a seccomp
 //! filter that kills the process on any `socket(2)` call, then verifies the real Sigstore vector
-//! and every forgery in that child.
+//! and every forgery, and runs the full `verify-artefact` command path (files, pinned trusted
+//! root, TUF chain) in that child.
 
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 
-use grdr_sandbox_engine::linux::{
-    BPF_JMP_JEQ_K, BPF_LD_W_ABS, BPF_RET_K, BpfFilterInsn, SECCOMP_RET_ALLOW_VAL,
-    SECCOMP_RET_KILL_PROCESS_VAL, SeccompTargetArch, lookup_seccomp_syscall_nr,
+use grdr_sandbox_engine::linux_seccomp::{
+    BPF_JMP_JEQ_K, BPF_JMP_JSET_K, BPF_LD_W_ABS, BPF_RET_K, BpfFilterInsn, SECCOMP_RET_ALLOW_VAL,
+    SECCOMP_RET_KILL_PROCESS_VAL, SeccompTargetArch, X32_SYSCALL_BIT, lookup_seccomp_syscall_nr,
 };
 use grdr_sandbox_engine::linux_sys::install_linux_pre_exec;
 
 use crate::airgap::airgap_s31_artefact::s31_verify_artefact_offline_and_forgeries;
+use crate::airgap::verify_artefact::tests as cli;
 
 const CHILD_ROLE: &str = "GRDR_TEST_NO_SOCKET_ROLE";
 const SECCOMP_DATA_NR: u32 = 0;
@@ -29,6 +31,7 @@ fn socket_kill_filter() -> Vec<BpfFilterInsn> {
         insn(BPF_JMP_JEQ_K, 1, 0, arch.audit_arch()),
         insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS_VAL),
         insn(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_NR),
+        insn(BPF_JMP_JSET_K, 1, 0, X32_SYSCALL_BIT),
         insn(BPF_JMP_JEQ_K, 0, 1, socket),
         insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS_VAL),
         insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW_VAL),
@@ -72,6 +75,11 @@ fn offline_verification_opens_no_socket() {
             let report = s31_verify_artefact_offline_and_forgeries(Path::new("."))
                 .expect("real vector verifies and every forgery is refused");
             assert!(report.passed);
+            cli::an_unpinned_trusted_root_is_refused_before_any_bundle_is_read();
+            cli::a_mismatched_trusted_root_pin_is_refused();
+            cli::a_correct_pin_still_requires_the_bundle_to_match_the_artefact();
+            cli::a_bundle_that_is_not_utf8_is_a_malformed_bundle();
+            cli::explicit_pin_mismatch_non_designated_target_and_deferred_watermarks_fail_closed();
         }
         _ => {
             let probe = run_child("probe");

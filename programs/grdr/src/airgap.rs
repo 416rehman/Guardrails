@@ -48,6 +48,8 @@ pub mod verify_artefact;
 pub mod verify_artefact_refusal;
 #[path = "verify_artefact_sigstore.rs"]
 pub mod verify_artefact_sigstore;
+#[path = "verify_artefact_statement.rs"]
+pub mod verify_artefact_statement;
 #[path = "verify_artefact_tuf.rs"]
 pub mod verify_artefact_tuf;
 #[path = "verify_artefact_types.rs"]
