@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod purge;
 mod repos_policy_user;
 mod schema;
 mod store;
 
+pub use purge::{count_organisation_rows, purge_organisation_file, purge_organisation_rows};
 pub use schema::{CODE_REL_CODEC, CODE_REL_IO, CODE_REL_MIGRATION, SQLITE_MIGRATIONS};
 pub use store::SqliteRelationalStore;
 

@@ -96,9 +96,13 @@ pub(super) fn required_targets(
         .operator_postgres_dsn
         .is_none_or(|d| d.trim().is_empty())
     {
-        return Err(missing(
-            "--operator-postgres-dsn",
-            "GRDR_OPERATOR_POSTGRES_DSN",
+        return Err(CodedError::new(
+            CODE_MIGRATE_INVALID_TARGET,
+            format!(
+                "Migrating to `{}` needs the directory-only database role.",
+                profile.as_str()
+            ),
+            "Set GRDR_OPERATOR_POSTGRES_DSN in the environment.",
         ));
     }
     if profile == ProfileKind::Distributed && opts.nats_url.is_none_or(|u| u.trim().is_empty()) {

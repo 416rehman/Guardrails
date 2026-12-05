@@ -7,20 +7,13 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use futures_util::StreamExt as _;
-use grdr_blob::FilesystemBlobStore;
-use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry,
-    ControlPoint, Device, Finding, FindingClass, FindingLifecycle, FindingSeverity, InstallProfile,
-    SpanKind,
+    ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingClass,
+    FindingLifecycle, FindingSeverity,
 };
-use grdr_ports::{
-    BlobPort as _, DeviceRepo as _, FindingRepo as _, KvSnapshotRepo as _, OrgId, ProfileKind,
-    SingleCtx, TenantCtx, TenantPath, TenantUserRecord, UserRepo as _,
-};
+use grdr_ports::{OrgId, ProfileKind, SingleCtx, TenantUserRecord, UserRepo as _};
 use grdr_proto::api::operator_organisation::{CREATE, DELETE, GET, LIST, SUSPEND};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
-use grdr_rel_sqlite::SqliteRelationalStore;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -522,265 +515,6 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
 }
 
 #[tokio::test]
-async fn delete_organisation_shreds_kek_purges_rows_and_blobs_and_audits_operator() {
-    let dir = std::env::temp_dir().join(format!("grdr-org-del-{}", uuid::Uuid::now_v7()));
-    // Deleting evicts the organisation from every delivery worker in the process, so it must
-    // not be the fixture organisation other tests run under.
-    std::fs::create_dir_all(&dir).unwrap();
-    let own =
-        Organisation::new("Shred Co", OwnerOfRecord::Customer, "operator-admin".into()).unwrap();
-    OrganisationDirectory::open_embedded(Some(&dir))
-        .unwrap()
-        .insert_initial(&own)
-        .unwrap();
-    let app = AppState::init_with_profile(
-        ProfileKind::Embedded,
-        StorageBackend::Disk(dir.clone()),
-        false,
-        Some("Shred Co".into()),
-        None,
-    )
-    .unwrap();
-    let org = app.org_id().clone();
-    let ctx = SingleCtx::new(org.clone());
-    assert_eq!(org, own.id);
-    let now = Timestamp::now();
-    {
-        let mut store = app.inner.write().await;
-        store.devices.push(Device {
-            id: "dev_shred".into(),
-            hostname: "shred-host".into(),
-            os: "linux".into(),
-            arch: "x86_64".into(),
-            install_profile: InstallProfile::Protected,
-            daemon_version: "0.1.0".into(),
-            online: true,
-            hook_effective: true,
-            agents: Vec::new(),
-            mcp_servers: Vec::new(),
-            artifacts: Vec::new(),
-            user_id: Some("usr_shred".into()),
-            user_display: Some("Shred User".into()),
-            last_seen: now,
-            public_key: None,
-            last_refusal: None,
-        });
-        store.user_directory.push(DirectoryUserRecord {
-            id: "usr_shred".into(),
-            display_name: "Shred User".into(),
-            email: "shred@example.test".into(),
-            department: "sec".into(),
-            idp_source: String::new(),
-            pseudonym_id: "p_shred".into(),
-        });
-        store.findings.push(Finding {
-            organisation: Some(org.to_string()),
-            id: "fnd_shred".into(),
-            session_id: "ses_shred".into(),
-            device_id: "dev_shred".into(),
-            device_name: "shred-host".into(),
-            agent_name: "agent".into(),
-            class: FindingClass::Threat,
-            finding_class_other: None,
-            severity: FindingSeverity::High,
-            lifecycle: FindingLifecycle::Open,
-            rule_id: None,
-            title: "Shred Finding".into(),
-            summary: "Pending shred".into(),
-            target: "/tmp/secret".into(),
-            detected_at: now,
-        });
-        app.persist_store(&mut store).unwrap();
-    }
-    let attempt = ActionAttempt {
-        id: "att_shred".into(),
-        session_id: "ses_shred".into(),
-        device_id: "dev_shred".into(),
-        device_name: "shred-host".into(),
-        agent_name: "agent".into(),
-        action_class: ActionClass::Exec,
-        control_point: ControlPoint::Hook,
-        target: "echo hi".into(),
-        summary: "echo hi".into(),
-        timestamp: now,
-        user_id: Some("usr_shred".into()),
-        user_display: Some("Shred User".into()),
-        turn_index: 1,
-        span_id: Some("spn_shred".into()),
-        parent_span_id: None,
-        span_kind: SpanKind::ExecuteTool,
-        duration_ms: 5,
-        provenance: grdr_model::ProvenanceSource::Observed,
-        secondary_actions: Vec::new(),
-        skill_used: None,
-        compaction: false,
-    };
-    app.storage
-        .as_ref()
-        .unwrap()
-        .append_and_commit_event("dev_shred", &serde_json::to_vec(&attempt).unwrap())
-        .unwrap();
-    let _ = app.flush_lake(now.as_millisecond()).unwrap();
-    FilesystemBlobStore::open(&dir.join("blobs"))
-        .unwrap()
-        .put(
-            &ctx,
-            &TenantPath::parse(&ctx, "evidence/secret.bin").unwrap(),
-            b"tenant-ciphertext",
-        )
-        .unwrap();
-    assert!(dir.join("lake.kek").is_file());
-    assert!(
-        dir.join("blobs")
-            .join(format!("org={}", org.as_str()))
-            .is_dir()
-    );
-
-    let security = ServerSecurityConfig {
-        api_token: Some("console".into()),
-        operator_token: Some("operator".into()),
-        ..Default::default()
-    };
-    let operator =
-        crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
-    let console = crate::routes::build_console_router_with_security(app.clone(), None, security);
-    let endpoint = crate::device_auth_tests::TestEndpoint::named(&app, "dev-shred-endpoint");
-    endpoint.enrol(&console, &app, "endpoint-shred").await;
-
-    let unconfirmed = Request::post(DELETE)
-        .header("content-type", "application/json")
-        .header("authorization", "Bearer operator")
-        .body(Body::from(
-            json!({"organisationId": org.as_str()}).to_string(),
-        ))
-        .unwrap();
-    assert_eq!(
-        operator
-            .clone()
-            .oneshot(unconfirmed)
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::PRECONDITION_FAILED
-    );
-    assert_eq!(
-        post(
-            &operator,
-            DELETE,
-            "console",
-            json!({"organisationId": org.as_str()})
-        )
-        .await
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-
-    let (status, missing) = post(
-        &operator,
-        DELETE,
-        "operator",
-        json!({"organisationId": "org_missing"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
-
-    let (status, body) = post(
-        &operator,
-        DELETE,
-        "operator",
-        json!({"organisationId": org.as_str()}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_DELETED");
-
-    assert!(!dir.join("lake.kek").exists(), "KEK must be shredded");
-    assert!(
-        dir.join("lake.kek.destroyed").is_file(),
-        "KEK tombstone must block key regeneration"
-    );
-    assert!(!dir.join("signing.key").exists(), "signing key removed");
-    assert!(!dir.join("respond-ops.json").exists(), "respond ops purged");
-    assert!(
-        !dir.join("blobs")
-            .join(format!("org={}", org.as_str()))
-            .exists(),
-        "tenant blob directory must be purged"
-    );
-
-    let kek = LocalLakeKek::open(&dir).unwrap();
-    let reopened_blobs = FilesystemBlobStore::open(&dir.join("blobs")).unwrap();
-    assert!(
-        LakeStore::open_with_local_key(&dir.join("lake-catalogue.sqlite3"), reopened_blobs, &kek,)
-            .is_err(),
-        "reopening lake after KEK destruction must fail closed"
-    );
-
-    let rel = SqliteRelationalStore::open(&dir.join("relational.sqlite3")).unwrap();
-    let read_ctx = TenantCtx::Single(ctx);
-    assert!(rel.list_devices(&read_ctx).unwrap().is_empty());
-    assert!(rel.list_findings(&read_ctx).unwrap().is_empty());
-    assert!(rel.list_users(&read_ctx).unwrap().is_empty());
-    assert!(rel.list_kv(&read_ctx, "server_state").unwrap().is_empty());
-
-    for path in [PEOPLE, FINDINGS, EXPORT, MUTATION] {
-        assert_eq!(
-            post(&console, path, "console", json!({})).await.0,
-            StatusCode::FORBIDDEN,
-            "deleted org must reject {path}"
-        );
-    }
-    let ingest = endpoint.request(
-        DEVICE_INGEST,
-        &json!({"deviceId": endpoint.id, "receipts": []}),
-        None,
-    );
-    let (status, body) = crate::device_auth_tests::post(&console, ingest).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert!(
-        body.to_string()
-            .contains(grdr_wire::device_request::DEVICE_NOT_ENROLLED),
-        "{body}"
-    );
-
-    let (status, fetched) = post(
-        &operator,
-        GET,
-        "operator",
-        json!({"organisationId": org.as_str()}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        fetched["organisation"]["state"],
-        "ORGANISATION_STATE_DELETED"
-    );
-    let record = app.organisation_directory.get(&org).unwrap().unwrap();
-    assert!(
-        record.lifecycle_audit.iter().any(|entry| {
-            entry.state == super::organisation::OrganisationState::Deleted
-                && entry.actor == "operator-admin"
-        }),
-        "operator lifecycle audit must record the deleting operator"
-    );
-
-    let (status, again) = post(
-        &operator,
-        DELETE,
-        "operator",
-        json!({"organisationId": org.as_str()}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{again}");
-    assert_eq!(again["organisation"]["state"], "ORGANISATION_STATE_DELETED");
-    drop(rel);
-    drop(console);
-    drop(operator);
-    drop(app);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
 async fn cross_organisation_isolation_across_approvals_incidents_rest_and_mcp() {
     let a = tenant("Alpha", "acc_a");
     let b = tenant("Beta", "acc_b");
@@ -1152,11 +886,23 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
                 &multi_op,
                 DELETE,
                 "operator",
-                json!({"organisationId": second.id.as_str()})
+                json!({"organisationId": second.id.as_str(), "confirmation": second.id.as_str()})
             )
             .await
             .0,
             StatusCode::OK
+        );
+        let window = i64::from(multi.limits.server.tenancy.deletion_cancel_window_days);
+        let past_window = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs((window + 1) * 86_400))
+            .unwrap();
+        assert_eq!(
+            multi
+                .operator_plane
+                .sweep_deletions(past_window)
+                .await
+                .unwrap(),
+            vec![second.id.clone()]
         );
         let (st, after_del_raw) = post(
             &multi_op,
@@ -1218,7 +964,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         "operator events must never enter tenant guard.audit"
     );
 
-    // 3. Suspend + delete primary org appends verifiable hash-chained operator audit.
+    // 3. Suspend + request deletion of the primary org appends verifiable hash-chained operator audit.
     assert_eq!(
         post(
             &operator,
@@ -1235,7 +981,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
             &operator,
             DELETE,
             "operator",
-            json!({"organisationId": app.org_id().as_str()})
+            json!({"organisationId": app.org_id().as_str(), "confirmation": app.org_id().as_str()})
         )
         .await
         .0,
@@ -1250,9 +996,10 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
     .await;
     assert_eq!(st, StatusCode::OK);
     let listed_after: ListDeploymentKeysResponse = serde_json::from_value(listed_after).unwrap();
-    assert!(
-        listed_after.keys.is_empty(),
-        "deleted org deployment key must be evicted from ListDeploymentKeys"
+    assert_eq!(
+        listed_after.keys.len(),
+        1,
+        "a deletion inside its cancel window keeps the organisation's deployment key"
     );
 
     let op_audit = app.operator_plane.audit_snapshot().unwrap();
@@ -1263,7 +1010,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         "operator.config.staged",
         "operator.drill.backup",
         "operator.organisation.suspended",
-        "operator.organisation.deleted",
+        "operator.organisation.deletion_requested",
     ] {
         assert!(
             op_audit

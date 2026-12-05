@@ -19780,6 +19780,30 @@
       "sealable": false
     },
     {
+      "path": "grdr.operator.v1alpha1.CancelOrganisationDeletionRequest.organisation_id",
+      "package": "grdr.operator.v1alpha1",
+      "message": "CancelOrganisationDeletionRequest",
+      "field": "organisation_id",
+      "number": 1,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.CancelOrganisationDeletionResponse.organisation",
+      "package": "grdr.operator.v1alpha1",
+      "message": "CancelOrganisationDeletionResponse",
+      "field": "organisation",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.operator.v1alpha1.CompatCheckEntry.agreed_capabilities",
       "package": "grdr.operator.v1alpha1",
       "message": "CompatCheckEntry",
@@ -20032,11 +20056,11 @@
       "sealable": false
     },
     {
-      "path": "grdr.operator.v1alpha1.CreateOrganisationRequest.provider_id",
+      "path": "grdr.operator.v1alpha1.CreateOrganisationRequest.request_id",
       "package": "grdr.operator.v1alpha1",
       "message": "CreateOrganisationRequest",
-      "field": "provider_id",
-      "number": 2,
+      "field": "request_id",
+      "number": 3,
       "data_class": "identifier",
       "content_kind": null,
       "commitment_class": "identifier",
@@ -20052,6 +20076,18 @@
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.DeleteOrganisationRequest.confirmation",
+      "package": "grdr.operator.v1alpha1",
+      "message": "DeleteOrganisationRequest",
+      "field": "confirmation",
+      "number": 2,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
       "policy_readable": false,
       "sealable": false
     },
@@ -20276,6 +20312,42 @@
       "package": "grdr.operator.v1alpha1",
       "message": "ListOperatorAuditResponse",
       "field": "page_info",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.ListOrganisationsRequest.page_size",
+      "package": "grdr.operator.v1alpha1",
+      "message": "ListOrganisationsRequest",
+      "field": "page_size",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.ListOrganisationsRequest.page_token",
+      "package": "grdr.operator.v1alpha1",
+      "message": "ListOrganisationsRequest",
+      "field": "page_token",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.ListOrganisationsResponse.next_page_token",
+      "package": "grdr.operator.v1alpha1",
+      "message": "ListOrganisationsResponse",
+      "field": "next_page_token",
       "number": 2,
       "data_class": "structural",
       "content_kind": null,
@@ -20692,6 +20764,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.operator.v1alpha1.OrganisationRecord.deletion_requested_by",
+      "package": "grdr.operator.v1alpha1",
+      "message": "OrganisationRecord",
+      "field": "deletion_requested_by",
+      "number": 8,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.operator.v1alpha1.OrganisationRecord.name",
       "package": "grdr.operator.v1alpha1",
       "message": "OrganisationRecord",
@@ -20724,6 +20808,18 @@
       "data_class": "identifier",
       "content_kind": null,
       "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.OrganisationRecord.shred_after",
+      "package": "grdr.operator.v1alpha1",
+      "message": "OrganisationRecord",
+      "field": "shred_after",
+      "number": 7,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
       "policy_readable": false,
       "sealable": false
     },
@@ -20792,6 +20888,30 @@
       "package": "grdr.operator.v1alpha1",
       "message": "ResetTargetBreakerResponse",
       "field": "target",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.ResumeOrganisationRequest.organisation_id",
+      "package": "grdr.operator.v1alpha1",
+      "message": "ResumeOrganisationRequest",
+      "field": "organisation_id",
+      "number": 1,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.operator.v1alpha1.ResumeOrganisationResponse.organisation",
+      "package": "grdr.operator.v1alpha1",
+      "message": "ResumeOrganisationResponse",
+      "field": "organisation",
       "number": 1,
       "data_class": "structural",
       "content_kind": null,

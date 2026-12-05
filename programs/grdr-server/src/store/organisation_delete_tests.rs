@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::path::Path;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use grdr_blob::FilesystemBlobStore;
+use grdr_comply::{HoldLifecycle, HoldNotice, HoldScope, HoldsLedger, PlaceHoldInput};
+use grdr_model::{
+    ActionAttempt, ActionClass, ControlPoint, Device, Finding, FindingClass, FindingLifecycle,
+    FindingSeverity, InstallProfile, SpanKind,
+};
+use grdr_ports::{BlobPort as _, OrgId, ProfileKind, SingleCtx, TenantPath};
+use grdr_proto::api::operator_organisation::{CANCEL_DELETION, DELETE, GET, RESUME, SUSPEND};
+use grdr_server_config::state_layout;
+use jiff::{SignedDuration, Timestamp};
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+use super::organisation::{Organisation, OrganisationDirectory, OrganisationState, OwnerOfRecord};
+use super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::users::DirectoryUserRecord;
+use super::{AppState, StorageBackend};
+use crate::auth::{DEVICE_INGEST, ServerSecurityConfig};
+
+const PEOPLE: &str = "/grdr.api.tenancy.v1alpha1.UserService/ListUsers";
+const FINDINGS: &str = "/grdr.api.response.v1alpha1.ResponseService/ListFindings";
+const EXPORT: &str = "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl";
+const MUTATION: &str = "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig";
+const ORGANISATION_SQLITE_FILES: &[&str] = &[
+    state_layout::RELATIONAL_FILE,
+    state_layout::JOBS_FILE,
+    state_layout::BUS_FILE,
+    state_layout::LAKE_CATALOGUE_FILE,
+    state_layout::OUTBOX_JOBS_FILE,
+];
+
+async fn call(router: &Router, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::post(path)
+        .header("content-type", "application/json")
+        .header("x-grdr-confirm", "confirmed")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn open_disk(dir: &Path) -> AppState {
+    AppState::init_with_profile(
+        ProfileKind::Embedded,
+        StorageBackend::Disk(dir.to_path_buf()),
+        false,
+        Some("Shred Co".into()),
+        None,
+    )
+    .unwrap()
+}
+
+async fn seed_tenant_data(app: &AppState, org: &OrgId) {
+    let now = Timestamp::now();
+    {
+        let mut store = app.inner.write().await;
+        store.devices.push(Device {
+            id: "dev_shred".into(),
+            hostname: "shred-host".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            install_profile: InstallProfile::Protected,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: Vec::new(),
+            mcp_servers: Vec::new(),
+            artifacts: Vec::new(),
+            user_id: Some("usr_shred".into()),
+            user_display: Some("Shred User".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
+        });
+        store.user_directory.push(DirectoryUserRecord {
+            id: "usr_shred".into(),
+            display_name: "Shred User".into(),
+            email: "shred@example.test".into(),
+            department: "sec".into(),
+            idp_source: String::new(),
+            pseudonym_id: "p_shred".into(),
+        });
+        store.findings.push(Finding {
+            organisation: Some(org.to_string()),
+            id: "fnd_shred".into(),
+            session_id: "ses_shred".into(),
+            device_id: "dev_shred".into(),
+            device_name: "shred-host".into(),
+            agent_name: "agent".into(),
+            class: FindingClass::Threat,
+            finding_class_other: None,
+            severity: FindingSeverity::High,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: "Shred Finding".into(),
+            summary: "Pending shred".into(),
+            target: "/tmp/secret".into(),
+            detected_at: now,
+        });
+        app.persist_store(&mut store).unwrap();
+    }
+    let attempt = ActionAttempt {
+        id: "att_shred".into(),
+        session_id: "ses_shred".into(),
+        device_id: "dev_shred".into(),
+        device_name: "shred-host".into(),
+        agent_name: "agent".into(),
+        action_class: ActionClass::Exec,
+        control_point: ControlPoint::Hook,
+        target: "echo hi".into(),
+        summary: "echo hi".into(),
+        timestamp: now,
+        user_id: Some("usr_shred".into()),
+        user_display: Some("Shred User".into()),
+        turn_index: 1,
+        span_id: Some("spn_shred".into()),
+        parent_span_id: None,
+        span_kind: SpanKind::ExecuteTool,
+        duration_ms: 5,
+        provenance: grdr_model::ProvenanceSource::Observed,
+        secondary_actions: Vec::new(),
+        skill_used: None,
+        compaction: false,
+    };
+    app.storage
+        .as_ref()
+        .unwrap()
+        .append_and_commit_event("dev_shred", &serde_json::to_vec(&attempt).unwrap())
+        .unwrap();
+    let _ = app.flush_lake(now.as_millisecond()).unwrap();
+}
+
+async fn set_legal_hold(app: &AppState, org: &OrgId, lifecycle: HoldLifecycle) {
+    let now = Timestamp::now();
+    let mut store = app.inner.write().await;
+    ensure_compliance_seeded(&mut store, now);
+    let compliance = store.surfaces.compliance.as_mut().unwrap();
+    if compliance.legal_holds.is_empty() {
+        let mut ledger = HoldsLedger::default();
+        let hold = ledger
+            .place_hold(PlaceHoldInput {
+                organisation: org.to_string(),
+                scope: HoldScope {
+                    pseudonyms: vec!["p_shred".into()],
+                    session_ids: vec!["ses_shred".into()],
+                    incident_id: None,
+                    classes: Vec::new(),
+                    from: None,
+                    to: None,
+                },
+                matter_ref: "matter-7".into(),
+                reason: "litigation".into(),
+                created_by: "counsel-a".into(),
+                approvers: vec!["counsel-a".into(), "counsel-b".into()],
+                created_at: now,
+                review_by: Timestamp::from_second(now.as_second() + 86_400).unwrap(),
+                notice: HoldNotice::Immediate,
+            })
+            .unwrap();
+        compliance.legal_holds.push(hold);
+    }
+    for hold in &mut compliance.legal_holds {
+        hold.lifecycle = lifecycle;
+    }
+    app.persist_store(&mut store).unwrap();
+}
+
+fn organisation_rows(dir: &Path, org: &OrgId) -> usize {
+    ORGANISATION_SQLITE_FILES
+        .iter()
+        .map(|name| dir.join(name))
+        .filter(|path| path.is_file())
+        .map(|path| {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            grdr_rel_sqlite::count_organisation_rows(&conn, org).unwrap()
+        })
+        .sum()
+}
+
+#[tokio::test]
+async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() {
+    let dir = std::env::temp_dir().join(format!("grdr-org-del-{}", uuid::Uuid::now_v7()));
+    // Shredding evicts the organisation from every delivery worker in the process, so it must
+    // not be the fixture organisation other tests run under.
+    std::fs::create_dir_all(&dir).unwrap();
+    let own =
+        Organisation::new("Shred Co", OwnerOfRecord::Customer, "operator-admin".into()).unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&own)
+        .unwrap();
+    let app = open_disk(&dir);
+    let org = app.org_id().clone();
+    assert_eq!(org, own.id);
+    seed_tenant_data(&app, &org).await;
+    let ctx = SingleCtx::new(org.clone());
+    FilesystemBlobStore::open(&dir.join(state_layout::BLOBS_DIR))
+        .unwrap()
+        .put(
+            &ctx,
+            &TenantPath::parse(&ctx, "evidence/secret.bin").unwrap(),
+            b"tenant-ciphertext",
+        )
+        .unwrap();
+    let tenant_blobs = dir
+        .join(state_layout::BLOBS_DIR)
+        .join(format!("org={}", org.as_str()));
+    assert!(organisation_rows(&dir, &org) > 0);
+
+    let security = ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    };
+    let operator =
+        crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
+    let console = crate::routes::build_console_router_with_security(app.clone(), None, security);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&app, "dev-shred-endpoint");
+    endpoint.enrol(&console, &app, "endpoint-shred").await;
+    let delete = json!({"organisationId": org.as_str(), "confirmation": org.as_str()});
+
+    // Missing typed confirmation, and a console credential, are refused.
+    let (status, body) = call(
+        &operator,
+        DELETE,
+        "operator",
+        json!({"organisationId": org.as_str()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("GRDR-ORG-0003"), "{body}");
+    assert_eq!(
+        call(&operator, DELETE, "console", delete.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // An active legal hold blocks the request and leaves everything in place.
+    set_legal_hold(&app, &org, HoldLifecycle::Active).await;
+    let (status, body) = call(&operator, DELETE, "operator", delete.clone()).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert!(body.to_string().contains("GRDR-ORG-0002"), "{body}");
+    let record = app.organisation_directory.get(&org).unwrap().unwrap();
+    assert_eq!(record.state, OrganisationState::Active);
+    assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
+    assert!(tenant_blobs.is_dir());
+
+    // Released: the request schedules deletion and nothing is destroyed yet.
+    set_legal_hold(&app, &org, HoldLifecycle::Released).await;
+    let (status, body) = call(&operator, DELETE, "operator", delete.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_DELETING");
+    assert!(
+        !body["organisation"]["shredAfter"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
+
+    // `deleting` behaves as suspended: the owner can still read and export, not change.
+    assert_eq!(
+        call(&console, PEOPLE, "console", json!({})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&console, EXPORT, "console", json!({})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&console, MUTATION, "console", json!({})).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    // A shred inside the cancel window is refused.
+    let early = app
+        .operator_plane
+        .shred_organisation(&org, Timestamp::now())
+        .await
+        .unwrap_err();
+    assert_eq!(early.reason(), "ORGANISATION_LIFECYCLE_PRECONDITION");
+    assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
+
+    // Cancel restores the previous state; suspend and resume round-trip.
+    let (status, body) = call(
+        &operator,
+        CANCEL_DELETION,
+        "operator",
+        json!({"organisationId": org.as_str()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_ACTIVE");
+    let (_, body) = call(
+        &operator,
+        SUSPEND,
+        "operator",
+        json!({"organisationId": org.as_str()}),
+    )
+    .await;
+    assert_eq!(
+        body["organisation"]["state"],
+        "ORGANISATION_STATE_SUSPENDED"
+    );
+    let (_, body) = call(
+        &operator,
+        RESUME,
+        "operator",
+        json!({"organisationId": org.as_str()}),
+    )
+    .await;
+    assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_ACTIVE");
+
+    // Past the window the sweep shreds: key first, then rows in every file, blobs and keys.
+    let (status, _) = call(&operator, DELETE, "operator", delete.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let window = i64::from(app.limits.server.tenancy.deletion_cancel_window_days);
+    let later = Timestamp::now()
+        .checked_add(SignedDuration::from_secs((window + 1) * 86_400))
+        .unwrap();
+    let shredded = app.operator_plane.sweep_deletions(later).await.unwrap();
+    assert_eq!(shredded, vec![org.clone()]);
+    assert!(
+        !dir.join(state_layout::LAKE_KEK_FILE).exists(),
+        "KEK must be shredded"
+    );
+    assert!(
+        dir.join("lake.kek.destroyed").is_file(),
+        "tombstone blocks key regeneration"
+    );
+    assert!(!dir.join(state_layout::SIGNING_KEY_FILE).exists());
+    assert!(!dir.join(state_layout::RESPOND_FILE).exists());
+    assert!(!tenant_blobs.exists(), "tenant blobs must be purged");
+    assert_eq!(
+        organisation_rows(&dir, &org),
+        0,
+        "no organisation row may remain in any file"
+    );
+
+    let (_, fetched) = call(
+        &operator,
+        GET,
+        "operator",
+        json!({"organisationId": org.as_str()}),
+    )
+    .await;
+    assert_eq!(
+        fetched["organisation"]["state"],
+        "ORGANISATION_STATE_DELETED"
+    );
+    let audit = app.operator_plane.audit_snapshot().unwrap();
+    for kind in [
+        "operator.organisation.deletion_requested",
+        "operator.organisation.deletion_cancelled",
+        "operator.organisation.shred_started",
+        "operator.organisation.deleted",
+    ] {
+        assert!(
+            audit
+                .iter()
+                .any(|entry| entry.kind == kind && entry.actor == "operator-admin"),
+            "missing {kind}"
+        );
+    }
+    let seq_of = |kind: &str| audit.iter().find(|e| e.kind == kind).map(|e| e.seq);
+    let started = seq_of("operator.organisation.shred_started");
+    let deleted = seq_of("operator.organisation.deleted");
+    assert!(started < deleted, "the intent is written before the shred");
+
+    for path in [PEOPLE, FINDINGS, EXPORT, MUTATION] {
+        assert_eq!(
+            call(&console, path, "console", json!({})).await.0,
+            StatusCode::FORBIDDEN,
+            "deleted org must reject {path}"
+        );
+    }
+    let ingest = endpoint.request(
+        DEVICE_INGEST,
+        &json!({"deviceId": endpoint.id, "receipts": []}),
+        None,
+    );
+    let (status, body) = crate::device_auth_tests::post(&console, ingest).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The server starts again on the shredded install with only the Operator Plane serving it,
+    // and recreates no key or tenant file.
+    drop(console);
+    drop(operator);
+    drop(app);
+    let restarted = open_disk(&dir);
+    assert_eq!(restarted.org_id(), &org);
+    assert!(restarted.storage.is_none());
+    assert!(!dir.join(state_layout::LAKE_KEK_FILE).exists());
+    assert!(!dir.join(state_layout::SIGNING_KEY_FILE).exists());
+    let security = ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    };
+    let operator = crate::routes::build_operator_router_with_security(
+        restarted.clone(),
+        None,
+        security.clone(),
+    );
+    let console =
+        crate::routes::build_console_router_with_security(restarted.clone(), None, security);
+    let (status, fetched) = call(
+        &operator,
+        GET,
+        "operator",
+        json!({"organisationId": org.as_str()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        fetched["organisation"]["state"],
+        "ORGANISATION_STATE_DELETED"
+    );
+    assert_eq!(
+        call(&console, PEOPLE, "console", json!({})).await.0,
+        StatusCode::FORBIDDEN
+    );
+    drop(console);
+    drop(operator);
+    drop(restarted);
+    let _ = std::fs::remove_dir_all(&dir);
+}

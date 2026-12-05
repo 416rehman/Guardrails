@@ -181,6 +181,16 @@ impl ApiError {
                     "PRECONDITION_CONFLICT",
                     ErrorClass::Conflict,
                 )
+            } else if matches!(
+                err.code.as_str(),
+                crate::store::organisation::CODE_ORGANISATION_SHRED_EARLY
+                    | crate::store::organisation::CODE_ORGANISATION_HELD
+            ) {
+                (
+                    ConnectCode::FailedPrecondition,
+                    "ORGANISATION_LIFECYCLE_PRECONDITION",
+                    ErrorClass::Conflict,
+                )
             } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
                 (
                     ConnectCode::PermissionDenied,

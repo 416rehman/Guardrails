@@ -1297,7 +1297,7 @@ fn postgres_role_verification_and_wire_purge_cover_outbox_schedule_and_bus_messa
         srv.join().unwrap();
     }
 
-    // 2. Empty role-check rows pass verify_tenant_role and purge_organisation sends full SQL set.
+    // 2. Empty role-check rows pass verify_tenant_role and purge_organisation derives its tables from the schema.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let srv_cfg = Arc::clone(&pki.server_config);
@@ -1343,16 +1343,13 @@ fn postgres_role_verification_and_wire_purge_cover_outbox_schedule_and_bus_messa
     assert!(
         queries
             .iter()
-            .any(|q| q.contains("DELETE FROM grdr_job_step WHERE organisation_id = $1"))
+            .any(|q| q.contains("pg_catalog.pg_constraint")
+                && q.contains("attname = 'organisation_id'")
+                && q.contains("relname <> 'organisation'")),
+        "purge_organisation must derive its tables from the schema"
     );
     assert!(
-        queries
-            .iter()
-            .any(|q| q.contains("DELETE FROM delegation_snapshot WHERE organisation_id = $1"))
-    );
-    assert!(
-        queries
-            .iter()
-            .any(|q| q.contains("SELECT to_regclass('bus_message')::text"))
+        !queries.iter().any(|q| q.starts_with("DELETE")),
+        "a schema with no organisation-keyed tables deletes nothing"
     );
 }

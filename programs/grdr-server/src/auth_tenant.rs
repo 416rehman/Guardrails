@@ -19,9 +19,7 @@ pub(crate) fn check_console_admission(app: &AppState, request: &Request) -> Resu
     }
     match app.organisation_directory.get(app.org_id()) {
         Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
-        Ok(Some(org)) if org.state == OrganisationState::Suspended && suspended_route(request) => {
-            Ok(())
-        }
+        Ok(Some(org)) if restricted(org.state) && suspended_route(request) => Ok(()),
         Ok(_) => Err(crate::rpc::permission_denied_err(
             "This operation is unavailable for the organisation's current state.",
             "Check the organisation's lifecycle state.",
@@ -38,7 +36,7 @@ pub(crate) fn check_device_admission(
     match app.organisation_directory.get(app.org_id()) {
         Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
         Ok(Some(org))
-            if org.state == OrganisationState::Suspended
+            if restricted(org.state)
                 && !has_enrol_token
                 && matches!(
                     path,
@@ -53,6 +51,14 @@ pub(crate) fn check_device_admission(
         )),
         Err(error) => Err(ApiError::from_coded(error)),
     }
+}
+
+/// `deleting` behaves as `suspended` so the owner can still read and export (design 21 s13).
+fn restricted(state: OrganisationState) -> bool {
+    matches!(
+        state,
+        OrganisationState::Suspended | OrganisationState::Deleting
+    )
 }
 
 fn suspended_route(request: &Request) -> bool {

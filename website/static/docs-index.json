@@ -11,8 +11,8 @@
     {
       "path": "docs/product/embed/port-contracts.md",
       "title": "Port Contracts and Workspace Layers",
-      "sha256": "60f444ffc539527ff6779add1ae7aba4b351486a60107a5b97862989fd064396",
-      "bytes": 2076
+      "sha256": "ffdb6687854108b4b0dbe7ee05d215927c121bde805be9d2faeb15a752cb742c",
+      "bytes": 2036
     },
     {
       "path": "docs/product/how-to/configure-hooks-and-mcp.md",
@@ -41,8 +41,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "653134e455579e821058c54c1afa7312c51fff7c0d3f21431ebae816b7dac31e",
-      "bytes": 4893
+      "sha256": "8a8449e29e24f4a30f1bf9defa24bc7fba127b39ebc3c1f3767906647e5ee211",
+      "bytes": 4844
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -190,21 +190,21 @@
     },
     {
       "path": "docs/training/operator-lab.md",
-      "title": "Lab 2: Operator Split-Plane, Recovery Drills, and SaaS Cells",
-      "sha256": "e778b5011958dd91ff96ac343179a71a5e33be28db53704ef664e0b39a5f4521",
-      "bytes": 893
+      "title": "Lab 2: Operator Split-Plane and Recovery Drills",
+      "sha256": "bc829015f162eb3de63c99b70eca27b653ace265d28fc2b3372c9a5702a985d1",
+      "bytes": 652
     },
     {
       "path": "docs/training/README.md",
       "title": "Guardrails ADR Training Labs",
-      "sha256": "bd653db273f5a4f52922cd48298b0a514099f3d7c49796ce13b72fa548fbcd0b",
-      "bytes": 524
+      "sha256": "d187c85c4c2d2cf5a00fdb0149bd8838c4df151b4a7d752a56feb81e8ac1d6ad",
+      "bytes": 454
     },
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "70a77bcd81df432f0f7d7a4127e0a95c22d5cea4a1c1affb4f99fa7f229c6552",
-      "bytes": 44705
+      "sha256": "08cc0ec59a49fce79238a868657260a90dfa727a13bd1cafcd65ad47d3fd8b7a",
+      "bytes": 45046
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

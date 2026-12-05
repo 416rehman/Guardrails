@@ -16,12 +16,14 @@ use uuid::Uuid;
 use super::StoreData;
 
 const MAX_NAME_BYTES: usize = 128;
+pub(crate) const CODE_ORGANISATION_SHRED_EARLY: &str = "GRDR-ORG-0001";
+pub(crate) const CODE_ORGANISATION_HELD: &str = "GRDR-ORG-0002";
+pub(crate) const CODE_ORGANISATION_CONFIRMATION: &str = "GRDR-ORG-0003";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum OwnerOfRecord {
     Customer,
-    Provider(String),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -33,6 +35,36 @@ pub(crate) struct Organisation {
     pub created_by: String,
     pub created_at: Timestamp,
     pub lifecycle_audit: Vec<LifecycleAudit>,
+    #[serde(default)]
+    pub deletion: Option<PendingDeletion>,
+    /// The client request that created the organisation, so a retried create returns it.
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+/// A deletion the owner can still export from and cancel until `shred_after` (design 21 s13).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct PendingDeletion {
+    pub requested_by: String,
+    pub requested_at: Timestamp,
+    pub shred_after: Timestamp,
+    pub resume_state: OrganisationState,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LifecycleChange {
+    Suspend,
+    Resume,
+    RequestDeletion { shred_after: Timestamp },
+    CancelDeletion,
+    Shred { now: Timestamp },
+}
+
+/// Where the bootstrap organisation name may come from when none is configured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BootstrapNaming {
+    ConfiguredOnly,
+    MachineNameFallback,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -69,33 +101,99 @@ impl Organisation {
             created_by,
             created_at: Timestamp::now(),
             lifecycle_audit: Vec::new(),
+            deletion: None,
+            request_id: None,
         })
     }
 
-    fn bootstrap_record(name: Option<String>) -> Result<Self, CodedError> {
+    fn bootstrap_record(name: Option<String>, naming: BootstrapNaming) -> Result<Self, CodedError> {
+        let machine_name = || {
+            std::env::var("COMPUTERNAME")
+                .ok()
+                .or_else(|| std::env::var("HOSTNAME").ok())
+                .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        };
         let name = name
-            .or_else(|| std::env::var("COMPUTERNAME").ok())
-            .or_else(|| std::env::var("HOSTNAME").ok())
-            .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                (naming == BootstrapNaming::MachineNameFallback)
+                    .then(machine_name)
+                    .flatten()
+            })
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| {
                 CodedError::new(
                     CODE_TENANT_INVALID_ID,
                     "An organisation name is required at first start.",
-                    "Set --organisation-name or GRDR_ORGANISATION_NAME.",
+                    "Set GRDR_ORGANISATION_NAME or --organisation-name.",
                 )
             })?;
-        let org = Self::new(
+        Self::new(
             &name,
             OwnerOfRecord::Customer,
             "deployment-bootstrap".into(),
-        )?;
-        #[cfg(test)]
-        let org = Self {
-            id: OrgId::new(super::organisation_tests::FIXTURE_ID)?,
-            ..org
-        };
-        Ok(org)
+        )
+    }
+
+    /// Whether the organisation's tenant storage may be opened and served.
+    pub(crate) fn has_tenant_data(&self) -> bool {
+        self.state != OrganisationState::Deleted
+    }
+
+    fn apply(&self, change: LifecycleChange, actor: &str) -> Result<Option<Self>, CodedError> {
+        use OrganisationState::{Active, Deleted, Deleting, Suspended};
+        let mut next = self.clone();
+        match (change, self.state) {
+            (LifecycleChange::Suspend, Suspended)
+            | (LifecycleChange::Resume, Active)
+            | (LifecycleChange::RequestDeletion { .. }, Deleting)
+            | (LifecycleChange::Shred { .. }, Deleted) => return Ok(None),
+            (LifecycleChange::Suspend, Active) => next.state = Suspended,
+            (LifecycleChange::Resume, Suspended) => next.state = Active,
+            (LifecycleChange::RequestDeletion { shred_after }, Active | Suspended) => {
+                next.state = Deleting;
+                next.deletion = Some(PendingDeletion {
+                    requested_by: actor.into(),
+                    requested_at: Timestamp::now(),
+                    shred_after,
+                    resume_state: self.state,
+                });
+            }
+            (LifecycleChange::CancelDeletion, Deleting) => {
+                next.state = self
+                    .deletion
+                    .as_ref()
+                    .map_or(Suspended, |pending| pending.resume_state);
+                next.deletion = None;
+            }
+            (LifecycleChange::Shred { now }, Deleting) => {
+                if self
+                    .deletion
+                    .as_ref()
+                    .is_none_or(|pending| now < pending.shred_after)
+                {
+                    return Err(CodedError::new(
+                        CODE_ORGANISATION_SHRED_EARLY,
+                        "The organisation is still inside its deletion cancel window.",
+                        "Wait until the shred date shown on the organisation, or cancel the deletion.",
+                    ));
+                }
+                next.state = Deleted;
+            }
+            _ => {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_CONFLICT,
+                    "The requested organisation state transition is unavailable.",
+                    "Check the current organisation state before continuing.",
+                ));
+            }
+        }
+        next.lifecycle_audit.push(LifecycleAudit {
+            actor: actor.into(),
+            state: next.state,
+            time: Timestamp::now(),
+        });
+        Ok(Some(next))
     }
 }
 
@@ -155,11 +253,15 @@ impl OrganisationDirectory {
         Ok(Self::Embedded(Mutex::new(conn)))
     }
 
-    pub(crate) fn bootstrap(&self, name: Option<String>) -> Result<Organisation, CodedError> {
+    pub(crate) fn bootstrap(
+        &self,
+        name: Option<String>,
+        naming: BootstrapNaming,
+    ) -> Result<Organisation, CodedError> {
         if let Some(org) = self.initial()? {
             return Ok(org);
         }
-        let org = Organisation::bootstrap_record(name)?;
+        let org = Organisation::bootstrap_record(name, naming)?;
         self.insert_initial(&org)?;
         self.initial()?
             .ok_or_else(|| storage_error("bootstrap record is missing"))
@@ -252,43 +354,24 @@ impl OrganisationDirectory {
         }
     }
 
-    pub(crate) fn transition(
+    pub(crate) fn change(
         &self,
         org: &OrgId,
-        next: OrganisationState,
+        change: LifecycleChange,
         actor: &str,
     ) -> Result<Organisation, CodedError> {
-        let mut record = self.get(org)?.ok_or_else(|| {
+        let record = self.get(org)?.ok_or_else(|| {
             CodedError::new(
                 grdr_model::error::CODE_NOT_FOUND,
                 "Organisation does not exist.",
                 "Check the organisation identifier.",
             )
         })?;
-        if record.state == next {
+        let Some(next) = record.apply(change, actor)? else {
             return Ok(record);
-        }
-        if !matches!(
-            (record.state, next),
-            (OrganisationState::Active, OrganisationState::Suspended)
-                | (OrganisationState::Suspended, OrganisationState::Deleting)
-                | (OrganisationState::Deleting, OrganisationState::Deleted)
-        ) {
-            return Err(CodedError::new(
-                grdr_model::error::CODE_CONFLICT,
-                "The requested organisation state transition is unavailable.",
-                "Check the current organisation state before continuing.",
-            ));
-        }
-
+        };
         let previous = serde_json::to_string(&record).map_err(storage_error)?;
-        record.state = next;
-        record.lifecycle_audit.push(LifecycleAudit {
-            actor: actor.into(),
-            state: next,
-            time: Timestamp::now(),
-        });
-        let updated = serde_json::to_string(&record).map_err(storage_error)?;
+        let updated = serde_json::to_string(&next).map_err(storage_error)?;
         let applied = match self {
             Self::Embedded(conn) => lock(conn)?.execute(
                 "UPDATE organisation SET record = ?3 WHERE organisation_id = ?1 AND record = ?2",
@@ -303,7 +386,7 @@ impl OrganisationDirectory {
                 "Read the current organisation state and retry.",
             ));
         }
-        Ok(record)
+        Ok(next)
     }
 
     #[cfg(test)]

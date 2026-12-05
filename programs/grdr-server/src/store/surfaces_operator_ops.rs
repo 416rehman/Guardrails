@@ -30,6 +30,29 @@ use super::surfaces_types::{
     BackupDrillStateRecord, DrillLifecycle, TargetHealthLifecycle, TargetHealthRecord,
 };
 
+/// The delivery targets the Operator Plane can probe: id, name, tier and tier label. A target
+/// appears in Health only after a real probe has measured it.
+const PROBED_TARGETS: &[(&str, &str, u32, &str)] = &[
+    (
+        "target-relational",
+        "Primary relational store",
+        0,
+        "Tier 0 core",
+    ),
+    (
+        "target-lake-blob",
+        "Encrypted archive & blob lake",
+        1,
+        "Tier 1 storage",
+    ),
+    (
+        "target-otlp-fanout",
+        "OTLP telemetry fan-out",
+        2,
+        "Tier 2 exporter",
+    ),
+];
+
 impl OperatorPlaneState {
     pub async fn run_upgrade_preflight(
         &self,
@@ -76,33 +99,9 @@ impl OperatorPlaneState {
         let needle = target_id.trim();
         let mut guard = self.write_data()?;
 
-        let probe_ok: Result<(), String> = match needle {
-            "target-relational" => match self
-                .persist_data(&guard)
-                .and_then(|()| self.organisation_directory.list().map(|_| ()))
-            {
-                Ok(()) => Ok(()),
-                Err(e) => Err(format!(
-                    "Operator relational & directory check failed: {}",
-                    e.message
-                )),
-            },
-            "target-lake-blob" => probe_infrastructure_blob_target(self),
-            "target-otlp-fanout" => {
-                if !guard.governance.current.otlp_enabled {
-                    Err("OTLP fan-out exporter is disabled in runtime configuration".to_owned())
-                } else {
-                    Ok(())
-                }
-            }
-            _ => Err(format!("Unknown delivery target `{needle}`")),
-        };
-
-        let idx = guard
-            .governance
-            .targets
+        let &(id, name, tier, kind) = PROBED_TARGETS
             .iter()
-            .position(|t| t.id == needle)
+            .find(|(id, ..)| *id == needle)
             .ok_or_else(|| {
                 CodedError::new(
                     CODE_NOT_FOUND,
@@ -110,6 +109,39 @@ impl OperatorPlaneState {
                     "Pick a registered target in Health.",
                 )
             })?;
+        let probe_ok: Result<(), String> = match id {
+            "target-relational" => self
+                .persist_data(&guard)
+                .and_then(|()| self.organisation_directory.list().map(|_| ()))
+                .map_err(|e| {
+                    format!(
+                        "Operator relational & directory check failed: {}",
+                        e.message
+                    )
+                }),
+            "target-lake-blob" => probe_infrastructure_blob_target(self),
+            _ if guard.governance.current.otlp_enabled => Ok(()),
+            _ => Err("OTLP fan-out exporter is disabled in runtime configuration".to_owned()),
+        };
+
+        let idx = match guard.governance.targets.iter().position(|t| t.id == id) {
+            Some(idx) => idx,
+            None => {
+                guard.governance.targets.push(TargetHealthRecord {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    tier,
+                    kind: kind.to_owned(),
+                    status: TargetHealthLifecycle::Healthy,
+                    circuit_state: "closed".to_owned(),
+                    failure_count: 0,
+                    latency_ms: 0,
+                    detail: String::new(),
+                    last_checked_at: String::new(),
+                });
+                guard.governance.targets.len().saturating_sub(1)
+            }
+        };
 
         let elapsed_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
         let updated = {

@@ -237,6 +237,7 @@ pub(crate) async fn start_runtime_services(
         error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
         return Err(ExitCode::FAILURE);
     }
+    state.operator_plane.start_deletion_sweep();
     start_ingest_workers(state)
 }
 

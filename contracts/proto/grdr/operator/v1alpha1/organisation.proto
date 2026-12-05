@@ -15,7 +15,7 @@ enum OrganisationState {
   ORGANISATION_STATE_ACTIVE = 1 [(grdr.common.v1alpha1.wire_name) = "active"];
   // Routine changes and endpoint enrolment are suspended.
   ORGANISATION_STATE_SUSPENDED = 2 [(grdr.common.v1alpha1.wire_name) = "suspended"];
-  // Erasure has started.
+  // Deletion is scheduled: the owner can still read, export and cancel until the shred date.
   ORGANISATION_STATE_DELETING = 3 [(grdr.common.v1alpha1.wire_name) = "deleting"];
   // Erasure has completed and the identifier remains reserved.
   ORGANISATION_STATE_DELETED = 4 [(grdr.common.v1alpha1.wire_name) = "deleted"];
@@ -35,6 +35,10 @@ message OrganisationRecord {
   string created_by = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   // RFC 3339 time when the organisation was created.
   string created_at = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time after which a deleting organisation is shredded; empty unless deleting.
+  string shred_after = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Principal that requested the deletion; empty unless deleting or deleted.
+  string deletion_requested_by = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -42,8 +46,10 @@ message OrganisationRecord {
 message CreateOrganisationRequest {
   // Name shown to administrators.
   string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Owning provider identifier for provider-originated organisations.
-  string provider_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 2;
+  reserved "provider_id";
+  // Client-chosen identifier; a retry with the same value returns the organisation it created.
+  string request_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -65,16 +71,40 @@ message SuspendOrganisationRequest {
 message DeleteOrganisationRequest {
   // Identifier allocated when the organisation was created.
   string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // The organisation identifier typed again to confirm the deletion.
+  string confirmation = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
-// Reads the organisation directory for the deployment.
-message ListOrganisationsRequest {}
+// Identifies the suspended organisation to make active again.
+message ResumeOrganisationRequest {
+  // Identifier allocated when the organisation was created.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Identifies the deleting organisation whose deletion is withdrawn.
+message CancelOrganisationDeletionRequest {
+  // Identifier allocated when the organisation was created.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Reads one page of the organisation directory for the deployment.
+message ListOrganisationsRequest {
+  // Most records to return; the server default applies when zero.
+  int32 page_size = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Token from the previous page; empty for the first page.
+  string page_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
 
 // Organisations registered in the deployment.
 message ListOrganisationsResponse {
   // Directory records ordered by organisation identifier.
   repeated OrganisationRecord organisations = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Token for the next page; empty on the last page.
+  string next_page_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -99,9 +129,23 @@ message SuspendOrganisationResponse {
   reserved 900 to 999;
 }
 
-// The tombstone directory record after deletion.
+// The directory record once the deletion is scheduled.
 message DeleteOrganisationResponse {
+  // Organisation lifecycle metadata, in the deleting state with its shred date.
+  OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The directory record after resumption.
+message ResumeOrganisationResponse {
   // Organisation lifecycle metadata.
+  OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The directory record after the deletion is withdrawn.
+message CancelOrganisationDeletionResponse {
+  // Organisation lifecycle metadata, back in the state it had before the deletion request.
   OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
@@ -142,8 +186,25 @@ service OrganisationService {
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
-  // Suspends if active, destroys cryptographic keys, and purges stored rows and blobs.
+  // Makes a suspended organisation active again.
+  rpc ResumeOrganisation(ResumeOrganisationRequest) returns (ResumeOrganisationResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Schedules deletion: the organisation turns read-only and is shredded, key first, once the
+  // cancel window ends and no legal hold pins it.
   rpc DeleteOrganisation(DeleteOrganisationRequest) returns (DeleteOrganisationResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Withdraws a scheduled deletion before the shred date.
+  rpc CancelOrganisationDeletion(CancelOrganisationDeletionRequest) returns (CancelOrganisationDeletionResponse) {
     option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;

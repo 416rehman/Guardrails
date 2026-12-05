@@ -12,6 +12,9 @@ pub const GET: &str = "/grdr.operator.v1alpha1.OrganisationService/GetOrganisati
 pub const LIST: &str = "/grdr.operator.v1alpha1.OrganisationService/ListOrganisations";
 pub const SUSPEND: &str = "/grdr.operator.v1alpha1.OrganisationService/SuspendOrganisation";
 pub const DELETE: &str = "/grdr.operator.v1alpha1.OrganisationService/DeleteOrganisation";
+pub const RESUME: &str = "/grdr.operator.v1alpha1.OrganisationService/ResumeOrganisation";
+pub const CANCEL_DELETION: &str =
+    "/grdr.operator.v1alpha1.OrganisationService/CancelOrganisationDeletion";
 
 pub const METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
@@ -64,8 +67,32 @@ pub const METHODS: &[MethodDescriptor] = &[
     },
     MethodDescriptor {
         service: SERVICE,
+        method: "ResumeOrganisation",
+        path: RESUME,
+        idempotency: IdempotencyLevel::Unknown,
+        scope: "operator:organisation:write",
+        audit: AuditClass::Mutation,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::Consequence,
+        mcp_exposed: false,
+        collection: None,
+    },
+    MethodDescriptor {
+        service: SERVICE,
         method: "DeleteOrganisation",
         path: DELETE,
+        idempotency: IdempotencyLevel::Unknown,
+        scope: "operator:organisation:write",
+        audit: AuditClass::Mutation,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::Typed,
+        mcp_exposed: false,
+        collection: None,
+    },
+    MethodDescriptor {
+        service: SERVICE,
+        method: "CancelOrganisationDeletion",
+        path: CANCEL_DELETION,
         idempotency: IdempotencyLevel::Unknown,
         scope: "operator:organisation:write",
         audit: AuditClass::Mutation,
@@ -116,6 +143,12 @@ pub struct OrganisationRecord {
     #[prost(string, tag = "6")]
     #[serde(alias = "created_at")]
     pub created_at: String,
+    #[prost(string, tag = "7")]
+    #[serde(alias = "shred_after")]
+    pub shred_after: String,
+    #[prost(string, tag = "8")]
+    #[serde(alias = "deletion_requested_by")]
+    pub deletion_requested_by: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -123,9 +156,9 @@ pub struct OrganisationRecord {
 pub struct CreateOrganisationRequest {
     #[prost(string, tag = "1")]
     pub name: String,
-    #[prost(string, tag = "2")]
-    #[serde(alias = "provider_id")]
-    pub provider_id: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "request_id")]
+    pub request_id: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -146,13 +179,23 @@ pub struct SuspendOrganisationRequest {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ListOrganisationsRequest {}
+pub struct ListOrganisationsRequest {
+    #[prost(int32, tag = "1")]
+    #[serde(alias = "page_size")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "page_token")]
+    pub page_token: String,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ListOrganisationsResponse {
     #[prost(message, repeated, tag = "1")]
     pub organisations: Vec<OrganisationRecord>,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "next_page_token")]
+    pub next_page_token: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -182,6 +225,38 @@ pub struct DeleteOrganisationRequest {
     #[prost(string, tag = "1")]
     #[serde(alias = "organisation_id")]
     pub organisation_id: String,
+    #[prost(string, tag = "2")]
+    pub confirmation: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ResumeOrganisationRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "organisation_id")]
+    pub organisation_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CancelOrganisationDeletionRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "organisation_id")]
+    pub organisation_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ResumeOrganisationResponse {
+    #[prost(message, optional, tag = "1")]
+    pub organisation: Option<OrganisationRecord>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CancelOrganisationDeletionResponse {
+    #[prost(message, optional, tag = "1")]
+    pub organisation: Option<OrganisationRecord>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

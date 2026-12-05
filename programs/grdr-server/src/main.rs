@@ -57,6 +57,7 @@ use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::Transport;
 
 const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
+const OPERATOR_POSTGRES_DSN_ENV: &str = "GRDR_OPERATOR_POSTGRES_DSN";
 pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 
 #[derive(Parser)]
@@ -79,9 +80,6 @@ struct Args {
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<SecretToken>,
-
-    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN", hide_env_values = true)]
-    operator_postgres_dsn: Option<String>,
 
     /// Read a separate PostgreSQL migration DSN from stdin at boot.
     #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
@@ -248,6 +246,11 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    // D-59: the directory role's credential comes from the environment, never from argv.
+    let operator_postgres_dsn = std::env::var(OPERATOR_POSTGRES_DSN_ENV)
+        .ok()
+        .filter(|dsn| !dsn.trim().is_empty())
+        .map(zeroize::Zeroizing::new);
     let mut state = match AppState::init_with_boot_trust_and_org(
         profile,
         backend,
@@ -255,7 +258,7 @@ async fn main() -> ExitCode {
         ca_pem.as_deref(),
         bus_credentials.as_deref().map(String::as_str),
         args.organisation_name,
-        args.operator_postgres_dsn.as_deref(),
+        operator_postgres_dsn.as_deref().map(String::as_str),
     ) {
         Ok(s) => s,
         Err(err) => {

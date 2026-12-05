@@ -90,7 +90,7 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 
 At first start, the server saves a generated organisation ID. Set `--organisation-name` or `GRDR_ORGANISATION_NAME` to name the organisation. If you omit the name on a standalone machine, the server uses its host name. Embedded storage holds one organisation.
 
-With PostgreSQL, run the database migrations with the schema owner and configure `--operator-postgres-dsn` or `GRDR_OPERATOR_POSTGRES_DSN` for the organisation directory. Grant that role `SELECT`, `INSERT` and `UPDATE` on `organisation`. Give the Console database role access to its application tables. Use separate low-privilege roles for the two connections. In Helm, set the directory connection string using `storage.database.operatorUrlKey` in the database Secret.
+With PostgreSQL, run the database migrations with the schema owner and set `GRDR_OPERATOR_POSTGRES_DSN` for the organisation directory (it is never read from the command line). Grant that role `SELECT`, `INSERT` and `UPDATE` on `organisation`. Give the Console database role access to its application tables. Use separate low-privilege roles for the two connections. In Helm, set the directory connection string using `storage.database.operatorUrlKey` in the database Secret.
 
 Use `grdr.operator.v1alpha1.OrganisationService` on the Operator listener to create, list, inspect or suspend organisations. The bootstrap Console and enrolment credentials are bound to the first organisation. To give another organisation access, list its generated ID as `tenant` on a Console principal in `--principals-file`. When an organisation is suspended, its Console changes and new enrolments are refused. Sensors continue to enforce cached policy.
 

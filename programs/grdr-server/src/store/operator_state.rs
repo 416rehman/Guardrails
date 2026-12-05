@@ -14,9 +14,8 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
-use uuid::Uuid;
 
-use grdr_crypto::{AeadKey, SigningKeypair, domain_sha256_hex, load_or_create_keypair, sha256_hex};
+use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::{CODE_NOT_FOUND, CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::proto_conv::server_health_to_proto;
 use grdr_model::{CodedError, IdentityMode, TrustedKeyInfo};
@@ -29,20 +28,21 @@ use crate::aip::revision::RevisionTable;
 use crate::auth::AuthContext;
 use crate::rpc::RpcState;
 
+pub(crate) use super::operator_audit::{
+    OperatorAuditEntry, append_operator_audit, verify_operator_audit_chain,
+};
+
 use super::kv::{DurableKv, Expect, KvError, ProcessMap};
 use super::organisation::{OrganisationDirectory, OrganisationState};
 use super::persistence::EmbeddedStorage;
 use super::surfaces_types::{
-    BackupDrillStateRecord, ConfigRevLifecycle, DrillLifecycle, OperatorConfigSnapshot,
-    OperatorGovernanceState, OperatorRevisionRecord, TargetHealthLifecycle, TargetHealthRecord,
+    ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState, OperatorRevisionRecord,
 };
 use super::{AppState, LiveStreamTicket, StorageBackend, StoreData};
 
 const NS_OPERATOR_BIOS: &str = "operator.bios";
 const KEY_OPERATOR_STATE: &str = "state";
 const OPERATOR_COOKIE_REALM: &str = "bff.operator.v1";
-const OPERATOR_AUDIT_DOMAIN: &str = "grdr.operator.audit.v1";
-const GENESIS_AUDIT_HASH: &str = "genesis";
 
 pub(crate) trait TenantPurgeControl: Send + Sync {
     fn release_and_clear<'a>(
@@ -54,20 +54,12 @@ pub(crate) trait TenantPurgeControl: Send + Sync {
         &'a self,
         org: &'a OrgId,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
-}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperatorAuditEntry {
-    pub seq: u64,
-    pub id: String,
-    pub timestamp: Timestamp,
-    pub realm: String,
-    pub kind: String,
-    pub actor: String,
-    pub target: String,
-    pub summary: String,
-    pub prev_hash: String,
-    pub hash: String,
+    /// Legal holds of an organisation whose records live only in this process's memory.
+    fn legal_holds<'a>(
+        &'a self,
+        org: &'a OrgId,
+    ) -> Pin<Box<dyn Future<Output = Vec<grdr_comply::Hold>> + Send + 'a>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +82,7 @@ pub struct OperatorPlaneState {
     pub(crate) backend: StorageBackend,
     pub(crate) primary_org_id: OrgId,
     pub(crate) boot_ca_pem: Option<String>,
+    pub(crate) boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
     pub(crate) purge_control: Arc<Mutex<Option<Arc<dyn TenantPurgeControl>>>>,
     pub(crate) delete_locks: Arc<Mutex<BTreeMap<OrgId, Arc<tokio::sync::Mutex<()>>>>>,
     pub(crate) org_lifecycle_tx: broadcast::Sender<OrgId>,
@@ -132,14 +125,14 @@ impl TenantPurgeControl for AppTenantPurgeControl {
             if org == &self.primary_org
                 && let Some(storage) = self.primary_storage.as_ref().and_then(Weak::upgrade)
             {
-                storage.release_key_lease();
+                storage.retire_key();
             }
             if let Some(active) = self.active_storages.upgrade()
                 && let Ok(mut guard) = active.lock()
                 && let Some(weak) = guard.remove(org)
                 && let Some(store) = weak.upgrade()
             {
-                store.release_key_lease();
+                store.retire_key();
             }
             crate::store::outbox::OutboxWorker::evict_organisation_workers(org);
         })
@@ -167,6 +160,27 @@ impl TenantPurgeControl for AppTenantPurgeControl {
             }
         })
     }
+
+    fn legal_holds<'a>(
+        &'a self,
+        org: &'a OrgId,
+    ) -> Pin<Box<dyn Future<Output = Vec<grdr_comply::Hold>> + Send + 'a>> {
+        Box::pin(async move {
+            if org != &self.primary_org {
+                return Vec::new();
+            }
+            let Some(inner) = self.inner.upgrade() else {
+                return Vec::new();
+            };
+            let guard = inner.read().await;
+            guard
+                .surfaces
+                .compliance
+                .as_ref()
+                .map(|c| c.legal_holds.clone())
+                .unwrap_or_default()
+        })
+    }
 }
 
 impl RpcState for OperatorPlaneState {
@@ -182,6 +196,7 @@ impl OperatorPlaneState {
         primary_org_id: OrgId,
         limits: Arc<LimitsConfig>,
         boot_ca_pem: Option<&str>,
+        boot_bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
         let state_dir = match backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
@@ -246,6 +261,8 @@ impl OperatorPlaneState {
             backend: backend.clone(),
             primary_org_id,
             boot_ca_pem: boot_ca_pem.map(ToString::to_string),
+            boot_bus_credentials: boot_bus_credentials
+                .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
             purge_control: Arc::new(Mutex::new(None)),
             delete_locks: Arc::new(Mutex::new(BTreeMap::new())),
             org_lifecycle_tx: broadcast::channel(64).0,
@@ -357,15 +374,18 @@ impl OperatorPlaneState {
         summary: String,
     ) -> Result<(), CodedError> {
         let mut guard = self.write_data()?;
+        let mut next = guard.clone();
         append_operator_audit(
-            &mut guard.audit,
+            &mut next.audit,
             kind,
             actor,
             target.as_str(),
             summary,
             Timestamp::now(),
         );
-        self.persist_data(&guard)
+        self.persist_data(&next)?;
+        *guard = next;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -417,94 +437,6 @@ impl OperatorPlaneState {
     }
 }
 
-pub(crate) fn append_operator_audit(
-    audit: &mut Vec<OperatorAuditEntry>,
-    kind: &str,
-    actor: &str,
-    target: &str,
-    summary: String,
-    timestamp: Timestamp,
-) {
-    let seq = audit.first().map_or(1, |head| head.seq.saturating_add(1));
-    let prev_hash = audit
-        .first()
-        .map_or_else(|| GENESIS_AUDIT_HASH.to_owned(), |head| head.hash.clone());
-    let id = format!("opa_{}", Uuid::now_v7().simple());
-    let realm = "operator".to_owned();
-    let hash = compute_operator_audit_hash(
-        seq,
-        &id,
-        &timestamp.to_string(),
-        &realm,
-        kind,
-        actor,
-        target,
-        &summary,
-        &prev_hash,
-    );
-    audit.insert(
-        0,
-        OperatorAuditEntry {
-            seq,
-            id,
-            timestamp,
-            realm,
-            kind: kind.to_owned(),
-            actor: actor.to_owned(),
-            target: target.to_owned(),
-            summary,
-            prev_hash,
-            hash,
-        },
-    );
-}
-
-pub(crate) fn verify_operator_audit_chain(audit: &[OperatorAuditEntry]) -> bool {
-    let mut expected_prev = GENESIS_AUDIT_HASH;
-    for (idx, entry) in audit.iter().rev().enumerate() {
-        let expected_seq = u64::try_from(idx.saturating_add(1)).unwrap_or(u64::MAX);
-        if entry.seq != expected_seq
-            || entry.realm != "operator"
-            || entry.prev_hash != expected_prev
-        {
-            return false;
-        }
-        let expected_hash = compute_operator_audit_hash(
-            entry.seq,
-            &entry.id,
-            &entry.timestamp.to_string(),
-            &entry.realm,
-            &entry.kind,
-            &entry.actor,
-            &entry.target,
-            &entry.summary,
-            &entry.prev_hash,
-        );
-        if entry.hash != expected_hash {
-            return false;
-        }
-        expected_prev = &entry.hash;
-    }
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_operator_audit_hash(
-    seq: u64,
-    id: &str,
-    timestamp: &str,
-    realm: &str,
-    kind: &str,
-    actor: &str,
-    target: &str,
-    summary: &str,
-    prev_hash: &str,
-) -> String {
-    let payload =
-        format!("{seq}|{id}|{timestamp}|{realm}|{kind}|{actor}|{target}|{summary}|{prev_hash}");
-    domain_sha256_hex(OPERATOR_AUDIT_DOMAIN, payload.as_bytes())
-}
-
 pub(crate) fn default_operator_data(now: Timestamp) -> OperatorPlaneData {
     let baseline = OperatorConfigSnapshot {
         revision_id: "cfg-rev-1".to_owned(),
@@ -535,57 +467,8 @@ pub(crate) fn default_operator_data(now: Timestamp) -> OperatorPlaneData {
                 config: baseline,
             }],
             target_upgrade_version: "0.2.0".to_owned(),
-            targets: vec![
-                TargetHealthRecord {
-                    id: "target-relational".to_owned(),
-                    name: "Primary relational store".to_owned(),
-                    tier: 0,
-                    kind: "Tier 0 core".to_owned(),
-                    status: TargetHealthLifecycle::Healthy,
-                    circuit_state: "closed".to_owned(),
-                    failure_count: 0,
-                    latency_ms: 4,
-                    detail: "SQLite / PostgreSQL lease active with write fencing".to_owned(),
-                    last_checked_at: now.to_string(),
-                },
-                TargetHealthRecord {
-                    id: "target-lake-blob".to_owned(),
-                    name: "Encrypted archive & blob lake".to_owned(),
-                    tier: 1,
-                    kind: "Tier 1 storage".to_owned(),
-                    status: TargetHealthLifecycle::Healthy,
-                    circuit_state: "closed".to_owned(),
-                    failure_count: 0,
-                    latency_ms: 11,
-                    detail: "Parquet segments verified with SHA-256 chain".to_owned(),
-                    last_checked_at: now.to_string(),
-                },
-                TargetHealthRecord {
-                    id: "target-otlp-fanout".to_owned(),
-                    name: "OTLP telemetry fan-out".to_owned(),
-                    tier: 2,
-                    kind: "Tier 2 exporter".to_owned(),
-                    status: TargetHealthLifecycle::Degraded,
-                    circuit_state: "half_open".to_owned(),
-                    failure_count: 2,
-                    latency_ms: 84,
-                    detail: "Collector endpoint unconfigured or awaiting downstream target"
-                        .to_owned(),
-                    last_checked_at: now.to_string(),
-                },
-            ],
-            drills: vec![BackupDrillStateRecord {
-                drill_id: "drill-seed-01".to_owned(),
-                kind: "backup".to_owned(),
-                status: DrillLifecycle::Passed,
-                snapshot_digest: sha256_hex(b"grdr-seed-backup-drill"),
-                record_count: 24,
-                verified_tables: 6,
-                duration_ms: 12,
-                executed_at: now.to_string(),
-                actor: "system".to_owned(),
-                note: "Initial baseline snapshot verification".to_owned(),
-            }],
+            targets: Vec::new(),
+            drills: Vec::new(),
         },
         audit: Vec::new(),
         active_deployment_keys: BTreeMap::new(),

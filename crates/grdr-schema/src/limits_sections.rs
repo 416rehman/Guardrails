@@ -319,6 +319,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "copy_life_days",
             "pitr_window_days",
             "erasure_cancel_window_days",
+            "deletion_cancel_window_days",
             "payment_retry_days",
             "suspended_grace_days",
             "free_inactive_days",

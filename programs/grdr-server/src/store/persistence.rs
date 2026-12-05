@@ -57,8 +57,10 @@ impl EmbeddedStorage {
         }
     }
 
-    pub(crate) fn release_key_lease(&self) {
-        self.lake.release_key_lease();
+    /// Drops the organisation's lake key from memory and its lease; lake reads and writes fail
+    /// from then on.
+    pub(crate) fn retire_key(&self) {
+        self.lake.retire_key();
     }
 
     fn open_with_adapters(

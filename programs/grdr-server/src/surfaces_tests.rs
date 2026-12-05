@@ -453,7 +453,11 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(bob_ws.acting_as_org_id.is_none());
+    assert_eq!(
+        bob_ws.acting_as_org_id.as_deref(),
+        Some(state.org_id().as_str()),
+        "without a delegation the workspace is the caller's own organisation"
+    );
     assert!(bob_ws.orgs.is_empty());
     assert!(bob_ws.rings.is_empty());
 

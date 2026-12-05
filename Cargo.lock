@@ -2303,6 +2303,7 @@ name = "grdr-lake"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "dunce",
  "grdr-blob",
  "grdr-crypto",
  "grdr-model",
@@ -2722,6 +2723,7 @@ dependencies = [
  "base64 0.23.1",
  "cedar-policy",
  "clap",
+ "dunce",
  "futures-util",
  "grdr-blob",
  "grdr-bus-log",

@@ -19,7 +19,7 @@ use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
 
 use super::operator_state::OperatorPlaneState;
-use super::organisation::{Organisation, OrganisationDirectory};
+use super::organisation::{BootstrapNaming, Organisation, OrganisationDirectory};
 use super::persistence::EmbeddedStorage;
 use super::{
     AppState, StorageBackend, StoreData, browser, connect_mdm, kv, policy_ops,
@@ -46,15 +46,18 @@ impl AppState {
         organisation_name: Option<String>,
         operator_postgres_dsn: Option<&str>,
     ) -> Result<Self, CodedError> {
-        Self::init_with_boot_trust_and_org(
-            profile,
-            backend,
-            demo_seed,
-            None,
-            None,
-            organisation_name,
-            operator_postgres_dsn,
-        )
+        validate_backend_endpoints(profile, &backend)?;
+        let directory = open_directory(&backend, operator_postgres_dsn, None)?;
+        let fixture = Organisation {
+            id: grdr_ports::OrgId::new(super::organisation_tests::FIXTURE_ID)?,
+            ..Organisation::new(
+                organisation_name.as_deref().unwrap_or("Test organisation"),
+                super::organisation::OwnerOfRecord::Customer,
+                "deployment-bootstrap".into(),
+            )?
+        };
+        directory.insert_initial(&fixture)?;
+        Self::init_with_directory(backend, directory, demo_seed, None, None, organisation_name)
     }
 
     pub fn init_with_boot_trust_and_org(
@@ -67,36 +70,34 @@ impl AppState {
         operator_postgres_dsn: Option<&str>,
     ) -> Result<Self, CodedError> {
         validate_backend_endpoints(profile, &backend)?;
-        let identity_dir = match &backend {
-            StorageBackend::Disk(dir) => Some(dir.as_path()),
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
-            StorageBackend::Memory => None,
+        let directory = open_directory(&backend, operator_postgres_dsn, ca_pem)?;
+        Self::init_with_directory(
+            backend,
+            directory,
+            demo_seed,
+            ca_pem,
+            bus_credentials,
+            organisation_name,
+        )
+    }
+
+    fn init_with_directory(
+        backend: StorageBackend,
+        directory: OrganisationDirectory,
+        demo_seed: bool,
+        ca_pem: Option<&str>,
+        bus_credentials: Option<&str>,
+        organisation_name: Option<String>,
+    ) -> Result<Self, CodedError> {
+        let naming = match &backend {
+            StorageBackend::Disk(_) | StorageBackend::Memory => {
+                BootstrapNaming::MachineNameFallback
+            }
+            StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
+                BootstrapNaming::ConfiguredOnly
+            }
         };
-        if let Some(dir) = identity_dir {
-            std::fs::create_dir_all(dir).map_err(|error| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Server state directory: {error}"),
-                    "Check the data directory and retry.",
-                )
-            })?;
-        }
-        let directory =
-            match &backend {
-                StorageBackend::Disk(_) | StorageBackend::Memory => {
-                    OrganisationDirectory::open_embedded(identity_dir)?
-                }
-                StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
-                    let dsn = operator_postgres_dsn.ok_or_else(|| CodedError::new(
-                    CODE_STORE_IO,
-                    "The PostgreSQL organisation directory requires an operator database role.",
-                    "Set --operator-postgres-dsn to the directory-only role connection string.",
-                ))?;
-                    OrganisationDirectory::open_postgres_with_ca(dsn, ca_pem)?
-                }
-            };
-        let organisation = directory.bootstrap(organisation_name)?;
+        let organisation = directory.bootstrap(organisation_name, naming)?;
         let directory = Arc::new(directory);
         let limits = Arc::new(grdr_schema::limits::load_embedded_limits().map_err(|e| {
             CodedError::new(
@@ -111,6 +112,7 @@ impl AppState {
             organisation.id.clone(),
             limits,
             ca_pem,
+            bus_credentials,
         )?);
         let app = Self::open_organisation_with_operator(
             backend,
@@ -125,13 +127,7 @@ impl AppState {
         Ok(app)
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "Retained for single-arg test fixture construction"
-        )
-    )]
+    #[cfg(test)]
     pub(crate) fn open_organisation(
         backend: StorageBackend,
         organisation: Organisation,
@@ -148,6 +144,7 @@ impl AppState {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn open_organisation_with_boot_trust(
         backend: StorageBackend,
         organisation: Organisation,
@@ -169,6 +166,7 @@ impl AppState {
             organisation.id.clone(),
             limits,
             ca_pem,
+            bus_credentials,
         )?);
         let app = Self::open_organisation_with_operator(
             backend,
@@ -194,6 +192,13 @@ impl AppState {
     ) -> Result<Self, CodedError> {
         let org = &organisation.id;
         let now = Timestamp::now();
+        // A shredded organisation keeps only its tombstone: nothing of it is opened or recreated,
+        // and admission refuses its console and devices, so the Operator Plane still starts.
+        let backend = if organisation.has_tenant_data() {
+            backend
+        } else {
+            StorageBackend::Memory
+        };
         let signing_key = match &backend {
             StorageBackend::Disk(dir) => load_or_create_keypair(
                 &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
@@ -355,5 +360,43 @@ impl AppState {
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
         })
+    }
+}
+
+fn open_directory(
+    backend: &StorageBackend,
+    operator_postgres_dsn: Option<&str>,
+    ca_pem: Option<&str>,
+) -> Result<OrganisationDirectory, CodedError> {
+    let identity_dir = match backend {
+        StorageBackend::Disk(dir) => Some(dir.as_path()),
+        StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
+            Some(state_dir.as_path())
+        }
+        StorageBackend::Memory => None,
+    };
+    if let Some(dir) = identity_dir {
+        std::fs::create_dir_all(dir).map_err(|error| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Server state directory: {error}"),
+                "Check the data directory and retry.",
+            )
+        })?;
+    }
+    match backend {
+        StorageBackend::Disk(_) | StorageBackend::Memory => {
+            OrganisationDirectory::open_embedded(identity_dir)
+        }
+        StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
+            let dsn = operator_postgres_dsn.ok_or_else(|| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    "The PostgreSQL organisation directory requires an operator database role.",
+                    "Set GRDR_OPERATOR_POSTGRES_DSN to the directory-only role connection string.",
+                )
+            })?;
+            OrganisationDirectory::open_postgres_with_ca(dsn, ca_pem)
+        }
     }
 }

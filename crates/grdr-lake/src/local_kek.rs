@@ -23,7 +23,7 @@ impl LocalLakeKek {
     pub fn open(directory: &Path) -> Result<Self, CodedError> {
         fs::create_dir_all(directory).map_err(key_io)?;
         Ok(Self {
-            directory: canonical_local_dir(directory).map_err(key_io)?,
+            directory: dunce::canonicalize(directory).map_err(key_io)?,
         })
     }
 
@@ -104,23 +104,6 @@ impl LocalLakeKek {
             )),
         }
     }
-}
-
-fn canonical_local_dir(path: &Path) -> std::io::Result<PathBuf> {
-    let canon = fs::canonicalize(path)?;
-    #[cfg(windows)]
-    if let Some(std::path::Component::Prefix(prefix)) = canon.components().next()
-        && let std::path::Prefix::VerbatimDisk(drive) = prefix.kind()
-        && let Some(raw) = canon.to_str()
-        && let Some(stripped) = raw.strip_prefix(r"\\?\")
-        && stripped
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.eq_ignore_ascii_case(&drive))
-    {
-        return Ok(PathBuf::from(stripped));
-    }
-    Ok(canon)
 }
 
 fn key_io(error: impl std::fmt::Display) -> CodedError {

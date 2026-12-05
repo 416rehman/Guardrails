@@ -430,35 +430,6 @@ pub async fn require_dedicated_operator_auth(
     next.run(request).await
 }
 
-pub async fn require_organisation_operator_auth(
-    State(auth_state): State<AuthLayerState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    if let Some(bff) = auth_state.security.bff.as_deref() {
-        match bff.auth(&mut request, AuthPlane::Operator).await {
-            Ok(Some(ctx)) => {
-                let extensions = request.extensions_mut();
-                extensions.insert(ctx);
-                extensions.insert(crate::bff::OperatorBrowser);
-                return crate::bff::private_response(next.run(request).await);
-            }
-            Ok(None) => {}
-            Err(error) => return error.into_response(),
-        }
-    }
-    let ctx = match operator_context(&auth_state.security, &request) {
-        Ok(ctx) => ctx,
-        Err(response) => return *response,
-    };
-    let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
-        Ok(proved) => proved,
-        Err(refusal) => return *refusal,
-    };
-    request.extensions_mut().insert(ctx);
-    next.run(request).await
-}
-
 fn operator_context(
     security: &ServerSecurityConfig,
     request: &Request,

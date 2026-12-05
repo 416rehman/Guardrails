@@ -376,23 +376,6 @@ fn redact_url_for_debug(raw: &str) -> String {
     format!("{scheme}://{host}{path_suffix}")
 }
 
-fn canonical_local_dir(path: &Path) -> std::io::Result<PathBuf> {
-    let canon = fs::canonicalize(path)?;
-    #[cfg(windows)]
-    if let Some(std::path::Component::Prefix(prefix)) = canon.components().next()
-        && let std::path::Prefix::VerbatimDisk(drive) = prefix.kind()
-        && let Some(raw) = canon.to_str()
-        && let Some(stripped) = raw.strip_prefix(r"\\?\")
-        && stripped
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.eq_ignore_ascii_case(&drive))
-    {
-        return Ok(PathBuf::from(stripped));
-    }
-    Ok(canon)
-}
-
 pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {
     let io_error = |error: std::io::Error| {
         CodedError::new(
@@ -401,7 +384,7 @@ pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<Pat
             "Check the state directory permissions.",
         )
     };
-    let root = canonical_local_dir(state_dir).map_err(io_error)?;
+    let root = dunce::canonicalize(state_dir).map_err(io_error)?;
     let mut dir = root;
     for component in ["organisations", id.as_str()] {
         dir.push(component);
@@ -410,7 +393,7 @@ pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<Pat
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(io_error(err)),
         }
-        if !dir.is_dir() || canonical_local_dir(&dir).map_err(io_error)? != dir {
+        if !dir.is_dir() || dunce::canonicalize(&dir).map_err(io_error)? != dir {
             return Err(CodedError::new(
                 CODE_STORE_PROFILE_MISMATCH,
                 "An organisation state path resolves to a different directory.",

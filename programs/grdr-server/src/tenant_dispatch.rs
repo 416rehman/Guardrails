@@ -30,7 +30,6 @@ use crate::fleet_reply::load_or_create_deployment_id;
 use crate::routes::build_console_router_with_federation;
 use crate::rpc::permission_denied_err;
 use crate::store::AppState;
-use crate::store::organisation::OrganisationState;
 use crate::store::profile::{StorageBackend, organisation_state_dir};
 
 const REST_INGEST_PATH: &str = "/v1/ingest";
@@ -193,7 +192,7 @@ async fn discover_org_by_deployment_id(
     listener: &TenantListener,
     target_dep_id: &str,
 ) -> Option<OrgId> {
-    let root_state_dir = match &listener.primary.backend {
+    let root_state_dir = match &listener.primary.operator_plane.backend {
         StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
             state_dir
         }
@@ -201,11 +200,7 @@ async fn discover_org_by_deployment_id(
     };
     let orgs = listener.primary.organisation_directory.list().ok()?;
     for org in orgs {
-        if !matches!(
-            org.state,
-            OrganisationState::Active | OrganisationState::Suspended
-        ) || &org.id == listener.primary.org_id()
-        {
+        if !org.has_tenant_data() || &org.id == listener.primary.org_id() {
             continue;
         }
         if let Ok(org_dir) = organisation_state_dir(root_state_dir, &org.id)
@@ -355,17 +350,14 @@ impl TenantListener {
             .organisation_directory
             .get(&id)?
             .ok_or_else(denied)?;
-        if !matches!(
-            record.state,
-            OrganisationState::Active | OrganisationState::Suspended
-        ) {
+        if !record.has_tenant_data() {
             self.evict_secondary(&id, &mut others).await;
             return Err(denied());
         }
         if let Some(router) = others.get(&id) {
             return Ok(router.clone());
         }
-        let backend = self.primary.backend.for_organisation(&id)?;
+        let backend = self.primary.operator_plane.backend.for_organisation(&id)?;
         let app = AppState::open_organisation_with_operator(
             backend,
             record,
@@ -381,8 +373,12 @@ impl TenantListener {
         if let Some(store) = &app.storage {
             self.primary.register_active_storage(&id, store);
         }
-        let _ = app.start_vpa_hooks();
-        let _ = app.start_chat_callbacks();
+        if let Err(err) = app.start_vpa_hooks() {
+            tracing::warn!(organisation = %id, code = %err.code, "Inference hooks did not start");
+        }
+        if let Err(err) = app.start_chat_callbacks() {
+            tracing::warn!(organisation = %id, code = %err.code, "Chat callbacks did not start");
+        }
         {
             let mut deps = self.deployment_orgs.lock().await;
             deps.insert(app.fleet_replies.deployment_id().to_owned(), id.clone());

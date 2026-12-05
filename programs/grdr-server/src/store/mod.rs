@@ -18,9 +18,12 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod operator_audit;
 pub(crate) mod operator_state;
 pub(crate) mod organisation;
 mod organisation_delete;
+#[cfg(test)]
+mod organisation_delete_tests;
 #[cfg(test)]
 pub(crate) mod organisation_tests;
 mod overview;

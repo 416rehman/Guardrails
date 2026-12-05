@@ -450,12 +450,20 @@ pub fn build_operator_router_with_security(
             post(rpc::operator_organisation::suspend),
         )
         .route(
+            grdr_proto::api::operator_organisation::RESUME,
+            post(rpc::operator_organisation::resume),
+        )
+        .route(
             grdr_proto::api::operator_organisation::DELETE,
             post(rpc::operator_organisation::delete),
         )
+        .route(
+            grdr_proto::api::operator_organisation::CANCEL_DELETION,
+            post(rpc::operator_organisation::cancel_deletion),
+        )
         .layer(middleware::from_fn_with_state(
             op_auth_state.clone(),
-            auth::require_organisation_operator_auth,
+            auth::require_dedicated_operator_auth,
         ));
 
     let operator_routes = Router::new()
