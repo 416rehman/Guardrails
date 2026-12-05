@@ -18,7 +18,7 @@ use grdr_server_config::state_layout;
 use super::StorageBackend;
 use super::operator_state::OperatorPlaneState;
 use super::organisation::{Organisation, OrganisationState};
-use super::profile::{CODE_STORE_PROFILE_MISMATCH, organisation_state_dir};
+use super::profile::organisation_state_dir;
 use super::surfaces_respond_store;
 use crate::connect_error::ApiError;
 
@@ -117,13 +117,6 @@ impl OperatorPlaneState {
     }
 
     fn purge_disk_organisation(&self, dir: &Path, org: &OrgId) -> Result<(), CodedError> {
-        if org != self.org_id() {
-            return Err(CodedError::new(
-                CODE_STORE_PROFILE_MISMATCH,
-                "This storage profile holds only its own organisation.",
-                "Delete the organisation on the server that hosts it.",
-            ));
-        }
         let ctx = SingleCtx::new(org.clone());
         let rel_path = dir.join(state_layout::RELATIONAL_FILE);
         if rel_path.is_file() {

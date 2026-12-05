@@ -175,14 +175,6 @@ fn validate_separated_dirs(
 }
 
 impl StorageBackend {
-    /// Refuses a second organisation on a profile that keeps one organisation's files in one directory.
-    pub(crate) fn require_multi_organisation(&self) -> Result<(), CodedError> {
-        match self {
-            Self::Ha { .. } | Self::Distributed { .. } => Ok(()),
-            Self::Memory | Self::Disk(_) => Err(single_organisation_error()),
-        }
-    }
-
     pub(crate) fn for_organisation(&self, id: &OrgId) -> Result<Self, CodedError> {
         match self {
             Self::Ha {
@@ -205,7 +197,11 @@ impl StorageBackend {
                 object_store_dir: object_store_dir.clone(),
                 state_dir: organisation_state_dir(state_dir, id)?,
             }),
-            Self::Memory | Self::Disk(_) => Err(single_organisation_error()),
+            Self::Memory | Self::Disk(_) => Err(CodedError::new(
+                CODE_STORE_PROFILE_MISMATCH,
+                "This storage profile supports one organisation.",
+                "Use HA or distributed storage for multiple organisations.",
+            )),
         }
     }
 
@@ -394,14 +390,6 @@ fn canonical_local_dir(path: &Path) -> std::io::Result<PathBuf> {
         return Ok(PathBuf::from(stripped));
     }
     Ok(canon)
-}
-
-fn single_organisation_error() -> CodedError {
-    CodedError::new(
-        CODE_STORE_PROFILE_MISMATCH,
-        "This storage profile supports one organisation.",
-        "Use HA or distributed storage for multiple organisations.",
-    )
 }
 
 pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {

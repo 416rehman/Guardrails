@@ -25,7 +25,6 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
         state,
         request,
         |state, auth, req: CreateOrganisationRequest| async move {
-            state.backend.require_multi_organisation()?;
             let owner = if req.provider_id.is_empty() {
                 OwnerOfRecord::Customer
             } else {
