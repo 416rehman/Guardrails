@@ -12,6 +12,9 @@ const RULES_FILE = fileURLToPath(new URL("./branch-rules.json", import.meta.url)
 const WORK_BRANCH_RE = /^(?:(feat|fix|chore|docs|refactor)\/([a-z0-9][a-z0-9._-]{1,78})|issue\/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*))$/;
 const EXIT = { clean: 0, findings: 1, couldNotLook: 2 };
 const PUSH_VAL_FLAGS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
+// Shell redirections such as 2>&1 or >log are not refspecs.
+const REDIRECT_RE = /^(?:\d+|&)?(?:>>?|<)/;
+const REDIRECT_WITHOUT_TARGET_RE = /^(?:\d+|&)?(?:>>?|<)$/;
 const OPEN_PULLS_QUERY = `query($owner: String!, $name: String!, $pageSize: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: $pageSize, after: $endCursor) {
@@ -134,6 +137,10 @@ export function parseGitPushCommand(tokens) {
     }
     if (tok.startsWith("-")) {
       if (PUSH_VAL_FLAGS.has(tok) && i + 1 < tokens.length) i += 1;
+      continue;
+    }
+    if (REDIRECT_RE.test(tok)) {
+      if (REDIRECT_WITHOUT_TARGET_RE.test(tok)) i += 1;
       continue;
     }
     positional.push(tok);
