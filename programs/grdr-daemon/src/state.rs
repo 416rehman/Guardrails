@@ -318,6 +318,7 @@ impl DaemonState {
             persistence_errors: 0,
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
+            endpoint_gaps: Vec::new(),
         };
         let grants = std::mem::take(&mut data.grants);
         data.grants = grants
