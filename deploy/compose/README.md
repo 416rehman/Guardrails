@@ -9,6 +9,7 @@ Operators evaluating the server and developers testing a full stack locally.
 ## Files
 
 - `embedded.yml` uses SQLite and local files in a volume. The Console publishes HTTPS on `0.0.0.0:8443`. Set `GRDR_HTTPS_PUBLISH_ADDRESS` to bind a specific host address or `GRDR_HTTPS_PORT` to publish a different port. The Operator Plane is published only on host loopback at `https://localhost:44444`. The container runs as a non-root user with a read-only root file system and all Linux capabilities dropped.
+- `embedded.ci.yml`: an override the `images` workflow adds to `embedded.yml` to publish the `/livez` and `/readyz` listener on host loopback. It is not part of a customer setup.
 - `ha.yml`: a larger set on one host for evaluation: PostgreSQL 18, a SeaweedFS object store and two server containers (`grdr-server-1`, `grdr-server-2`) in the `ha` profile. It needs TLS for PostgreSQL. The file says plainly that real high availability belongs on Kubernetes or highly available virtual machines.
 
 ## Use it
