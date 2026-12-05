@@ -13,9 +13,12 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::{AeadKey, KeyFileScope, SigningKeypair, read_existing_keypair_with_scope};
 use grdr_store_local::StoreError;
-use grdr_store_local::checkpoint::{CheckpointError, load_and_verify_checkpoint_checked};
+use grdr_store_local::checkpoint::{
+    CheckpointError, MAX_CHECKPOINT_BYTES, load_and_verify_checkpoint_checked,
+};
 use grdr_store_local::fs_hardening::{
     atomic_write_private_in_verified_dir, ensure_private_dir_all, redact_path_label,
+    sync_parent_dir,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +40,13 @@ const PARTIAL_COPY_SUFFIX: &str = ".partial";
 pub(crate) const RESET_REQUEST_FILE: &str = "state-reset.request";
 const RESET_REQUEST_DOMAIN: &str = "grdr.daemon.state-reset-request.v1";
 const REQUEST_ID_LEN: usize = 32;
+
+/// Why a request file was not accepted. A request the daemon could not read or trust-check is
+/// kept for the next start; one that is not a valid request signed by this device is removed.
+enum RequestError {
+    Unreadable(String),
+    Rejected(String),
+}
 
 #[derive(Serialize, Deserialize)]
 struct ResetRequest {
@@ -117,9 +127,17 @@ fn apply_requested_state_reset(
         }
         Ok(_) => {}
     }
-    let request_id = match read_verified_request(&request_path, signing_key) {
+    let ttl_s = grdr_wire::limits::embedded_limits()
+        .map_err(|e| format!("read the limits: {e}"))?
+        .state_reset_request_ttl_s;
+    let request_id = match read_verified_request(&request_path, signing_key, unix_now_s(), ttl_s) {
         Ok(request_id) => request_id,
-        Err(detail) => {
+        Err(RequestError::Unreadable(detail)) => {
+            return Err(format!(
+                "could not check the reset request, kept for the next start: {detail}"
+            ));
+        }
+        Err(RequestError::Rejected(detail)) => {
             remove_request(&request_path)?;
             return Err(format!("ignored and removed a reset request: {detail}"));
         }
@@ -130,15 +148,52 @@ fn apply_requested_state_reset(
         remove_request(&request_path)?;
         return Ok(None);
     }
-    reset_daemon_state(data_dir, state_dir, signing_key, key_scope, &backup_dir)?;
-    remove_request(&request_path)?;
+    let marked_done = reset_daemon_state(data_dir, state_dir, signing_key, key_scope, &backup_dir)?;
+    match remove_request(&request_path) {
+        Ok(()) => {}
+        // The fresh state is sealed and the marker stops a repeat, so the reset itself succeeded.
+        Err(detail) if marked_done => {
+            tracing::error!(detail = %detail, "the state reset is done but its request is still there");
+        }
+        Err(detail) => return Err(detail),
+    }
     Ok(Some(backup_dir))
 }
 
-fn read_verified_request(path: &Path, signing_key: &SigningKeypair) -> Result<String, String> {
-    let text = read_verified_private_text(path, MAX_HWM_FILE_BYTES)?;
+fn unix_now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Seconds since the request was made, read from the time in its UUIDv7 id.
+fn request_age_s(request_id: &str, now_s: u64) -> Option<u64> {
+    let (made_s, _) = uuid::Uuid::parse_str(request_id)
+        .ok()?
+        .get_timestamp()?
+        .to_unix();
+    Some(now_s.saturating_sub(made_s))
+}
+
+fn read_verified_request(
+    path: &Path,
+    signing_key: &SigningKeypair,
+    now_s: u64,
+    ttl_s: u64,
+) -> Result<String, RequestError> {
+    let text =
+        read_verified_private_text(path, MAX_HWM_FILE_BYTES).map_err(RequestError::Unreadable)?;
+    check_request(&text, signing_key, now_s, ttl_s).map_err(RequestError::Rejected)
+}
+
+fn check_request(
+    text: &str,
+    signing_key: &SigningKeypair,
+    now_s: u64,
+    ttl_s: u64,
+) -> Result<String, String> {
     let request: ResetRequest =
-        serde_json::from_str(&text).map_err(|e| format!("malformed request: {e}"))?;
+        serde_json::from_str(text).map_err(|e| format!("malformed request: {e}"))?;
     let well_formed = request.request_id.len() == REQUEST_ID_LEN
         && request
             .request_id
@@ -157,6 +212,11 @@ fn read_verified_request(path: &Path, signing_key: &SigningKeypair) -> Result<St
         &request.signature,
     )
     .map_err(|e| format!("the request is not signed by this device: {e}"))?;
+    // A copy of an old request must not wipe the state saved since, even once its backup
+    // folder is gone.
+    if request_age_s(&request.request_id, now_s).is_none_or(|age| age > ttl_s) {
+        return Err("the request has expired; run --reset-state again".to_owned());
+    }
     Ok(request.request_id)
 }
 
@@ -184,7 +244,10 @@ fn reset_daemon_state(
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
     backup_dir: &Path,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    // The next start advances the store epoch and must land above the last signed checkpoint.
+    let checkpoint_path = state_dir.join(AUDIT_CHECKPOINT_FILE);
+    let (min_epoch, move_checkpoint) = plan_checkpoint(&checkpoint_path, signing_key)?;
     ensure_private_dir_all(backup_dir)?;
     let create_key = || resolve_sealing_key(data_dir, signing_key, key_scope, true);
     let sealing_key = match create_key() {
@@ -196,21 +259,6 @@ fn reset_daemon_state(
     let store = open_store(data_dir, signing_key, sealing_key, false)
         .map_err(|e| format!("open the snapshot store: {e}"))?;
 
-    // The next start advances the store epoch and must land above the last signed checkpoint.
-    let checkpoint_path = state_dir.join(AUDIT_CHECKPOINT_FILE);
-    let (min_epoch, move_checkpoint) = match load_and_verify_checkpoint_checked(
-        &checkpoint_path,
-        &signing_key.public_key_b64(),
-        &derive_device_id(signing_key),
-        0,
-    ) {
-        Ok(checkpoint) => (checkpoint.map_or(0, |c| c.payload.epoch), false),
-        // Signed for another key or device id, so the reset state could never start beside it.
-        Err(CheckpointError::InvalidSignature | CheckpointError::Malformed { .. }) => (0, true),
-        Err(err @ CheckpointError::Io { .. }) => {
-            return Err(format!("read the audit checkpoint: {err}"));
-        }
-    };
     for path in [
         data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME),
         data_dir.join(SNAPSHOT_HWM_FILE),
@@ -224,7 +272,38 @@ fn reset_daemon_state(
     }
     seal_fresh_daemon_state(&store, signing_key, min_epoch)
         .map_err(|e| format!("seal fresh daemon state: {e}"))?;
-    atomic_write_private_in_verified_dir(&backup_dir.join(RESET_DONE_FILE), b"")
+    // The fresh state is sealed, so a marker that cannot be written must not fail the reset: the
+    // marker only covers a crash before the request is removed.
+    let marked_done = atomic_write_private_in_verified_dir(&backup_dir.join(RESET_DONE_FILE), b"");
+    if let Err(detail) = &marked_done {
+        tracing::error!(detail = %detail, "could not mark the state reset done");
+    }
+    Ok(marked_done.is_ok())
+}
+
+/// Returns the epoch the fresh state must stay above and whether the checkpoint has to move
+/// aside. A checkpoint that cannot be verified or is not a plain file of normal size could never
+/// start beside the reset state; only a read that may succeed later fails the reset.
+fn plan_checkpoint(
+    checkpoint_path: &Path,
+    signing_key: &SigningKeypair,
+) -> Result<(u64, bool), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(checkpoint_path) {
+        let too_big = u64::try_from(MAX_CHECKPOINT_BYTES).is_ok_and(|max| meta.len() > max);
+        if !meta.is_file() || too_big {
+            return Ok((0, true));
+        }
+    }
+    match load_and_verify_checkpoint_checked(
+        checkpoint_path,
+        &signing_key.public_key_b64(),
+        &derive_device_id(signing_key),
+        0,
+    ) {
+        Ok(checkpoint) => Ok((checkpoint.map_or(0, |c| c.payload.epoch), false)),
+        Err(CheckpointError::InvalidSignature | CheckpointError::Malformed { .. }) => Ok((0, true)),
+        Err(err @ CheckpointError::Io { .. }) => Err(format!("read the audit checkpoint: {err}")),
+    }
 }
 
 /// Moves both key stores into `backup_dir` and creates a new key; if any step fails, the key
@@ -297,6 +376,8 @@ fn copy_aside(path: &Path, target: &Path) -> std::io::Result<()> {
         .open(&partial)?
         .sync_all()?;
     std::fs::rename(&partial, target)?;
+    // The copy must be durable in the backup folder before the original goes.
+    sync_parent_dir(target).map_err(std::io::Error::other)?;
     std::fs::remove_file(path)
 }
 

@@ -142,11 +142,11 @@ fn plant_request(dirs: &Dirs, request_id: &str, device_id: &str, signer: &Signin
         request_id: request_id.to_owned(),
         device_id: device_id.to_owned(),
     };
-    std::fs::write(
-        dirs.data.join(RESET_REQUEST_FILE),
-        serde_json::to_vec(&request).unwrap(),
-    )
-    .unwrap();
+    write_request(dirs, &serde_json::to_vec(&request).unwrap());
+}
+
+fn write_request(dirs: &Dirs, bytes: &[u8]) {
+    atomic_write_private_in_verified_dir(&dirs.data.join(RESET_REQUEST_FILE), bytes).unwrap();
 }
 
 fn has_backup_dir(dirs: &Dirs) -> bool {
@@ -191,8 +191,12 @@ fn a_retried_reset_keeps_the_original_files_in_the_backup() {
 
     // A power loss after the fresh state was sealed, before the reset was marked done.
     std::fs::remove_file(backup_dir.join(RESET_DONE_FILE)).unwrap();
-    std::fs::write(dirs.data.join(RESET_REQUEST_FILE), &request_bytes).unwrap();
+    write_request(&dirs, &request_bytes);
     assert_healthy_fresh(&dirs.start());
+    assert!(
+        backup_dir.join(RESET_DONE_FILE).is_file(),
+        "the retry did not run"
+    );
     assert_eq!(
         std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap(),
         original
@@ -209,7 +213,7 @@ fn a_request_left_after_its_reset_finished_keeps_the_state_saved_since() {
     let backed_up = std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap();
 
     seal_planted_trust(&dirs);
-    std::fs::write(dirs.data.join(RESET_REQUEST_FILE), &request_bytes).unwrap();
+    write_request(&dirs, &request_bytes);
     assert_planted_trust_loaded(&dirs.start());
     assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
     assert_eq!(
@@ -219,20 +223,115 @@ fn a_request_left_after_its_reset_finished_keeps_the_state_saved_since() {
 }
 
 #[test]
-fn a_checkpoint_that_cannot_be_read_fails_the_reset_before_anything_moves() {
+fn a_checkpoint_that_is_not_a_plain_file_is_moved_aside() {
     let dirs = Dirs::create();
     seal_planted_trust(&dirs);
-    let snapshot = std::fs::read(dirs.snapshot_path()).unwrap();
     let checkpoint = dirs.state.join(AUDIT_CHECKPOINT_FILE);
     let _ = std::fs::remove_file(&checkpoint);
     std::fs::create_dir(&checkpoint).unwrap();
     let backup_dir = request(&dirs);
 
+    assert_healthy_fresh(&dirs.start());
+    assert!(backup_dir.join(AUDIT_CHECKPOINT_FILE).is_dir());
+}
+
+#[test]
+fn an_oversized_checkpoint_is_moved_aside() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let checkpoint = dirs.state.join(AUDIT_CHECKPOINT_FILE);
+    std::fs::write(&checkpoint, vec![b'x'; MAX_CHECKPOINT_BYTES + 1]).unwrap();
+    let backup_dir = request(&dirs);
+
+    assert_healthy_fresh(&dirs.start());
+    assert!(backup_dir.join(AUDIT_CHECKPOINT_FILE).is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_checkpoint_that_cannot_be_read_yet_fails_the_reset_before_anything_moves() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    {
+        let state = dirs.start();
+        let mut guard = state.inner.lock().unwrap();
+        let now = crate::state::now_wall();
+        crate::receipt_audit::persist_checkpoint(&mut guard, now, 0).unwrap();
+    }
+    let snapshot = std::fs::read(dirs.snapshot_path()).unwrap();
+    let keystore = dirs.data.join(SNAPSHOT_KEYSTORE_DIR);
+    let fallback = dirs.data.join(SNAPSHOT_FALLBACK_KEY_FILE);
+    let key_stores = (keystore.exists(), fallback.exists());
+    let checkpoint = dirs.state.join(AUDIT_CHECKPOINT_FILE);
+    let backup_dir = request(&dirs);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&checkpoint)
+        .unwrap();
+
     let _ = dirs.try_start();
     assert!(dirs.data.join(RESET_REQUEST_FILE).is_file());
-    assert!(checkpoint.is_dir());
+    assert!(!backup_dir.exists());
     assert_eq!(std::fs::read(dirs.snapshot_path()).unwrap(), snapshot);
-    assert!(!backup_dir.join(SNAPSHOT_FILE_NAME).exists());
+    assert_eq!((keystore.exists(), fallback.exists()), key_stores);
+
+    drop(held);
+    assert_healthy_fresh(&dirs.start());
+}
+
+#[test]
+fn a_request_that_cannot_be_read_is_kept_for_the_next_start() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_path = dirs.data.join(RESET_REQUEST_FILE);
+    let request_bytes = std::fs::read(&request_path).unwrap();
+    std::fs::remove_file(&request_path).unwrap();
+    // A directory in the request's place cannot be opened as a file.
+    std::fs::create_dir(&request_path).unwrap();
+
+    assert_planted_trust_loaded(&dirs.start());
+    assert!(request_path.is_dir(), "the request was removed");
+
+    std::fs::remove_dir(&request_path).unwrap();
+    write_request(&dirs, &request_bytes);
+    assert_healthy_fresh(&dirs.start());
+    assert!(backup_dir.join(RESET_DONE_FILE).is_file());
+}
+
+#[test]
+fn an_expired_request_is_removed_and_changes_nothing() {
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let device_id = derive_device_id(&device_key);
+    let ttl_s = grdr_wire::limits::embedded_limits()
+        .unwrap()
+        .state_reset_request_ttl_s;
+    let made_s = unix_now_s().saturating_sub(ttl_s.saturating_add(60));
+    let stamp = uuid::Timestamp::from_unix(uuid::NoContext, made_s, 0);
+    let request_id = uuid::Uuid::new_v7(stamp).simple().to_string();
+
+    plant_request(&dirs, &request_id, &device_id, &device_key);
+    let state = dirs.start();
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert_planted_trust_loaded(&state);
+    assert!(!has_backup_dir(&dirs));
+}
+
+#[test]
+fn a_reset_whose_marker_cannot_be_written_still_finishes_and_removes_its_request() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    ensure_private_dir_all(&backup_dir.join(RESET_DONE_FILE)).unwrap();
+
+    assert_healthy_fresh(&dirs.start());
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(backup_dir.join(SNAPSHOT_FILE_NAME).is_file());
+    assert_healthy_fresh(&dirs.start());
 }
 
 #[test]
