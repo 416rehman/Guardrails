@@ -2,12 +2,16 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Hook payload field slots: which keys name the same fact, and the per-object check that
-//! refuses a repeated key or two aliases of one fact, so no payload can say two things at once.
+//! Hook payload fields: which keys name the same fact (`fields` in
+//! `packs/catalogue/hook-dialects.yaml`), and the per-object check that refuses a repeated key or
+//! two keys for one fact, so no payload can say two things at once. Inside the tool's input the
+//! argument names belong to the tool, so a second key for one fact is kept as another candidate;
+//! only a tool the shim reads for itself (not an MCP tool) is refused for it.
 
 use std::collections::HashSet;
 
 use crate::dialect_pack::DialectRegistry;
+pub(crate) use crate::dialect_pack::FieldSlot;
 use crate::json_scan::HookCodecError;
 
 /// Where in the payload a key sits: the root object, the tool's input object, or anywhere else.
@@ -16,20 +20,6 @@ pub(crate) enum ExtractScope {
     Root,
     ToolInput,
     Ignored,
-}
-
-/// One fact a hook payload carries; every alias of a fact fills the same slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FieldSlot {
-    ToolInput,
-    Event,
-    FallbackEvent,
-    Tool,
-    Command,
-    FilePath,
-    Url,
-    Cwd,
-    Prompt,
 }
 
 /// The keys one JSON object has used so far.
@@ -46,25 +36,39 @@ pub(crate) struct ExtractedFields {
     pub(crate) event_name: String,
     pub(crate) fallback_event: String,
     pub(crate) tool_name: String,
-    pub(crate) root_command: String,
-    pub(crate) input_command: String,
-    pub(crate) root_file_path: String,
-    pub(crate) input_file_path: String,
-    pub(crate) root_url: String,
-    pub(crate) input_url: String,
-    pub(crate) root_cwd: String,
-    pub(crate) input_cwd: String,
-    pub(crate) root_prompt: String,
-    pub(crate) input_prompt: String,
+    root: RootValues,
+    input: InputValues,
+    /// A fact the tool's input names under two keys.
+    pub(crate) input_conflict: Option<FieldSlot>,
+}
+
+#[derive(Default)]
+struct RootValues {
+    command: String,
+    file_path: String,
+    url: String,
+    cwd: String,
+    prompt: String,
+}
+
+/// Every non-blank value the tool's input gives for each fact, in payload order.
+#[derive(Default)]
+struct InputValues {
+    command: Vec<String>,
+    file_path: Vec<String>,
+    url: Vec<String>,
+    cwd: Vec<String>,
+    prompt: Vec<String>,
 }
 
 impl FieldSlot {
-    const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::ToolInput => "tool input",
             Self::Event => "event name",
             Self::FallbackEvent => "event",
             Self::Tool => "tool name",
+            Self::Session => "session",
             Self::Command => "command",
             Self::FilePath => "file path",
             Self::Url => "url",
@@ -75,11 +79,14 @@ impl FieldSlot {
 }
 
 impl ObjectKeys {
-    /// Records `key` and returns the fact it names in `scope`, refusing a repeat or an alias clash.
+    /// Records `key` and returns the fact it names in `scope`. A repeated key is refused
+    /// everywhere; a second key for one fact is refused at the root and reported inside the tool's
+    /// input, where the caller decides once it knows the tool.
     pub(crate) fn admit(
         &mut self,
         scope: ExtractScope,
         key: &str,
+        fields: &mut ExtractedFields,
     ) -> Result<Option<FieldSlot>, HookCodecError> {
         if !self.names.insert(key.to_owned()) {
             return Err(HookCodecError::AmbiguousPayload {
@@ -89,9 +96,12 @@ impl ObjectKeys {
         let slot = field_slot(scope, key);
         if let Some(slot) = slot {
             if self.slots.contains(&slot) {
-                return Err(HookCodecError::AmbiguousPayload {
-                    detail: format!("two keys give the {}", slot.label()),
-                });
+                if scope != ExtractScope::ToolInput {
+                    return Err(HookCodecError::AmbiguousPayload {
+                        detail: format!("two keys give the {}", slot.label()),
+                    });
+                }
+                fields.input_conflict.get_or_insert(slot);
             }
             self.slots.push(slot);
         }
@@ -101,34 +111,37 @@ impl ObjectKeys {
 
 impl ExtractedFields {
     pub(crate) fn assign(&mut self, scope: ExtractScope, key: &str, val: String) {
-        if scope == ExtractScope::Root && is_session_key(key) {
-            if self.session_key_hint.is_empty() && key != "session_id" && key != "sessionId" {
-                self.session_key_hint = key.to_owned();
-            }
-            set_non_blank(&mut self.session_id, val);
-            return;
-        }
         let Some(slot) = field_slot(scope, key) else {
             return;
         };
-        let input = scope == ExtractScope::ToolInput;
+        if scope == ExtractScope::ToolInput {
+            if let Some(values) = self.input.values_mut(slot)
+                && !val.trim().is_empty()
+            {
+                values.push(val);
+            }
+            return;
+        }
         let target = match slot {
             FieldSlot::ToolInput => return,
+            FieldSlot::Session => {
+                if DialectRegistry::embedded().is_dialect_session_key(key) {
+                    key.clone_into(&mut self.session_key_hint);
+                }
+                &mut self.session_id
+            }
             FieldSlot::Event => &mut self.event_name,
             FieldSlot::FallbackEvent => &mut self.fallback_event,
             FieldSlot::Tool => &mut self.tool_name,
-            FieldSlot::Command if input => &mut self.input_command,
-            FieldSlot::Command => &mut self.root_command,
-            FieldSlot::FilePath if input => &mut self.input_file_path,
-            FieldSlot::FilePath => &mut self.root_file_path,
-            FieldSlot::Url if input => &mut self.input_url,
-            FieldSlot::Url => &mut self.root_url,
-            FieldSlot::Cwd if input => &mut self.input_cwd,
-            FieldSlot::Cwd => &mut self.root_cwd,
-            FieldSlot::Prompt if input => &mut self.input_prompt,
-            FieldSlot::Prompt => &mut self.root_prompt,
+            FieldSlot::Command => &mut self.root.command,
+            FieldSlot::FilePath => &mut self.root.file_path,
+            FieldSlot::Url => &mut self.root.url,
+            FieldSlot::Cwd => &mut self.root.cwd,
+            FieldSlot::Prompt => &mut self.root.prompt,
         };
-        set_non_blank(target, val);
+        if !val.trim().is_empty() {
+            *target = val;
+        }
     }
 
     /// The explicit hook event name, or the generic `event` key when the payload has no other.
@@ -139,55 +152,80 @@ impl ExtractedFields {
             &self.event_name
         }
     }
-}
 
-pub(crate) fn field_slot(scope: ExtractScope, key: &str) -> Option<FieldSlot> {
-    match (scope, key) {
-        (
-            ExtractScope::Root,
-            "tool_input" | "toolInput" | "toolArgs" | "tool_args" | "arguments" | "args",
-        ) => Some(FieldSlot::ToolInput),
-        (ExtractScope::Root, "hook_event_name" | "hookEventName" | "event_name" | "eventName") => {
-            Some(FieldSlot::Event)
+    /// The fact's value: the tool's input first, then the payload root.
+    pub(crate) fn value(&self, slot: FieldSlot) -> &str {
+        self.input
+            .values(slot)
+            .and_then(|values| values.first())
+            .map(String::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| self.root.value(slot))
+    }
+
+    /// Every value the tool's input gives for the fact, space-joined, or the root value.
+    pub(crate) fn all_values(&self, slot: FieldSlot) -> String {
+        match self.input.values(slot) {
+            Some(values) if !values.is_empty() => values.join(" "),
+            _ => self.root.value(slot).to_owned(),
         }
-        (ExtractScope::Root, "event") => Some(FieldSlot::FallbackEvent),
-        (ExtractScope::Root, "tool_name" | "toolName" | "tool") => Some(FieldSlot::Tool),
-        (ExtractScope::Root, "command" | "cmd" | "CommandLine" | "command_line")
-        | (
-            ExtractScope::ToolInput,
-            "command" | "cmd" | "CommandLine" | "script" | "command_line",
-        ) => Some(FieldSlot::Command),
-        (
-            ExtractScope::Root,
-            "file_path" | "filePath" | "path" | "TargetFile" | "target_file" | "AbsolutePath",
-        )
-        | (
-            ExtractScope::ToolInput,
-            "file_path" | "filePath" | "path" | "TargetFile" | "target_file" | "AbsolutePath"
-            | "target",
-        ) => Some(FieldSlot::FilePath),
-        (ExtractScope::Root | ExtractScope::ToolInput, "url" | "uri" | "ServerUrl" | "Url") => {
-            Some(FieldSlot::Url)
-        }
-        (ExtractScope::Root | ExtractScope::ToolInput, "cwd" | "working_directory") => {
-            Some(FieldSlot::Cwd)
-        }
-        (ExtractScope::Root | ExtractScope::ToolInput, "prompt") => Some(FieldSlot::Prompt),
-        _ => None,
     }
 }
 
-fn is_session_key(key: &str) -> bool {
-    key == "session_id"
-        || key == "sessionId"
-        || DialectRegistry::embedded()
-            .dialects
-            .iter()
-            .any(|d| d.session_keys.contains(&key))
+impl RootValues {
+    fn value(&self, slot: FieldSlot) -> &str {
+        match slot {
+            FieldSlot::Command => &self.command,
+            FieldSlot::FilePath => &self.file_path,
+            FieldSlot::Url => &self.url,
+            FieldSlot::Cwd => &self.cwd,
+            FieldSlot::Prompt => &self.prompt,
+            FieldSlot::ToolInput
+            | FieldSlot::Event
+            | FieldSlot::FallbackEvent
+            | FieldSlot::Tool
+            | FieldSlot::Session => "",
+        }
+    }
 }
 
-fn set_non_blank(slot: &mut String, val: String) {
-    if !val.trim().is_empty() {
-        *slot = val;
+impl InputValues {
+    fn values(&self, slot: FieldSlot) -> Option<&Vec<String>> {
+        match slot {
+            FieldSlot::Command => Some(&self.command),
+            FieldSlot::FilePath => Some(&self.file_path),
+            FieldSlot::Url => Some(&self.url),
+            FieldSlot::Cwd => Some(&self.cwd),
+            FieldSlot::Prompt => Some(&self.prompt),
+            FieldSlot::ToolInput
+            | FieldSlot::Event
+            | FieldSlot::FallbackEvent
+            | FieldSlot::Tool
+            | FieldSlot::Session => None,
+        }
+    }
+
+    fn values_mut(&mut self, slot: FieldSlot) -> Option<&mut Vec<String>> {
+        match slot {
+            FieldSlot::Command => Some(&mut self.command),
+            FieldSlot::FilePath => Some(&mut self.file_path),
+            FieldSlot::Url => Some(&mut self.url),
+            FieldSlot::Cwd => Some(&mut self.cwd),
+            FieldSlot::Prompt => Some(&mut self.prompt),
+            FieldSlot::ToolInput
+            | FieldSlot::Event
+            | FieldSlot::FallbackEvent
+            | FieldSlot::Tool
+            | FieldSlot::Session => None,
+        }
+    }
+}
+
+pub(crate) fn field_slot(scope: ExtractScope, key: &str) -> Option<FieldSlot> {
+    let registry = DialectRegistry::embedded();
+    match scope {
+        ExtractScope::Root => registry.field_slot(false, key),
+        ExtractScope::ToolInput => registry.field_slot(true, key),
+        ExtractScope::Ignored => None,
     }
 }

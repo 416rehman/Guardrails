@@ -93,6 +93,9 @@ pub struct EmbeddedLimits {
     pub lineage_query_timeout_ms: u64,
     pub hook_json_max_depth: usize,
     pub hook_offline_spool_cap_bytes: u64,
+    pub hook_offline_ingest_cadence_s: u64,
+    pub hook_offline_ingest_records_per_lock: usize,
+    pub hook_offline_ingest_records_per_pass: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -214,6 +217,9 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         lineage_query_timeout_ms: cfg.cli.lineage_query_timeout_ms,
         hook_json_max_depth: cfg.endpoint.hook.json_max_depth,
         hook_offline_spool_cap_bytes: cfg.endpoint.hook.offline_spool_cap_bytes,
+        hook_offline_ingest_cadence_s: cfg.endpoint.hook.offline_ingest_cadence_s,
+        hook_offline_ingest_records_per_lock: cfg.endpoint.hook.offline_ingest_records_per_lock,
+        hook_offline_ingest_records_per_pass: cfg.endpoint.hook.offline_ingest_records_per_pass,
     })
 }
 

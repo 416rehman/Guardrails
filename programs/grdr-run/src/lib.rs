@@ -44,7 +44,7 @@ pub enum RunError {
     )]
     SupervisorUnavailable(String),
     #[error(
-        "GRDR-RUN-0007: launch command and workspace are {len} bytes, over the {max} byte limit policy can evaluate"
+        "GRDR-RUN-0007: the launch's decision request is {len} bytes, over the {max} byte limit policy can evaluate (endpoint.ipc.max_frame_bytes)"
     )]
     InputTooLarge { len: usize, max: usize },
 }

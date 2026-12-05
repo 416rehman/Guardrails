@@ -5,18 +5,19 @@
 //! Protected-state-dir resolution (never `/tmp`) and the P8-redacted, size-capped offline hook
 //! spool with bounded file locks and `0o600` permissions.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use grdr_crypto::{domain_sha256_hex, fill_random};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_file,
     set_private_file_mode, sync_parent_dir, verify_open_file_trust,
 };
-use grdr_wire::data_dirs::{
-    HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
+use grdr_wire::hook_spool::{
+    HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES,
+    HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE, lock_spool_within,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -25,8 +26,7 @@ use crate::dialect::escape_json;
 pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms};
 
 const MAX_OFFLINE_REASON_LEN: usize = 96;
-const OFFLINE_LOCK_TIMEOUT_MS: u64 = 50;
-const OFFLINE_ROTATE_OVERHEAD_BYTES: u64 = 64 * 1024;
+const OFFLINE_LOCK_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfflineQueueOutcome {
@@ -81,7 +81,12 @@ pub fn enqueue_offline_metadata(
     let lock_file = open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
         .map_err(peer_to_io)?;
     set_private_file_mode(&lock_file).map_err(peer_to_io)?;
-    try_lock_bounded(&lock_file, Duration::from_millis(OFFLINE_LOCK_TIMEOUT_MS))?;
+    if !lock_spool_within(&lock_file, OFFLINE_LOCK_TIMEOUT)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "offline spool file lock timed out",
+        ));
+    }
 
     let queue_path = state_dir.join(HOOK_OFFLINE_SPOOL_FILE);
     let drops_path = state_dir.join(HOOK_OFFLINE_DROPS_FILE);
@@ -146,7 +151,7 @@ fn rotate_spool_queue(
     let mut dropped = 0u64;
     if let Ok(existing_file) = open_nofollow_file(queue_path, OpenNofollowAccess::ReadOnly, 0o600) {
         let mut raw = Vec::new();
-        let read_cap = cap_bytes.saturating_add(OFFLINE_ROTATE_OVERHEAD_BYTES);
+        let read_cap = cap_bytes.saturating_add(HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES);
         if existing_file
             .take(read_cap.saturating_add(1))
             .read_to_end(&mut raw)
@@ -212,29 +217,13 @@ fn read_drops_count(drops_path: &Path) -> u64 {
         return 0;
     };
     let mut s = String::new();
-    if f.take(64).read_to_string(&mut s).is_ok() {
+    if f.take(HOOK_OFFLINE_DROPS_MAX_BYTES)
+        .read_to_string(&mut s)
+        .is_ok()
+    {
         s.trim().parse::<u64>().unwrap_or(0)
     } else {
         0
-    }
-}
-
-fn try_lock_bounded(lock_file: &File, timeout: Duration) -> std::io::Result<()> {
-    let started = Instant::now();
-    loop {
-        match lock_file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if started.elapsed() >= timeout {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "offline spool file lock timed out",
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(std::fs::TryLockError::Error(err)) => return Err(err),
-        }
     }
 }
 

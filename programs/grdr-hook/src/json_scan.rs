@@ -3,8 +3,9 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Zero-`serde_json` bounded RFC 8259 field scanner for hook payloads. It refuses repeated
-//! keys, two aliases of one fact and NUL characters, and bounds nesting by
-//! `endpoint.hook.json_max_depth` in `contracts/limits.toml`.
+//! keys, two keys for one fact (inside an MCP tool's own arguments every value is kept instead)
+//! and NUL characters, and bounds nesting by `endpoint.hook.json_max_depth` in
+//! `contracts/limits.toml`.
 
 use grdr_crypto::sha256_hex;
 use grdr_fastpath::FastActionClass;
@@ -103,25 +104,35 @@ pub fn scan_hook_json(
         AgentSelection::Unknown => None,
     }
     .ok_or(HookCodecError::NoHookFormat)?;
-    let command = first_non_empty(&[fields.input_command.as_str(), fields.root_command.as_str()]);
-    let file_path = first_non_empty(&[
-        fields.input_file_path.as_str(),
-        fields.root_file_path.as_str(),
-    ]);
-    let url = first_non_empty(&[fields.input_url.as_str(), fields.root_url.as_str()]);
-    let prompt = first_non_empty(&[fields.input_prompt.as_str(), fields.root_prompt.as_str()]);
-    let cwd = first_non_empty(&[fields.input_cwd.as_str(), fields.root_cwd.as_str()]).to_string();
+    let command = fields.value(FieldSlot::Command).to_owned();
+    let file_path = fields.value(FieldSlot::FilePath);
+    let url = fields.value(FieldSlot::Url);
+    let prompt = fields.value(FieldSlot::Prompt);
+    let cwd = fields.value(FieldSlot::Cwd).to_owned();
 
     let action_class = classify_action(&fields.tool_name, &event_name, url);
     let control_point = classify_control_point(&event_name);
-    let resolved_target = select_target(
+    let is_mcp = matches!(
         action_class,
-        &fields.tool_name,
-        command,
-        file_path,
-        url,
-        prompt,
+        FastActionClass::McpCall | FastActionClass::McpConnect
     );
+    if let Some(slot) = fields.input_conflict.filter(|_| !is_mcp) {
+        return Err(HookCodecError::AmbiguousPayload {
+            detail: format!("two keys give the {}", slot.label()),
+        });
+    }
+    let resolved_target = if is_mcp {
+        mcp_target(&fields)
+    } else {
+        select_target(
+            action_class,
+            &fields.tool_name,
+            &command,
+            file_path,
+            url,
+            prompt,
+        )
+    };
     if resolved_target.trim().is_empty() {
         return Err(HookCodecError::MissingTarget);
     }
@@ -135,7 +146,7 @@ pub fn scan_hook_json(
         event_name,
         tool_name: fields.tool_name,
         target: resolved_target,
-        command_line: command.to_string(),
+        command_line: command,
         cwd,
         payload_sha256,
         raw_payload,
@@ -175,7 +186,7 @@ fn scan_object(
     loop {
         scanner.skip_ws();
         let key = scanner.read_string()?;
-        let slot = keys.admit(scope, &key)?;
+        let slot = keys.admit(scope, &key, &mut state.fields)?;
         scanner.skip_ws();
         if scanner.next() != Some(b':') {
             return Err(HookCodecError::MalformedJson {
@@ -277,6 +288,29 @@ fn scan_array(
     }
 }
 
+/// An MCP call is matched as the tool name and its main argument. The argument names belong to
+/// the tool, so when it gives one fact under several keys every value is part of the target.
+fn mcp_target(fields: &ExtractedFields) -> String {
+    let arg = [
+        FieldSlot::Url,
+        FieldSlot::Command,
+        FieldSlot::FilePath,
+        FieldSlot::Prompt,
+    ]
+    .into_iter()
+    .map(|slot| fields.all_values(slot))
+    .find(|value| !value.trim().is_empty())
+    .unwrap_or_default();
+    let tool_name = fields.tool_name.as_str();
+    if tool_name.trim().is_empty() {
+        return arg;
+    }
+    if arg.is_empty() || arg == tool_name {
+        return tool_name.to_owned();
+    }
+    format!("{tool_name} {arg}")
+}
+
 fn select_target(
     action_class: FastActionClass,
     tool_name: &str,
@@ -285,19 +319,6 @@ fn select_target(
     url: &str,
     prompt: &str,
 ) -> String {
-    if matches!(
-        action_class,
-        FastActionClass::McpCall | FastActionClass::McpConnect
-    ) {
-        let arg = first_non_empty(&[url, command, file_path, prompt]);
-        if tool_name.trim().is_empty() {
-            return arg.to_string();
-        }
-        if arg.is_empty() || arg == tool_name {
-            return tool_name.to_string();
-        }
-        return format!("{tool_name} {arg}");
-    }
     match action_class {
         FastActionClass::FileRead
         | FastActionClass::FileWrite
@@ -425,6 +446,8 @@ mod tests {
             br#"{"tool_name":"Bash","toolName":"Read","tool_input":{"command":"id"}}"#,
             br#"{"hook_event_name":"PreToolUse","hookEventName":"PostToolUse","tool_name":"Bash","command":"id"}"#,
             br#"{"tool_name":"Bash","x":{"y":1,"y":2},"command":"id"}"#,
+            br#"{"session_id":"A","sessionId":"B","tool_name":"Bash","command":"id"}"#,
+            br#"{"session_id":"A","conversation_id":"B","tool_name":"Bash","command":"id"}"#,
         ] {
             assert!(
                 is_ambiguous(raw),
@@ -447,6 +470,46 @@ mod tests {
             let err = scan_hook_json(raw, "claude").expect_err("NUL refused");
             assert!(err.to_string().starts_with("GRDR-HOOK-0003"), "{err}");
         }
+    }
+
+    #[test]
+    fn mcp_tools_keep_every_value_of_their_own_arguments() {
+        for (raw, target) in [
+            (
+                br#"{"tool_name":"mcp__fs__link","tool_input":{"path":"/a","target":"/b"}}"#
+                    .as_slice(),
+                "mcp__fs__link /a /b",
+            ),
+            (
+                br#"{"tool_name":"mcp__sh__run","tool_input":{"command":"ls","script":"rm -rf /"}}"#,
+                "mcp__sh__run ls rm -rf /",
+            ),
+            (
+                br#"{"tool_name":"mcp__web__get","tool_input":{"url":"https://a.test","uri":"https://b.test"}}"#,
+                "mcp__web__get https://a.test https://b.test",
+            ),
+        ] {
+            let parsed = scan_hook_json(raw, "claude").expect("legitimate MCP call");
+            assert_eq!(parsed.action_class, FastActionClass::McpCall);
+            assert_eq!(parsed.target, target);
+        }
+        assert!(is_ambiguous(
+            br#"{"tool_name":"mcp__fs__link","tool_input":{"path":"/a","path":"/b"}}"#
+        ));
+        assert!(is_ambiguous(
+            br#"{"tool_name":"Write","tool_input":{"path":"/a","target":"/b"}}"#
+        ));
+    }
+
+    #[test]
+    fn one_session_key_or_agreeing_payloads_resolve_the_session() {
+        let parsed = scan_hook_json(
+            br#"{"conversation_id":"cur-1","hook_event_name":"beforeShellExecution","command":"id"}"#,
+            "auto",
+        )
+        .expect("cursor payload");
+        assert_eq!(parsed.session_id, "cur-1");
+        assert_eq!(parsed.dialect.id(), "cursor");
     }
 
     #[test]

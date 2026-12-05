@@ -44,6 +44,12 @@ proxy_first_byte_p99 = 5
 json_max_depth = 16
 # The shim's offline spool; past this size the oldest records are dropped and counted.
 offline_spool_cap_bytes = 4194304
+# The daemon seals the offline spool into the audit spool this often, and on its first tick.
+offline_ingest_cadence_s = 30
+# Records sealed per hold of the daemon state lock, so decisions never wait behind a backlog.
+offline_ingest_records_per_lock = 256
+# Records one pass seals; a larger backlog continues on the next pass.
+offline_ingest_records_per_pass = 4096
 
 [endpoint.ipc]
 max_frame_bytes = 1048576

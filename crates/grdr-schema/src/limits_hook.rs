@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! `[endpoint.hook]` limits: how deep the hook shim scans an agent's JSON payload and how large
-//! its offline spool may grow before the oldest records are dropped (GRDR-LIMITS-0001).
+//! `[endpoint.hook]` limits: how deep the hook shim scans an agent's JSON payload, how large its
+//! offline spool may grow before the oldest records are dropped, and how the daemon seals that
+//! spool into the audit spool (GRDR-LIMITS-0001).
 
 use serde::{Deserialize, Serialize};
 
@@ -10,12 +11,21 @@ use crate::limits_parse::{SectionMap, req_u64, req_usize};
 use crate::limits_types::LimitsError;
 
 pub(crate) const HOOK_SECTION: &str = "endpoint.hook";
-pub(crate) const HOOK_KEYS: &[&str] = &["json_max_depth", "offline_spool_cap_bytes"];
+pub(crate) const HOOK_KEYS: &[&str] = &[
+    "json_max_depth",
+    "offline_spool_cap_bytes",
+    "offline_ingest_cadence_s",
+    "offline_ingest_records_per_lock",
+    "offline_ingest_records_per_pass",
+];
 pub(crate) const HOOK_ALLOWED_SECTION: (&str, &[&str]) = (HOOK_SECTION, HOOK_KEYS);
 
 const MAX_JSON_DEPTH: usize = 64;
 const MIN_OFFLINE_SPOOL_CAP_BYTES: u64 = 64 * 1024;
 const MAX_OFFLINE_SPOOL_CAP_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INGEST_CADENCE_S: u64 = 3600;
+const MAX_INGEST_RECORDS_PER_LOCK: usize = 4096;
+const MAX_INGEST_RECORDS_PER_PASS: usize = 65_536;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointHookLimits {
@@ -23,12 +33,29 @@ pub struct EndpointHookLimits {
     pub json_max_depth: usize,
     /// Size of the offline spool file the shim appends to while the daemon is unreachable.
     pub offline_spool_cap_bytes: u64,
+    /// Seconds between the daemon's passes that seal the offline spool.
+    pub offline_ingest_cadence_s: u64,
+    /// Records sealed under one hold of the daemon state lock, so decisions never wait long.
+    pub offline_ingest_records_per_lock: usize,
+    /// Records one pass seals; the rest of a large spool waits for the next pass.
+    pub offline_ingest_records_per_pass: usize,
 }
 
 pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits, LimitsError> {
     Ok(EndpointHookLimits {
         json_max_depth: req_usize(sections, HOOK_SECTION, "json_max_depth")?,
         offline_spool_cap_bytes: req_u64(sections, HOOK_SECTION, "offline_spool_cap_bytes")?,
+        offline_ingest_cadence_s: req_u64(sections, HOOK_SECTION, "offline_ingest_cadence_s")?,
+        offline_ingest_records_per_lock: req_usize(
+            sections,
+            HOOK_SECTION,
+            "offline_ingest_records_per_lock",
+        )?,
+        offline_ingest_records_per_pass: req_usize(
+            sections,
+            HOOK_SECTION,
+            "offline_ingest_records_per_pass",
+        )?,
     })
 }
 
@@ -49,6 +76,28 @@ pub(crate) fn validate_hook(limits: &EndpointHookLimits) -> Result<(), LimitsErr
             ),
         });
     }
+    if !(1..=MAX_INGEST_CADENCE_S).contains(&limits.offline_ingest_cadence_s) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_ingest_cadence_s"),
+            reason: format!("must be in 1..={MAX_INGEST_CADENCE_S}"),
+        });
+    }
+    if !(1..=MAX_INGEST_RECORDS_PER_LOCK).contains(&limits.offline_ingest_records_per_lock) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_ingest_records_per_lock"),
+            reason: format!("must be in 1..={MAX_INGEST_RECORDS_PER_LOCK}"),
+        });
+    }
+    if !(limits.offline_ingest_records_per_lock..=MAX_INGEST_RECORDS_PER_PASS)
+        .contains(&limits.offline_ingest_records_per_pass)
+    {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_ingest_records_per_pass"),
+            reason: format!(
+                "must be in offline_ingest_records_per_lock..={MAX_INGEST_RECORDS_PER_PASS}"
+            ),
+        });
+    }
     Ok(())
 }
 
@@ -61,6 +110,9 @@ mod tests {
         let ok = EndpointHookLimits {
             json_max_depth: 16,
             offline_spool_cap_bytes: 4 * 1024 * 1024,
+            offline_ingest_cadence_s: 30,
+            offline_ingest_records_per_lock: 256,
+            offline_ingest_records_per_pass: 4096,
         };
         assert!(validate_hook(&ok).is_ok());
         for bad in [
@@ -74,6 +126,18 @@ mod tests {
             },
             EndpointHookLimits {
                 offline_spool_cap_bytes: MIN_OFFLINE_SPOOL_CAP_BYTES - 1,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_ingest_cadence_s: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_ingest_records_per_lock: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_ingest_records_per_pass: 255,
                 ..ok.clone()
             },
         ] {

@@ -30,7 +30,6 @@ const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
 const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
-const HOOK_SPOOL_INGEST_CADENCE_SECS: u64 = 30;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
 
@@ -163,7 +162,7 @@ impl SchedulerCadence {
             run_uplink_flush_tick(seq, state);
         }
         if seq >= self.next_hook_spool_tick {
-            self.next_hook_spool_tick = seq.saturating_add(HOOK_SPOOL_INGEST_CADENCE_SECS);
+            self.next_hook_spool_tick = seq.saturating_add(hook_spool_ingest_cadence_secs());
             run_hook_spool_ingest(state, state_dir);
         }
         if seq >= self.next_updater_tick {
@@ -177,17 +176,25 @@ impl SchedulerCadence {
     }
 }
 
+/// Seconds between offline hook spool passes, from `endpoint.hook.offline_ingest_cadence_s`.
+fn hook_spool_ingest_cadence_secs() -> u64 {
+    grdr_wire::limits::embedded_limits()
+        .map_or(u64::MAX, |limits| limits.hook_offline_ingest_cadence_s)
+}
+
 /// Seals the hook shim's offline spool on the first tick after start and then on a cadence; a
-/// failure keeps the batch on disk for the next pass.
+/// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
 fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
     match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
-        Ok(report) if report.sealed > 0 || report.malformed > 0 => tracing::info!(
+        Ok(report) if report.is_quiet() => {}
+        Ok(report) => tracing::info!(
             sealed = report.sealed,
+            remaining = report.remaining,
             malformed = report.malformed,
             dropped_by_shim = report.dropped_by_shim,
+            rejected = report.rejected.map(|r| r.as_str()),
             "offline hook spool sealed into the audit spool"
         ),
-        Ok(_) => {}
         Err(error) => tracing::warn!(%error, "offline hook spool ingest deferred"),
     }
 }

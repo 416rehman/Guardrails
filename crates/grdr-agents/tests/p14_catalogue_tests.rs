@@ -458,8 +458,16 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
         &TestFs,
     )
     .unwrap();
-    assert!(cursor.preview_json.contains("--agent cursor --event beforeShellExecution"));
-    assert!(cursor.preview_json.contains("--agent cursor --event preToolUse"));
+    assert!(
+        cursor
+            .preview_json
+            .contains("--agent cursor --event beforeShellExecution")
+    );
+    assert!(
+        cursor
+            .preview_json
+            .contains("--agent cursor --event preToolUse")
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1029,6 +1037,22 @@ hook:
 "#,
     )
     .unwrap();
+    for bad_event in ["Pre Tool", "PreTool;rm", "$(id)"] {
+        let yaml = format!(
+            "schema: grdr.catalogue/v1alpha1
+id: shell-event
+name: ShellEvent
+hook:
+  supported: true
+  dialect: shell-event
+  config_rel: .se/hooks.json
+  events: [\"{bad_event}\"]
+"
+        );
+        let err = AgentCatalogue::from_catalogue_yaml(&yaml)
+            .expect_err("an event that is not a plain name never reaches a command line");
+        assert_eq!(err.code, "GRDR-AGENTS-0004", "{bad_event}: {}", err.message);
+    }
     let mut mdm_manifest = mdm_cat.resolve("mdm-flags-agent").unwrap().clone();
     let mdm_json = render_mdm_snippet(&mdm_manifest, "/opt/grdr", MdmTemplateFormat::Json).unwrap();
     assert!(!mdm_json.contains("--agent"));
