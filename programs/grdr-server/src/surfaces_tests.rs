@@ -2571,11 +2571,8 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     drop(stmt);
     drop(conn);
 
-    // HA multi-replica freshness & persisted-KV ETag check across two independent AppState instances.
-    let replica_b =
-        AppState::init(StorageBackend::Disk(dir.clone()), false).expect("init replica_b");
-    let operator_b =
-        routes::build_operator_router_with_security(replica_b.clone(), None, sec.clone());
+    // The embedded store admits one server per directory, so a second instance sees operator
+    // state only through what the first persisted: reopen the directory and check its ETags.
     let (st_a1, state_a1): (_, GetOperatorStateResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
@@ -2584,19 +2581,8 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         &GetOperatorStateRequest {},
     )
     .await;
-    let (st_b1, state_b1): (_, GetOperatorStateResponse) = post_json(
-        &operator_b,
-        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
-        OP_TOK,
-        false,
-        &GetOperatorStateRequest {},
-    )
-    .await;
     assert_eq!(st_a1, StatusCode::OK);
-    assert_eq!(st_b1, StatusCode::OK);
     let etag_a1 = state_a1.revision.expect("etag_a1").etag;
-    let etag_b1 = state_b1.revision.expect("etag_b1").etag;
-    assert_eq!(etag_a1, etag_b1);
 
     let (st_stage_a, _): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
@@ -2609,12 +2595,24 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             retention_preset: "default".into(),
             otlp_enabled: false,
             release_channel: "canary".into(),
-            summary: "HA replica propagation check".into(),
+            summary: "Restart propagation check".into(),
         },
     )
     .await;
     assert_eq!(st_stage_a, StatusCode::OK);
 
+    let in_use = AppState::init(StorageBackend::Disk(dir.clone()), false)
+        .err()
+        .expect("a second server on the same directory is refused");
+    assert_eq!(in_use.code, grdr_server_config::dir_lock::CODE_DIR_IN_USE);
+    drop(console_app);
+    drop(operator_app);
+    drop(state);
+
+    let replica_b =
+        AppState::init(StorageBackend::Disk(dir.clone()), false).expect("init replica_b");
+    let operator_b =
+        routes::build_operator_router_with_security(replica_b.clone(), None, sec.clone());
     let (st_b2, state_b2): (_, GetOperatorStateResponse) = post_json(
         &operator_b,
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
@@ -2630,7 +2628,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         state_b2
             .revisions
             .iter()
-            .any(|r| r.summary == "HA replica propagation check")
+            .any(|r| r.summary == "Restart propagation check")
     );
 
     let stage_stale_on_b = operator_b
@@ -2686,8 +2684,5 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
 
     drop(operator_b);
     drop(replica_b);
-    drop(console_app);
-    drop(operator_app);
-    drop(state);
     let _ = std::fs::remove_dir_all(&dir);
 }

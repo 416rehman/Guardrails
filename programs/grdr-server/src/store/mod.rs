@@ -109,8 +109,12 @@ mod surfaces_respond_webauthn;
 mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
+pub(crate) mod tls_pins;
 pub(crate) mod users;
 
+#[cfg(test)]
+pub(crate) use persistence::LeaseConfig;
+pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;
@@ -137,7 +141,6 @@ use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
 pub(crate) use operator_realm::OperatorAuditRecord;
-use persistence::EmbeddedStorage;
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
@@ -183,6 +186,7 @@ pub struct AppState {
     /// Serialises every change to the policy packs and the GitOps binding across the console and
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
 }
 
 impl AppState {
@@ -345,6 +349,7 @@ impl AppState {
             operator_kv,
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tls_rotation: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

@@ -472,6 +472,30 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         false,
         None
     ),
+    ext_rpc!(
+        OPERATOR_SVC,
+        "GetServerCertificateRotation",
+        "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
+        IdempotencyLevel::NoSideEffects,
+        "operator:read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    ext_rpc!(
+        OPERATOR_SVC,
+        "ApproveServerCertificateSwitch",
+        "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
+        IdempotencyLevel::Unknown,
+        "operator:write",
+        AuditClass::CriticalMutation,
+        RateClass::Critical,
+        ConfirmClass::Consequence,
+        false,
+        None
+    ),
 ];
 
 pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {

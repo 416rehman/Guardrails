@@ -12,7 +12,7 @@ use grdr_store_local::{
     LocalStore, PersistedDaemonSnapshot, SnapshotSealConfig, StoreError, has_sealed_state_or_hwm,
 };
 
-use crate::dir_guard::scrub_p8_text;
+use crate::p8_scrub::scrub_p8_text;
 
 pub(crate) const CODE_DAEM_SAFE_RECOVERY: &str = "GRDR-DAEM-0012";
 

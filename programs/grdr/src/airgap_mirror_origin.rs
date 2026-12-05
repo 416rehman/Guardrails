@@ -726,7 +726,8 @@ mod tests {
         let outsider = grdr_crypto::SigningKeypair::generate().unwrap();
         std::fs::write(
             fixture.origin.join("tuf/rollout.json"),
-            serde_json::to_vec(&sign_metadata(active.clone(), &[&fixture.key]).unwrap()).unwrap(),
+            serde_json::to_vec(&sign_metadata(active.clone(), &[&fixture.keys[0]]).unwrap())
+                .unwrap(),
         )
         .unwrap();
         let unlisted = run_mirror_sync(&args).unwrap_err().to_string();
@@ -885,7 +886,7 @@ mod tests {
         root_v2.roles.insert(TufRole::Timestamp, new_role.clone());
         root_v2.roles.insert(TufRole::Snapshot, new_role.clone());
         root_v2.roles.insert(TufRole::Targets, new_role);
-        let signed_v2 = sign_metadata(root_v2, &[&fixture.key]).unwrap();
+        let signed_v2 = sign_metadata(root_v2, &[&fixture.keys[0]]).unwrap();
         let v2_fp = crate::airgap::airgap_bundle_tuf::root_fingerprint(&signed_v2.signed).unwrap();
 
         let partial_origin = work.join("partial-origin");
@@ -906,7 +907,7 @@ mod tests {
         };
         crate::airgap::airgap_s31_mirror::write_mirror_tuf_meta(
             &partial_origin,
-            &new_online,
+            &[&new_online],
             signed_v2.signed.expires,
             1,
             BTreeMap::from([("p/missing.json".into(), missing_desc)]),

@@ -27,6 +27,7 @@ fn declared_abi() -> Abi {
             value: MAX_FFI_JSON_BYTES as u64,
         }],
         enums: vec![],
+        opaque_types: vec![],
         structs: vec![],
         functions: vec![
             abi_fn!(grdr_ffi_eval_json(input_ptr: *const u8, input_len: usize) -> *mut c_char),

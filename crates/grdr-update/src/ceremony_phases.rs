@@ -14,17 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::ceremony::{CeremonyParticipant, RootCeremonyBundle, build_transcript};
+use crate::project_root_layout::{check_project_root_separation, project_roles};
 use crate::tuf_types::{
     RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TUF_SIG_DOMAIN, TufRole,
     TufRootKind, TufSignature, canonical_json, canonical_sha256, decode_ed25519_pubkey,
     sign_metadata, verify_role_signatures,
 };
-
-pub const ROLE_RELEASE_SIGNER: &str = "release-signer";
-pub const ROLE_REBUILDER: &str = "rebuilder";
-pub const ROLE_RELEASE_OPS: &str = "release-ops";
-
-const PROJECT_THRESHOLD: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CeremonyContribution {
@@ -100,56 +95,17 @@ pub fn draft_project_root(
         expires,
         now,
     )?;
-    if contributions.len() != 3 {
-        return Err(UpdateError::UnauthorizedRoot(
-            "project ceremony accepts only release-signer, rebuilder, and release-ops contributions"
-                .into(),
-        ));
-    }
-    let release_signer = single_contribution(contributions, ROLE_RELEASE_SIGNER)?;
-    let rebuilder = single_contribution(contributions, ROLE_REBUILDER)?;
-    let release_ops = single_contribution(contributions, ROLE_RELEASE_OPS)?;
-    if normalize_env(&release_signer.environment) == normalize_env(&rebuilder.environment) {
-        return Err(UpdateError::UnauthorizedRoot(
-            "release-signer and rebuilder must contribute from different environments".into(),
-        ));
-    }
-    let signer_ids = [release_signer, rebuilder].map(|c| c.key_id.clone());
-    let ops_ids = [release_ops.key_id.clone()];
-
-    let mut roles = BTreeMap::new();
-    for role in [TufRole::Root, TufRole::Binaries, TufRole::Content] {
-        roles.insert(
-            role,
-            RootKeyRole {
-                key_ids: signer_ids.to_vec(),
-                threshold: PROJECT_THRESHOLD,
-            },
-        );
-    }
-    for role in [
-        TufRole::Timestamp,
-        TufRole::Snapshot,
-        TufRole::Targets,
-        TufRole::Rollout,
-        TufRole::Mirror,
-    ] {
-        roles.insert(
-            role,
-            RootKeyRole {
-                key_ids: ops_ids.to_vec(),
-                threshold: 1,
-            },
-        );
-    }
-    finish_draft(
+    let roles = project_roles(contributions)?;
+    let draft = finish_draft(
         ceremony_id,
         TufRootKind::Project,
         contributions,
         roles,
         expires,
         now,
-    )
+    )?;
+    check_project_root_separation(&draft.root)?;
+    Ok(draft)
 }
 
 pub fn draft_deployment_root(
@@ -213,18 +169,51 @@ pub fn draft_deployment_root(
     )
 }
 
+/// Signs `draft` as the custodian `role` in `environment`. The signer re-derives the draft it
+/// agreed to (`expected`, from its own ceremony id, kind, threshold and expiry over the draft's
+/// contributions) and signs only if the two are identical, so the job that assembled the draft
+/// cannot slip in another layout, threshold or expiry. Only a root key in its own contribution
+/// signs.
 pub fn sign_draft(
     draft: &RootDraft,
+    expected: &RootDraft,
+    role: &str,
+    environment: &str,
     keypair: &SigningKeypair,
 ) -> Result<DraftSignature, UpdateError> {
-    let listed = draft
+    if draft != expected {
+        return Err(UpdateError::MixAndMatchDetected(
+            "draft root differs from the root this ceremony's terms produce from its contributions"
+                .into(),
+        ));
+    }
+    let own = draft
         .contributions
         .iter()
-        .any(|c| c.key_id == keypair.key_id() && c.public_key_b64 == keypair.public_key_b64());
-    if !listed {
-        return Err(UpdateError::UnauthorizedRoot(
-            "signing key is not a contributor of this draft root".into(),
-        ));
+        .find(|c| c.role == role.trim())
+        .ok_or_else(|| {
+            UpdateError::UnauthorizedRoot(format!("draft root has no `{role}` contribution"))
+        })?;
+    if normalize_env(&own.environment) != normalize_env(environment) {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "`{role}` contributed from `{}`, not `{environment}`",
+            own.environment
+        )));
+    }
+    if own.key_id != keypair.key_id() || own.public_key_b64 != keypair.public_key_b64() {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "the key held for `{role}` is not the key `{role}` contributed"
+        )));
+    }
+    let signs_root = draft
+        .root
+        .roles
+        .get(&TufRole::Root)
+        .is_some_and(|r| r.key_ids.iter().any(|k| k == keypair.key_id()));
+    if !signs_root {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "`{role}` holds no root key of this draft"
+        )));
     }
     let mut signed = sign_metadata(draft.root.clone(), &[keypair])?;
     let signature = signed
@@ -385,21 +374,8 @@ fn check_draft_inputs(
     Ok(())
 }
 
-fn normalize_env(env: &str) -> String {
+pub(crate) fn normalize_env(env: &str) -> String {
     env.trim().to_ascii_lowercase()
-}
-
-fn single_contribution<'a>(
-    contributions: &'a [CeremonyContribution],
-    role: &str,
-) -> Result<&'a CeremonyContribution, UpdateError> {
-    let mut matches = contributions.iter().filter(|c| c.role.trim() == role);
-    match (matches.next(), matches.next()) {
-        (Some(only), None) => Ok(only),
-        _ => Err(UpdateError::UnauthorizedRoot(format!(
-            "project ceremony needs exactly one `{role}` contribution"
-        ))),
-    }
 }
 
 fn finish_draft(

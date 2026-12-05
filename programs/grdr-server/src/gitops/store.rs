@@ -63,6 +63,21 @@ impl GitopsStore {
         }
     }
 
+    /// A store over one storage without a full `AppState`, keeping the tenant and operator
+    /// realms apart the same way `AppState` does.
+    #[cfg(test)]
+    pub(crate) fn over_storage(
+        storage: Option<Arc<crate::store::EmbeddedStorage>>,
+        limits: Arc<LimitsConfig>,
+    ) -> Result<Self, grdr_model::CodedError> {
+        Ok(Self {
+            kv: DurableKv::new(storage.clone())?,
+            op_kv: DurableKv::new_operator(storage)?,
+            limits,
+            policy_gate: Arc::default(),
+        })
+    }
+
     /// Takes the gate every policy-pack and binding write holds; always taken before a KV gate.
     pub(crate) async fn lock_policy_writes(&self) -> PolicyWriteGuard {
         Arc::clone(&self.policy_gate).lock_owned().await

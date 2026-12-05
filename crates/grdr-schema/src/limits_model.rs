@@ -19,6 +19,7 @@ pub(crate) const MODEL_KEYS: &[&str] = &[
     "attempt_secondary_actions",
     "artifact_risk_flags",
     "key_purposes",
+    "server_tls_pins",
 ];
 
 /// Bounds enforced by `grdr-model` when converting API and proto messages.
@@ -38,6 +39,7 @@ pub struct ModelRepeatedItemLimits {
     pub attempt_secondary_actions: u64,
     pub artifact_risk_flags: u64,
     pub key_purposes: u64,
+    pub server_tls_pins: u64,
 }
 
 pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, LimitsError> {
@@ -52,6 +54,7 @@ pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, Limi
             attempt_secondary_actions: req_u64(sections, s, "attempt_secondary_actions")?,
             artifact_risk_flags: req_u64(sections, s, "artifact_risk_flags")?,
             key_purposes: req_u64(sections, s, "key_purposes")?,
+            server_tls_pins: req_u64(sections, s, "server_tls_pins")?,
         },
     })
 }
@@ -82,6 +85,10 @@ pub(crate) fn validate_model(model: &ModelLimits) -> Result<(), LimitsError> {
             m.artifact_risk_flags,
         ),
         ("model.max_repeated_items.key_purposes", m.key_purposes),
+        (
+            "model.max_repeated_items.server_tls_pins",
+            m.server_tls_pins,
+        ),
     ] {
         ensure_positive_u64(key, value)?;
     }
@@ -110,6 +117,7 @@ mod tests {
             |l: &mut LimitsConfig| l.model.max_repeated_items.attempt_secondary_actions = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.artifact_risk_flags = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.key_purposes = 0,
+            |l: &mut LimitsConfig| l.model.max_repeated_items.server_tls_pins = 0,
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);

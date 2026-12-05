@@ -15,7 +15,7 @@ Contributors who change wording, add a screen or add a language. Customers can r
 | `strings/src/` | The English text of every sentence, in four files: `common`, `console`, `desktop` and `operator`. Each message has a description, a maximum length and a risk level |
 | `strings/tr/` | Translations: German, Spanish, French, Japanese and Arabic |
 | `strings/locales.toml` | The supported locales, including three pseudo-locales used to test layout |
-| `tokens.json`, `tokens/` | Design tokens: the spacing scale, fonts and colours |
+| `tokens.json`, `tokens/` | Design tokens: the spacing scale, radii, icon sizes, control heights, fonts and colours |
 | `icons.toml`, `presentation.toml` | The icon set, and which label, description, icon and tone show for each Mode, Verdict and other value |
 | `routes.toml` | Every screen: id, title, icon and path |
 | `shortcuts.toml`, `notifications.toml` | Keyboard shortcuts and notification templates |
