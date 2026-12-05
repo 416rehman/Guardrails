@@ -66,7 +66,6 @@ pub(crate) fn open_daemon_snapshot_store(
             signing_key: signing_key.clone(),
             hwm_path,
             read_only,
-            allow_unsealed_upgrade: !read_only,
         },
     )
 }
@@ -106,7 +105,6 @@ pub(crate) fn load_daemon_snapshot_or_recover(
                     signing_key: signing_key.clone(),
                     hwm_path: data_dir.join(SNAPSHOT_HWM_FILE),
                     read_only: true,
-                    allow_unsealed_upgrade: false,
                 },
             )
             .map_err(|open_err| format!("{CODE_DAEM_SAFE_RECOVERY}: {open_err}"))?;

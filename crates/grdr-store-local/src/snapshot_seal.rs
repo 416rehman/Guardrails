@@ -29,7 +29,6 @@ pub struct SnapshotSealConfig {
     pub signing_key: SigningKeypair,
     pub hwm_path: PathBuf,
     pub read_only: bool,
-    pub allow_unsealed_upgrade: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +75,8 @@ fn max_hwm_bytes() -> Result<usize, StoreError> {
     })
 }
 
+/// Whether persisted state needs the existing sealing key: a high-water mark, a sealed envelope or
+/// an unparseable snapshot. A plaintext snapshot does not, since loading always refuses it.
 pub fn has_sealed_state_or_hwm(snapshot_path: &Path, hwm_path: &Path) -> Result<bool, StoreError> {
     match std::fs::symlink_metadata(hwm_path) {
         Ok(_) => return Ok(true),
@@ -97,18 +98,10 @@ pub fn has_sealed_state_or_hwm(snapshot_path: &Path, hwm_path: &Path) -> Result<
             });
         }
     };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
         return Ok(true);
     };
-    let is_unsealed_legacy = val.get("format").is_none()
-        && val.get("sealed_payload").is_none()
-        && val.get("generation").is_none()
-        && matches!(
-            val.get("schema_version")
-                .and_then(serde_json::Value::as_u64),
-            Some(1 | 2)
-        );
-    Ok(!is_unsealed_legacy)
+    Ok(looks_like_sealed_envelope(&value))
 }
 
 pub(crate) fn load_and_verify_snapshot(
@@ -138,48 +131,15 @@ pub(crate) fn load_and_verify_snapshot(
 
     let value: serde_json::Value = serde_json::from_slice(&raw)
         .map_err(|err| StoreError::SealInvalid(format!("malformed snapshot JSON: {err}")))?;
-    let looks_like_envelope = value.get("format").is_some()
-        || value.get("sealed_payload").is_some()
-        || value.get("generation").is_some();
-
-    if looks_like_envelope {
-        let envelope: SealedSnapshotEnvelope = serde_json::from_value(value).map_err(|err| {
-            StoreError::SealInvalid(format!("malformed sealed snapshot envelope: {err}"))
-        })?;
-        return open_verified_envelope(&raw, envelope, hwm_opt, cfg, gen_tracker).map(Some);
-    }
-
-    if hwm_opt.is_some() {
+    if !looks_like_sealed_envelope(&value) {
         return Err(StoreError::MissingSeal(
-            "unsealed snapshot refused because high-water mark already exists".to_owned(),
+            "snapshot lacks the required cryptographic seal".to_owned(),
         ));
     }
-
-    let legacy: PersistedDaemonSnapshot = serde_json::from_value(value).map_err(|err| {
-        StoreError::Codec(format!("unrecognized unsealed snapshot payload: {err}"))
+    let envelope: SealedSnapshotEnvelope = serde_json::from_value(value).map_err(|err| {
+        StoreError::SealInvalid(format!("malformed sealed snapshot envelope: {err}"))
     })?;
-    match legacy.schema_version {
-        1 | 2 => {
-            if cfg.read_only || !cfg.allow_unsealed_upgrade {
-                return Err(StoreError::MissingSeal(
-                    "unsealed legacy snapshot requires daemon upgrade before read-only check"
-                        .to_owned(),
-                ));
-            }
-            let upgraded = PersistedDaemonSnapshot {
-                schema_version: SNAPSHOT_SCHEMA_VERSION,
-                ..legacy
-            };
-            save_sealed_snapshot(snapshot_path, &upgraded, cfg, gen_tracker)?;
-            Ok(Some(upgraded))
-        }
-        v if v == SNAPSHOT_SCHEMA_VERSION => Err(StoreError::MissingSeal(format!(
-            "schema_version {v} snapshot lacks required cryptographic seal"
-        ))),
-        other => Err(StoreError::Codec(format!(
-            "unsupported snapshot schema_version {other}"
-        ))),
-    }
+    open_verified_envelope(&raw, envelope, hwm_opt, cfg, gen_tracker).map(Some)
 }
 
 pub(crate) fn save_sealed_snapshot(
@@ -334,6 +294,12 @@ fn open_verified_envelope(
     }
     gen_tracker.store(envelope.generation, Ordering::Release);
     Ok(snap)
+}
+
+fn looks_like_sealed_envelope(value: &serde_json::Value) -> bool {
+    value.get("format").is_some()
+        || value.get("sealed_payload").is_some()
+        || value.get("generation").is_some()
 }
 
 fn read_and_verify_hwm(

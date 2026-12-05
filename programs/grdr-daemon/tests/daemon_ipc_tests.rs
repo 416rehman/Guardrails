@@ -82,7 +82,6 @@ fn open_daemon_sealed_snapshot_store(
             signing_key,
             hwm_path: data_dir.join("daemon-snapshot-hwm.sig"),
             read_only: false,
-            allow_unsealed_upgrade: false,
         },
     )?)
 }
@@ -112,6 +111,51 @@ fn query_status_json_and_health(
     let json: serde_json::Value = serde_json::from_slice(&resp.payload)?;
     let health = resp.health.ok_or("Status missing health summary")?;
     Ok((json, health))
+}
+
+fn start_daemon_and_query_status(
+    daemon_exe: &std::path::Path,
+    data_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+    (decide_ep, local_ep, ingest_ep): &(String, String, String),
+) -> Result<(serde_json::Value, grdr_wire::messages::DaemonHealthSummary), Box<dyn Error>> {
+    let _daemon = ChildGuard(
+        Command::new(daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(data_dir)
+            .args(["--state-dir"])
+            .arg(state_dir)
+            .args(["--decide-endpoint", decide_ep])
+            .args(["--local-endpoint", local_ep])
+            .args(["--sensor-ingest-endpoint", ingest_ep])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    query_status_json_and_health(local_ep, 1)
+}
+
+fn assert_missing_seal_recovery(
+    status: &serde_json::Value,
+    health: &grdr_wire::messages::DaemonHealthSummary,
+) {
+    assert_eq!(
+        status.get("lifecycle").and_then(serde_json::Value::as_str),
+        Some("safe_recovery")
+    );
+    assert_eq!(
+        status
+            .get("recovery_snapshot_code")
+            .and_then(serde_json::Value::as_str),
+        Some("GRDR-LSTORE-0018")
+    );
+    assert!(health.degraded_reason.contains("GRDR-LSTORE-0018"));
+    assert_eq!(
+        status
+            .get("packs_count")
+            .and_then(serde_json::Value::as_u64),
+        Some(0)
+    );
 }
 
 #[test]
@@ -708,7 +752,7 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
 }
 
 #[test]
-fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
+fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
     let base_id = std::process::id().saturating_add(940_000);
     let root = test_root_dir(base_id);
     let _ = std::fs::remove_dir_all(&root);
@@ -720,15 +764,15 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
     grdr_peer_os::fs_open::create_private_dir_all(&snap_dir).unwrap();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
 
-    let legacy_v2 = PersistedDaemonSnapshot {
+    let unsealed_v2 = PersistedDaemonSnapshot {
         schema_version: 2,
-        device_id: "dev-e2e-upgrade".into(),
+        device_id: "dev-e2e-sealed".into(),
         hostname: "local-workstation".into(),
         packs: vec![
             grdr_model::eval::essentials_pack(),
             PolicyPack {
-                id: "pack-legacy-e2e".into(),
-                name: "Legacy E2E Pack".into(),
+                id: "pack-e2e".into(),
+                name: "E2E Pack".into(),
                 description: String::new(),
                 version: "1".into(),
                 channel: "local".into(),
@@ -750,9 +794,16 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
         pending_receipts: Vec::new(),
         last_checkin_server_s: None,
     };
-    std::fs::write(&snap_path, serde_json::to_vec(&legacy_v2).unwrap()).unwrap();
+    let sealed_v3 = PersistedDaemonSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        ..unsealed_v2.clone()
+    };
+    open_daemon_sealed_snapshot_store(&data_dir)
+        .unwrap()
+        .save_snapshot(&sealed_v3)
+        .unwrap();
 
-    // 1. First start cleanly upgrades unsealed v2 once into sealed v3 + separate HWM.
+    // 1. Starting over a sealed v3 snapshot and its separate HWM restores its packs.
     let (d1, l1, s1) = test_endpoints(&root, base_id);
     {
         let _daemon = ChildGuard(
@@ -775,7 +826,7 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
                 status.get("lifecycle").and_then(serde_json::Value::as_str),
                 Some("healthy" | "degraded")
             ),
-            "clean upgrade must not enter safe recovery: {status:?} {health:?}"
+            "sealed snapshot must not enter safe recovery: {status:?} {health:?}"
         );
         assert_eq!(
             status
@@ -796,7 +847,7 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
                 .get("packs_count")
                 .and_then(serde_json::Value::as_u64),
             Some(2),
-            "legacy v2 pack must survive one-time clean upgrade"
+            "sealed snapshot packs must load"
         );
         assert!(
             !health.degraded_reason.contains("GRDR-DAEM-0012"),
@@ -838,7 +889,7 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
         let gen2 = PersistedDaemonSnapshot {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
             revoked_grant_ids: vec!["revoked-in-gen2".into()],
-            ..legacy_v2.clone()
+            ..sealed_v3.clone()
         };
         store.save_snapshot(&gen2).unwrap();
     }
@@ -886,48 +937,39 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
     assert_eq!(std::fs::read(&hwm_path).unwrap(), hwm_gen2);
 
     // 3. Replacing state.json with unsealed v2 after sealing exists is refused with GRDR-LSTORE-0018.
-    std::fs::write(&snap_path, serde_json::to_vec(&legacy_v2).unwrap()).unwrap();
-    let (d3, l3, s3) = test_endpoints(&root, base_id.saturating_add(2));
-    {
-        let _daemon = ChildGuard(
-            Command::new(&daemon_exe)
-                .args(["--profile", "user", "--data-dir"])
-                .arg(&data_dir)
-                .args(["--state-dir"])
-                .arg(&state_dir)
-                .args(["--decide-endpoint", &d3])
-                .args(["--local-endpoint", &l3])
-                .args(["--sensor-ingest-endpoint", &s3])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let (status, health) = query_status_json_and_health(&l3, 1).unwrap();
-        assert_eq!(
-            status.get("lifecycle").and_then(serde_json::Value::as_str),
-            Some("safe_recovery")
-        );
-        assert_eq!(
-            status
-                .get("recovery_snapshot_code")
-                .and_then(serde_json::Value::as_str),
-            Some("GRDR-LSTORE-0018")
-        );
-        assert!(health.degraded_reason.contains("GRDR-LSTORE-0018"));
-        assert_eq!(
-            status
-                .get("packs_count")
-                .and_then(serde_json::Value::as_u64),
-            Some(0)
-        );
-    }
+    std::fs::write(&snap_path, serde_json::to_vec(&unsealed_v2).unwrap()).unwrap();
+    let (status, health) = start_daemon_and_query_status(
+        &daemon_exe,
+        &data_dir,
+        &state_dir,
+        &test_endpoints(&root, base_id.saturating_add(2)),
+    )
+    .unwrap();
+    assert_missing_seal_recovery(&status, &health);
 
-    // 4. Tampering sealed gen 2 ciphertext is refused with GRDR-LSTORE-0017.
+    // 4. Without an HWM, an unsealed v2 snapshot is still refused with GRDR-LSTORE-0018.
+    let unsealed_bytes = std::fs::read(&snap_path).unwrap();
+    std::fs::remove_file(&hwm_path).unwrap();
+    let (status, health) = start_daemon_and_query_status(
+        &daemon_exe,
+        &data_dir,
+        &state_dir,
+        &test_endpoints(&root, base_id.saturating_add(3)),
+    )
+    .unwrap();
+    assert_missing_seal_recovery(&status, &health);
+    assert!(
+        !hwm_path.exists(),
+        "refused plaintext must not create an HWM"
+    );
+    assert_eq!(std::fs::read(&snap_path).unwrap(), unsealed_bytes);
+    std::fs::write(&hwm_path, &hwm_gen2).unwrap();
+
+    // 5. Tampering sealed gen 2 ciphertext is refused with GRDR-LSTORE-0017.
     let mut tampered_env: serde_json::Value = serde_json::from_slice(&sealed_gen2).unwrap();
     tampered_env["sealed_payload"] = serde_json::Value::String("tampered".into());
     std::fs::write(&snap_path, serde_json::to_vec(&tampered_env).unwrap()).unwrap();
-    let (d4, l4, s4) = test_endpoints(&root, base_id.saturating_add(3));
+    let (d5, l5, s5) = test_endpoints(&root, base_id.saturating_add(4));
     {
         let _daemon = ChildGuard(
             Command::new(&daemon_exe)
@@ -935,15 +977,15 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
                 .arg(&data_dir)
                 .args(["--state-dir"])
                 .arg(&state_dir)
-                .args(["--decide-endpoint", &d4])
-                .args(["--local-endpoint", &l4])
-                .args(["--sensor-ingest-endpoint", &s4])
+                .args(["--decide-endpoint", &d5])
+                .args(["--local-endpoint", &l5])
+                .args(["--sensor-ingest-endpoint", &s5])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap(),
         );
-        let (status, health) = query_status_json_and_health(&l4, 1).unwrap();
+        let (status, health) = query_status_json_and_health(&l5, 1).unwrap();
         assert_eq!(
             status
                 .get("recovery_snapshot_code")

@@ -186,7 +186,6 @@ impl LocalStore {
             signing_key,
             hwm_path: self.root_dir.join(DEFAULT_SNAPSHOT_HWM_FILE),
             read_only: false,
-            allow_unsealed_upgrade: false,
         })
     }
 
@@ -525,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn sealed_snapshot_enforces_tamper_rollback_missing_seal_and_one_time_upgrade() {
+    fn sealed_snapshot_enforces_tamper_rollback_and_missing_seal() {
         let root =
             std::env::temp_dir().join(format!("grdr-store-local-seal-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -543,23 +542,15 @@ mod tests {
             signing_key,
             hwm_path: hwm_path.clone(),
             read_only: false,
-            allow_unsealed_upgrade: true,
         };
 
-        // 1. One-time clean upgrade from today's unsealed v1/v2 snapshot file.
-        let mut legacy_val = serde_json::to_value(base_snapshot(1, "dev-legacy")).unwrap();
-        legacy_val.as_object_mut().unwrap().remove("operator_pins");
-        fs::write(
-            snap_dir.join(SNAPSHOT_FILE),
-            serde_json::to_vec_pretty(&legacy_val).unwrap(),
-        )
-        .unwrap();
-
+        // 1. Saving seals the snapshot at generation 1 with its HWM stored apart.
         let store = LocalStore::open_sealed(snap_dir.clone(), seal_cfg.clone()).unwrap();
-        let upgraded = store.load_snapshot().unwrap().unwrap();
-        assert_eq!(upgraded.schema_version, SNAPSHOT_SCHEMA_VERSION);
-        assert_eq!(upgraded.device_id, "dev-legacy");
-        assert_eq!(upgraded.operator_pins, Vec::<OperatorPin>::new());
+        store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-sealed"))
+            .unwrap();
+        let loaded = store.load_snapshot().unwrap().unwrap();
+        assert_eq!(loaded.device_id, "dev-sealed");
         assert_eq!(store.snapshot_generation(), 1);
         assert!(hwm_path.exists(), "HWM stored apart from snapshot dir");
         let sealed_disk: serde_json::Value =
@@ -588,7 +579,7 @@ mod tests {
         fs::write(&hwm_path, &hwm_gen1_bytes).unwrap();
         let gen2 = PersistedDaemonSnapshot {
             revoked_grant_ids: vec!["revoked-gen2".into()],
-            ..base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-legacy")
+            ..base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-sealed")
         };
         store.save_snapshot(&gen2).unwrap();
         assert_eq!(store.snapshot_generation(), 2);
@@ -620,11 +611,27 @@ mod tests {
         assert_eq!(missing_hwm_err.code(), CODE_STORE_ROLLBACK);
         assert!(matches!(missing_hwm_err, StoreError::Rollback(_)));
 
+        // 6. Without an HWM, an unsealed snapshot is still refused and left untouched.
+        let forged_bytes = serde_json::to_vec(&base_snapshot(2, "dev-forged")).unwrap();
+        fs::write(snap_dir.join(SNAPSHOT_FILE), &forged_bytes).unwrap();
+        assert!(!has_sealed_state_or_hwm(&snap_dir.join(SNAPSHOT_FILE), &hwm_path).unwrap());
+        let forged_err = store.load_snapshot().unwrap_err();
+        assert_eq!(forged_err.code(), CODE_STORE_MISSING_SEAL);
+        assert!(matches!(forged_err, StoreError::MissingSeal(_)));
+        assert!(
+            !hwm_path.exists(),
+            "refused plaintext must not create an HWM"
+        );
+        assert_eq!(
+            fs::read(snap_dir.join(SNAPSHOT_FILE)).unwrap(),
+            forged_bytes
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn rejects_unsealed_v3_and_unsupported_versions_in_clean_dir() {
+    fn rejects_every_unsealed_snapshot_in_clean_dir() {
         let dir =
             std::env::temp_dir().join(format!("grdr-store-local-schema-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -637,18 +644,12 @@ mod tests {
         let err = store.load_snapshot().unwrap_err();
         assert_eq!(err.code(), CODE_STORE_MISSING_SEAL);
 
-        // Standalone LocalStore::open must refuse unsealed v2 rather than silently auto-sealing.
-        let unsealed_v2 = base_snapshot(2, "dev-1");
-        fs::write(&path, serde_json::to_vec(&unsealed_v2).unwrap()).unwrap();
-        let err_v2 = store.load_snapshot().unwrap_err();
-        assert_eq!(err_v2.code(), CODE_STORE_MISSING_SEAL);
-
-        for unsupported in [0, SNAPSHOT_SCHEMA_VERSION + 1] {
-            let bad = base_snapshot(unsupported, "dev-1");
+        for version in [0, 1, 2, SNAPSHOT_SCHEMA_VERSION + 1] {
+            let bad = base_snapshot(version, "dev-1");
             fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
             assert!(
-                matches!(store.load_snapshot(), Err(StoreError::Codec(_))),
-                "version {unsupported} must be refused"
+                matches!(store.load_snapshot(), Err(StoreError::MissingSeal(_))),
+                "unsealed version {version} must be refused"
             );
         }
         let _ = fs::remove_dir_all(&dir);

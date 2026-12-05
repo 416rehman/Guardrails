@@ -507,6 +507,23 @@ mod tests {
         }
     }
 
+    fn assert_unsealed_snapshot_refused(data_dir: &std::path::Path, state_dir: &std::path::Path) {
+        let state = DaemonState::initialize_unprivileged_for_test(
+            data_dir.to_path_buf(),
+            state_dir.to_path_buf(),
+            InstallProfile::User,
+        )
+        .unwrap();
+        let summary = state.health_summary();
+        assert!(summary.degraded_reason.contains("GRDR-DAEM-0012"));
+        assert!(summary.degraded_reason.contains("GRDR-LSTORE-0018"));
+        let guard = state.inner.lock().unwrap();
+        assert!(guard.lifecycle.is_recovery());
+        assert!(guard.packs.is_empty(), "unsealed packs must not load");
+        assert!(guard.grants.is_empty());
+        assert!(guard.trusted_keys.is_empty());
+    }
+
     #[test]
     fn protected_profile_maps_to_protected_key_scope_and_enforces_acl() {
         assert_eq!(
@@ -549,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_state_safe_recovery_handles_upgrade_missing_seal_rollback_and_tamper() {
+    fn daemon_state_safe_recovery_handles_missing_seal_rollback_and_tamper() {
         let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
             "grdr-state-recovery-{}",
             uuid::Uuid::now_v7().simple()
@@ -563,8 +580,8 @@ mod tests {
         std::fs::create_dir_all(&snap_dir).unwrap();
 
         let custom_pack = PolicyPack {
-            id: "pack-custom-upgrade".to_owned(),
-            name: "Custom upgrade pack".to_owned(),
+            id: "pack-custom".to_owned(),
+            name: "Custom pack".to_owned(),
             description: String::new(),
             version: "1".to_owned(),
             channel: "local".to_owned(),
@@ -572,42 +589,26 @@ mod tests {
             key_id: None,
             signature: None,
         };
-        let legacy_snap = grdr_store_local::PersistedDaemonSnapshot {
-            schema_version: 2,
-            device_id: "dev-upgraded".to_owned(),
-            hostname: "workstation".to_owned(),
-            packs: vec![grdr_model::eval::essentials_pack(), custom_pack],
-            grants: Vec::new(),
-            approvals: Vec::new(),
-            approval_streaks: Default::default(),
-            revoked_grant_ids: Vec::new(),
-            trusted_keys: Vec::new(),
-            operator_pins: Vec::new(),
-            kill_switch: grdr_model::KillSwitchState::Inactive,
-            attempts: Vec::new(),
-            receipts: Vec::new(),
-            pending_attempts: Vec::new(),
-            pending_receipts: Vec::new(),
-            last_checkin_server_s: None,
-        };
-        std::fs::write(&snap_path, serde_json::to_vec(&legacy_snap).unwrap()).unwrap();
 
-        // 1. One-time clean upgrade from today's unsealed v2 snapshot.
-        let upgraded = DaemonState::initialize_unprivileged_for_test(
+        // 1. A fresh start seals the persisted snapshot with its HWM stored apart.
+        let sealed = DaemonState::initialize_unprivileged_for_test(
             data_dir.clone(),
             state_dir.clone(),
             InstallProfile::User,
         )
         .unwrap();
+        sealed
+            .recompile_floor(Some(vec![grdr_model::eval::essentials_pack(), custom_pack]))
+            .unwrap();
         assert!(
             hwm_path.is_file(),
             "HWM file created apart from snapshot-store"
         );
         {
-            let guard = upgraded.inner.lock().unwrap();
+            let guard = sealed.inner.lock().unwrap();
             assert_eq!(guard.lifecycle, DaemonLifecycle::Healthy);
-            assert!(guard.packs.iter().any(|p| p.id == "pack-custom-upgrade"));
-            assert_eq!(guard.local_store.snapshot_generation(), 1);
+            assert!(guard.packs.iter().any(|p| p.id == "pack-custom"));
+            assert!(guard.local_store.snapshot_generation() >= 1);
         }
         let gen1_sealed = std::fs::read(&snap_path).unwrap();
 
@@ -622,13 +623,13 @@ mod tests {
             key_id: None,
             signature: None,
         };
-        upgraded
+        sealed
             .recompile_floor(Some(vec![grdr_model::eval::essentials_pack(), second_pack]))
             .unwrap();
         let gen2_sealed = std::fs::read(&snap_path).unwrap();
         let gen2_hwm = std::fs::read(&hwm_path).unwrap();
         assert!(
-            upgraded
+            sealed
                 .inner
                 .lock()
                 .unwrap()
@@ -636,7 +637,7 @@ mod tests {
                 .snapshot_generation()
                 >= 2
         );
-        drop(upgraded);
+        drop(sealed);
 
         // 2. Older-generation rollback enters safe recovery (GRDR-DAEM-0012 / GRDR-LSTORE-0019) with no stale trust.
         std::fs::write(&snap_path, &gen1_sealed).unwrap();
@@ -688,6 +689,9 @@ mod tests {
 
         // 3. Missing seal after HWM exists enters safe recovery (GRDR-LSTORE-0018) and never trusts unsealed file.
         let sneaky_unsealed = grdr_store_local::PersistedDaemonSnapshot {
+            schema_version: 2,
+            device_id: "dev-sneaky".to_owned(),
+            hostname: "workstation".to_owned(),
             packs: vec![PolicyPack {
                 id: "pack-sneaky-unsealed".to_owned(),
                 name: "Sneaky".to_owned(),
@@ -698,30 +702,34 @@ mod tests {
                 key_id: None,
                 signature: None,
             }],
-            ..legacy_snap
+            grants: Vec::new(),
+            approvals: Vec::new(),
+            approval_streaks: Default::default(),
+            revoked_grant_ids: Vec::new(),
+            trusted_keys: Vec::new(),
+            operator_pins: Vec::new(),
+            kill_switch: grdr_model::KillSwitchState::Inactive,
+            attempts: Vec::new(),
+            receipts: Vec::new(),
+            pending_attempts: Vec::new(),
+            pending_receipts: Vec::new(),
+            last_checkin_server_s: None,
         };
-        std::fs::write(&snap_path, serde_json::to_vec(&sneaky_unsealed).unwrap()).unwrap();
-        let missing_seal = DaemonState::initialize_unprivileged_for_test(
-            data_dir.clone(),
-            state_dir.clone(),
-            InstallProfile::User,
-        )
-        .unwrap();
-        let summary = missing_seal.health_summary();
-        assert!(summary.degraded_reason.contains("GRDR-DAEM-0012"));
-        assert!(summary.degraded_reason.contains("GRDR-LSTORE-0018"));
-        assert!(
-            !missing_seal
-                .inner
-                .lock()
-                .unwrap()
-                .packs
-                .iter()
-                .any(|p| p.id == "pack-sneaky-unsealed")
-        );
-        drop(missing_seal);
+        let sneaky_bytes = serde_json::to_vec(&sneaky_unsealed).unwrap();
+        std::fs::write(&snap_path, &sneaky_bytes).unwrap();
+        assert_unsealed_snapshot_refused(&data_dir, &state_dir);
 
-        // 4. Tampered snapshot ciphertext enters safe recovery (GRDR-LSTORE-0017) and survives engine OK outcome.
+        // 4. Without an HWM, an unsealed snapshot is still refused and left untouched.
+        std::fs::remove_file(&hwm_path).unwrap();
+        assert_unsealed_snapshot_refused(&data_dir, &state_dir);
+        assert!(
+            !hwm_path.exists(),
+            "refused plaintext must not create an HWM"
+        );
+        assert_eq!(std::fs::read(&snap_path).unwrap(), sneaky_bytes);
+        std::fs::write(&hwm_path, &gen2_hwm).unwrap();
+
+        // 5. Tampered snapshot ciphertext enters safe recovery (GRDR-LSTORE-0017) and survives engine OK outcome.
         let mut tampered: serde_json::Value = serde_json::from_slice(&gen2_sealed).unwrap();
         tampered["sealed_payload"] = serde_json::Value::String("tampered-ciphertext".to_owned());
         std::fs::write(&snap_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
