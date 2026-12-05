@@ -16,7 +16,7 @@ Contributors and CI.
 | `check-architecture.mjs` | Crate layers and allowed dependencies, the error-code register, the `unsafe` register and the plans file. Needs `cargo` | `node scripts/check-architecture.mjs` (add `--write-unsafe-ranges` to refresh line ranges) |
 | `licence-lint.mjs` | Licence and copyright headers on files, against `security/supply-chain/` | `node scripts/licence-lint.mjs` |
 | `verify-deploy-artifacts.mjs` | Compose, packaging, Helm and release files. Needs Python 3, Docker and Helm | `node scripts/verify-deploy-artifacts.mjs` |
-| `gen-desktop-icons.mjs` | Regenerates the desktop app's icon file from the Lucide icons in `node_modules` | `node scripts/gen-desktop-icons.mjs` |
+| `gen-desktop-icons.mjs` | Regenerates the desktop app's icon file from the Lucide icons in `node_modules` (or `GRDR_LUCIDE_ICONS_DIR`), and fails if an OS glyph in `icons.toml` is missing | `node scripts/gen-desktop-icons.mjs` |
 
 Helpers used by the scripts above: `rust-scan.mjs`, `unsafe-register.mjs`, `glob-match.mjs`, `markdown-blocks.mjs`, `markdown-destinations.mjs`, `markdown-html.mjs`, `markdown-links.mjs` and `toml-parse.mjs`. The `*.test.mjs` files are their tests:
 
