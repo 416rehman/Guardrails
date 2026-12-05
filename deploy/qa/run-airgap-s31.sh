@@ -131,8 +131,13 @@ printf '{"token":"airgap-site-enrol-anchor-token","server_url":"https://server.a
   --allow ".airgap.test" \
   --state-dir "$AIRGAP_STATE" \
   --json >/dev/null
-if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>"$WORK_DIR/pin-conflict.err"; then
   echo "ERROR: airgap verify accepted a fingerprint that conflicts with the enrolment pin" >&2
+  exit 1
+fi
+if ! grep -q "conflicts with enrolment project root pin" "$WORK_DIR/pin-conflict.err"; then
+  echo "ERROR: the conflicting fingerprint was refused for another reason:" >&2
+  cat "$WORK_DIR/pin-conflict.err" >&2
   exit 1
 fi
 "$GRDR_BIN" airgap verify \
@@ -142,6 +147,12 @@ fi
   --accept-terms "$MANIFEST_SHA" \
   --extract "$WORK_DIR/extracted" \
   --json > "$WORK_DIR/verified.json"
+"$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$AIRGAP_STATE/project-root.json" --print-root --json > "$WORK_DIR/pinned-root.json"
+PINNED_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/pinned-root.json")"
+if [ "$PINNED_FP" != "$ROOT_FP" ]; then
+  echo "ERROR: the state directory pinned $PINNED_FP, not the enrolled root $ROOT_FP" >&2
+  exit 1
+fi
 
 cp "$TAR_PATH" "$WORK_DIR/tampered.tar"
 python3 -c '

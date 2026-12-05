@@ -818,21 +818,58 @@ fn pinned_root_changes_only_through_a_signed_rotation() {
         path
     };
 
-    // A root signed by keys the pinned root never named is refused and the pin is unchanged.
+    let refused_signature = |result: Result<
+        (AirgapVerificationOutcome, String),
+        AirgapCliError,
+    >| {
+        assert!(
+            matches!(
+                &result,
+                Err(AirgapCliError::Update(UpdateError::InvalidSignature(msg))) if msg.contains("role Root")
+            ),
+            "{result:?}"
+        );
+        assert_eq!(pinned_fingerprint(), authority.fingerprint);
+    };
+
+    // An attacker's root names only the attacker's key and meets its own threshold, but the
+    // pinned root's threshold never signed it.
     let rogue = SigningKeypair::generate().unwrap();
+    let mut rogue_meta = v2_meta.clone();
+    rogue_meta.keys = std::collections::BTreeMap::from([(
+        rogue.key_id().to_owned(),
+        grdr_model::TrustedKeyInfo {
+            key_id: rogue.key_id().to_owned(),
+            public_key_b64: rogue.public_key_b64(),
+            purposes: Vec::new(),
+        },
+    )]);
+    for role in rogue_meta.roles.values_mut() {
+        role.key_ids = vec![rogue.key_id().to_owned()];
+        role.threshold = 1;
+    }
     let rogue_path = write_root(
         "rogue.root.json",
-        &sign_metadata(v2_meta.clone(), &[&rogue]).unwrap(),
+        &sign_metadata(rogue_meta, &[&rogue]).unwrap(),
     );
-    assert!(verify_next_with_root(&rogue_path).is_err());
-    assert_eq!(pinned_fingerprint(), authority.fingerprint);
+    refused_signature(verify_next_with_root(&rogue_path));
 
-    // A properly signed root whose content changed after signing is refused as well.
+    // One compromised custodian alone cannot rotate the pin.
+    let one_custodian_path = write_root(
+        "one-custodian.root.json",
+        &sign_metadata(v2_meta.clone(), &[&release_signer]).unwrap(),
+    );
+    refused_signature(verify_next_with_root(&one_custodian_path));
+
+    // A properly signed root edited after signing is refused by the signature check alone.
     let mut tampered = sign_metadata(v2_meta.clone(), &[&release_signer, &rebuilder]).unwrap();
-    tampered.signed.version = 3;
+    tampered.signed.expires = tampered
+        .signed
+        .expires
+        .checked_add(jiff::SignedDuration::from_hours(24))
+        .unwrap();
     let tampered_path = write_root("tampered.root.json", &tampered);
-    assert!(verify_next_with_root(&tampered_path).is_err());
-    assert_eq!(pinned_fingerprint(), authority.fingerprint);
+    refused_signature(verify_next_with_root(&tampered_path));
 
     // A rotation signed by the current root threshold moves the pin to the new fingerprint.
     let v2 = sign_metadata(v2_meta, &[&release_signer, &rebuilder]).unwrap();
@@ -857,27 +894,43 @@ fn pinned_root_changes_only_through_a_signed_rotation() {
     .unwrap();
     assert_eq!(pinned_fingerprint(), v2_fingerprint);
 
-    // A bundle that still carries the replaced root is refused once the pin has moved.
-    assert!(matches!(
-        verify_next_with_root(&v2_path),
-        Err(AirgapCliError::Update(UpdateError::RollbackDetected { .. }))
-    ));
+    let root_rollback = |result: Result<(AirgapVerificationOutcome, String), AirgapCliError>| {
+        assert!(
+            matches!(
+                &result,
+                Err(AirgapCliError::Update(UpdateError::RollbackDetected { role, .. })) if role == "project::root"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(pinned_fingerprint(), v2_fingerprint);
+    };
+
+    // A newer bundle that still carries the replaced root is refused for that root alone.
+    let stale_tar = base.join("stale.tar");
+    let mut stale_req = request(&packs_dir, &stale_tar, "1.3.0");
+    stale_req.base.tuf_version = 5;
+    let stale = build_with_authority(&stale_req, &authority).unwrap();
+    root_rollback(verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&v2_path),
+        state_dir: Some(&state_dir),
+        accept_terms_digest: Some(&stale.manifest_sha256),
+        ..AirgapVerifyRequest::new(&stale_tar, "op-1")
+    }));
 
     // The previous root can no longer replace the rotated pin.
     let later_tar = base.join("later.tar");
     let mut later_req = request(&packs_dir, &later_tar, "1.2.0");
     later_req.base.tuf_version = 4;
     let later = build_with_authority(&later_req, &authority).unwrap();
-    assert!(matches!(
-        verify_airgap_tar(&AirgapVerifyRequest {
-            override_root: Some(&authority.root_path),
-            state_dir: Some(&state_dir),
-            accept_terms_digest: Some(&later.manifest_sha256),
-            ..AirgapVerifyRequest::new(&later_tar, "op-1")
-        }),
-        Err(AirgapCliError::Update(UpdateError::RollbackDetected { .. }))
-    ));
-    assert_eq!(pinned_fingerprint(), v2_fingerprint);
+    root_rollback(verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&authority.root_path),
+        state_dir: Some(&state_dir),
+        accept_terms_digest: Some(&later.manifest_sha256),
+        ..AirgapVerifyRequest::new(&later_tar, "op-1")
+    }));
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[path = "airgap_trust_anchor_tests.rs"]
+mod trust_anchor_tests;
