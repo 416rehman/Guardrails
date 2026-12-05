@@ -53,7 +53,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
+use grdr_server_config::BootReferences;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -345,10 +345,7 @@ async fn main() -> ExitCode {
     };
     let planned = match listeners::resolve(&boot).await {
         Ok(planned) => planned,
-        Err(failure) => {
-            error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed resolving a listen address");
-            return ExitCode::FAILURE;
-        }
+        Err(failure) => return failure.refuse("Failed resolving a listen address"),
     };
 
     let (console_transport, operator_transport) = match startup::configure_transports(
@@ -374,32 +371,49 @@ async fn main() -> ExitCode {
         profile,
         planned.console.addr(),
         planned.operator.addr(),
-        local_launch,
     ) {
         Ok(browser) => browser,
         Err(_) => return invalid_browser_sign_in(),
     };
+    if local_launch
+        && browser
+            .attach_local_console(&state, profile, planned.console.addr())
+            .is_err()
+    {
+        return invalid_browser_sign_in();
+    }
     let sign_in = startup::SignIn::of(&browser);
     if let Err(code) =
         startup::check_credentials(&security, sign_in, allows_launch, planned.operator.addr())
     {
         return code;
     }
-    // Checked before bind; a port-0 listen gets its real origin once bound.
-    if let Err(code) = startup::console_origin(&browser, &boot, planned.console.addr()) {
+    let public_origin = match startup::console_origin(&browser, &boot, planned.console.addr()) {
+        Ok(origin) => origin,
+        Err(code) => return code,
+    };
+    let federation =
+        match federation::load_limits(args.federation_limits_file.as_deref()).and_then(|limits| {
+            federation::FederationState::try_new(state.clone(), public_origin, limits)
+        }) {
+            Ok(federation) => federation,
+            Err(err) => return federation_failure(&err),
+        };
+    let feed_console_url = args
+        .console_url
+        .as_deref()
+        .or_else(|| boot.public_url_https());
+    if let Err(code) = startup::prepare_runtime_services(
+        &state,
+        feed_console_url,
+        security.enroll_token.as_deref(),
+    ) {
         return code;
     }
-    let federation_limits = match federation::load_limits(args.federation_limits_file.as_deref()) {
-        Ok(limits) => limits,
-        Err(err) => return federation_failure(&err),
-    };
 
-    let bound = match listeners::bind(&boot, &planned).await {
+    let bound = match listeners::bind(&planned).await {
         Ok(bound) => bound,
-        Err(failure) => {
-            error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed binding a listener");
-            return ExitCode::FAILURE;
-        }
+        Err(failure) => return failure.refuse("Failed binding a listener"),
     };
     let (Ok(console_address), Ok(operator_address)) =
         (bound.console.local_addr(), bound.operator.local_addr())
@@ -410,31 +424,22 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    if local_launch
-        && browser
-            .attach_local_console(&state, profile, console_address)
-            .is_err()
-    {
-        return invalid_browser_sign_in();
-    }
-    let public_origin = match startup::console_origin(&browser, &boot, console_address) {
-        Ok(origin) => origin,
-        Err(code) => return code,
-    };
-    let federation =
-        match federation::FederationState::try_new(state.clone(), public_origin, federation_limits)
+    // A port-0 Console listen learns its port only once bound; the launch realm and the
+    // federation issuer need the real one.
+    if console_address != planned.console.addr() {
+        if local_launch
+            && browser
+                .attach_local_console(&state, profile, console_address)
+                .is_err()
         {
-            Ok(federation) => federation,
-            Err(err) => return federation_failure(&err),
-        };
-    let feed_console_url = args
-        .console_url
-        .as_deref()
-        .or_else(|| boot.public_url_https());
-    if let Err(code) =
-        startup::start_runtime_services(&state, feed_console_url, security.enroll_token.as_deref())
-            .await
-    {
+            return invalid_browser_sign_in();
+        }
+        match startup::console_origin(&browser, &boot, console_address) {
+            Ok(origin) => federation.set_issuer(origin).await,
+            Err(code) => return code,
+        }
+    }
+    if let Err(code) = startup::start_runtime_services(&state).await {
         return code;
     }
 

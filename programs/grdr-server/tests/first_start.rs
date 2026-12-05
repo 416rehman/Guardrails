@@ -12,11 +12,12 @@ use tokio::process::Command;
 use url::Url;
 
 const PUBLIC_ORIGIN: &str = "https://console.example.invalid";
-/// A non-loopback address this host does not own (RFC 5737 TEST-NET-1): binding it fails, so a
-/// credential refusal reported for it proves the server checked before opening any port, a
-/// bind failure proves the credential check let the start through, and the test never listens
-/// on a real network interface.
+/// A non-loopback address this host does not own (RFC 5737 TEST-NET-1), so a test never
+/// listens on a real network interface. Every case is refused before binding: hosts with
+/// `net.ipv4.ip_nonlocal_bind=1` can bind it, so no case relies on the bind failing.
 const UNBINDABLE_NETWORK_ADDRESS: &str = "192.0.2.1:0";
+/// Refused by the console URL check, which runs after the credential check and before bind.
+const PLAIN_HTTP_CONSOLE_URL: &str = "http://console.example.invalid";
 
 fn server_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_grdr-server"));
@@ -302,8 +303,10 @@ async fn network_listeners_check_credentials_before_binding() {
                 "operator.localhost",
                 "--browser-auth-file",
                 browser_auth,
+                "--console-url",
+                PLAIN_HTTP_CONSOLE_URL,
             ],
-            expected: "Failed binding a listener",
+            expected: "Invalid console URL",
             absent: "--operator-token",
         },
         CredCase {

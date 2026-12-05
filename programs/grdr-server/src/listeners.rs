@@ -4,22 +4,25 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::process::ExitCode;
 
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
-use grdr_server_config::BootConfig;
+use grdr_server_config::{BootConfig, CODE_BOOT_CONFIG_INVALID};
 use tokio::net::TcpListener;
+use tracing::error;
 
 use crate::store::AppState;
 
-/// The Console and Operator listen addresses, resolved before any port opens so start-up
-/// checks judge the exact address the server then binds.
+/// Every listen address, resolved before any port opens so start-up checks judge the exact
+/// address the server then binds.
 #[derive(Clone, Debug)]
 pub struct PlannedListeners {
     pub console: ListenAddress,
     pub operator: ListenAddress,
+    pub management: Option<ListenAddress>,
 }
 
 /// Every address a listen value resolves to, tried in order when binding, as binding the
@@ -48,17 +51,18 @@ pub async fn resolve(boot: &BootConfig) -> Result<PlannedListeners, BindFailure>
     Ok(PlannedListeners {
         console: resolve_one("server.api.listen", &boot.api.listen).await?,
         operator: resolve_one("server.operator.listen", &boot.operator.listen).await?,
+        management: match boot.management_listen.as_deref() {
+            Some(addr) => Some(resolve_one("server.management.listen", addr).await?),
+            None => None,
+        },
     })
 }
 
-pub async fn bind(
-    boot: &BootConfig,
-    planned: &PlannedListeners,
-) -> Result<BoundListeners, BindFailure> {
+pub async fn bind(planned: &PlannedListeners) -> Result<BoundListeners, BindFailure> {
     let console = bind_one("server.api.listen", &planned.console).await?;
     let operator = bind_one("server.operator.listen", &planned.operator).await?;
-    let management = match boot.management_listen.as_deref() {
-        Some(addr) => Some(bind_text("server.management.listen", addr).await?),
+    let management = match &planned.management {
+        Some(addr) => Some(bind_one("server.management.listen", addr).await?),
         None => None,
     };
     Ok(BoundListeners {
@@ -93,6 +97,14 @@ fn management_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+impl BindFailure {
+    /// Logs why `step` refused the listen value and fails the start.
+    pub fn refuse(&self, step: &str) -> ExitCode {
+        error!(code = CODE_BOOT_CONFIG_INVALID, key = self.key, addr = %self.addr, error = %self.error, "{step}");
+        ExitCode::FAILURE
+    }
+}
+
 impl ListenAddress {
     /// Stands for every candidate in loopback and port checks.
     pub fn addr(&self) -> SocketAddr {
@@ -112,28 +124,37 @@ async fn resolve_one(key: &'static str, addr: &str) -> Result<ListenAddress, Bin
         addr: addr.to_owned(),
         error,
     };
-    let mut resolved = tokio::net::lookup_host(addr).await.map_err(failure)?;
+    let resolved = tokio::net::lookup_host(addr).await.map_err(failure)?;
+    let (first, others) = one_kind(resolved).map_err(failure)?;
+    Ok(ListenAddress {
+        text: addr.to_owned(),
+        first,
+        others,
+    })
+}
+
+/// Splits resolved addresses into the first and the rest, refusing none at all or a mix of
+/// loopback and network addresses, which the loopback checks could not judge as one.
+fn one_kind(
+    mut resolved: impl Iterator<Item = SocketAddr>,
+) -> io::Result<(SocketAddr, Vec<SocketAddr>)> {
     let first = resolved.next().ok_or_else(|| {
-        failure(io::Error::new(
+        io::Error::new(
             io::ErrorKind::AddrNotAvailable,
             "the listen address resolved to no address",
-        ))
+        )
     })?;
     let others: Vec<SocketAddr> = resolved.collect();
     if others
         .iter()
         .any(|other| other.ip().is_loopback() != first.ip().is_loopback())
     {
-        return Err(failure(io::Error::new(
+        return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the listen address resolves to both loopback and network addresses",
-        )));
+        ));
     }
-    Ok(ListenAddress {
-        text: addr.to_owned(),
-        first,
-        others,
-    })
+    Ok((first, others))
 }
 
 async fn bind_one(key: &'static str, addr: &ListenAddress) -> Result<TcpListener, BindFailure> {
@@ -144,14 +165,6 @@ async fn bind_one(key: &'static str, addr: &ListenAddress) -> Result<TcpListener
             addr: addr.text.clone(),
             error,
         })
-}
-
-async fn bind_text(key: &'static str, addr: &str) -> Result<TcpListener, BindFailure> {
-    TcpListener::bind(addr).await.map_err(|error| BindFailure {
-        key,
-        addr: addr.to_owned(),
-        error,
-    })
 }
 
 async fn status_ok() -> &'static str {
@@ -217,7 +230,7 @@ mod tests {
         ));
         let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&boot, &resolve(&boot).await.unwrap()).await.unwrap();
+        let bound = bind(&resolve(&boot).await.unwrap()).await.unwrap();
         assert_eq!(bound.console.local_addr().unwrap().port(), api_port);
         assert_eq!(bound.operator.local_addr().unwrap().port(), operator_port);
         assert!(bound.management.is_none());
@@ -233,7 +246,7 @@ mod tests {
         ));
         let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&boot, &resolve(&boot).await.unwrap()).await.unwrap();
+        let bound = bind(&resolve(&boot).await.unwrap()).await.unwrap();
         assert_eq!(
             bound.management.unwrap().local_addr().unwrap().port(),
             mgmt_port
@@ -256,8 +269,40 @@ mod tests {
             flag.as_str(),
         ]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&boot, &resolve(&boot).await.unwrap()).await.unwrap();
+        let bound = bind(&resolve(&boot).await.unwrap()).await.unwrap();
         assert_eq!(bound.console.local_addr().unwrap().port(), flag_port);
+    }
+
+    #[test]
+    fn a_listen_value_resolves_to_one_kind_of_address() {
+        let addr = |text: &str| text.parse::<SocketAddr>().unwrap();
+        let loopback = [addr("127.0.0.1:8443"), addr("[::1]:8443")];
+        let (first, others) = one_kind(loopback.into_iter()).unwrap();
+        assert_eq!((first, others), (loopback[0], vec![loopback[1]]));
+        let network = [addr("192.0.2.1:8443"), addr("[2001:db8::1]:8443")];
+        assert!(one_kind(network.into_iter()).is_ok());
+
+        let none = one_kind(std::iter::empty()).unwrap_err();
+        assert_eq!(none.kind(), io::ErrorKind::AddrNotAvailable);
+        let mixed = one_kind([addr("127.0.0.1:8443"), addr("192.0.2.1:8443")].into_iter());
+        assert_eq!(mixed.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_management_listen_refuses_before_any_port_opens() {
+        let path = write_boot_file(
+            "[server.api]
+listen = \"127.0.0.1:0\"
+[server.operator]
+listen = \"127.0.0.1:0\"
+[server.management]
+listen = \"not-a-host.invalid:9000\"
+",
+        );
+        let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
+        let boot = args.boot.resolve(&no_env).unwrap();
+        let failure = resolve(&boot).await.unwrap_err();
+        assert_eq!(failure.key, "server.management.listen");
     }
 
     #[test]

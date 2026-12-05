@@ -94,7 +94,7 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
-- Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm. The server checks credentials and TLS settings before it opens any port, so a refused start never listens.
+- Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm. The server checks listen addresses, credentials, TLS settings, browser sign-in, the console URL and the stored federation state before it opens any port, so a start refused for configuration never listens. A listen hostname that resolves to both loopback and network addresses is refused.
 
 ## Device enrollment and reporting
 

@@ -114,13 +114,7 @@ pub(crate) fn load(
     operator_address: SocketAddr,
     local_launch: bool,
 ) -> Result<Listeners, Error> {
-    let mut listeners = read(file)?.build(
-        state,
-        profile,
-        console_address,
-        operator_address,
-        local_launch,
-    )?;
+    let mut listeners = read(file)?.build(state, profile, console_address, operator_address)?;
     if local_launch {
         listeners.attach_local_console(state, profile, console_address)?;
     }
@@ -133,22 +127,16 @@ impl ParsedConfig {
     }
 
     /// Builds the configured realms against the planned listen addresses, before any port
-    /// opens. The local launch realm needs the bound port, so `attach_local_console` adds it.
+    /// opens.
     pub(crate) fn build(
         self,
         state: &AppState,
         profile: ProfileKind,
         console_address: SocketAddr,
         operator_address: SocketAddr,
-        local_launch: bool,
     ) -> Result<Listeners, Error> {
         let Config { console, operator } = self.inner;
-        let local = if local_launch && console.is_none() {
-            Some(Realm::local(console_address)?)
-        } else {
-            None
-        };
-        if let (Some(console), Some(operator)) = (console.as_ref().or(local.as_ref()), &operator)
+        if let (Some(console), Some(operator)) = (&console, &operator)
             && !distinct(console, operator)
         {
             return Err(Error::Invalid);
@@ -164,18 +152,32 @@ impl ParsedConfig {
 }
 
 impl Listeners {
-    /// Adds the embedded launch realm once the Console listener is bound.
+    /// Sets the embedded launch realm for `console_address` unless a Console realm is
+    /// configured. Called again once bound when a port-0 listen learns its real port.
     pub(crate) fn attach_local_console(
         &mut self,
         state: &AppState,
         profile: ProfileKind,
         console_address: SocketAddr,
     ) -> Result<(), Error> {
-        if self.console.is_none() {
-            let realm = Realm::local(console_address)?;
-            self.console =
-                Some(realm.build(state, AuthPlane::Console, profile, console_address, false)?);
+        if self
+            .console
+            .as_deref()
+            .is_some_and(|bff| bff.configured_origin)
+        {
+            return Ok(());
         }
+        let realm = Realm::local(console_address)?;
+        // The launch realm has no session key, OIDC or SAML, so only its host can collide.
+        if self
+            .operator
+            .as_deref()
+            .is_some_and(|operator| !distinct_hosts(&realm.origin, operator.origin()))
+        {
+            return Err(Error::Invalid);
+        }
+        self.console =
+            Some(realm.build(state, AuthPlane::Console, profile, console_address, false)?);
         Ok(())
     }
 }
@@ -234,15 +236,17 @@ impl Realm {
     }
 }
 
-fn distinct(console: &Realm, operator: &Realm) -> bool {
-    let distinct_hosts = console
-        .origin
+fn distinct_hosts(console: &Url, operator: &Url) -> bool {
+    console
         .host_str()
-        .zip(operator.origin.host_str())
+        .zip(operator.host_str())
         .is_some_and(|(console_host, operator_host)| {
             grdr_server_config::check_distinct_tls_hosts(console_host, operator_host).is_ok()
-        });
-    distinct_hosts
+        })
+}
+
+fn distinct(console: &Realm, operator: &Realm) -> bool {
+    distinct_hosts(&console.origin, &operator.origin)
         && console
             .session_key_env
             .as_ref()
