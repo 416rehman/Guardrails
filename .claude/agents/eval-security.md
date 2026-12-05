@@ -3,7 +3,7 @@ name: eval-security
 description: "Focused security, adversarial, and licence reviewer for tier:high and trust-core changes only."
 model: high
 effort: high
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, LSP, Bash
 disallowedTools: Edit, Write, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

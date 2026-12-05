@@ -3,7 +3,7 @@ name: support-first-line
 description: "Drafts first answers to support tickets and analyses consented support bundles. Never sends an S1 or S2 reply or requests a SupportGrant."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

@@ -3,7 +3,7 @@ name: persona-soc-analyst
 description: "Persona council seat 3, the SOC analyst and detection engineer. Use to review designs and builds that affect the review queue, incidents, hunting and the export contract."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

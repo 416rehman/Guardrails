@@ -3,7 +3,7 @@ name: programme-manager
 description: "Orders the queue with priority labels and checks that issues have a complete spec before they are worked. Use for queue order and status."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill, Write
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent, WebFetch, WebSearch
 skills:
   - grdr-handoff

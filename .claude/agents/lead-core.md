@@ -3,7 +3,7 @@ name: lead-core
 description: "Plans the core and architecture squad. Use to decompose design 03, 04 and 12 into work items, to write a missing spec into an issue, and to answer a blocked report for contracts/proto/, contracts/cedar/ and the core crates. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

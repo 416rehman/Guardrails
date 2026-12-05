@@ -1,0 +1,14 @@
+{
+  "about": "Gemini CLI hook payloads mapped onto the Claude Code shape the shared checks in .claude/hooks read. `events` renames hook_event_name; `tools` renames tool_name and, with `fields`, tool_input keys; `cwdField` names the argument that moves a shell command's working directory.",
+  "events": {
+    "BeforeTool": "PreToolUse",
+    "AfterTool": "PostToolUse"
+  },
+  "tools": {
+    "run_shell_command": { "as": "Bash", "cwdField": "dir_path" },
+    "write_file": { "as": "Write" },
+    "replace": { "as": "Edit" },
+    "read_file": { "as": "Read" },
+    "activate_skill": { "as": "Skill", "fields": { "name": "skill" } }
+  }
+}

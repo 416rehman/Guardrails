@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const GATES_PATH = join(dirname(fileURLToPath(import.meta.url)), "skill-gates.json");
-const SKILL_FILE_RE = /(?:^|[\\/])\.claude[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i;
+const SKILL_FILE_RE = /(?:^|[\\/])\.(?:claude|agents)[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i;
 const ALLOW_AGY = JSON.stringify({ decision: "allow" });
 
 // Patterns come from the repository's own skill-gates.json, never from tool input.

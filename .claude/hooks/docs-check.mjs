@@ -13,6 +13,8 @@ import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
 import { withCommitScope } from "./commit-scope.mjs";
 import { gitContextArgs, gitOptionalBuffer, gitRequiredLinesZ, readBatchBytesForSource, resolveFreshestBaseRef, resolveRepoRoot } from "./security-audit-git.mjs";
 import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
+import { loadTrustCoreMatchers } from "./security-audit-check.mjs";
+import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-context.mjs";
 
 // Rule 1 enforces deleting outdated unreleased dev-version code/shims during pre-release development
 // (while data schemas and wire contracts remain cleanly modeled for post-GA evolution).
@@ -138,7 +140,18 @@ function isDevMetaFastForwardToMain(srcRef, cwd, rules, ctx) {
     return false;
   }
   const diff = gitRequiredLinesZ(["diff", "--name-only", "-z", "refs/remotes/origin/main", srcRef], rootDir, ctx);
-  return diff.ok && isDevMetaOnlyFiles(diff.lines, rules);
+  if (!diff.ok) return false;
+  try {
+    const matchers = loadTrustCoreMatchers(rootDir, ctx, srcRef);
+    const pushed = { ...rules, isTrustCore: (path) => matchers.some((m) => m.test(path)) };
+    const importOnly = (path) => {
+      const pushedText = gitOptionalBuffer(["cat-file", "blob", `${srcRef}:${path}`], rootDir, ctx);
+      return pushedText === undefined || isImportOnly(pushedText);
+    };
+    return isDevMetaOnlyFiles(diff.lines, pushed) && diff.lines.filter(isFolderClaudeFile).every(importOnly);
+  } catch {
+    return false;
+  }
 }
 
 function checkGitPushTokens(tokens, cwd, rules, ctx) {

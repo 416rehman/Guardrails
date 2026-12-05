@@ -58,7 +58,7 @@ PIN_INPUTS = {"install"}
 WRITE_KEYS = {"name", "shell", "env", "run"}
 CHECKOUT_INPUTS = {"persist-credentials", "fetch-depth", "sparse-checkout", "sparse-checkout-cone-mode"}
 JOB_KEYS = {"name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "outputs", "strategy", "defaults",
-            "steps", "uses", "with", "secrets"}
+            "steps", "uses", "with", "secrets", "environment"}
 ACTION_KEYS = {"name", "description", "inputs", "outputs", "runs"}
 COMPOSITE_KEYS = {"using", "steps"}
 
@@ -103,16 +103,26 @@ REFUSED_VARIABLES = {
     "ACTIONS_ALLOW_UNSECURE_COMMANDS": "GitHub Actions docs, Workflow commands: turns set-env and add-path back on",
 }
 ENV_WRITES = {}
-BPF_NIGHTLY_LINES = {
-    (
-        "kernel-object.yml",
-        'rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src',
-    ): "installs the dated nightly toolchain for the bpfel-unknown-none kernel object build",
-    (
-        "kernel-object.yml",
-        'PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core',
-    ): "builds bpf/grdr-sensor-linux-bpf with the dated nightly toolchain for bpfel-unknown-none",
+BPF_NIGHTLY_WORKFLOWS = ("kernel-object.yml", "release.yml")
+BPF_NIGHTLY_COMMANDS = {
+    'rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src': "installs the dated nightly toolchain for the bpfel-unknown-none kernel object build",
+    'PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core': "builds bpf/grdr-sensor-linux-bpf with the dated nightly toolchain for bpfel-unknown-none",
 }
+BPF_NIGHTLY_LINES = {
+    (workflow, command): why
+    for workflow in BPF_NIGHTLY_WORKFLOWS
+    for command, why in BPF_NIGHTLY_COMMANDS.items()
+}
+BPF_NIGHTLY_LINES.update({
+    (
+        "kernel-object.yml",
+        'rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src --component clippy',
+    ): "installs the dated nightly toolchain with clippy for the bpfel-unknown-none kernel program lint",
+    (
+        "kernel-object.yml",
+        'PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" clippy --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core -- -D warnings',
+    ): "lints bpf/grdr-sensor-linux-bpf with the dated nightly toolchain for bpfel-unknown-none",
+})
 STATUS_CONDITIONS = {
     ("dast.yml", "baseline", "actions/upload-artifact"): "uploads the scan reports and the server log after a failed scan; runs no cargo",
     ("lab.yml", "cell", "actions/upload-artifact"): "uploads lab evidence after a failed cell; runs no cargo",

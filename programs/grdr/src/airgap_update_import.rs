@@ -18,6 +18,7 @@ use crate::airgap::airgap_import::{
     ImportOptions, ServerAirgapImportArgs, handle_server_airgap_import,
 };
 use crate::airgap::airgap_mirror::{MirrorSyncArgs, parse_json_signed, run_mirror_sync};
+use crate::airgap::airgap_state::resolve_expected_root_fingerprint;
 use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_limits::airgap_limits;
 use crate::egress::NetworkMode;
@@ -103,6 +104,12 @@ fn run_update_import(args: UpdateImportArgs) -> Result<ExitCode, AirgapCliError>
         })),
         ImportSource::Mirror(from) => {
             let options = args.options;
+            // An enrolled site bootstraps its mirror from the root its enrolment pins, never from
+            // a different fingerprint passed on the command line.
+            let expected_root_fingerprint = resolve_expected_root_fingerprint(
+                Some(&options.state_dir),
+                options.expected_fingerprint.as_deref(),
+            )?;
             let mirror_dir = options.mirror_dir.ok_or_else(|| {
                 AirgapCliError::InvalidInput("importing a mirror export needs --mirror-dir".into())
             })?;
@@ -111,7 +118,7 @@ fn run_update_import(args: UpdateImportArgs) -> Result<ExitCode, AirgapCliError>
                 http_timeout_secs: None,
                 mirror_dir,
                 root: options.root,
-                expected_root_fingerprint: options.expected_fingerprint,
+                expected_root_fingerprint,
                 deployment_root: options.deployment_root,
                 freshness: None,
                 platforms: Vec::new(),

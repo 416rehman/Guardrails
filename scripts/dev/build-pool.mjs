@@ -9,12 +9,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
+import { formatPlan, planVerify } from "./verify-plan.mjs";
 
 const NUM_RUST_SLOTS = 3;
 const NUM_PRIO_SLOTS = 2;
 const NUM_PNPM_SLOTS = 3;
 const MIN_FREE_GB = 10;
-const CRATE_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const STALE_LOCK_MS = 5000;
 
 export function resolveBuildRoot(env = process.env) {
@@ -200,85 +200,20 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   }
 }
 
-export function buildRustVerifyBatches(touchedCrates) {
-  if (!Array.isArray(touchedCrates) || touchedCrates.length === 0) {
-    throw new Error("GRDR-DEV-0003 touchedCrates must be a non-empty array");
-  }
-  const pFlags = [];
-  for (const crate of touchedCrates) {
-    if (typeof crate !== "string" || !CRATE_NAME_RE.test(crate)) {
-      throw new Error(`GRDR-DEV-0004 invalid crate name: ${String(crate)}`);
-    }
-    pFlags.push("-p", crate);
-  }
-  return [
-    ["cargo", "clean", "--locked", "--workspace"],
-    ["cargo", "clippy", "--locked", ...pFlags, "--all-targets", "--", "-D", "warnings"],
-    ["cargo", "test", "--locked", ...pFlags],
-  ];
-}
-
-export function verifyWorktree({ cwd = process.cwd(), base = "origin/latest-main", prio = false, env = process.env } = {}) {
+export function verifyWorktree({ cwd = process.cwd(), base = "origin/latest-main", prio = false, env = process.env, planOnly = false } = {}) {
   if (typeof cwd !== "string" || !cwd.trim()) {
     throw new Error("GRDR-DEV-0005 verifyWorktree requires a non-empty cwd string");
   }
   const root = resolve(cwd);
   const { files, diffLines } = discoverRepoChanges(root, base);
-  const plan = classifyLane(files, { cwd: root, diffLines });
-  if (plan.changedRustFiles.length > 0) {
-    const rc = runWithPool(
-      root,
-      [["rustfmt", "--edition", "2024", "--check", "--config", "skip_children=true", "--", ...plan.changedRustFiles]],
-      { kind: "light", env },
-    );
-    if (rc !== 0) return rc;
+  const steps = planVerify(root, classifyLane(files, { cwd: root, diffLines }));
+  if (planOnly) {
+    console.log(formatPlan(steps));
+    return 0;
   }
-  if (plan.touchedCrates.length > 0) {
-    const rc = runWithPool(root, buildRustVerifyBatches(plan.touchedCrates), { prio, kind: "rust", env });
+  for (const step of steps) {
+    const rc = runWithPool(root, step.commands, { prio, kind: step.kind, env });
     if (rc !== 0) return rc;
-  }
-  if (plan.needsCargoDeny) {
-    const rc = runWithPool(root, [["cargo", "deny", "--config", "security/deny.toml", "check"]], { kind: "light", env });
-    if (rc !== 0) return rc;
-  }
-  if (plan.needsArchCheck) {
-    const rc = runWithPool(root, [["node", "scripts/check-architecture.mjs"]], { kind: "light", env });
-    if (rc !== 0) return rc;
-  }
-  if (plan.needsWeb) {
-    const rc = runWithPool(
-      root,
-      [
-        ["pnpm", "--dir", "web", "run", "typecheck"],
-        ["pnpm", "--dir", "web", "run", "test"],
-      ],
-      { kind: "pnpm", env },
-    );
-    if (rc !== 0) return rc;
-  }
-  if (plan.needsHookTests) {
-    const touchedSecurityTests = plan.changedFiles.some((f) =>
-      /(?:^\.claude\/hooks\/security-audit|^security\/trust-core\.paths$)/i.test(f.replace(/\\/g, "/")),
-    );
-    const testFiles = [
-      ".claude/hooks/branch-check.test.mjs",
-      ".claude/hooks/ci-stop.test.mjs",
-      ".claude/hooks/commit-commands.test.mjs",
-      ".claude/hooks/design-check.test.mjs",
-      ".claude/hooks/docs-check.test.mjs",
-      ".claude/hooks/screenshot-ban.test.mjs",
-      touchedSecurityTests ? ".claude/hooks/security-audit-check.test.mjs" : "",
-      ".claude/hooks/structure-check.test.mjs",
-      ".claude/hooks/visual-audit-check.test.mjs",
-      ".agents/hooks/agy-pre-tool-use.test.mjs",
-      ...plan.changedFiles.filter((f) => /^scripts\/.*\.test\.mjs$/i.test(f)),
-    ]
-      .filter(Boolean)
-      .filter((f) => existsSync(resolve(root, f)));
-    if (testFiles.length > 0) {
-      const rc = runWithPool(root, [["node", "--test", ...new Set(testFiles)]], { kind: "light", env });
-      if (rc !== 0) return rc;
-    }
   }
   return 0;
 }
@@ -295,7 +230,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
   const cwd = getFlag(rest, "--cwd", process.cwd());
   const prio = rest.includes("--prio");
   if (sub === "verify") {
-    process.exit(verifyWorktree({ cwd, base: getFlag(rest, "--base", "origin/latest-main"), prio }));
+    process.exit(verifyWorktree({ cwd, base: getFlag(rest, "--base", "origin/latest-main"), prio, planOnly: rest.includes("--plan") }));
   } else if (sub === "run") {
     const sepIdx = rest.indexOf("--");
     const cmd = sepIdx !== -1 ? rest.slice(sepIdx + 1) : rest.filter((a) => !a.startsWith("--") && a !== cwd);
@@ -313,7 +248,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
     }
     process.exit(runWithPool(resolve(cwd), cmds, { prio, kind: "rust" }));
   } else {
-    console.error("Usage: build-pool.mjs <verify|run|batch> --cwd <wt> [options]");
+    console.error("Usage: build-pool.mjs <verify [--plan]|run|batch> --cwd <wt> [options]");
     process.exit(2);
   }
 }

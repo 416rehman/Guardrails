@@ -108,7 +108,6 @@ done
   --out "$TAR_PATH" \
   --json > "$WORK_DIR/build.json"
 
-"$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --print-root --json > "$WORK_DIR/root.json"
 if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
   echo "ERROR: airgap verify succeeded without trusted root" >&2
   exit 1
@@ -122,15 +121,38 @@ if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expec
   exit 1
 fi
 
+# The site pins the project root at enrolment; the anchor never comes from the bundle under test.
 AIRGAP_STATE="$WORK_DIR/airgap-state"
+printf '{"token":"airgap-site-enrol-anchor-token","server_url":"https://server.airgap.test:8443","project_root_fingerprint":"%s"}\n' \
+  "$ROOT_FP" > "$WORK_DIR/site-enrol.json"
+"$GRDR_BIN" join "https://server.airgap.test:8443" \
+  --enrol-file "$WORK_DIR/site-enrol.json" \
+  --network-mode isolated \
+  --allow ".airgap.test" \
+  --state-dir "$AIRGAP_STATE" \
+  --json >/dev/null
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>"$WORK_DIR/pin-conflict.err"; then
+  echo "ERROR: airgap verify accepted a fingerprint that conflicts with the enrolment pin" >&2
+  exit 1
+fi
+if ! grep -q "conflicts with enrolment project root pin" "$WORK_DIR/pin-conflict.err"; then
+  echo "ERROR: the conflicting fingerprint was refused for another reason:" >&2
+  cat "$WORK_DIR/pin-conflict.err" >&2
+  exit 1
+fi
 "$GRDR_BIN" airgap verify \
   --bundle "$TAR_PATH" \
   --root "$PROJECT_ROOT" \
-  --expected-fingerprint "$ROOT_FP" \
   --state-dir "$AIRGAP_STATE" \
   --accept-terms "$MANIFEST_SHA" \
   --extract "$WORK_DIR/extracted" \
   --json > "$WORK_DIR/verified.json"
+"$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$AIRGAP_STATE/project-root.json" --print-root --json > "$WORK_DIR/pinned-root.json"
+PINNED_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/pinned-root.json")"
+if [ "$PINNED_FP" != "$ROOT_FP" ]; then
+  echo "ERROR: the state directory pinned $PINNED_FP, not the enrolled root $ROOT_FP" >&2
+  exit 1
+fi
 
 cp "$TAR_PATH" "$WORK_DIR/tampered.tar"
 python3 -c '

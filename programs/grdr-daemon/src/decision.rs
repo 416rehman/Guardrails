@@ -317,17 +317,10 @@ fn forward_to_engine_slot(
     slot_mutex: &Mutex<ChildSlot>,
     fwd: EngineForwardFrame,
 ) -> Result<EngineResultFrame, String> {
-    let mut slot = slot_mutex
-        .lock()
-        .map_err(|_| "engine slot lock poisoned".to_string())?;
-    let res = match slot.child.as_mut() {
-        Some(child) => child.forward_to_engine(fwd).map_err(|e| e.to_string()),
-        None => Err("overload".to_string()),
-    };
-    if res.is_err() && slot.child.as_ref().is_some_and(|c| !c.is_healthy()) {
-        slot.child = None;
-    }
-    res
+    crate::child_loop::live_link(slot_mutex)
+        .ok_or_else(|| "overload".to_string())?
+        .forward_to_engine(fwd)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

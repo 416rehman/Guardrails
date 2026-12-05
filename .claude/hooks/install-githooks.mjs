@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-// Configures local git core.hooksPath to use .claude/hooks/githooks.
+// Configures local git core.hooksPath to use .claude/hooks/githooks and links .agents/skills.
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkAgentSkills } from "../../scripts/dev/agent-context.mjs";
 import { gitOptionalLine, printableText, resolveRepoRoot } from "./security-audit-git.mjs";
 
 export const REPO_GITHOOKS_REL = ".claude/hooks/githooks";
@@ -33,7 +34,13 @@ export function installGitHooks({ cwd = process.cwd(), unset = false, hooksPath 
   }
   const configValue = hooksPath ? targetPath.replace(/\\/g, "/") : REPO_GITHOOKS_REL;
   execFileSync("git", ["config", "--local", "core.hooksPath", configValue], { cwd: rootDir, stdio: "ignore" });
-  return { rootDir, configuredPath: configValue, unset: false };
+  let skillsLink;
+  try {
+    skillsLink = linkAgentSkills(rootDir);
+  } catch (error) {
+    skillsLink = `not linked: ${printableText(error?.message ?? String(error), 120)}`;
+  }
+  return { rootDir, configuredPath: configValue, unset: false, skillsLink };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
@@ -52,7 +59,11 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
       process.exit(0);
     }
     const res = installGitHooks({ cwd, unset, hooksPath });
-    console.log(res.unset ? `Unset core.hooksPath in ${res.rootDir}` : `Configured core.hooksPath=${res.configuredPath} in ${res.rootDir}`);
+    console.log(
+      res.unset
+        ? `Unset core.hooksPath in ${res.rootDir}`
+        : `Configured core.hooksPath=${res.configuredPath} in ${res.rootDir}; .agents/skills ${res.skillsLink}`,
+    );
   } catch (error) {
     process.stderr.write(`install-githooks failed: ${printableText(error?.message ?? String(error), 160)}\n`);
     process.exit(2);

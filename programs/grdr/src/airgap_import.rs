@@ -23,9 +23,9 @@ use crate::airgap::airgap_import_ops::{
     stage_bundle_blobs,
 };
 use crate::airgap::airgap_state::{
-    checked_now, commit_airgap_journal, load_airgap_journal, persist_trust_anchor,
-    read_installed_channel_manifest_sha, read_installed_channel_version, resolve_trust_anchor,
-    validate_incoming_security_floor, validate_safe_path_segment,
+    checked_now, commit_airgap_state, load_airgap_journal, read_installed_channel_manifest_sha,
+    read_installed_channel_version, resolve_trust_anchor, validate_incoming_security_floor,
+    validate_safe_path_segment,
 };
 use crate::airgap::airgap_update_import::refuse_halted_release;
 use crate::airgap::airgap_verify_flow::inspect_bundle_root;
@@ -337,9 +337,9 @@ pub fn run_server_airgap_import(
         false
     };
 
-    persist_trust_anchor(&args.state_dir, &resolved_anchor)?;
-    commit_airgap_journal(
+    commit_airgap_state(
         &args.state_dir,
+        &resolved_anchor,
         &mut journal,
         &outcome.bundle_id,
         security_floor,

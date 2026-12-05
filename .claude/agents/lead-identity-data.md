@@ -3,7 +3,7 @@ name: lead-identity-data
 description: "Plans the identity and data protection squad. Use to decompose design 15 and 16 into work items, to write a missing spec into an issue, and to answer a blocked report for grdr-redact, the analyze detectors and grdr-identity. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec
