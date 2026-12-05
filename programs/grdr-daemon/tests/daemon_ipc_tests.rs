@@ -35,10 +35,19 @@ use jiff::Timestamp;
 use prost::Message;
 
 const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
+/// One staged engine copy at a time: each copy is a full debug binary, and the test root may be
+/// a small per-user runtime directory (`/run/user/<uid>` on Linux).
+static STAGED_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 
 struct ChildGuard(Child);
+
+fn staged_engine_turn() -> std::sync::MutexGuard<'static, ()> {
+    STAGED_ENGINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
@@ -323,6 +332,7 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn engine_asks_for_a_relative_read_by_its_resolved_path() {
+    let _turn = staged_engine_turn();
     let pid = std::process::id().saturating_add(563_000);
     let root = test_root_dir(pid);
     let _ = std::fs::remove_dir_all(&root);
@@ -1278,6 +1288,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
 
 #[test]
 fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
+    let _turn = staged_engine_turn();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let Some(engine_exe) = daemon_exe
         .parent()
@@ -1857,6 +1868,7 @@ fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {
 }
 
 fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
+    let _turn = staged_engine_turn();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe.parent();
     let engine_exe = bin_dir
