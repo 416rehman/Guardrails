@@ -266,3 +266,20 @@ test("error codes after a mid-file cfg(test) item are checked; codes inside it a
     `ARCH-017: unregistered code GRDR-DEMO-0003 in ${FILE}:5`,
   ]);
 });
+
+test("extension codes must be registered and retired codes are rejected", () => {
+  const registry = {
+    codes: {
+      "GRDR-EXT-0101": { owner: "browser-ext", file: "platform/browser-ext/src/native-protocol.ts" },
+      "GRDR-EXT-0901": { owner: "browser-ext", file: "platform/browser-ext/scripts/build.mjs" },
+    },
+  };
+  const sources = [
+    { file: "platform/browser-ext/src/native-protocol.ts", pkg: "browser-ext", content: 'fail("GRDR-EXT-0101 ok"); fail(`GRDR-EXT-0777 new`);' },
+    { file: "platform/browser-ext/scripts/build.mjs", pkg: "browser-ext", content: "console.log('no codes');" },
+  ];
+  const errors = validateErrorCodes(sources, registry);
+  assert.equal(errors.length, 2);
+  assert.ok(errors.some((e) => e.includes("unregistered code GRDR-EXT-0777")));
+  assert.ok(errors.some((e) => e.includes("GRDR-EXT-0901") && e.includes("no longer emitted")));
+});

@@ -50,6 +50,21 @@ test("blocks direct git push to main via Antigravity PreToolUse JSON contract", 
   assert.match(out.reason, /direct push to main is refused/);
 });
 
+test("allows a fast-forward push to main that only adds folder AGENTS.md and CLAUDE.md files", (t) => {
+  const dir = initTempRepo("main");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "web"), { recursive: true });
+  writeFileSync(join(dir, "web/AGENTS.md"), "# web\n", "utf8");
+  writeFileSync(join(dir, "web/CLAUDE.md"), "@AGENTS.md\n", "utf8");
+  spawnSync("git", ["add", "web"], { cwd: dir });
+  spawnSync("git", ["commit", "-m", "docs(agents): web rules"], { cwd: dir });
+  const payload = JSON.stringify({
+    toolCall: { name: "run_command", args: { CommandLine: "git push origin main" } },
+    cwd: dir,
+  });
+  assert.equal(handleHookPayload(payload).decision, "allow");
+});
+
 test("blocks git push HEAD:refs/heads/main", (t) => {
   const dir = initTempRepo("main");
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -43,6 +43,13 @@ pub enum PgClockProbe {
     Enforce,
 }
 
+/// Whether preflight writes, reads and deletes scratch objects in the lake bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectStoreDataProbe {
+    Skip,
+    Run,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiskHeadroomProbe {
     Skip,
@@ -64,6 +71,7 @@ pub struct PreflightThresholds {
     pub tcp_probe_timeout_ms: u64,
     pub pg_wire_timeout_ms: u64,
     pub probe_http_timeout_s: u64,
+    pub s3_data_probe_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
     pub max_pg_query_rows: usize,
@@ -134,6 +142,7 @@ pub struct PreflightOptions<'a> {
     pub ssl_cert_file: Option<&'a Path>,
     pub pg_clock_probe: PgClockProbe,
     pub disk_headroom_probe: DiskHeadroomProbe,
+    pub object_store_data_probe: ObjectStoreDataProbe,
     pub restore_drill_marker: Option<&'a Path>,
 }
 
@@ -157,6 +166,7 @@ impl<'a> PreflightOptions<'a> {
             ssl_cert_file: None,
             pg_clock_probe: PgClockProbe::Skip,
             disk_headroom_probe: DiskHeadroomProbe::Skip,
+            object_store_data_probe: ObjectStoreDataProbe::Skip,
             restore_drill_marker: None,
         }
     }
@@ -192,6 +202,7 @@ fn thresholds_from_limits(cfg: &LimitsConfig) -> Result<PreflightThresholds, Str
         tcp_probe_timeout_ms: pf.tcp_probe_timeout_ms,
         pg_wire_timeout_ms: pf.pg_wire_timeout_ms,
         probe_http_timeout_s: pf.probe_http_timeout_s,
+        s3_data_probe_timeout_s: pf.s3_data_probe_timeout_s,
         max_pg_wire_frame_bytes: pf.max_pg_wire_frame_bytes,
         max_pg_frames: pf.max_pg_frames,
         max_pg_query_rows: pf.max_pg_query_rows,

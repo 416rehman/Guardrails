@@ -1,5 +1,10 @@
 ---
 name: signs-of-ai-design
+paths:
+  - "web/**"
+  - "desktop/**"
+  - "crates/grdr-ui-model/**"
+  - "contracts/interface/**"
 description: Mandatory anti-AI-slop visual review and Guardrails Studio brand manual adapted from febbhav/signs-of-ai-design (CC BY-SA 4.0). Enforce before writing or changing any Web, Console, Operator, or Rune Desktop UI.
 ---
 

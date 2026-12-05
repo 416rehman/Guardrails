@@ -76,7 +76,9 @@ pub fn open_journal_and_store(
 ) -> Result<(Arc<dyn JobPort + Send + Sync>, OutboxStore), CodedError> {
     let journal = match backend {
         StorageBackend::Memory => SqliteJobJournal::open_in_memory()?,
-        StorageBackend::Disk(dir) => SqliteJobJournal::open(&dir.join("outbox-jobs.sqlite3"))?,
+        StorageBackend::Disk(dir) => {
+            SqliteJobJournal::open(&dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE))?
+        }
         StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
             return Err(missing_postgres());
         }

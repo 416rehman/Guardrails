@@ -3,7 +3,7 @@ name: garden-deps
 description: "Dependency gardener: reviews Dependabot pull requests past their cooldown, returning one review comment each, and proposes updates to the tool pins Dependabot does not read. Use when the owner or a session asks for a dependency review."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

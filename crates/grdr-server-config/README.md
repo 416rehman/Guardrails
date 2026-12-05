@@ -4,6 +4,12 @@ The server and `grdr server preflight` use this crate to read and validate
 `server.toml`. It applies the defaults, then the install file, then environment
 overrides. Each program applies its command-line overrides before validation.
 
+It also holds the data-directory layout (`state_layout`): every file and
+directory an embedded server keeps, and where a cluster keeps it. The server
+opens its files by these names and `grdr server migrate` moves them by the
+same list, so a new kind of state is declared once. A cluster server refuses
+a database an embedded import has not finished (`GRDR-STORE-0004`).
+
 The boot file holds paths to credentials. Keep credential values in protected
 files or use the documented environment overrides.
 

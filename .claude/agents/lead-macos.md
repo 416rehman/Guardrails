@@ -3,7 +3,7 @@ name: lead-macos
 description: "Plans the macOS squad. Use to decompose design 09 into work items, to write a missing spec into an issue, and to answer a blocked report for grdr-sensor-macos and platform/macos/. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

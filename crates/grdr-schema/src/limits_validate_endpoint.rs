@@ -116,6 +116,21 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
         ep.ipc.command_hold_max_ms,
     )?;
     for (k, v) in [
+        ("endpoint.ipc.child_queue_max", ep.ipc.child_queue_max),
+        (
+            "endpoint.ipc.child_credit_skip_max",
+            ep.ipc.child_credit_skip_max,
+        ),
+    ] {
+        ensure_positive_u64(k, u64::from(v))?;
+    }
+    if ep.ipc.child_hang_factor < 2 {
+        return Err(bound_err(
+            "endpoint.ipc.child_hang_factor",
+            "must be >= 2 so one write and one read fit before a request counts as hung",
+        ));
+    }
+    for (k, v) in [
         ("endpoint.prompts.arm_default_ms", ep.prompts.arm_default_ms),
         (
             "endpoint.prompts.arm_irreversible_ms",

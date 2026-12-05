@@ -1,0 +1,15 @@
+{
+  "name": "grdr-dev",
+  "displayName": "Guardrails developer setup",
+  "version": "0.1.0",
+  "description": "Language servers (rust-analyzer, typescript-language-server) and the Playwright MCP server for working on the Guardrails repository.",
+  "author": {
+    "name": "The Guardrails ADR Authors"
+  },
+  "repository": "https://github.com/416rehman/Guardrails",
+  "license": "Apache-2.0",
+  "keywords": ["guardrails", "lsp", "mcp"],
+  "network": {
+    "hosts": ["registry.npmjs.org", "static.rust-lang.org"]
+  }
+}

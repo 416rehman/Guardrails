@@ -3,7 +3,7 @@ name: persona-it-admin
 description: "Persona council seat 2, the enterprise endpoint engineer. Use to review designs and builds that affect the installer, grdr doctor, deployment health and coexistence with an incumbent EDR."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

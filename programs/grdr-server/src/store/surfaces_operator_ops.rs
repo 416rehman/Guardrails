@@ -263,7 +263,7 @@ fn probe_infrastructure_blob_target(op: &OperatorPlaneState) -> Result<(), Strin
         return Ok(());
     }
     if let Some(state_dir) = op.state_dir() {
-        let blobs_root = state_dir.join("blobs");
+        let blobs_root = state_dir.join(grdr_server_config::state_layout::BLOBS_DIR);
         fs::create_dir_all(&blobs_root)
             .and_then(|()| fs::metadata(&blobs_root).map(|_| ()))
             .map_err(|e| format!("Blob store root probe failed: {e}"))?;

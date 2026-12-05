@@ -186,8 +186,10 @@ fn migrate_flags_parse_for_schema_and_copy() {
             "migrate",
             "--from-data-dir",
             "a",
-            "--target-bucket-dir",
-            "b"
+            "--target-object-store-dir",
+            "b",
+            "--to",
+            "distributed"
         ])
         .is_ok()
     );

@@ -3,7 +3,7 @@ name: lead-discovery
 description: "Plans the discovery and attribution squad. Use to decompose design 05 and 06 into work items, to write a missing spec into an issue, and to answer a blocked report for the discover and session modules of grdr-core and catalogue/. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

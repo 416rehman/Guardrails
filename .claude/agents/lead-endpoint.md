@@ -3,7 +3,7 @@ name: lead-endpoint
 description: "Plans the endpoint platform squad. Use to decompose design 11 into work items, to write a missing spec into an issue, and to answer a blocked report for grdr-daemon, grdr-engine, grdr-run, grdr, grdr-store-local and grdr-sandbox-*. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

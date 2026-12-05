@@ -111,6 +111,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
+    if let Err(error) = grdr_peer_os::process_name::adopt_launch_name() {
+        tracing::debug!(%error, "cannot set the process name");
+    }
 
     let cli = Cli::parse();
     let profile = if cli.protected {

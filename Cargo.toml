@@ -36,6 +36,7 @@ grdr-integrations = { version = "0.1.0", path = "crates/grdr-integrations" }
 grdr-intel = { version = "0.1.0", path = "crates/grdr-intel" }
 grdr-ipc-os = { version = "0.1.0", path = "crates/grdr-ipc-os" }
 grdr-jobs = { version = "0.1.0", path = "crates/grdr-jobs" }
+grdr-keys = { version = "0.1.0", path = "crates/grdr-keys" }
 grdr-lake = { version = "0.1.0", path = "crates/grdr-lake" }
 grdr-llm-proto = { version = "0.1.0", path = "crates/grdr-llm-proto" }
 grdr-mcp-proto = { version = "0.1.0", path = "crates/grdr-mcp-proto" }
@@ -98,6 +99,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1.11", features = ["v7", "serde"] }
 webpki-root-certs = "1.0"
+windows-sys = { version = "0.101", default-features = false }
 x509-parser = "0.18"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 

@@ -97,6 +97,9 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             connect_timeout_ms: req_u64(sections, i, "connect_timeout_ms")?,
             read_timeout_ms: req_u64(sections, i, "read_timeout_ms")?,
             command_hold_max_ms: req_u64(sections, i, "command_hold_max_ms")?,
+            child_queue_max: req_u32(sections, i, "child_queue_max")?,
+            child_hang_factor: req_u32(sections, i, "child_hang_factor")?,
+            child_credit_skip_max: req_u32(sections, i, "child_credit_skip_max")?,
         },
         enrolment: EndpointEnrolmentLimits {
             record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
@@ -390,6 +393,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             migration_lock_poll_ms: req_u64(sections, r, "migration_lock_poll_ms")?,
             sqlite_busy_timeout_ms: req_u64(sections, r, "sqlite_busy_timeout_ms")?,
             schema_health_interval_ms: req_u64(sections, r, "schema_health_interval_ms")?,
+            migration_copy_chunk_bytes: req_usize(sections, r, "migration_copy_chunk_bytes")?,
+            migration_bus_batch: req_usize(sections, r, "migration_bus_batch")?,
         },
         tenancy: ServerTenancyLimits {
             confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,
@@ -420,6 +425,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             tcp_probe_timeout_ms: req_u64(sections, p, "tcp_probe_timeout_ms")?,
             pg_wire_timeout_ms: req_u64(sections, p, "pg_wire_timeout_ms")?,
             probe_http_timeout_s: req_u64(sections, p, "probe_http_timeout_s")?,
+            s3_data_probe_timeout_s: req_u64(sections, p, "s3_data_probe_timeout_s")?,
             max_pg_wire_frame_bytes: req_usize(sections, p, "max_pg_wire_frame_bytes")?,
             max_pg_frames: req_usize(sections, p, "max_pg_frames")?,
             max_pg_query_rows: req_usize(sections, p, "max_pg_query_rows")?,
@@ -437,6 +443,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
         },
         tls: crate::limits_tls::parse_tls(sections)?,
+        keys: crate::limits_keys::parse_keys(sections)?,
         operator: ServerOperatorLimits {
             settings_apply_timeout_s: req_u64(sections, o, "settings_apply_timeout_s")?,
             rto_relational_minutes: req_u32(sections, o, "rto_relational_minutes")?,
@@ -728,6 +735,14 @@ mod tests {
             ("probe_http_timeout_s = 3", "probe_http_timeout_s = 0"),
             ("probe_http_timeout_s = 3", "probe_http_timeout_s = 301"),
             (
+                "s3_data_probe_timeout_s = 60",
+                "s3_data_probe_timeout_s = 0",
+            ),
+            (
+                "s3_data_probe_timeout_s = 60",
+                "s3_data_probe_timeout_s = 601",
+            ),
+            (
                 "max_pg_wire_frame_bytes = 65536",
                 "max_pg_wire_frame_bytes = 2",
             ),
@@ -782,10 +797,13 @@ mod tests {
             "tcp_probe_timeout_ms = 1500\n",
             "pg_wire_timeout_ms = 1500\n",
             "probe_http_timeout_s = 3\n",
+            "s3_data_probe_timeout_s = 60\n",
             "max_pg_wire_frame_bytes = 65536\n",
             "max_pg_frames = 64\n",
             "max_pg_query_rows = 4096\n",
             "sqlite_busy_timeout_ms = 5000\n",
+            "migration_copy_chunk_bytes = 1048576\n",
+            "migration_bus_batch = 1024\n",
             "max_ca_chain_depth = 8\n",
             "max_s3_response_bytes = 65536\n",
             "max_cert_pem_bytes = 2097152\n",

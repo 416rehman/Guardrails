@@ -31,6 +31,7 @@ schema = "grdr.architecture.v1"
   "grdr-integrations",
   "grdr-ipc-os",
   "grdr-jobs",
+  "grdr-keys",
   "grdr-lake",
   "grdr-os-clock",
   "grdr-os-service",

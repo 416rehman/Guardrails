@@ -224,6 +224,28 @@ pub fn ensure_private_target_dir(dir: &Path) -> Result<(), FsSafeError> {
         .map_err(|e| io_err(dir, &e.to_string()))
 }
 
+/// Creates a new owner-only file (`0600`, or a private DACL on Windows) without following links.
+pub fn create_private_file(path: &Path) -> Result<fs::File, FsSafeError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create_new(true);
+    apply_nofollow_flags(&mut opts);
+    apply_private_rw_flags(&mut opts);
+    let file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
+    set_private_file_handle_mode(path, &file)?;
+    Ok(file)
+}
+
+/// Restricts an existing regular file to its owner and syncs it.
+pub fn restrict_private_file(path: &Path) -> Result<(), FsSafeError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true);
+    apply_nofollow_flags(&mut opts);
+    apply_private_rw_flags(&mut opts);
+    let file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
+    set_private_file_handle_mode(path, &file)?;
+    file.sync_all().map_err(|e| io_err(path, &e.to_string()))
+}
+
 pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSafeError> {
     reject_symlinks_on_existing_prefixes(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;

@@ -35,7 +35,7 @@ pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
-const STORE_LEASE_NAME: &str = "embedded-store";
+const STORE_LEASE_NAME: &str = grdr_server_config::state_layout::EMBEDDED_STORE_LEASE;
 const STORE_HOLDER_NAME: &str = "grdr-server";
 const LEASE_TTL_MS: i64 = 60_000;
 
@@ -74,10 +74,11 @@ impl EmbeddedStorage {
             ServerBus::Log(_) => EVENTS_STREAM.into(),
         };
 
-        let jobs = SqliteJobJournal::open(&state_dir.join("jobs.sqlite3"))?;
+        let jobs =
+            SqliteJobJournal::open(&state_dir.join(grdr_server_config::state_layout::JOBS_FILE))?;
         let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
         let lake = LakeStore::open_with_local_key(
-            &state_dir.join("lake-catalogue.sqlite3"),
+            &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
             &LocalLakeKek::open(state_dir)?,
         )?;

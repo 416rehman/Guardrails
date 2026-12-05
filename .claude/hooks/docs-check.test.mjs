@@ -3,7 +3,7 @@
 // Unit tests for design-doc alignment and banned-stack checks in .claude/hooks/docs-check.mjs.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +16,7 @@ import {
   fromHookCommand,
   isWebPackageJsonPath,
 } from "./docs-check.mjs";
+import { isDevMetaOnlyFiles, isDevMetaPath, loadRules } from "./branch-findings.mjs";
 import { resolveFreshestBaseRef } from "./security-audit-git.mjs";
 import "./commit-commands.test.mjs";
 
@@ -243,4 +244,78 @@ test("allows fast-forward main push and issue-free PR only when diff is exclusiv
   );
   assert.ok(mixedPrFindings.some((f) => f.includes("accompanying GitHub issue")));
   assert.ok(mixedPrFindings.some((f) => f.includes("governing docs/design/")));
+});
+
+test("the fast lane refuses a trust-core folder AGENTS.md and a folder CLAUDE.md with rules in it", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-dev-meta-tc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  const write = (rel, text) => {
+    mkdirSync(join(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), text, "utf8");
+  };
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  write("security/trust-core.paths", "crates/grdr-crypto/**\n");
+  git("add", ".");
+  git("commit", "-m", "chore: init");
+  const commitAndPush = (rel, text) => {
+    git("reset", "-q", "--hard", "refs/remotes/origin/main");
+    write(rel, text);
+    git("add", ".");
+    git("commit", "-q", "-m", "docs(agents): context");
+    return evaluateHookCommand("git push origin main", dir);
+  };
+  git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD").trim());
+
+  assert.deepEqual(commitAndPush("web/AGENTS.md", "# web\n"), []);
+  assert.deepEqual(commitAndPush("crates/grdr-crypto/CLAUDE.md", "@AGENTS.md\n"), []);
+  const contract = commitAndPush("crates/grdr-crypto/AGENTS.md", "# crypto contract\n");
+  assert.ok(contract.some((f) => f.includes("direct push to main is refused")), "trust-core contract needs a PR");
+  const smuggled = commitAndPush("web/CLAUDE.md", "@AGENTS.md\n@../secrets.md\n");
+  assert.ok(smuggled.some((f) => f.includes("direct push to main is refused")), "CLAUDE.md beyond the import needs a PR");
+});
+
+test("dev_meta_paths admits folder AGENTS.md and CLAUDE.md files and agent config folders only", () => {
+  const text = readFileSync(new URL("./branch-rules.json", import.meta.url), "utf8");
+  const rules = loadRules(text, { isTrustCore: (path) => path.startsWith("crates/grdr-core/") });
+  for (const path of [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "web/CLAUDE.md",
+    "web/AGENTS.md",
+    "crates/grdr-core/CLAUDE.md",
+    ".claude/hooks/AGENTS.md",
+    ".gemini/settings.json",
+    ".codex/hooks.json",
+  ]) {
+    assert.equal(isDevMetaPath(path, rules), true, path);
+  }
+  assert.equal(isDevMetaPath("crates/grdr-core/AGENTS.md", rules), false, "a trust-core contract is not dev-meta");
+  const unknown = loadRules(text);
+  assert.equal(isDevMetaPath("web/AGENTS.md", unknown), false, "without trust-core paths a folder AGENTS.md is not dev-meta");
+  assert.equal(isDevMetaPath("AGENTS.md", unknown), true);
+  assert.equal(isDevMetaPath("web/CLAUDE.md", unknown), true);
+  for (const path of [
+    "web/CLAUDE.md.bak",
+    "web/MY-CLAUDE.md",
+    "crates/x/src/lib.rs",
+    "../CLAUDE.md",
+    "web/../../CLAUDE.md",
+    "/CLAUDE.md",
+    "C:/x/CLAUDE.md",
+    "web/GEMINI.md",
+  ]) {
+    assert.equal(isDevMetaPath(path, rules), false, path);
+  }
+  assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/CLAUDE.md", "AGENTS.md"], rules), true);
+  assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/apps/console/src/App.tsx"], rules), false);
+});
+
+test("dev_meta_paths refuses an any-folder entry that is not a single file name", () => {
+  const base = JSON.parse(readFileSync(new URL("./branch-rules.json", import.meta.url), "utf8"));
+  for (const bad of ["**/", "**/a/b.md", "**/*.md"]) {
+    assert.throws(() => loadRules(JSON.stringify({ ...base, dev_meta_paths: [bad] })), /dev_meta_paths/, bad);
+  }
 });

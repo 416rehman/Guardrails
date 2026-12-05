@@ -13,19 +13,26 @@ use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 use rusqlite::{Connection, params};
 
+use grdr_server_config::state_layout;
+
 use super::StorageBackend;
 use super::operator_state::OperatorPlaneState;
 use super::organisation::{Organisation, OrganisationState};
-use super::profile::organisation_state_dir;
+use super::profile::{CODE_STORE_PROFILE_MISMATCH, organisation_state_dir};
 use super::surfaces_respond_store;
 use crate::connect_error::ApiError;
 
-const PER_ORG_STATE_FILES: &[&str] = &["signing.key", "federation.snapshot", "deployment-id"];
+const PER_ORG_STATE_FILES: &[&str] = &[
+    state_layout::SIGNING_KEY_FILE,
+    state_layout::FEDERATION_FILE,
+    state_layout::DEPLOYMENT_ID_FILE,
+    state_layout::RESPOND_FILE,
+];
 const SECONDARY_SQLITE_PREFIXES: &[&str] = &[
-    "jobs.sqlite3",
-    "bus.sqlite3",
-    "lake-catalogue.sqlite3",
-    "outbox-jobs.sqlite3",
+    state_layout::JOBS_FILE,
+    state_layout::BUS_FILE,
+    state_layout::LAKE_CATALOGUE_FILE,
+    state_layout::OUTBOX_JOBS_FILE,
 ];
 const EMBEDDED_OUTBOX_TABLES: &[&str] = &[
     "outbox_local_revision",
@@ -110,14 +117,21 @@ impl OperatorPlaneState {
     }
 
     fn purge_disk_organisation(&self, dir: &Path, org: &OrgId) -> Result<(), CodedError> {
+        if org != self.org_id() {
+            return Err(CodedError::new(
+                CODE_STORE_PROFILE_MISMATCH,
+                "This storage profile holds only its own organisation.",
+                "Delete the organisation on the server that hosts it.",
+            ));
+        }
         let ctx = SingleCtx::new(org.clone());
-        let rel_path = dir.join("relational.sqlite3");
+        let rel_path = dir.join(state_layout::RELATIONAL_FILE);
         if rel_path.is_file() {
             let store = SqliteRelationalStore::open(&rel_path)?;
             let _ = store.purge_organisation(&ctx)?;
         }
-        purge_embedded_outbox_rows(&dir.join("outbox-jobs.sqlite3"), org)?;
-        FilesystemBlobStore::open(&dir.join("blobs"))?.purge_organisation(org)?;
+        purge_embedded_outbox_rows(&dir.join(state_layout::OUTBOX_JOBS_FILE), org)?;
+        FilesystemBlobStore::open(&dir.join(state_layout::BLOBS_DIR))?.purge_organisation(org)?;
         LocalLakeKek::open(dir)?.destroy()?;
         cleanup_state_files(dir, false)?;
         Ok(())

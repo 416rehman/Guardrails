@@ -1,0 +1,10 @@
+{
+  "name": "grdr-dev-tools",
+  "private": true,
+  "description": "Pinned language and MCP servers the grdr-dev plugin starts; installed from pnpm-lock.yaml with --frozen-lockfile.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@playwright/mcp": "0.0.86",
+    "typescript-language-server": "6.1.0"
+  }
+}

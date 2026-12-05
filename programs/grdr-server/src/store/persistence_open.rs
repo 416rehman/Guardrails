@@ -61,11 +61,21 @@ fn migration_stdin_config_err() -> CodedError {
 
 impl EmbeddedStorage {
     pub(crate) fn open(dir: &Path, org: &OrgId) -> Result<Self, CodedError> {
-        let store = SqliteRelationalStore::open(&dir.join("relational.sqlite3"))?;
+        let store = SqliteRelationalStore::open(
+            &dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
+        )?;
         store.bind_organisation(org)?;
         let relational = ServerRelational::Sqlite(store);
-        let bus = ServerBus::Log(SqliteLogBus::open(&dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(dir, &dir.join("blobs"), relational, bus, org)
+        let bus = ServerBus::Log(SqliteLogBus::open(
+            &dir.join(grdr_server_config::state_layout::BUS_FILE),
+        )?);
+        Self::open_with_adapters(
+            dir,
+            &dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            relational,
+            bus,
+            org,
+        )
     }
 
     pub(crate) fn open_ha(
@@ -80,7 +90,9 @@ impl EmbeddedStorage {
         if let ServerRelational::Postgres(pg) = &relational {
             pg.verify_tenant_role()?;
         }
-        let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
+        let bus = ServerBus::Log(SqliteLogBus::open(
+            &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
+        )?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus, org)
     }
 
