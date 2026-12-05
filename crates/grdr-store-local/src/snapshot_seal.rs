@@ -24,6 +24,10 @@ pub const CODE_STORE_ROLLBACK: &str = "GRDR-LSTORE-0019";
 const SEALED_SNAPSHOT_FORMAT: &str = "grdr-sealed-snapshot-v1";
 const SNAPSHOT_SEAL_DOMAIN: &str = "grdr.local.snapshot.seal.v1";
 const SNAPSHOT_HWM_DOMAIN: &str = "grdr.local.snapshot.hwm.v1";
+/// A save adds one per generation, so no store ever reaches this. An unverified envelope that
+/// claims more was not written by a save, and counting it would seal the fresh state at the end
+/// of the counter, where every later save overflows.
+const MAX_UNVERIFIED_GENERATION: u64 = 1 << 48;
 
 #[derive(Clone)]
 pub struct SnapshotSealConfig {
@@ -164,8 +168,9 @@ pub(crate) fn load_and_verify_snapshot(
 
 /// Raises the next save above every generation the snapshot and mark at these paths may have
 /// been sealed at, so a store started over under the same key never seals a generation an older
-/// snapshot already holds. A file that is missing, not a plain file or cannot be parsed or
-/// verified adds nothing; only a read that may succeed later fails.
+/// snapshot already holds. A file that is missing, not a plain file, cannot be parsed or
+/// verified, or claims a generation no save reaches adds nothing; only a read that may succeed
+/// later fails.
 pub(crate) fn raise_generation_floor(
     snapshot_path: &Path,
     hwm_path: &Path,
@@ -184,6 +189,7 @@ pub(crate) fn raise_generation_floor(
     let envelope_generation = read_plain_file(snapshot_path, max_snapshot_bytes()?)?
         .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
         .and_then(|value| value.get("generation").and_then(serde_json::Value::as_u64))
+        .filter(|generation| *generation <= MAX_UNVERIFIED_GENERATION)
         .unwrap_or(0);
     let floor = mark_floor.max(envelope_generation);
     Ok(gen_tracker.fetch_max(floor, Ordering::AcqRel).max(floor))

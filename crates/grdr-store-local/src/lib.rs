@@ -789,6 +789,18 @@ mod tests {
         fs::write(&hwm_path, b"not json").unwrap();
         let floor = open().raise_snapshot_generation_floor(&snap_path, &hwm_path);
         assert_eq!(floor.unwrap(), 0);
+
+        // An unverified generation no save reaches adds nothing, so the next save still seals.
+        fs::write(&snap_path, br#"{"generation":18446744073709551614}"#).unwrap();
+        let forged = open();
+        let floor = forged.raise_snapshot_generation_floor(&snap_path, &hwm_path);
+        assert_eq!(floor.unwrap(), 0);
+        fs::remove_file(&snap_path).unwrap();
+        fs::remove_file(&hwm_path).unwrap();
+        save(&forged, "dev-after-forged");
+        assert_eq!(forged.snapshot_generation(), 1);
+        save(&forged, "dev-after-forged2");
+        assert_eq!(forged.snapshot_generation(), 2);
         let _ = fs::remove_dir_all(&root);
     }
 
