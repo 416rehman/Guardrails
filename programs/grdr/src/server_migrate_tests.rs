@@ -251,7 +251,7 @@ fn migrate_refuses_unknown_entries_a_running_server_and_outbox_state() {
     )
     .unwrap();
     jobs.execute(
-        "INSERT INTO lease VALUES ('embedded-store', 'grdr-server:42', 1, ?1, '{}')",
+        "INSERT INTO lease VALUES ('event-store', 'grdr-server/host/42', 1, ?1, '{}')",
         [Timestamp::now().as_millisecond() + 60_000],
     )
     .unwrap();

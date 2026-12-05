@@ -73,10 +73,10 @@ impl DurableKv {
         })
     }
 
-    pub(crate) fn jobs_journal(&self) -> &grdr_jobs::SqliteJobJournal {
+    pub(crate) fn jobs_journal(&self) -> &(dyn grdr_ports::JobPort + Send + Sync) {
         match &self.backend {
             KvBackend::Relational(store) => store.jobs(),
-            KvBackend::Process { jobs, .. } => jobs,
+            KvBackend::Process { jobs, .. } => jobs.as_ref(),
         }
     }
 

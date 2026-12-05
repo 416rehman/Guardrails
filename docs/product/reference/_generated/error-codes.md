@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (585 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (590 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -317,6 +317,10 @@ Generated automatically from `contracts/codes/registry.toml` (585 registered cod
 | `GRDR-JOBS-0002` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0003` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0004` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
+| `GRDR-KEYS-0001` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -500,6 +504,7 @@ Generated automatically from `contracts/codes/registry.toml` (585 registered cod
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
 | `GRDR-STORE-0004` | `grdr-server-config` | `crates/grdr-server-config/src/state_layout.rs` |
+| `GRDR-STORE-0005` | `grdr-server` | `programs/grdr-server/src/store/persistence_lease.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |

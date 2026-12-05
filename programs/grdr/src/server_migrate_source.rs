@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::sha256_hex;
 use grdr_model::CodedError;
 use grdr_server_config::state_layout::{
-    self, DEPLOYMENT_ID_FILE, EMBEDDED_STORE_LEASE, EntryKind, JOBS_FILE, LayoutEntry,
+    self, DEPLOYMENT_ID_FILE, EVENT_STORE_LEASE, EntryKind, JOBS_FILE, LayoutEntry,
     OUTBOX_JOBS_FILE, OUTBOX_OPERATOR_TABLES,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -124,7 +124,7 @@ fn refuse_running_server(jobs: &Path, now_ms: i64) -> Result<(), CodedError> {
     let held: Option<(Option<String>, i64)> = conn
         .query_row(
             "SELECT holder, expiry_ms FROM lease WHERE name = ?1",
-            [EMBEDDED_STORE_LEASE],
+            [EVENT_STORE_LEASE],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()

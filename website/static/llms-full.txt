@@ -364,7 +364,7 @@ Organisations can migrate between hosted cells or export cleanly to self-hosted 
 - Billing reconciliation blocks invoice issuance (`GRDR-SAAS-0007`) whenever any billed metric deviates beyond policy tolerance (`0%` exact line check or `10 bps` drift tolerance) or fails price/subtotal validation.
 - Local endpoint enforcement remains active throughout `14`-day payment retry, past-due, and `60`-day suspended dunning states so endpoints never lose local protection while billing resolves.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:6129e03aee7630b62f65f2e2efa1daaddee39abed5270b2738fb348adc573852 -->
+<!-- source: docs/product/operate/server-profiles.md sha256:485283082c03fbab23a4ac5e9dd3609df1c85aa0e17dd16b85d642bb2b62de22 -->
 ---
 id: server-profiles
 type: how-to
@@ -387,11 +387,17 @@ title: Server Storage Profiles and Migrations
 
 `grdr-server` supports three storage topologies (`--profile`):
 
-| Profile | Relational Store | Event Bus Adapter | Object Store | Primary Use Case |
-| --- | --- | --- | --- | --- |
-| `embedded` | SQLite (`grdr-rel-sqlite`) | Relational WAL log (`grdr-bus-log` / `sqlite-log` in `contracts/support.toml`) | Local filesystem | Single-node self-hosted and developer setups |
-| `ha` | PostgreSQL 18 (`grdr-rel-postgres`) | Relational WAL log (`grdr-bus-log` / `postgresql-log` in `contracts/support.toml`) | Local or S3-compatible object store | High-availability multi-replica team clusters |
-| `distributed` | PostgreSQL 18 (`grdr-rel-postgres`) | NATS JetStream (`grdr-bus-nats` / `2.15.2`) | AWS S3, GCS, Azure Blob, SeaweedFS, or Ceph RGW | Large enterprise fleets and regional SaaS cells |
+| Profile | Relational Store | Event Bus Adapter | Object Store | Server replicas | Primary Use Case |
+| --- | --- | --- | --- | --- | --- |
+| `embedded` | SQLite (`grdr-rel-sqlite`) | Relational WAL log (`grdr-bus-log` / `sqlite-log` in `contracts/support.toml`) | Local filesystem | 1 | Single-node self-hosted and developer setups |
+| `ha` | PostgreSQL 18 (`grdr-rel-postgres`) | Relational WAL log in the server's state directory (`grdr-bus-log`) | Local or S3-compatible object store | 1 | Team deployments on a managed PostgreSQL |
+| `distributed` | PostgreSQL 18 (`grdr-rel-postgres`) | NATS JetStream (`grdr-bus-nats` / `2.15.2`) | AWS S3, GCS, Azure Blob, SeaweedFS, or Ceph RGW | 1 | Large enterprise fleets and regional SaaS cells |
+
+## Server replicas
+
+Every profile runs one server replica today. A replica still keeps approvals, Grants, audit entries and Receipts in its own memory, and its event log and lake catalogue on its own disk, so a second replica would overwrite the first one's records. `[platform.replica_safe]` in `contracts/support.toml` records which profiles may run more than one replica, and the server Helm chart refuses to render, for any other profile, `replicaCount` above 1, `autoscaling.enabled`, or a rolling upgrade that starts a second pod before the first stops (`upgrade.maxSurge` other than 0). The chart renders a PodDisruptionBudget only when more than one replica runs, so a single replica never blocks a node drain.
+
+If a second server process starts against the same store anyway, it does no store work. The process that writes the event store holds a lease under its own holder ID (`grdr-server/<pod or host name>/<random ID>`), kept in `jobs.sqlite3` for `embedded` and in the database for `ha` and `distributed`. Any other process refuses endpoint uploads with `GRDR-STORE-0005` until that lease is released, which the server does when it stops, or lapses one minute after a process that crashed last renewed it.
 
 ## Preflight Verification
 
@@ -1237,7 +1243,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:fd057b18d043e12073212eaeaffd7ed82c331546e644afa5c69f228d853d33df -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:a3b0930f436d058b4fe4a4a632e6a080f7e6418d3947ec6ba9fc47636a7fa19b -->
 ---
 id: ref-error-codes
 type: reference
@@ -1259,7 +1265,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (585 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (590 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1557,6 +1563,10 @@ Generated automatically from `contracts/codes/registry.toml` (585 registered cod
 | `GRDR-JOBS-0002` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0003` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
 | `GRDR-JOBS-0004` | `grdr-ports` | `crates/grdr-ports/src/jobs.rs` |
+| `GRDR-KEYS-0001` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0002` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0003` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
+| `GRDR-KEYS-0004` | `grdr-ports` | `crates/grdr-ports/src/keys.rs` |
 | `GRDR-LAKE-0001` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0002` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0003` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
@@ -1740,6 +1750,7 @@ Generated automatically from `contracts/codes/registry.toml` (585 registered cod
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
 | `GRDR-STORE-0004` | `grdr-server-config` | `crates/grdr-server-config/src/state_layout.rs` |
+| `GRDR-STORE-0005` | `grdr-server` | `programs/grdr-server/src/store/persistence_lease.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |
@@ -1849,7 +1860,7 @@ Generated automatically from `contracts/codes/registry.toml` (585 registered cod
 | `GRDR-WIRE-0038` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0039` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:d724b5d1ebb7d27eb68e9da9de0164a0e453f2e002ed919e5eccfd2bb41cf9e9 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:f374d4061dc482ad622f9441916a153599c6bdd12b90e679563a6740a6e28208 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1869,7 +1880,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (68 registered crates).
+Generated automatically from `contracts/architecture.toml` (69 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -1904,6 +1915,7 @@ Generated automatically from `contracts/architecture.toml` (68 registered crates
 | `3` | `grdr-integrations` |
 | `3` | `grdr-ipc-os` |
 | `3` | `grdr-jobs` |
+| `3` | `grdr-keys` |
 | `3` | `grdr-lake` |
 | `3` | `grdr-os-clock` |
 | `3` | `grdr-os-service` |

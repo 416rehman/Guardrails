@@ -20,11 +20,17 @@ title: Server Storage Profiles and Migrations
 
 `grdr-server` supports three storage topologies (`--profile`):
 
-| Profile | Relational Store | Event Bus Adapter | Object Store | Primary Use Case |
-| --- | --- | --- | --- | --- |
-| `embedded` | SQLite (`grdr-rel-sqlite`) | Relational WAL log (`grdr-bus-log` / `sqlite-log` in `contracts/support.toml`) | Local filesystem | Single-node self-hosted and developer setups |
-| `ha` | PostgreSQL 18 (`grdr-rel-postgres`) | Relational WAL log (`grdr-bus-log` / `postgresql-log` in `contracts/support.toml`) | Local or S3-compatible object store | High-availability multi-replica team clusters |
-| `distributed` | PostgreSQL 18 (`grdr-rel-postgres`) | NATS JetStream (`grdr-bus-nats` / `2.15.2`) | AWS S3, GCS, Azure Blob, SeaweedFS, or Ceph RGW | Large enterprise fleets and regional SaaS cells |
+| Profile | Relational Store | Event Bus Adapter | Object Store | Server replicas | Primary Use Case |
+| --- | --- | --- | --- | --- | --- |
+| `embedded` | SQLite (`grdr-rel-sqlite`) | Relational WAL log (`grdr-bus-log` / `sqlite-log` in `contracts/support.toml`) | Local filesystem | 1 | Single-node self-hosted and developer setups |
+| `ha` | PostgreSQL 18 (`grdr-rel-postgres`) | Relational WAL log in the server's state directory (`grdr-bus-log`) | Local or S3-compatible object store | 1 | Team deployments on a managed PostgreSQL |
+| `distributed` | PostgreSQL 18 (`grdr-rel-postgres`) | NATS JetStream (`grdr-bus-nats` / `2.15.2`) | AWS S3, GCS, Azure Blob, SeaweedFS, or Ceph RGW | 1 | Large enterprise fleets and regional SaaS cells |
+
+## Server replicas
+
+Every profile runs one server replica today. A replica still keeps approvals, Grants, audit entries and Receipts in its own memory, and its event log and lake catalogue on its own disk, so a second replica would overwrite the first one's records. `[platform.replica_safe]` in `contracts/support.toml` records which profiles may run more than one replica, and the server Helm chart refuses to render, for any other profile, `replicaCount` above 1, `autoscaling.enabled`, or a rolling upgrade that starts a second pod before the first stops (`upgrade.maxSurge` other than 0). The chart renders a PodDisruptionBudget only when more than one replica runs, so a single replica never blocks a node drain.
+
+If a second server process starts against the same store anyway, it does no store work. The process that writes the event store holds a lease under its own holder ID (`grdr-server/<pod or host name>/<random ID>`), kept in `jobs.sqlite3` for `embedded` and in the database for `ha` and `distributed`. Any other process refuses endpoint uploads with `GRDR-STORE-0005` until that lease is released, which the server does when it stops, or lapses one minute after a process that crashed last renewed it.
 
 ## Preflight Verification
 

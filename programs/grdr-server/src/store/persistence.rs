@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -10,13 +10,12 @@ use serde::de::DeserializeOwned;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::load_or_create_keypair;
-use grdr_jobs::SqliteJobJournal;
 use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{CodedError, Device, summarize_sessions};
 use grdr_ports::{
-    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LeaseAcquireOutcome,
-    LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
+    ErasureReceipt, EventsPort, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
+    TenantUserRecord,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
@@ -29,25 +28,28 @@ use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
 mod lake_ops;
+#[path = "persistence_lease.rs"]
+mod lease;
 #[path = "persistence_open.rs"]
 mod open;
+
+pub(crate) use lease::CODE_STORE_WRITER_STANDBY;
+use lease::{StoreWriter, replica_holder_id};
 
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
-const STORE_LEASE_NAME: &str = grdr_server_config::state_layout::EMBEDDED_STORE_LEASE;
-const STORE_HOLDER_NAME: &str = "grdr-server";
-const LEASE_TTL_MS: i64 = 60_000;
 
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
     pub(super) relational: ServerRelational,
     bus: ServerBus,
-    jobs: SqliteJobJournal,
+    jobs: Arc<dyn JobPort + Send + Sync>,
     lake: LakeStore<FilesystemBlobStore>,
-    bus_fence: Mutex<FencingToken>,
+    holder: String,
+    writer: Mutex<StoreWriter>,
 }
 
 impl EmbeddedStorage {
@@ -63,12 +65,11 @@ impl EmbeddedStorage {
         blobs_dir: &Path,
         relational: ServerRelational,
         bus: ServerBus,
+        jobs: Arc<dyn JobPort + Send + Sync>,
     ) -> Result<Self, CodedError> {
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
-        let jobs =
-            SqliteJobJournal::open(&state_dir.join(grdr_server_config::state_layout::JOBS_FILE))?;
         let lake_kek = load_or_create_keypair(
             &state_dir.join(grdr_server_config::state_layout::LAKE_KEK_FILE),
         )
@@ -87,32 +88,20 @@ impl EmbeddedStorage {
             lake_kek,
         )?;
 
-        let now_ms = Timestamp::now().as_millisecond();
-        let fence =
-            match jobs.acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS)? {
-                LeaseAcquireOutcome::Acquired(rec) => match rec.state {
-                    LeaseState::Held { fence, .. } => fence,
-                    _ => FencingToken::new(1),
-                },
-                LeaseAcquireOutcome::Contended { fence, .. } => fence,
-            };
-        let sub = bus.subscribe(
-            STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
-            0,
-            STORE_HOLDER_NAME,
-            fence,
-            now_ms.saturating_add(LEASE_TTL_MS),
-        )?;
-
-        Ok(Self {
+        let storage = Self {
             org_ctx,
             relational,
             bus,
             jobs,
             lake,
-            bus_fence: Mutex::new(sub.fence),
-        })
+            holder: replica_holder_id(),
+            writer: Mutex::new(StoreWriter::Standby),
+        };
+        let writer = storage.acquire_writer(Timestamp::now().as_millisecond())?;
+        if let Ok(mut slot) = storage.writer.lock() {
+            *slot = writer;
+        }
+        Ok(storage)
     }
 
     pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
@@ -140,8 +129,8 @@ impl EmbeddedStorage {
         self.relational.list_kv(&ctx, namespace)
     }
 
-    pub(crate) fn jobs(&self) -> &SqliteJobJournal {
-        &self.jobs
+    pub(crate) fn jobs(&self) -> &(dyn JobPort + Send + Sync) {
+        self.jobs.as_ref()
     }
 
     pub(crate) fn schema_version(&self) -> Result<u32, CodedError> {
@@ -322,37 +311,14 @@ impl EmbeddedStorage {
 
     #[cfg(test)]
     pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        let fence = *self.bus_fence.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Embedded bus fence mutex poisoned.",
-                "Restart server.",
-            )
-        })?;
+        let fence = self.claim_store_writer()?;
         self.lake.flush(&self.org_ctx, fence, now_ms, now_ms)
     }
 
     #[cfg(test)]
     pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        let fence = *self.bus_fence.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Embedded bus fence mutex poisoned.",
-                "Restart server.",
-            )
-        })?;
+        let fence = self.claim_store_writer()?;
         self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)
-    }
-
-    #[cfg(test)]
-    pub(super) fn force_stale_bus_fence_for_test(&self) {
-        let now_ms = Timestamp::now().as_millisecond();
-        let _ = self
-            .jobs
-            .acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS);
-        if let Ok(mut fence) = self.bus_fence.lock() {
-            *fence = grdr_ports::FencingToken::new(0);
-        }
     }
 
     #[cfg(test)]

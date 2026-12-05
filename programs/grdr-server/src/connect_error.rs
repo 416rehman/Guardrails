@@ -15,6 +15,7 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_
 use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 
 use crate::aip::pagination::PaginationError;
+use crate::store::CODE_STORE_WRITER_STANDBY;
 use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
 use grdr_wire::device_request::DEVICE_NOT_ENROLLED;
 
@@ -174,6 +175,12 @@ impl ApiError {
                     ConnectCode::Unauthenticated,
                     "UNAUTHENTICATED",
                     ErrorClass::Auth,
+                )
+            } else if err.code == CODE_STORE_WRITER_STANDBY {
+                (
+                    ConnectCode::Aborted,
+                    "REPLICA_STANDBY",
+                    ErrorClass::Conflict,
                 )
             } else if err.code == CODE_CONFLICT {
                 (

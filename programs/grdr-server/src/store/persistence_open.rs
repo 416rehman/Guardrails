@@ -4,11 +4,13 @@
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use grdr_bus_log::SqliteLogBus;
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
+use grdr_jobs::SqliteJobJournal;
 use grdr_model::{CodedError, error::CODE_STORE_IO};
-use grdr_ports::SchemaApply;
+use grdr_ports::{JobPort, SchemaApply};
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
@@ -67,11 +69,15 @@ impl EmbeddedStorage {
         let bus = ServerBus::Log(SqliteLogBus::open(
             &dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
+        let jobs = Arc::new(SqliteJobJournal::open(
+            &dir.join(grdr_server_config::state_layout::JOBS_FILE),
+        )?);
         Self::open_with_adapters(
             dir,
             &dir.join(grdr_server_config::state_layout::BLOBS_DIR),
             relational,
             bus,
+            jobs,
         )
     }
 
@@ -82,11 +88,11 @@ impl EmbeddedStorage {
         ca_pem: Option<&str>,
     ) -> Result<Self, CodedError> {
         create_state_dir(state_dir)?;
-        let relational = ServerRelational::connect_postgres(postgres_dsn, ca_pem)?;
+        let (relational, jobs) = connect_cluster_database(postgres_dsn, ca_pem)?;
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
+        Self::open_with_adapters(state_dir, object_store_dir, relational, bus, jobs)
     }
 
     pub(crate) fn open_distributed(
@@ -98,11 +104,22 @@ impl EmbeddedStorage {
         bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
         create_state_dir(state_dir)?;
-        let relational = ServerRelational::connect_postgres(postgres_dsn, ca_pem)?;
+        let (relational, jobs) = connect_cluster_database(postgres_dsn, ca_pem)?;
         let nats_cfg = NatsConfig::for_server(nats_url, ca_pem, bus_credentials)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
+        Self::open_with_adapters(state_dir, object_store_dir, relational, bus, jobs)
     }
+}
+
+/// The cluster profiles keep jobs and leases in the shared database, so every replica sees
+/// the same writer lease.
+fn connect_cluster_database(
+    postgres_dsn: &str,
+    ca_pem: Option<&str>,
+) -> Result<(ServerRelational, Arc<dyn JobPort + Send + Sync>), CodedError> {
+    let store = ServerRelational::connect_postgres_store(postgres_dsn, ca_pem)?;
+    let jobs: Arc<dyn JobPort + Send + Sync> = store.clone();
+    Ok((ServerRelational::Postgres(store), jobs))
 }
 
 fn create_state_dir(path: &Path) -> Result<(), CodedError> {

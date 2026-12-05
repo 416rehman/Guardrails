@@ -29,8 +29,9 @@ pub const OUTBOX_OPERATOR_TABLES: &[&str] =
 pub const CLUSTER_STATE_SUBDIR: &str = "state";
 pub const CLUSTER_OBJECTS_SUBDIR: &str = "blobs";
 
-/// The lease a running embedded server holds in `jobs.sqlite3`.
-pub const EMBEDDED_STORE_LEASE: &str = "embedded-store";
+/// The lease the one server process that writes the event store holds: in `jobs.sqlite3`
+/// for the embedded profile, in the database lease table for the cluster profiles.
+pub const EVENT_STORE_LEASE: &str = "event-store";
 /// The deployment-scoped lease `grdr server migrate` holds in the target database until the
 /// import completes; a cluster server refuses to start while it is held.
 pub const IMPORT_LEASE: &str = "server-migrate-import";

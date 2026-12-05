@@ -109,6 +109,7 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod users;
 
+pub(crate) use persistence::CODE_STORE_WRITER_STANDBY;
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;
