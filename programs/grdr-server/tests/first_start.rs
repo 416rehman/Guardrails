@@ -450,7 +450,7 @@ async fn network_listeners_check_credentials_before_binding() {
 }
 
 #[tokio::test]
-async fn integration_files_and_the_management_listen_are_checked_before_binding() {
+async fn integration_files_are_checked_before_binding() {
     let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
     grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
     let malformed = dir.join("malformed.json");
