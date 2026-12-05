@@ -11,6 +11,7 @@ pub mod dsse;
 pub mod fips_pq;
 pub mod handshake;
 pub mod mirror;
+pub mod project_root_layout;
 pub mod rollout;
 pub mod rollout_admission;
 mod rollout_resume;
@@ -32,8 +33,8 @@ pub use ceremony::{
     evaluate_mirror_convergence_scoped, issue_freshness_vouch, plan_mirror_export,
 };
 pub use ceremony_phases::{
-    CeremonyContribution, DraftSignature, ROLE_REBUILDER, ROLE_RELEASE_OPS, ROLE_RELEASE_SIGNER,
-    RootDraft, combine_draft, contribute, draft_deployment_root, draft_project_root, sign_draft,
+    CeremonyContribution, DraftSignature, RootDraft, combine_draft, contribute,
+    draft_deployment_root, draft_project_root, sign_draft,
 };
 pub use dsse::{
     DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, airgap_manifest_payload_type,
@@ -51,6 +52,9 @@ pub use handshake::{
     HandshakeContractOffer, HandshakePolicy, HandshakeResolution, evaluate_offer_handshake,
 };
 pub use mirror::{DEFAULT_PLATFORM_MARKERS, target_matches_platforms};
+pub use project_root_layout::{
+    PROJECT_ROOT_KEYS, ProjectCustodian, ProjectRootKey, check_project_root_separation,
+};
 pub use rollout::{
     AdmissionDecision, HaltRollbackStatus, OperatorResumeStatement, ReleasePublishStatus,
     ResumeAuthorization, RingDefinition, RolloutCoordinator, RolloutPhase, RolloutScope,

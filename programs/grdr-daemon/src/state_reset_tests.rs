@@ -283,6 +283,26 @@ fn a_replayed_request_is_refused_after_its_backup_folder_is_deleted() {
 }
 
 #[test]
+fn a_request_whose_reset_finished_before_the_marker_is_removed_without_a_failure() {
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    assert_healthy_fresh(&dirs.start());
+    let consumed = saved_reset_id(&dirs, &device_key).unwrap();
+    seal_planted_trust_after_reset(&dirs, &device_key, consumed);
+    std::fs::remove_dir_all(&backup_dir).unwrap();
+    write_request(&dirs, &request_bytes);
+
+    let outcome =
+        apply_requested_state_reset(&dirs.data, &dirs.state, &device_key, KeyFileScope::User);
+    assert_eq!(outcome, Ok(None));
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
+    assert_planted_trust_loaded(&dirs.start());
+}
+
+#[test]
 fn a_request_older_than_the_last_reset_is_refused() {
     let dirs = Dirs::create();
     let device_key = seal_planted_trust(&dirs);

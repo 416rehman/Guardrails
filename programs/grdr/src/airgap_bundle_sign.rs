@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Bundle signing against the ceremony root: the manifest is signed by each custodian in its own
-//! environment (`sign-manifest`), the online metadata by the `release-ops` key, and `build` only
-//! assembles signatures it can verify. No build step holds more than one custodian key.
+//! Bundle signing against the ceremony root: the manifest and `targets` are signed by each
+//! custodian in its own environment (`sign-manifest`, `sign-targets`), snapshot and timestamp by
+//! the keys the root names for them, and `build` only assembles signatures it can verify. No
+//! build step holds a key of more than one custodian.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, constant_time_eq};
+use grdr_crypto::constant_time_eq;
 use grdr_update::{
-    AirgapBundleManifest, DsseEnvelope, RootMetadata, SignedMetadata, TufRole, UpdateError,
-    UpdateTrust, airgap_manifest_payload_type, sign_dsse_envelope, verify_dsse_envelope,
-    verify_root_self,
+    AirgapBundleManifest, DsseEnvelope, RootMetadata, SignedMetadata, UpdateError, UpdateTrust,
+    airgap_manifest_payload_type, sign_dsse_envelope, verify_dsse_envelope, verify_root_self,
 };
 use jiff::Timestamp;
 
@@ -34,8 +34,10 @@ pub enum BuildSigning<'a> {
 pub struct AssembleSigning<'a> {
     pub project_root: &'a Path,
     pub expected_root_fingerprint: &'a str,
-    pub ops_key: &'a Path,
+    /// Snapshot and timestamp private keys, each in its own directory.
+    pub tuf_keys: &'a [PathBuf],
     pub manifest_signatures: &'a [PathBuf],
+    pub targets_signatures: &'a [PathBuf],
 }
 
 #[derive(Debug, Clone)]
@@ -79,25 +81,6 @@ pub fn load_pinned_project_root(
         fingerprint,
         root_json,
     })
-}
-
-/// The `release-ops` key that signs timestamp, snapshot and targets, checked against the root.
-pub fn load_ops_signer(path: &Path, root: &RootMetadata) -> Result<SigningKeypair, AirgapCliError> {
-    refuse_shared_key_file_directory(path)?;
-    let key = load_existing_private_keypair(path)?;
-    for role in [TufRole::Timestamp, TufRole::Snapshot, TufRole::Targets] {
-        let authorised = root
-            .roles
-            .get(&role)
-            .is_some_and(|def| def.threshold == 1 && def.key_ids.iter().any(|k| k == key.key_id()));
-        if !authorised {
-            return Err(UpdateError::UnauthorizedRoot(format!(
-                "the ops key is not the single signer of the {role:?} role in the ceremony root"
-            ))
-            .into());
-        }
-    }
-    Ok(key)
 }
 
 pub fn refuse_shared_key_file_directory(key_path: &Path) -> Result<(), AirgapCliError> {

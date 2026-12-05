@@ -99,12 +99,16 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
 
     let ceremony_root: grdr_update::SignedMetadata<grdr_update::RootMetadata> =
         serde_json::from_slice(&fs::read(&authority.root_path).unwrap()).unwrap();
-    let ops_key =
-        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&authority.ops_key)
-            .unwrap();
+    let online_keys = authority
+        .keys
+        .iter()
+        .filter(|(role, _)| !role.ends_with("-root") && !role.ends_with("-binaries"))
+        .map(|(_, path)| crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(path))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     let expires = ceremony_root.signed.expires;
     let origin =
-        signed_origin_with(&work.join("site"), 2, ceremony_root, ops_key, expires).unwrap();
+        signed_origin_with(&work.join("site"), 2, ceremony_root, online_keys, expires).unwrap();
     assert_eq!(
         classify_source(&origin.origin).unwrap(),
         ImportSource::Mirror(origin.origin.clone())

@@ -35,7 +35,16 @@ done
 
 echo "[4/8] Building and verifying 2-of-2 ceremony-signed offline OCI/tar air-gap bundle..."
 CEREMONY_DIR="$WORK_DIR/ceremony"
-for PAIR in "release-signer:env-release-signer" "rebuilder:env-rebuilder" "release-ops:env-release-ops"; do
+# The project root's keys (grdr_update::PROJECT_ROOT_KEYS): root, targets and binaries in both
+# environments, every online role in the release-signer environment, each in its own directory.
+CUSTODIANS="release-signer-root:env-release-signer release-signer-targets:env-release-signer
+release-signer-binaries:env-release-signer release-signer-content:env-release-signer
+release-signer-rollout:env-release-signer release-signer-snapshot:env-release-signer
+release-signer-timestamp:env-release-signer rebuilder-root:env-rebuilder
+rebuilder-targets:env-rebuilder rebuilder-binaries:env-rebuilder"
+key_dir() { echo "$CEREMONY_DIR/envs/$2/$1"; }
+DRAFT_ARGS=()
+for PAIR in $CUSTODIANS; do
   ROLE="${PAIR%%:*}"
   ENV_NAME="${PAIR##*:}"
   "$GRDR_BIN" server keys init --ceremony \
@@ -44,32 +53,33 @@ for PAIR in "release-signer:env-release-signer" "rebuilder:env-rebuilder" "relea
     --ceremony-id s31-qa \
     --role "$ROLE" \
     --environment "$ENV_NAME" \
-    --key-dir "$CEREMONY_DIR/envs/$ENV_NAME/keys" \
+    --key-dir "$(key_dir "$ROLE" "$ENV_NAME")" \
     --out "$CEREMONY_DIR/contributions/$ROLE.json" >/dev/null
+  DRAFT_ARGS+=(--contribution "$CEREMONY_DIR/contributions/$ROLE.json")
 done
 "$GRDR_BIN" server keys init --ceremony \
   --phase draft \
   --kind project \
   --ceremony-id s31-qa \
-  --contribution "$CEREMONY_DIR/contributions/release-signer.json" \
-  --contribution "$CEREMONY_DIR/contributions/rebuilder.json" \
-  --contribution "$CEREMONY_DIR/contributions/release-ops.json" \
+  "${DRAFT_ARGS[@]}" \
   --out "$CEREMONY_DIR/root.draft.json" >/dev/null
-for PAIR in "release-signer:env-release-signer" "rebuilder:env-rebuilder"; do
+for PAIR in "release-signer-root:env-release-signer" "rebuilder-root:env-rebuilder"; do
   ROLE="${PAIR%%:*}"
   ENV_NAME="${PAIR##*:}"
   "$GRDR_BIN" server keys init --ceremony \
     --phase sign \
+    --ceremony-id s31-qa \
     --role "$ROLE" \
-    --key-dir "$CEREMONY_DIR/envs/$ENV_NAME/keys" \
+    --environment "$ENV_NAME" \
+    --key-dir "$(key_dir "$ROLE" "$ENV_NAME")" \
     --draft "$CEREMONY_DIR/root.draft.json" \
     --out "$CEREMONY_DIR/signatures/$ROLE.json" >/dev/null
 done
 "$GRDR_BIN" server keys init --ceremony \
   --phase combine \
   --draft "$CEREMONY_DIR/root.draft.json" \
-  --signature "$CEREMONY_DIR/signatures/release-signer.json" \
-  --signature "$CEREMONY_DIR/signatures/rebuilder.json" \
+  --signature "$CEREMONY_DIR/signatures/release-signer-root.json" \
+  --signature "$CEREMONY_DIR/signatures/rebuilder-root.json" \
   --out-dir "$CEREMONY_DIR/out" \
   --json > "$WORK_DIR/ceremony.json"
 PROJECT_ROOT="$CEREMONY_DIR/out/1.root.json"
@@ -86,14 +96,21 @@ BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   --json > "$WORK_DIR/stage.json"
 STAGED_MANIFEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_path"])' "$WORK_DIR/stage.json")"
 MANIFEST_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$WORK_DIR/stage.json")"
-for PAIR in "release-signer:env-release-signer" "rebuilder:env-rebuilder"; do
-  ROLE="${PAIR%%:*}"
-  ENV_NAME="${PAIR##*:}"
+STAGED_TARGETS="$TAR_PATH.targets.json"
+for CUSTODIAN in "release-signer:env-release-signer" "rebuilder:env-rebuilder"; do
+  NAME="${CUSTODIAN%%:*}"
+  ENV_NAME="${CUSTODIAN##*:}"
   "$GRDR_BIN" airgap sign-manifest \
     --manifest "$STAGED_MANIFEST" \
     --expected-manifest-sha256 "$MANIFEST_SHA" \
-    --key "$CEREMONY_DIR/envs/$ENV_NAME/keys/$ROLE.key" \
-    --out "$WORK_DIR/$ROLE.manifest.sig.json" >/dev/null
+    --key "$(key_dir "$NAME-binaries" "$ENV_NAME")/$NAME-binaries.key" \
+    --out "$WORK_DIR/$NAME.manifest.sig.json" >/dev/null
+  "$GRDR_BIN" airgap sign-targets \
+    --targets "$STAGED_TARGETS" \
+    --manifest "$STAGED_MANIFEST" \
+    --expected-manifest-sha256 "$MANIFEST_SHA" \
+    --key "$(key_dir "$NAME-targets" "$ENV_NAME")/$NAME-targets.key" \
+    --out "$WORK_DIR/$NAME.targets.sig.json" >/dev/null
 done
 "$GRDR_BIN" airgap build \
   --packs-dir "$ROOT_DIR/packs" \
@@ -102,9 +119,12 @@ done
   --created-at "$BUILD_TIME" \
   --project-root "$PROJECT_ROOT" \
   --expected-root-fingerprint "$ROOT_FP" \
-  --ops-key "$CEREMONY_DIR/envs/env-release-ops/keys/release-ops.key" \
+  --tuf-key "$(key_dir release-signer-snapshot env-release-signer)/release-signer-snapshot.key" \
+  --tuf-key "$(key_dir release-signer-timestamp env-release-signer)/release-signer-timestamp.key" \
   --manifest-signature "$WORK_DIR/release-signer.manifest.sig.json" \
   --manifest-signature "$WORK_DIR/rebuilder.manifest.sig.json" \
+  --targets-signature "$WORK_DIR/release-signer.targets.sig.json" \
+  --targets-signature "$WORK_DIR/rebuilder.targets.sig.json" \
   --out "$TAR_PATH" \
   --json > "$WORK_DIR/build.json"
 
