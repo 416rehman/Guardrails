@@ -21,8 +21,8 @@ pub(super) enum Tended {
 #[derive(Default)]
 pub(super) struct Watch {
     /// The token seen on the previous pass, so a token another replica took over is announced
-    /// once without repeating the startup notice.
-    pub(super) digest: Option<String>,
+    /// once without repeating the startup notice, and the next pass runs when it expires.
+    pub(super) live: Option<Live>,
     /// The record version and when this replica first saw it.
     pub(super) observed: Option<(u64, Instant)>,
 }
@@ -37,6 +37,17 @@ impl Watch {
                 false
             }
         }
+    }
+
+    /// How long to wait before the next pass: one renewal interval, or less when the token
+    /// expires sooner, so an expired token is replaced as soon as it lapses.
+    pub(super) fn next_pass(&self, interval: Duration) -> Duration {
+        let now = Timestamp::now().as_second();
+        self.live
+            .as_ref()
+            .and_then(|live| u64::try_from(live.expires_at.saturating_sub(now)).ok())
+            .filter(|left| *left > 0)
+            .map_or(interval, |left| interval.min(Duration::from_secs(left)))
     }
 }
 
@@ -80,7 +91,7 @@ impl Bff {
                         "Could not check the Operator bootstrap token"
                     ),
                 }
-                tokio::time::sleep(interval).await;
+                tokio::time::sleep(watch.next_pass(interval)).await;
             }
         });
     }
@@ -109,7 +120,13 @@ pub(super) fn tend(bff: &Bff, watch: &mut Watch) -> Result<Tended, Error> {
             holder,
         } => (digest, expires_at, holder),
     };
-    let previous = watch.digest.replace(digest.clone());
+    let previous = watch
+        .live
+        .replace(Live {
+            digest: digest.clone(),
+            expires_at,
+        })
+        .map(|live| live.digest);
     let lapsed = watch.lapsed(version, lease(bff));
     let live = holder.filter(|_| !lapsed);
     match locate(delivery, &digest, expires_at, live.as_ref())? {
@@ -126,7 +143,8 @@ pub(super) fn tend(bff: &Bff, watch: &mut Watch) -> Result<Tended, Error> {
 }
 
 /// Issues a new token and remembers the one now live, so a replica that lost the write to
-/// another names the new holder once rather than again on its next pass.
+/// another names the new holder once rather than again on its next pass. Losing the write to
+/// the holder's own late renewal leaves the token it already named, so that stays quiet.
 pub(super) fn reissue(
     bff: &Bff,
     delivery: &Delivery,
@@ -134,8 +152,12 @@ pub(super) fn reissue(
     watch: &mut Watch,
 ) -> Result<Tended, Error> {
     let issued = issue(bff, delivery, expect)?;
-    watch.digest = issued.digest;
-    Ok(Tended::Open(issued.notice))
+    let unchanged = matches!(
+        (&watch.live, &issued.live),
+        (Some(seen), Some(live)) if seen.digest == live.digest
+    );
+    watch.live = issued.live;
+    Ok(Tended::Open(issued.notice.filter(|_| !unchanged)))
 }
 
 fn renew(

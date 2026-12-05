@@ -50,10 +50,16 @@ struct Token {
     token: String,
 }
 
+/// The open token as the shared record holds it.
+struct Live {
+    digest: String,
+    expires_at: i64,
+}
+
 /// The open token after an issue attempt, whichever replica won the write.
 struct Issued {
-    /// The live token's digest, absent once the slot is spent.
-    digest: Option<String>,
+    /// Absent once the slot is spent.
+    live: Option<Live>,
     notice: Option<Notice>,
 }
 
@@ -141,7 +147,7 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Issued, Error
     };
     match delivery.deliver(token, expiry) {
         Ok(notice) => Ok(Issued {
-            digest: Some(digest),
+            live: Some(Live { digest, expires_at }),
             notice: Some(notice),
         }),
         Err(error) => {
@@ -171,7 +177,7 @@ fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Issued, Error> {
     }) = read(bff)?
     else {
         return Ok(Issued {
-            digest: None,
+            live: None,
             notice: None,
         });
     };
@@ -180,7 +186,7 @@ fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Issued, Error> {
         Located::Shown | Located::Lost => None,
     };
     Ok(Issued {
-        digest: Some(digest),
+        live: Some(Live { digest, expires_at }),
         notice,
     })
 }

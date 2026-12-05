@@ -761,3 +761,72 @@ async fn the_worker_reissues_a_lost_token_and_stops_after_registration() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert!(eventually(|| Arc::weak_count(&bff) == 0).await);
 }
+
+#[test]
+fn a_replica_names_the_token_file_in_the_holders_own_state_directory() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    assert!(shows_file(&pod_a));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(matches!(
+        pod_b.bootstrap_notice().unwrap(),
+        Some(Notice::Replica { host, path, .. })
+            if host == "pod-a" && path == dir_a.token_file()
+    ));
+}
+
+#[test]
+fn a_replica_that_loses_the_takeover_to_a_late_renewal_stays_quiet() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(shows_file(&pod_a));
+    let token = file_token(&dir_a.token_file());
+    let (mut seen_a, mut seen_b) = (Default::default(), Default::default());
+    assert!(tended(&pod_b, &mut seen_b).is_none());
+    let stale = version(&pod_a);
+
+    assert!(tended(&pod_a, &mut seen_a).is_none());
+    let delivery = pod_b.bootstrap.as_ref().unwrap();
+    assert!(matches!(
+        lease::reissue(&pod_b, delivery, Expect::Version(stale), &mut seen_b).unwrap(),
+        lease::Tended::Open(None)
+    ));
+    assert!(!dir_b.token_file().exists());
+    assert_eq!(file_token(&dir_a.token_file()), token);
+}
+
+#[test]
+fn the_next_pass_runs_no_later_than_the_token_expiry() {
+    let interval = Duration::from_secs(1_200);
+    let now = Timestamp::now().as_second();
+    let watching = |expires_at| lease::Watch {
+        live: Some(Live {
+            digest: String::new(),
+            expires_at,
+        }),
+        observed: None,
+    };
+    assert_eq!(lease::Watch::default().next_pass(interval), interval);
+    assert_eq!(watching(now + 5_000).next_pass(interval), interval);
+    assert!(watching(now + 5).next_pass(interval) <= Duration::from_secs(5));
+    assert_eq!(watching(now - 1).next_pass(interval), interval);
+}
+
+#[tokio::test]
+async fn the_worker_replaces_a_token_as_soon_as_it_expires() {
+    let dir = TempDir::new();
+    let path = dir.token_file();
+    let mut app = AppState::init(StorageBackend::Memory, false).unwrap();
+    let mut limits = (*app.limits).clone();
+    limits.server.operator.bootstrap_ttl_s = 2;
+    limits.server.operator.bootstrap_holder_lease_s = 3_600;
+    app.limits = Arc::new(limits);
+    let bff = replica(&app, Delivery::LocalFile(path.clone()));
+    assert!(shows_file(&bff));
+    let first = file_token(&path);
+
+    bff.start_bootstrap_worker();
+    assert!(eventually(|| file_token(&path) != first).await);
+    assert_eq!(availability(&bff).unwrap(), (true, false));
+}

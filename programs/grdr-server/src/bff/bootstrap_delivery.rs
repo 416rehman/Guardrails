@@ -34,12 +34,13 @@ pub(super) enum Delivery {
 }
 
 /// The replica that holds the token file. Replicas can share a host name, so they tell each
-/// other apart by `instance`, drawn once per process; `host` only tells the operator where to
-/// read the file.
+/// other apart by `instance`, drawn once per process; `host` and `file` only tell the operator
+/// where to read the token, since replicas need not share a state directory path.
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Holder {
     pub(super) instance: String,
     pub(super) host: String,
+    pub(super) file: String,
 }
 
 pub(crate) enum Notice {
@@ -99,11 +100,12 @@ impl Delivery {
 
     pub(super) fn replica(path: PathBuf, host: String) -> Result<Self, Error> {
         Ok(Self::ReplicaFile {
-            path,
             holder: Holder {
                 instance: random()?,
                 host,
+                file: path.to_string_lossy().into_owned(),
             },
+            path,
         })
     }
 
@@ -165,7 +167,7 @@ impl Delivery {
                 self.discard();
                 Located::Readable(Notice::Replica {
                     host: holder.host.clone(),
-                    path: path.clone(),
+                    path: PathBuf::from(&holder.file),
                     expires_at,
                 })
             }
