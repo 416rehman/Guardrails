@@ -4,6 +4,26 @@
 import { resolve } from "node:path";
 import { parseToolCommandPlan } from "./security-audit-scan.mjs";
 
+const GIT_OR_GH_RE = /(?:^|[^\w.-])(?:git|gh)(?:\.exe)?(?:$|[^\w-])/i;
+
+// Constructs that can spell git without the literal token: call operators on
+// expressions, string joins, escapes inside words, ANSI-C quoting, evaluators
+// and nested shells.
+const DYNAMIC_PROGRAM_RE = new RegExp([
+  /(?:^|[\s;|(])[&.]\s*[($"'{]/.source,
+  /["']\s*\+\s*["']/.source,
+  /["']["']/.source,
+  /\w`\w/.source,
+  /(?:^|[\s;&|])\w{1,3}\\\w/.source,
+  /\$'/.source,
+  /\b(?:ScriptBlock|Invoke-Expression|iex|Invoke-Command|icm)\b/.source,
+  /\.Invoke\s*\(/.source,
+  /\b(?:start|Start-Process|saps|eval|exec|source)\s+[$(]/.source,
+  /\b(?:ba|da|z|k|fi)?sh(?:\.exe)?\s+-\w*c/.source,
+  /\b(?:pwsh|powershell)(?:\.exe)?\b[^;|&]*\s-(?:c|Command|e|EncodedCommand)\b/.source,
+  /\bcmd(?:\.exe)?\s+\/[ck]/.source,
+].join("|"), "i");
+
 export function actionGitContext(action) {
   if (!action?.gitDir) return undefined;
   return action.hasExplicitWorkTree
@@ -28,11 +48,17 @@ export function resolveCommandPlan(command, cwd = process.cwd(), payloadOrOpts) 
   const dialect = typeof payloadOrOpts?.dialect === "string"
     ? payloadOrOpts.dialect
     : inferHookDialect(payloadOrOpts);
-  return parseToolCommandPlan(command, cwd, {
+  const plan = parseToolCommandPlan(command, cwd, {
     includePushMerge: true,
     ignoreMutationOnCwdOnly: true,
     dialect,
   });
+  // A command that cannot reach git or gh needs no exact parse; the installed
+  // git hooks still gate commits made any other way.
+  if (plan.errors.length > 0 && !GIT_OR_GH_RE.test(command) && !DYNAMIC_PROGRAM_RE.test(command)) {
+    return { ...plan, errors: [] };
+  }
+  return plan;
 }
 
 export function resolveCommandCwd(command, fallbackCwd = process.cwd(), opts) {

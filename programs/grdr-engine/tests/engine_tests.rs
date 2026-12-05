@@ -3,7 +3,8 @@
 
 use std::error::Error;
 use std::io::Write;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Duration;
 
 use grdr_crypto::SigningKeypair;
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
@@ -27,6 +28,21 @@ const SAMPLE_INTEL_PACK_JSON: &str =
 struct IntelSyncReport {
     loaded: usize,
     refused: Vec<String>,
+}
+
+/// Test-only IPC deadline. A freshly spawned debug engine can take longer than the product
+/// `endpoint.ipc.read_timeout_ms` to answer on a loaded host; the product limit stays unchanged.
+const TEST_IPC_DEADLINE: Duration = Duration::from_secs(30);
+
+fn test_stream(
+    child_stdout: ChildStdout,
+    child_stdin: ChildStdin,
+) -> ProtoIpcStream<DuplexPipe<ChildStdout, ChildStdin>> {
+    ProtoIpcStream::with_timeouts(
+        DuplexPipe::new(child_stdout, child_stdin),
+        TEST_IPC_DEADLINE,
+        TEST_IPC_DEADLINE,
+    )
 }
 
 struct ChildGuard(Child);
@@ -68,7 +84,7 @@ fn run_engine_ipc_smoke() -> Result<(), Box<dyn Error>> {
 
     let child_stdin = child.stdin.take().ok_or("missing child stdin")?;
     let child_stdout = child.stdout.take().ok_or("missing child stdout")?;
-    let stream = ProtoIpcStream::new(DuplexPipe::new(child_stdout, child_stdin));
+    let stream = test_stream(child_stdout, child_stdin);
     let mut nonce = [0u8; 32];
     grdr_wire::fill_random_bytes(&mut nonce)?;
 
@@ -193,7 +209,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     );
     let child_stdin = child.0.stdin.take().ok_or("missing child stdin")?;
     let child_stdout = child.0.stdout.take().ok_or("missing child stdout")?;
-    let stream = ProtoIpcStream::new(DuplexPipe::new(child_stdout, child_stdin));
+    let stream = test_stream(child_stdout, child_stdin);
     let mut nonce = [0u8; 32];
     grdr_wire::fill_random_bytes(&mut nonce)?;
 
@@ -527,7 +543,7 @@ fn spawn_authenticated_engine(
     let child_stdin = child.stdin.take().ok_or("missing child stdin")?;
     let child_stdout = child.stdout.take().ok_or("missing child stdout")?;
     let guard = ChildGuard(child);
-    let stream = ProtoIpcStream::new(DuplexPipe::new(child_stdout, child_stdin));
+    let stream = test_stream(child_stdout, child_stdin);
     let mut nonce = [0u8; 32];
     grdr_wire::fill_random_bytes(&mut nonce)?;
     let hello = HelloFrame {

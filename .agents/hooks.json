@@ -12,5 +12,31 @@
         ]
       }
     ]
+  },
+  "grdr-skill-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../.claude/hooks/skill-gate.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "view_file|read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../.claude/hooks/skill-gate.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }

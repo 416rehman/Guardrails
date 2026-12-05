@@ -39,3 +39,23 @@ it("distinguishes unverified steps from claimed and observed steps", () => {
   expect(observedStatus?.querySelector(".lucide-radar")).toBeTruthy();
   expect(screen.getByText("Claimed only")).toBeTruthy();
 });
+
+it("shows a neutral no-receipt bar instead of an Allow fallback", () => {
+  const { container } = render(
+    <GrdrThemeProvider>
+      <TraceWaterfall
+        attempts={[normAttempt({ id: "no-receipt" })]}
+        receipts={[]}
+        turns={[]}
+        activeTurn={null}
+        selectedAttemptId={null}
+        onSelectTurn={() => {}}
+        onSelectAttempt={() => {}}
+      />
+    </GrdrThemeProvider>,
+  );
+  const fill = container.querySelector(".trace-bar-fill") as HTMLElement;
+  expect(fill.style.backgroundColor).toBe("var(--tone-neutral)");
+  expect(screen.getAllByText("No receipt").length).toBeGreaterThanOrEqual(2);
+  expect(container.querySelector(".trace-span-card")?.textContent).not.toContain("Allow");
+});
