@@ -5,9 +5,13 @@ This directory scaffolds the macOS System Extensions and Container App wrapping 
 ## Layout
 
 - `Bridge/`: `GrdrSensorMacOS.h` + `module.modulemap` exposing `grdr_macos_*` fixed C-ABI structs and entry points from `crates/grdr-sensor-macos`.
-- `ContainerApp/`: `com.guardrailshq.grdr` menu-bar / activation host invoking `OSSystemExtensionRequest` to activate the Network Extension and Endpoint Security system extensions.
-- `NetworkExtension/`: `com.guardrailshq.grdr.netext` (`NEFilterDataProvider` Inspector grade + TLS SNI peek + QUIC UDP/443 drop, opt-in `NEDNSProxyProvider` UDP/TCP resolver, opt-in `NETransparentProxyProvider` audit-token routed relay).
-- `EndpointSecurityExtension/`: `com.guardrailshq.grdr.esext` (4 isolated `es_new_client` concerns with `ES_DEADLINE_MISS_MODE_FAIL_OPEN` and inverted muting, `es_new_descendants_client` supervisor for macOS 27+, and audit-token/Team-ID verified XPC daemon bridge).
+- `ContainerApp/`: `com.guardrailshq.grdr` menu-bar / activation host invoking `OSSystemExtensionRequest` to activate the Network Extension and Endpoint Security system extensions. A first install activates at once; an upgrade of the Network Extension waits for the screen to sleep, the Mac to wake or the session to restart, so open connections are not dropped.
+- `NetworkExtension/`: `com.guardrailshq.grdr.netext` (`NEFilterDataProvider` Inspector grade + multi-record TLS ClientHello SNI peek + QUIC UDP/443 drop, opt-in `NEDNSProxyProvider` UDP/TCP resolver, opt-in `NETransparentProxyProvider` audit-token routed relay). Under default-deny only destinations an Allow rule names leave; a flow that ends before its ClientHello is complete is decided on what is known. DNS answers name only the flows of the process that asked (uid, audit session, pid). Flow verdicts and DNS answers of agent processes are queued for the daemon (`drainFlowTelemetry`).
+- `EndpointSecurityExtension/`: `com.guardrailshq.grdr.esext` (4 isolated `es_new_client` concerns with inverted muting, `ES_DEADLINE_MISS_MODE_FAIL_OPEN` on macOS 27 and later, `es_new_descendants_client` supervisor for macOS 27+, and audit-token/Team-ID verified XPC daemon bridge). `AUTH_OPEN` is answered with `es_respond_flags_result`; an exec allow is cached only for a root-owned, hardened-runtime binary that no agent-scoped rule restricts. `AUTH_EXEC` telemetry carries bounded argv, working directory, script and cdhash.
+
+## XPC callers
+
+The ES extension answers ping, ABI version and client status to any peer signed with our Team ID, including the container app. Every method that changes enforcement, reveals session data or drains telemetry answers only root peers signed as the daemon or one of our system extensions. The Network Extension accepts only root peers signed as the daemon or the ES extension.
 
 ## External Blockers (`[EXT]`)
 
@@ -19,5 +23,7 @@ This directory scaffolds the macOS System Extensions and Container App wrapping 
 
 ```bash
 cargo build --release -p grdr-sensor-macos
-swift build --package-path platform/macos -Xlinker -L../../target/release
+swift build --package-path platform/macos -c release -Xlinker -L../../target/release
 ```
+
+SwiftPM builds three executables whose names match each bundle's `CFBundleExecutable`: `GuardrailsADR` (container app), `GrdrNetworkExtension` (calls `NEProvider.startSystemExtensionMode()`) and `GrdrEndpointSecurityExtension`. Each is placed in its signed `.app` or `.systemextension` bundle with the matching `Info.plist` and entitlements.

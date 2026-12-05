@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use grdr_fastpath::{
     BinaryFloorTable, FastActionClass, FastVerdict, FloorRuleRef, PRINCIPAL_PROCESS,
-    PRINCIPAL_SESSION, evaluate_floor_entries,
+    PRINCIPAL_SESSION, evaluate_floor_entries, evaluate_floor_entries_any_scope,
 };
 use grdr_model::ActionClass;
 
@@ -48,6 +48,13 @@ pub enum EsAuthAction<'a> {
     },
     FileTruncate {
         target_path: &'a str,
+    },
+    FileSetMode {
+        target_path: &'a str,
+    },
+    FileExchange {
+        source_path: &'a str,
+        dest_path: &'a str,
     },
     FileLink {
         source_path: &'a str,
@@ -98,6 +105,8 @@ pub enum EsNotifyEventKind {
     BtmLaunchItemAdd,
     UipcConnect,
     XpcConnect,
+    CodeSignatureInvalidated,
+    Mmap,
     Create,
     Rename,
     Unlink,
@@ -251,7 +260,7 @@ impl EsCoordinatorRuntime {
         immutable_cdhash: bool,
     ) -> EsGovernanceEvaluation {
         if !check_full_client_budget(elapsed_ms, kernel_deadline_ms) {
-            return self.eval_deadline_cutoff(concern, actor, action, floor);
+            return self.eval_deadline_cutoff(concern, actor, action, floor, default_deny);
         }
         if concern == EsClientConcern::SelfProtection {
             return self.dispatch_self_protection(actor, action);
@@ -295,7 +304,8 @@ impl EsCoordinatorRuntime {
                 )
             }
             EsAuthAction::FileCreate { target_path }
-            | EsAuthAction::FileTruncate { target_path } => self.eval_protected_paths(
+            | EsAuthAction::FileTruncate { target_path }
+            | EsAuthAction::FileSetMode { target_path } => self.eval_protected_paths(
                 actor,
                 &[target_path],
                 ActionClass::FileWrite,
@@ -312,6 +322,10 @@ impl EsCoordinatorRuntime {
                 dest_path,
             }
             | EsAuthAction::FileRename {
+                source_path,
+                dest_path,
+            }
+            | EsAuthAction::FileExchange {
                 source_path,
                 dest_path,
             } => self.eval_protected_paths(
@@ -354,6 +368,9 @@ impl EsCoordinatorRuntime {
             | EsNotifyEventKind::AuthorizationJudgement => ActionClass::Elevate,
             EsNotifyEventKind::TccModify | EsNotifyEventKind::BtmLaunchItemAdd => {
                 ActionClass::ConfigChange
+            }
+            EsNotifyEventKind::CodeSignatureInvalidated | EsNotifyEventKind::Mmap => {
+                ActionClass::Exec
             }
             EsNotifyEventKind::Create | EsNotifyEventKind::Rename => ActionClass::FileWrite,
             EsNotifyEventKind::Unlink => ActionClass::FileDelete,
@@ -418,12 +435,11 @@ impl EsCoordinatorRuntime {
                 }
             }
             Some((rule, FastVerdict::Allow)) => {
-                let global_allow = immutable_cdhash
-                    && is_global_floor_allow(&floor, FastActionClass::Exec, executable_path);
+                let should_cache = immutable_cdhash
+                    && !deadline_tight
+                    && allowed_for_every_agent(&floor, FastActionClass::Exec, executable_path);
                 EsGovernanceEvaluation {
-                    decision: EsAuthDecision::Allow {
-                        should_cache: global_allow && !deadline_tight,
-                    },
+                    decision: EsAuthDecision::Allow { should_cache },
                     action_class: ActionClass::Exec,
                     governed_member: true,
                     session_id: Some(sid),
@@ -431,7 +447,7 @@ impl EsCoordinatorRuntime {
                     unmuted_target,
                 }
             }
-            None if default_deny && !deadline_tight => {
+            None if default_deny => {
                 self.tree.record_denied_auth_exec(
                     target.key,
                     &sid,
@@ -493,15 +509,22 @@ pub(crate) fn eval_floor(
     }
 }
 
-fn is_global_floor_allow(
+/// The ES decision cache is shared by every process on the host, so an allow is
+/// only cacheable when no rule of any agent, principal or label scope restricts it.
+fn allowed_for_every_agent(
     floor: &FloorEvaluator<'_>,
     action: FastActionClass,
     target: &str,
 ) -> bool {
-    matches!(
-        eval_floor(floor, action, "", target),
-        Some((_, FastVerdict::Allow))
-    )
+    let strictest = match floor {
+        FloorEvaluator::Rules(refs) => {
+            evaluate_floor_entries_any_scope(refs, action, target).map(|h| h.verdict)
+        }
+        FloorEvaluator::Binary(table) => {
+            table.evaluate_any_scope(action, target).map(|h| h.verdict)
+        }
+    };
+    strictest == Some(FastVerdict::Allow)
 }
 
 #[cfg(test)]
@@ -613,7 +636,7 @@ mod tests {
         );
         assert_eq!(cutoff_protected_deny.decision, EsAuthDecision::Deny);
 
-        let cutoff_allow = rt.evaluate_auth_event(
+        let cutoff_fail_closed = rt.evaluate_auth_event(
             &agent_actor,
             EsAuthAction::FileOpen {
                 target_path: "/workspace/src/main.rs",
@@ -621,6 +644,19 @@ mod tests {
             },
             FloorEvaluator::Rules(&[]),
             true,
+            6_000,
+            10_000,
+        );
+        assert_eq!(cutoff_fail_closed.decision, EsAuthDecision::Deny);
+
+        let cutoff_allow = rt.evaluate_auth_event(
+            &agent_actor,
+            EsAuthAction::FileOpen {
+                target_path: "/workspace/src/main.rs",
+                write_requested: true,
+            },
+            FloorEvaluator::Rules(&[]),
+            false,
             6_000,
             10_000,
         );
@@ -726,6 +762,101 @@ mod tests {
     }
 
     #[test]
+    fn non_governed_apps_are_denied_only_on_self_protection_paths() {
+        let mut rt = EsCoordinatorRuntime::new();
+        rt.add_protected_path("/var/db/grdr/keys");
+        rt.add_self_path("/Library/Application Support/Guardrails");
+        let user_app = EsAuditToken {
+            key: ProcessTreeKey {
+                pid: 4_100,
+                pidversion: 1,
+            },
+            uid: 501,
+            team_id: Some("ABCDE12345".into()),
+        };
+        let deny_all = [FloorRuleRef {
+            rule_id: "floor-deny-writes",
+            action_mask: FastActionClass::FileWrite.bit(),
+            prefixes: &["/"],
+            contains: &[],
+            agents: &[],
+            verdict: FastVerdict::Deny,
+        }];
+        for (elapsed_ms, default_deny) in [(10, false), (10, true), (6_000, true)] {
+            let protected = rt.evaluate_auth_event(
+                &user_app,
+                EsAuthAction::FileOpen {
+                    target_path: "/private/var/db/grdr/keys/signing.key",
+                    write_requested: true,
+                },
+                FloorEvaluator::Rules(&deny_all),
+                default_deny,
+                elapsed_ms,
+                10_000,
+            );
+            assert_eq!(
+                protected.decision,
+                EsAuthDecision::Allow {
+                    should_cache: false
+                }
+            );
+            assert!(!protected.governed_member);
+
+            let self_write = rt.evaluate_auth_event(
+                &user_app,
+                EsAuthAction::FileUnlink {
+                    target_path: "/Library/Application Support/Guardrails/state.db",
+                },
+                FloorEvaluator::Rules(&[]),
+                default_deny,
+                elapsed_ms,
+                10_000,
+            );
+            assert_eq!(self_write.decision, EsAuthDecision::Deny);
+        }
+    }
+
+    #[test]
+    fn setmode_and_exchangedata_on_protected_paths_are_denied_for_agents() {
+        let mut rt = EsCoordinatorRuntime::new();
+        rt.add_protected_path("/var/db/grdr/keys");
+        rt.register_session_agent("sess-mode", "claude-code");
+        let agent = EsAuditToken {
+            key: ProcessTreeKey {
+                pid: 820,
+                pidversion: 1,
+            },
+            uid: 501,
+            team_id: None,
+        };
+        rt.tree.apply_event(&EsEventPayload::RegisterAgentRoot {
+            root: agent.clone(),
+            session_id: "sess-mode".into(),
+        });
+        let actions = [
+            EsAuthAction::FileSetMode {
+                target_path: "/private/var/db/grdr/keys/signing.key",
+            },
+            EsAuthAction::FileExchange {
+                source_path: "/workspace/swap.key",
+                dest_path: "/private/var/db/grdr/keys/signing.key",
+            },
+        ];
+        for action in actions {
+            let res = rt.evaluate_auth_event(
+                &agent,
+                action,
+                FloorEvaluator::Rules(&[]),
+                false,
+                10,
+                10_000,
+            );
+            assert_eq!(res.decision, EsAuthDecision::Deny);
+            assert_eq!(res.action_class, ActionClass::FileWrite);
+        }
+    }
+
+    #[test]
     fn caches_only_immutable_cdhash_global_floor_exec_allows() {
         let mut rt = EsCoordinatorRuntime::new();
         rt.register_session_agent("sess-cache", "claude-code");
@@ -812,5 +943,84 @@ mod tests {
             immutable_res.decision,
             EsAuthDecision::Allow { should_cache: true }
         );
+    }
+
+    #[test]
+    fn never_caches_exec_allows_when_another_agent_has_a_scoped_restriction() {
+        let mut rt = EsCoordinatorRuntime::new();
+        rt.register_session_agent("sess-scoped", "claude-code");
+        let root_key = ProcessTreeKey {
+            pid: 700,
+            pidversion: 1,
+        };
+        let actor = EsAuditToken {
+            key: root_key,
+            uid: 501,
+            team_id: None,
+        };
+        rt.tree.apply_event(&EsEventPayload::RegisterAgentRoot {
+            root: actor.clone(),
+            session_id: "sess-scoped".into(),
+        });
+        let allow_git = BinaryRuleInput {
+            rule_id: "floor-allow-git",
+            reason: "allow git",
+            action_mask: FastActionClass::Exec.bit(),
+            principal_mask: 0,
+            label_mask: 0,
+            agents: &[],
+            prefixes: &["/usr/bin/git"],
+            contains: &[],
+            verdict: FastVerdict::Allow,
+        };
+        let scoped = [
+            ("codex.deny-git", FastVerdict::Deny, &["/usr/bin/git"][..]),
+            ("codex.stepup-exec", FastVerdict::StepUp, &[][..]),
+        ];
+        for (pidversion, (rule_id, verdict, prefixes)) in (2u32..).zip(scoped) {
+            let restriction = BinaryRuleInput {
+                rule_id,
+                reason: "scoped to another agent",
+                action_mask: FastActionClass::Exec.bit(),
+                principal_mask: 0,
+                label_mask: 0,
+                agents: &["codex"],
+                prefixes,
+                contains: &[],
+                verdict,
+            };
+            let mut bin = [0u8; 4_096];
+            let len = encode_binary_floor(&[allow_git, restriction], &mut bin).unwrap();
+            let table = BinaryFloorTable::parse(&bin[..len]).unwrap();
+            let target = EsAuditToken {
+                key: ProcessTreeKey {
+                    pid: 700,
+                    pidversion,
+                },
+                uid: 501,
+                team_id: None,
+            };
+            let res = rt.evaluate_auth_event_with_concern(
+                EsClientConcern::ExecAuthorizer,
+                &actor,
+                EsAuthAction::Exec {
+                    old_key: root_key,
+                    target: &target,
+                    executable_path: "/usr/bin/git",
+                },
+                FloorEvaluator::Binary(&table),
+                false,
+                10,
+                10_000,
+                true,
+            );
+            assert_eq!(
+                res.decision,
+                EsAuthDecision::Allow {
+                    should_cache: false
+                },
+                "{rule_id}"
+            );
+        }
     }
 }
