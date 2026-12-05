@@ -108,7 +108,6 @@ done
   --out "$TAR_PATH" \
   --json > "$WORK_DIR/build.json"
 
-"$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --print-root --json > "$WORK_DIR/root.json"
 if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
   echo "ERROR: airgap verify succeeded without trusted root" >&2
   exit 1
@@ -122,11 +121,23 @@ if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expec
   exit 1
 fi
 
+# The site pins the project root at enrolment; the anchor never comes from the bundle under test.
 AIRGAP_STATE="$WORK_DIR/airgap-state"
+printf '{"token":"airgap-site-enrol-anchor-token","server_url":"https://server.airgap.test:8443","project_root_fingerprint":"%s"}\n' \
+  "$ROOT_FP" > "$WORK_DIR/site-enrol.json"
+"$GRDR_BIN" join "https://server.airgap.test:8443" \
+  --enrol-file "$WORK_DIR/site-enrol.json" \
+  --network-mode isolated \
+  --allow ".airgap.test" \
+  --state-dir "$AIRGAP_STATE" \
+  --json >/dev/null
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
+  echo "ERROR: airgap verify accepted a fingerprint that conflicts with the enrolment pin" >&2
+  exit 1
+fi
 "$GRDR_BIN" airgap verify \
   --bundle "$TAR_PATH" \
   --root "$PROJECT_ROOT" \
-  --expected-fingerprint "$ROOT_FP" \
   --state-dir "$AIRGAP_STATE" \
   --accept-terms "$MANIFEST_SHA" \
   --extract "$WORK_DIR/extracted" \

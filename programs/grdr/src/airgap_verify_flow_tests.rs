@@ -299,9 +299,10 @@ fn one_custodian_signature_and_shared_key_directory_are_refused() {
         json: false,
     });
     assert!(
-        second.is_err(),
-        "two threshold keys in one key_dir must fail"
+        matches!(&second, Err(AirgapCliError::InvalidInput(msg)) if msg.starts_with("GRDR-AIRGAP-0003")),
+        "two threshold keys in one key_dir must fail with GRDR-AIRGAP-0003: {second:?}"
     );
+    assert!(!shared_dir.join("rebuilder.key").exists());
 
     let tar_path = base.join("grdr-airgap.tar");
     let AirgapBuildOutcome::Staged(staged) =
@@ -752,6 +753,131 @@ fn deployment_vouch_rejects_half_flags_and_shared_dir_accepts_separate_keys() {
     })
     .unwrap();
     assert!(ok.freshness_vouch_issued);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn pinned_root_changes_only_through_a_signed_rotation() {
+    use grdr_crypto::SigningKeypair;
+    use grdr_update::sign_metadata;
+
+    let base = std::env::temp_dir().join(format!(
+        "grdr-airgap-rotate-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let packs_dir = setup_packs(&base);
+    let authority = create_authority(&base.join("authority"), "ceremony-rotate").unwrap();
+    let state_dir = base.join("state");
+    let pinned_fingerprint = || {
+        let pinned = read_root_metadata_file(&state_dir.join("project-root.json")).unwrap();
+        root_fingerprint(&pinned.signed).unwrap()
+    };
+
+    let v1_tar = base.join("v1.tar");
+    let mut v1_req = request(&packs_dir, &v1_tar, "1.0.0");
+    v1_req.base.tuf_version = 2;
+    let v1 = build_with_authority(&v1_req, &authority).unwrap();
+    verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&authority.root_path),
+        expected_fingerprint: Some(&authority.fingerprint),
+        state_dir: Some(&state_dir),
+        accept_terms_digest: Some(&v1.manifest_sha256),
+        ..AirgapVerifyRequest::new(&v1_tar, "op-1")
+    })
+    .unwrap();
+    assert_eq!(pinned_fingerprint(), authority.fingerprint);
+
+    let next_tar = base.join("next.tar");
+    let mut next_req = request(&packs_dir, &next_tar, "1.1.0");
+    next_req.base.tuf_version = 3;
+    let next = build_with_authority(&next_req, &authority).unwrap();
+    let verify_next_with_root = |root: &Path| {
+        verify_airgap_tar(&AirgapVerifyRequest {
+            override_root: Some(root),
+            state_dir: Some(&state_dir),
+            accept_terms_digest: Some(&next.manifest_sha256),
+            ..AirgapVerifyRequest::new(&next_tar, "op-1")
+        })
+    };
+
+    let mut v2_meta = read_root_metadata_file(&authority.root_path)
+        .unwrap()
+        .signed;
+    v2_meta.version = 2;
+    let release_signer = crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(
+        &authority.release_signer_key,
+    )
+    .unwrap();
+    let rebuilder =
+        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&authority.rebuilder_key)
+            .unwrap();
+    let write_root = |name: &str, root: &grdr_update::SignedMetadata<grdr_update::RootMetadata>| {
+        let path = base.join(name);
+        fs::write(&path, serde_json::to_vec_pretty(root).unwrap()).unwrap();
+        path
+    };
+
+    // A root signed by keys the pinned root never named is refused and the pin is unchanged.
+    let rogue = SigningKeypair::generate().unwrap();
+    let rogue_path = write_root(
+        "rogue.root.json",
+        &sign_metadata(v2_meta.clone(), &[&rogue]).unwrap(),
+    );
+    assert!(verify_next_with_root(&rogue_path).is_err());
+    assert_eq!(pinned_fingerprint(), authority.fingerprint);
+
+    // A properly signed root whose content changed after signing is refused as well.
+    let mut tampered = sign_metadata(v2_meta.clone(), &[&release_signer, &rebuilder]).unwrap();
+    tampered.signed.version = 3;
+    let tampered_path = write_root("tampered.root.json", &tampered);
+    assert!(verify_next_with_root(&tampered_path).is_err());
+    assert_eq!(pinned_fingerprint(), authority.fingerprint);
+
+    // A rotation signed by the current root threshold moves the pin to the new fingerprint.
+    let v2 = sign_metadata(v2_meta, &[&release_signer, &rebuilder]).unwrap();
+    let v2_fingerprint = root_fingerprint(&v2.signed).unwrap();
+    assert_ne!(v2_fingerprint, authority.fingerprint);
+    let v2_path = write_root("2.root.json", &v2);
+    let v2_authority = crate::airgap::airgap_s31_authority::S31Authority {
+        root_path: v2_path.clone(),
+        fingerprint: v2_fingerprint.clone(),
+        ..authority.clone()
+    };
+    let rotated_tar = base.join("rotated.tar");
+    let mut rotated_req = request(&packs_dir, &rotated_tar, "1.1.0");
+    rotated_req.base.tuf_version = 3;
+    let rotated = build_with_authority(&rotated_req, &v2_authority).unwrap();
+    verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&v2_path),
+        state_dir: Some(&state_dir),
+        accept_terms_digest: Some(&rotated.manifest_sha256),
+        ..AirgapVerifyRequest::new(&rotated_tar, "op-1")
+    })
+    .unwrap();
+    assert_eq!(pinned_fingerprint(), v2_fingerprint);
+
+    // A bundle that still carries the replaced root is refused once the pin has moved.
+    assert!(matches!(
+        verify_next_with_root(&v2_path),
+        Err(AirgapCliError::Update(UpdateError::RollbackDetected { .. }))
+    ));
+
+    // The previous root can no longer replace the rotated pin.
+    let later_tar = base.join("later.tar");
+    let mut later_req = request(&packs_dir, &later_tar, "1.2.0");
+    later_req.base.tuf_version = 4;
+    let later = build_with_authority(&later_req, &authority).unwrap();
+    assert!(matches!(
+        verify_airgap_tar(&AirgapVerifyRequest {
+            override_root: Some(&authority.root_path),
+            state_dir: Some(&state_dir),
+            accept_terms_digest: Some(&later.manifest_sha256),
+            ..AirgapVerifyRequest::new(&later_tar, "op-1")
+        }),
+        Err(AirgapCliError::Update(UpdateError::RollbackDetected { .. }))
+    ));
+    assert_eq!(pinned_fingerprint(), v2_fingerprint);
 
     let _ = fs::remove_dir_all(&base);
 }

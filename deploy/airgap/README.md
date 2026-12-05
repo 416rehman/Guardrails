@@ -56,6 +56,23 @@ tree needs `--mirror-dir`, and a first import needs `--root` with `--expected-fi
 `<bundle_id>@<bundle_version>` refuses the bundle, including after a metadata export carried the halt
 across the gap.
 
+## Which root a site trusts
+
+A site trusts only the project root it pinned: the `project_root_fingerprint` in the enrolment file it
+joined with, or the `--expected-fingerprint` you confirmed from the ceremony transcript on the first
+import. A root carried inside a bundle is never a trust anchor. Once pinned, the root is stored in the
+state directory as `project-root.json` and every later bundle must chain to it, so bundles built from the
+same ceremony report the same fingerprint and need no re-pin. The pin moves only when you supply a newer
+root signed by the current root's threshold (`--root 2.root.json`); a root signed by any other key, or
+edited after signing, is refused and the pin stays where it was. An older root can no longer replace it.
+
+Imports only move forward. The state directory keeps a signed record, per bundle id, of the newest
+accepted bundle version and its security floor (owner-only `airgap-watermarks.json`). A bundle older than
+the newest accepted one, or below the floor, is refused, and the record survives restarts.
+
+The two custodian keys must live apart: `contribute` and `sign-manifest` refuse a key directory that
+already holds another custodian's `.key` file (`GRDR-AIRGAP-0003`).
+
 ## Creating a root with two custodians
 
 No machine holds more than its own key. Each custodian runs `contribute` and `sign` on its own
