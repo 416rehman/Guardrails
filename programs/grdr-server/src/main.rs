@@ -539,3 +539,5 @@ async fn main() -> ExitCode {
 
     ExitCode::SUCCESS
 }
+
+const _: &str = include_str!("../../../rfcs/README.md");
