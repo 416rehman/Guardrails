@@ -232,11 +232,22 @@ impl OrganisationDirectory {
 
     pub(crate) fn list(&self) -> Result<Vec<Organisation>, CodedError> {
         match self {
-            Self::Embedded(_) => Ok(self.initial()?.into_iter().collect()),
+            Self::Embedded(conn) => {
+                let conn = lock(conn)?;
+                let mut stmt = conn
+                    .prepare("SELECT record FROM organisation ORDER BY organisation_id")
+                    .map_err(storage_error)?;
+                let records = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(storage_error)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(storage_error)?;
+                records.iter().map(|record| decode_record(record)).collect()
+            }
             Self::Postgres(store) => store
                 .list()?
-                .into_iter()
-                .map(|record| serde_json::from_str(&record).map_err(storage_error))
+                .iter()
+                .map(|record| decode_record(record))
                 .collect(),
         }
     }
@@ -318,9 +329,11 @@ fn lock(conn: &Mutex<Connection>) -> Result<MutexGuard<'_, Connection>, CodedErr
 }
 
 fn decode(record: Option<String>) -> Result<Option<Organisation>, CodedError> {
-    record
-        .map(|raw| serde_json::from_str(&raw).map_err(storage_error))
-        .transpose()
+    record.as_deref().map(decode_record).transpose()
+}
+
+fn decode_record(record: &str) -> Result<Organisation, CodedError> {
+    serde_json::from_str(record).map_err(storage_error)
 }
 
 fn storage_error(error: impl std::fmt::Display) -> CodedError {

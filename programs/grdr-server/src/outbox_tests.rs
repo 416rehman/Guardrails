@@ -104,10 +104,10 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
 
     let mut state = AppState::init(StorageBackend::Memory, true).expect("init state");
     state.ephemeral_outbox = true;
-    let org_id = OrgId::new("org_default").expect("org");
+    let org_id = state.org_id().clone();
     let auth = AuthContext {
         principal_id: "console-admin".to_owned(),
-        tenant_id: "org_default".to_owned(),
+        tenant_id: org_id.to_string(),
         plane: AuthPlane::Console,
         scopes: vec!["*".to_owned()],
         confirmation: ConfirmAssertion::ConfirmedIntent,
@@ -460,7 +460,7 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
 
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_mem_retry").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_local_destination(
             &org,

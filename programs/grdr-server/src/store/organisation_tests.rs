@@ -634,6 +634,8 @@ async fn delete_organisation_shreds_kek_purges_rows_and_blobs_and_audits_operato
     let operator =
         crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
     let console = crate::routes::build_console_router_with_security(app.clone(), None, security);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&app, "dev-shred-endpoint");
+    endpoint.enrol(&console, &app, "endpoint-shred").await;
 
     let unconfirmed = Request::post(DELETE)
         .header("content-type", "application/json")
@@ -711,13 +713,21 @@ async fn delete_organisation_shreds_kek_purges_rows_and_blobs_and_audits_operato
     assert!(rel.list_users(&read_ctx).unwrap().is_empty());
     assert!(rel.list_kv(&read_ctx, "server_state").unwrap().is_empty());
 
-    for path in [PEOPLE, FINDINGS, EXPORT, MUTATION, DEVICE_INGEST] {
+    for path in [PEOPLE, FINDINGS, EXPORT, MUTATION] {
         assert_eq!(
             post(&console, path, "console", json!({})).await.0,
             StatusCode::FORBIDDEN,
             "deleted org must reject {path}"
         );
     }
+    let ingest = endpoint.request(
+        DEVICE_INGEST,
+        &json!({"deviceId": endpoint.id, "receipts": []}),
+        None,
+    );
+    let (status, body) = crate::device_auth_tests::post(&console, ingest).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.to_string().contains("GRDR-ENROL-0003"), "{body}");
 
     let (status, fetched) = post(
         &operator,
