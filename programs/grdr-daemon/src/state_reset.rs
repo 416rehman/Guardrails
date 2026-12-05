@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::{AeadKey, KeyFileScope, SigningKeypair, read_existing_keypair_with_scope};
 use grdr_store_local::StoreError;
-use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
+use grdr_store_local::checkpoint::{CheckpointError, load_and_verify_checkpoint_checked};
 use grdr_store_local::fs_hardening::{
     atomic_write_private_in_verified_dir, ensure_private_dir_all, redact_path_label,
 };
@@ -32,6 +32,8 @@ use crate::snapshot_custody::{
 };
 
 const BACKUP_DIR_PREFIX: &str = "state-reset-";
+const RESET_DONE_FILE: &str = "reset-complete";
+const PARTIAL_COPY_SUFFIX: &str = ".partial";
 pub(crate) const RESET_REQUEST_FILE: &str = "state-reset.request";
 const RESET_REQUEST_DOMAIN: &str = "grdr.daemon.state-reset-request.v1";
 const REQUEST_ID_LEN: usize = 32;
@@ -77,8 +79,8 @@ pub(crate) fn request_state_reset(
 }
 
 /// Carries out a requested reset before the daemon opens its saved state. A reset that fails
-/// leaves the request, the state and the sealing key where they were, so the start carries on into
-/// safe recovery and the next start tries again.
+/// keeps the request, so the start carries on into safe recovery and the next start tries again;
+/// files it already moved stay in the backup folder and are never overwritten by a retry.
 pub(crate) fn run_requested_state_reset(
     data_dir: &Path,
     state_dir: &Path,
@@ -123,6 +125,11 @@ fn apply_requested_state_reset(
         }
     };
     let backup_dir = backup_dir(data_dir, &request_id);
+    // A request left behind after its reset finished must not wipe the state saved since.
+    if backup_dir.join(RESET_DONE_FILE).is_file() {
+        remove_request(&request_path)?;
+        return Ok(None);
+    }
     reset_daemon_state(data_dir, state_dir, signing_key, key_scope, &backup_dir)?;
     remove_request(&request_path)?;
     Ok(Some(backup_dir))
@@ -188,6 +195,22 @@ fn reset_daemon_state(
     };
     let store = open_store(data_dir, signing_key, sealing_key, false)
         .map_err(|e| format!("open the snapshot store: {e}"))?;
+
+    // The next start advances the store epoch and must land above the last signed checkpoint.
+    let checkpoint_path = state_dir.join(AUDIT_CHECKPOINT_FILE);
+    let (min_epoch, move_checkpoint) = match load_and_verify_checkpoint_checked(
+        &checkpoint_path,
+        &signing_key.public_key_b64(),
+        &derive_device_id(signing_key),
+        0,
+    ) {
+        Ok(checkpoint) => (checkpoint.map_or(0, |c| c.payload.epoch), false),
+        // Signed for another key or device id, so the reset state could never start beside it.
+        Err(CheckpointError::InvalidSignature | CheckpointError::Malformed { .. }) => (0, true),
+        Err(err @ CheckpointError::Io { .. }) => {
+            return Err(format!("read the audit checkpoint: {err}"));
+        }
+    };
     for path in [
         data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME),
         data_dir.join(SNAPSHOT_HWM_FILE),
@@ -196,28 +219,16 @@ fn reset_daemon_state(
     ] {
         move_aside(&path, backup_dir)?;
     }
-
-    // The next start advances the store epoch and must land above the last signed checkpoint.
-    let checkpoint_path = state_dir.join(AUDIT_CHECKPOINT_FILE);
-    let min_epoch = match load_and_verify_checkpoint_checked(
-        &checkpoint_path,
-        &signing_key.public_key_b64(),
-        &derive_device_id(signing_key),
-        0,
-    ) {
-        Ok(checkpoint) => checkpoint.map_or(0, |c| c.payload.epoch),
-        // Signed for another key or device id, so the reset state could never start beside it.
-        Err(_) => {
-            move_aside(&checkpoint_path, backup_dir)?;
-            0
-        }
-    };
+    if move_checkpoint {
+        move_aside(&checkpoint_path, backup_dir)?;
+    }
     seal_fresh_daemon_state(&store, signing_key, min_epoch)
-        .map_err(|e| format!("seal fresh daemon state: {e}"))
+        .map_err(|e| format!("seal fresh daemon state: {e}"))?;
+    atomic_write_private_in_verified_dir(&backup_dir.join(RESET_DONE_FILE), b"")
 }
 
-/// Moves both key stores into `backup_dir` and creates a new key; if that fails, the old key
-/// stores go back where they were.
+/// Moves both key stores into `backup_dir` and creates a new key; if any step fails, the key
+/// stores already moved go back where they were.
 fn replace_sealing_key(
     data_dir: &Path,
     backup_dir: &Path,
@@ -227,50 +238,80 @@ fn replace_sealing_key(
         data_dir.join(SNAPSHOT_KEYSTORE_DIR),
         data_dir.join(SNAPSHOT_FALLBACK_KEY_FILE),
     ];
-    for path in &key_stores {
-        move_aside(path, backup_dir)?;
-    }
-    create_key().map_err(|err| {
-        let restored = key_stores
-            .iter()
-            .try_for_each(|path| restore_key_store(path, backup_dir));
-        match restored {
-            Ok(()) => format!("create a new snapshot sealing key: {err}"),
-            Err(detail) => format!(
-                "create a new snapshot sealing key: {err}; put the old key back by hand: {detail}"
-            ),
-        }
-    })
+    key_stores
+        .iter()
+        .try_for_each(|path| move_aside(path, backup_dir))
+        .and_then(|()| create_key().map_err(|e| format!("create a new snapshot sealing key: {e}")))
+        .map_err(|detail| {
+            match key_stores
+                .iter()
+                .try_for_each(|path| restore_key_store(path, backup_dir))
+            {
+                Ok(()) => detail,
+                Err(restore) => format!("{detail}; put the old key back by hand: {restore}"),
+            }
+        })
 }
 
 fn restore_key_store(path: &Path, backup_dir: &Path) -> Result<(), String> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{} has no file name", redact_path_label(path)))?;
-    let moved = backup_dir.join(name);
-    // Whatever the failed attempt left in the old key's place holds no key that sealed anything.
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(_) => Ok(()),
+    let moved = backup_dir.join(file_name(path)?);
+    if std::fs::symlink_metadata(&moved).is_err() {
+        return Ok(());
     }
-    .and_then(|()| match std::fs::rename(&moved, path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        other => other,
-    })
-    .map_err(|err| format!("restore {}: {err}", redact_path_label(path)))
+    // Whatever the failed attempt left in the old key's place holds no key that sealed anything.
+    remove_any(path)
+        .and_then(|()| std::fs::rename(&moved, path))
+        .map_err(|err| format!("restore {}: {err}", redact_path_label(path)))
 }
 
+/// Moves `path` into `backup_dir`, copying it across volumes. A file already in `backup_dir` is the
+/// original, moved there by an earlier attempt of the same reset, so it is kept and what that
+/// attempt left at `path` is discarded.
 fn move_aside(path: &Path, backup_dir: &Path) -> Result<(), String> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{} has no file name", redact_path_label(path)))?;
-    match std::fs::rename(path, backup_dir.join(name)) {
+    let target = backup_dir.join(file_name(path)?);
+    let moved = if std::fs::symlink_metadata(&target).is_ok() {
+        remove_any(path)
+    } else {
+        match std::fs::rename(path, &target) {
+            Err(err) if err.kind() == ErrorKind::CrossesDevices => copy_aside(path, &target),
+            other => other,
+        }
+    };
+    match moved {
         Err(err) if err.kind() != ErrorKind::NotFound => {
             Err(format!("move {} aside: {err}", redact_path_label(path)))
         }
         _ => Ok(()),
     }
+}
+
+/// Copies a file to `target` through a partial name, so `target` exists only once it is whole,
+/// then removes the original.
+fn copy_aside(path: &Path, target: &Path) -> std::io::Result<()> {
+    let mut partial = target.as_os_str().to_owned();
+    partial.push(PARTIAL_COPY_SUFFIX);
+    let partial = PathBuf::from(partial);
+    std::fs::copy(path, &partial)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&partial)?
+        .sync_all()?;
+    std::fs::rename(&partial, target)?;
+    std::fs::remove_file(path)
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn file_name(path: &Path) -> Result<&std::ffi::OsStr, String> {
+    path.file_name()
+        .ok_or_else(|| format!("{} has no file name", redact_path_label(path)))
 }
 
 #[cfg(test)]

@@ -154,7 +154,7 @@ pub(crate) fn assert_planted_trust_absent(state: &DaemonState) {
     assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
 }
 
-fn assert_planted_trust_loaded(state: &DaemonState) {
+pub(crate) fn assert_planted_trust_loaded(state: &DaemonState) {
     let guard = state.inner.lock().unwrap();
     assert!(!guard.lifecycle.is_recovery(), "{}", guard.degraded_reason);
     assert_eq!(guard.device_id, PLANTED_DEVICE_ID);

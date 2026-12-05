@@ -5,7 +5,8 @@ use grdr_store_local::{CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK};
 
 use super::*;
 use crate::snapshot_custody::tests::{
-    Dirs, assert_planted_trust_absent, assert_recovery, planted_trust_snapshot, seal_planted_trust,
+    Dirs, assert_planted_trust_absent, assert_planted_trust_loaded, assert_recovery,
+    planted_trust_snapshot, seal_planted_trust,
 };
 use crate::state::DaemonState;
 use crate::types::DaemonLifecycle;
@@ -132,31 +133,123 @@ fn reset_refuses_while_a_daemon_holds_the_data_directory() {
     assert_healthy_fresh(&dirs.start());
 }
 
+fn plant_request(dirs: &Dirs, request_id: &str, device_id: &str, signer: &SigningKeypair) {
+    let request = ResetRequest {
+        signature: signer.sign_bytes(
+            RESET_REQUEST_DOMAIN,
+            request_payload(request_id, device_id).as_bytes(),
+        ),
+        request_id: request_id.to_owned(),
+        device_id: device_id.to_owned(),
+    };
+    std::fs::write(
+        dirs.data.join(RESET_REQUEST_FILE),
+        serde_json::to_vec(&request).unwrap(),
+    )
+    .unwrap();
+}
+
+fn has_backup_dir(dirs: &Dirs) -> bool {
+    std::fs::read_dir(&dirs.data).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(BACKUP_DIR_PREFIX)
+    })
+}
+
 #[test]
 fn a_request_this_device_did_not_sign_is_removed_and_changes_nothing() {
     let dirs = Dirs::create();
-    seal_planted_trust(&dirs);
-    let other_key = grdr_crypto::SigningKeypair::generate().unwrap();
+    let device_key = seal_planted_trust(&dirs);
+    let device_id = derive_device_id(&device_key);
+    let other_key = SigningKeypair::generate().unwrap();
     let request_id = uuid::Uuid::now_v7().simple().to_string();
-    let device_id = derive_device_id(&dirs.start().inner.lock().unwrap().signing_key);
-    let forged = ResetRequest {
-        signature: other_key.sign_bytes(
-            RESET_REQUEST_DOMAIN,
-            request_payload(&request_id, &device_id).as_bytes(),
-        ),
-        request_id,
-        device_id,
-    };
-    let request_path = dirs.data.join(RESET_REQUEST_FILE);
-    std::fs::write(&request_path, serde_json::to_vec(&forged).unwrap()).unwrap();
+    let forged: [(&str, &str, &SigningKeypair); 3] = [
+        (&request_id, &device_id, &other_key),
+        (&request_id, &derive_device_id(&other_key), &device_key),
+        ("../../escape", &device_id, &device_key),
+    ];
+    for (request_id, device_id, signer) in forged {
+        plant_request(&dirs, request_id, device_id, signer);
+        let state = dirs.start();
+        assert!(!dirs.data.join(RESET_REQUEST_FILE).exists(), "{request_id}");
+        assert_planted_trust_loaded(&state);
+        assert!(!has_backup_dir(&dirs), "{request_id} {device_id}");
+    }
+}
 
-    let state = dirs.start();
-    assert!(!request_path.exists(), "the forged request stays");
-    assert!(!state.inner.lock().unwrap().lifecycle.is_recovery());
-    assert!(
-        dirs.snapshot_path().is_file(),
-        "the forged request reset state"
+#[test]
+fn a_retried_reset_keeps_the_original_files_in_the_backup() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let original = std::fs::read(dirs.snapshot_path()).unwrap();
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    assert_healthy_fresh(&dirs.start());
+
+    // A power loss after the fresh state was sealed, before the reset was marked done.
+    std::fs::remove_file(backup_dir.join(RESET_DONE_FILE)).unwrap();
+    std::fs::write(dirs.data.join(RESET_REQUEST_FILE), &request_bytes).unwrap();
+    assert_healthy_fresh(&dirs.start());
+    assert_eq!(
+        std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap(),
+        original
     );
+}
+
+#[test]
+fn a_request_left_after_its_reset_finished_keeps_the_state_saved_since() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    assert_healthy_fresh(&dirs.start());
+    let backed_up = std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap();
+
+    seal_planted_trust(&dirs);
+    std::fs::write(dirs.data.join(RESET_REQUEST_FILE), &request_bytes).unwrap();
+    assert_planted_trust_loaded(&dirs.start());
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert_eq!(
+        std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap(),
+        backed_up
+    );
+}
+
+#[test]
+fn a_checkpoint_that_cannot_be_read_fails_the_reset_before_anything_moves() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let snapshot = std::fs::read(dirs.snapshot_path()).unwrap();
+    let checkpoint = dirs.state.join(AUDIT_CHECKPOINT_FILE);
+    let _ = std::fs::remove_file(&checkpoint);
+    std::fs::create_dir(&checkpoint).unwrap();
+    let backup_dir = request(&dirs);
+
+    let _ = dirs.try_start();
+    assert!(dirs.data.join(RESET_REQUEST_FILE).is_file());
+    assert!(checkpoint.is_dir());
+    assert_eq!(std::fs::read(dirs.snapshot_path()).unwrap(), snapshot);
+    assert!(!backup_dir.join(SNAPSHOT_FILE_NAME).exists());
+}
+
+#[test]
+fn copying_aside_leaves_only_the_whole_copy() {
+    let dirs = Dirs::create();
+    let source_dir = dirs.state.join("source");
+    let backup_dir = dirs.data.join("state-reset-copy");
+    ensure_private_dir_all(&source_dir).unwrap();
+    ensure_private_dir_all(&backup_dir).unwrap();
+    let source = source_dir.join(ENGINE_SNAPSHOT_FILE);
+    std::fs::write(&source, b"engine state").unwrap();
+    let target = backup_dir.join(ENGINE_SNAPSHOT_FILE);
+
+    copy_aside(&source, &target).unwrap();
+    assert!(!source.exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"engine state");
+    assert_eq!(std::fs::read_dir(&backup_dir).unwrap().count(), 1);
 }
 
 #[test]
@@ -199,4 +292,33 @@ fn a_failed_key_replacement_puts_the_old_key_back() {
 
     let state = dirs.start();
     assert!(!state.inner.lock().unwrap().lifecycle.is_recovery());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_key_store_that_cannot_be_moved_puts_the_moved_one_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dirs = Dirs::create();
+    let keystore = dirs.data.join(SNAPSHOT_KEYSTORE_DIR);
+    let fallback = dirs.data.join(SNAPSHOT_FALLBACK_KEY_FILE);
+    let backup_dir = dirs.data.join("state-reset-test");
+    ensure_private_dir_all(&keystore).unwrap();
+    ensure_private_dir_all(&backup_dir).unwrap();
+    std::fs::write(keystore.join("key"), b"old key").unwrap();
+    std::fs::write(&fallback, b"old fallback").unwrap();
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&fallback)
+        .unwrap();
+
+    let err = replace_sealing_key(&dirs.data, &backup_dir, || {
+        Err(StoreError::Key("not reached".to_owned()))
+    })
+    .unwrap_err();
+    assert!(err.contains("aside"), "{err}");
+    assert!(!err.contains("by hand"), "{err}");
+    assert_eq!(std::fs::read(keystore.join("key")).unwrap(), b"old key");
+    assert!(!backup_dir.join(SNAPSHOT_KEYSTORE_DIR).exists());
 }
