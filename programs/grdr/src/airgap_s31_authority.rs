@@ -91,9 +91,15 @@ impl S31Authority {
     }
 }
 
-/// Where the phased ceremony keeps `role`'s private key inside `env`'s directory.
-pub fn custodian_key_path(work: &Path, env: &str, role: &str) -> PathBuf {
-    work.join(format!("envs/{env}/{role}/{role}.key"))
+/// The phased ceremony's key directory for `role`, one per key. Kept short: the conformance
+/// suite nests it deep in the temp directory, under Windows' 260-character path limit.
+fn custodian_key_dir(work: &Path, role: &str) -> PathBuf {
+    work.join("keys").join(role)
+}
+
+/// Where the phased ceremony keeps `role`'s private key.
+pub fn custodian_key_path(work: &Path, role: &str) -> PathBuf {
+    custodian_key_dir(work, role).join(format!("{role}.key"))
 }
 
 /// Runs contribute, draft, sign (by every custodian holding a root key of the draft) and combine.
@@ -105,9 +111,7 @@ pub fn run_phased_ceremony(
     threshold: u32,
 ) -> Result<(), AirgapCliError> {
     let step = |phase, role: Option<&str>, env: Option<&str>, f: &dyn Fn(&mut KeysCeremonyArgs)| {
-        let key_dir = role
-            .zip(env)
-            .map(|(r, e)| work.join(format!("envs/{e}/{r}")));
+        let key_dir = role.map(|r| custodian_key_dir(work, r));
         let mut args = KeysCeremonyArgs {
             phase,
             kind: Some(kind),
@@ -194,7 +198,7 @@ pub fn create_authority(work: &Path, ceremony_id: &str) -> Result<S31Authority, 
         root_path,
         keys: custodians
             .iter()
-            .map(|(role, env)| ((*role).to_owned(), custodian_key_path(work, env, role)))
+            .map(|(role, _)| ((*role).to_owned(), custodian_key_path(work, role)))
             .collect(),
     })
 }

@@ -460,11 +460,7 @@ fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
     let rogue_dep_keys = base.join("rogue-dep-keys");
     fs::create_dir_all(&rogue_dep_keys).unwrap();
     fs::copy(
-        crate::airgap::airgap_s31_authority::custodian_key_path(
-            &rogue_dep_dir,
-            "env-rogue-dep",
-            "custodian-1",
-        ),
+        crate::airgap::airgap_s31_authority::custodian_key_path(&rogue_dep_dir, "custodian-1"),
         rogue_dep_keys.join("deployment-fleet.key"),
     )
     .unwrap();
@@ -741,8 +737,8 @@ fn deployment_vouch_rejects_half_flags_and_shared_dir_accepts_separate_keys() {
     )
     .unwrap();
     let dep_root = dep_dir.join("out/1.root.json");
-    let key1 = crate::airgap::airgap_s31_authority::custodian_key_path(&dep_dir, "env-1", "c1");
-    let key2 = crate::airgap::airgap_s31_authority::custodian_key_path(&dep_dir, "env-2", "c2");
+    let key1 = crate::airgap::airgap_s31_authority::custodian_key_path(&dep_dir, "c1");
+    let key2 = crate::airgap::airgap_s31_authority::custodian_key_path(&dep_dir, "c2");
 
     let mk_opts = |name: &str,
                    deployment_root: Option<std::path::PathBuf>,

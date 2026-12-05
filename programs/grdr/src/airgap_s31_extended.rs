@@ -98,11 +98,7 @@ pub fn s31_server_import_resumable_and_audit(
     }
 
     fs::copy(
-        crate::airgap::airgap_s31_authority::custodian_key_path(
-            &ceremony_out,
-            "env-custodian-1",
-            "custodian-1",
-        ),
+        crate::airgap::airgap_s31_authority::custodian_key_path(&ceremony_out, "custodian-1"),
         dep_keys.join("deployment-fleet.key"),
     )
     .map_err(|e| s31_ext_err("S31-03", &e.to_string()))?;
