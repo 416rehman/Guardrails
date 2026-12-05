@@ -20,6 +20,25 @@ fn device_denial(kind: &str) -> bool {
     kind.starts_with("device.") && kind.ends_with("_denied")
 }
 
+/// Support access records stay out of the count cap, so no burst of other records can push the
+/// record of operator access out of the organisation's log; they go by age instead
+/// (`AppState::append_support_audit`).
+pub(crate) fn is_support_record(kind: &str) -> bool {
+    kind.starts_with("support.")
+}
+
+/// Keeps every support record and the newest `MAX_RETAINED_EVENTS` other records.
+pub(crate) fn cap_audit(audit: &mut Vec<AuditEntry>) {
+    let mut others = 0usize;
+    audit.retain(|entry| {
+        if is_support_record(&entry.kind) {
+            return true;
+        }
+        others = others.saturating_add(1);
+        others <= MAX_RETAINED_EVENTS
+    });
+}
+
 fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
     let mut ids: HashSet<_> = audit.iter().map(|entry| entry.id.clone()).collect();
     audit.extend(
@@ -43,7 +62,7 @@ fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
             auth_denials <= MAX_AUTHENTICATED_DENIALS
         }
     });
-    audit.truncate(MAX_RETAINED_EVENTS);
+    cap_audit(audit);
 }
 
 fn decode_audit(raw: Option<&str>) -> Result<Vec<AuditEntry>, CodedError> {
@@ -66,9 +85,19 @@ impl EmbeddedStorage {
         &self,
         entries: &[AuditEntry],
     ) -> Result<Vec<AuditEntry>, CodedError> {
+        self.merge_audit_keeping(entries, |_| true)
+    }
+
+    /// Merges `entries` and drops every stored record `keep` rejects, in one conditional write.
+    pub(super) fn merge_audit_keeping(
+        &self,
+        entries: &[AuditEntry],
+        keep: impl Fn(&AuditEntry) -> bool,
+    ) -> Result<Vec<AuditEntry>, CodedError> {
         loop {
             let previous = self.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?;
             let mut audit = decode_audit(previous.as_deref())?;
+            audit.retain(&keep);
             add_entries(&mut audit, entries);
             let encoded = serde_json::to_string(&audit).map_err(|_| audit_error())?;
             if previous.as_deref() == Some(encoded.as_str()) {
@@ -120,6 +149,33 @@ impl AppState {
             add_entries(&mut data.audit, &entry);
         }
         self.bump_revision(CollectionKind::AuditEvents);
+        Ok(())
+    }
+
+    /// Writes one support access record to the organisation's log, dropping support records older
+    /// than the retention window in the same write. The audit feed then routes it to the
+    /// organisation's sinks.
+    pub(crate) async fn append_support_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
+        let days = self.limits.server.operator.support_record_retention_days;
+        let cutoff = entry
+            .timestamp
+            .checked_sub(jiff::SignedDuration::from_hours(
+                i64::from(days).saturating_mul(24),
+            ))
+            .map_err(|_| audit_error())?;
+        let keep = |e: &AuditEntry| !is_support_record(&e.kind) || e.timestamp >= cutoff;
+        let entries = [entry];
+        let mut data = self.inner.write().await;
+        if let Some(storage) = &self.storage {
+            let merged = storage.merge_audit_keeping(&entries, keep)?;
+            data.audit.retain(keep);
+            add_entries(&mut data.audit, &merged);
+        } else {
+            data.audit.retain(keep);
+            add_entries(&mut data.audit, &entries);
+        }
+        self.bump_revision(CollectionKind::AuditEvents);
+        self.observe_live_feed(&data);
         Ok(())
     }
 

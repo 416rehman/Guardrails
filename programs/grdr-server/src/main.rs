@@ -260,6 +260,15 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    match state.verify_operator_audit() {
+        Ok(records) => info!(records, "Operator audit chain verified"),
+        Err(err) => error!(
+            code = %err.code,
+            message = %err.message,
+            next_step = %err.next_step,
+            "Operator audit chain failed verification"
+        ),
+    }
     state.ephemeral_outbox = args.ephemeral_outbox;
     state.outbox_key_file = boot.outbox_key_file.clone();
     if args.apply_outbox_config {

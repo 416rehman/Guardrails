@@ -18,6 +18,9 @@ pub const CONSOLE_V1ALPHA1: &str =
     include_str!("../../../contracts/cedar/console_v1alpha1.cedarschema");
 pub const OPERATOR_V1ALPHA1: &str =
     include_str!("../../../contracts/cedar/operator_v1alpha1.cedarschema");
+/// The operator support access base policy (design/21 section 7 invariants 5 and 6).
+pub const OPERATOR_SUPPORT_BASE_V1ALPHA1: &str =
+    include_str!("../../../contracts/cedar/operator_support_base_v1alpha1.cedar");
 
 pub const CANONICAL_ACTIONS: &[&str] = &[
     "exec",
@@ -152,6 +155,12 @@ pub fn resource_entity_type_for_action(action_name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_operator_support_base_policy_validates_against_its_schema() {
+        validate_policy_source(CedarPlane::Operator, OPERATOR_SUPPORT_BASE_V1ALPHA1)
+            .expect("operator support base policy must validate");
+    }
 
     #[test]
     fn all_canonical_cedar_schemas_parse_cleanly() {

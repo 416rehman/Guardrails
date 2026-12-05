@@ -35,6 +35,7 @@ import { OperatorAuditView } from "./OperatorAuditView";
 import { OperatorBackupsView } from "./OperatorBackupsView";
 import { OperatorKeysView } from "./OperatorKeysView";
 import { OperatorOrgsView } from "./OperatorOrgsView";
+import { OperatorSupportView } from "./OperatorSupportView";
 import { OperatorSettingsView } from "./OperatorSettingsView";
 import { OperatorSignInGate } from "./OperatorSignInGate";
 import { OperatorUpgradesView } from "./OperatorUpgradesView";
@@ -386,6 +387,11 @@ function KeysRoute() {
   return <OperatorKeysView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
 }
 
+function SupportRoute() {
+  const { snapshot } = useOperatorSnapshot();
+  return <OperatorSupportView snapshot={snapshot} />;
+}
+
 function SettingsRoute() {
   const { snapshot, navigateRoute, invalidateAll } = useOperatorSnapshot();
   return <OperatorSettingsView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
@@ -413,6 +419,7 @@ const overviewRoute = createRoute({ getParentRoute: () => rootRoute, path: "/ove
 const healthRoute = createRoute({ getParentRoute: () => rootRoute, path: "/health", component: HealthRoute });
 const orgsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/orgs", component: OrgsRoute });
 const keysRoute = createRoute({ getParentRoute: () => rootRoute, path: "/keys", component: KeysRoute });
+const supportRoute = createRoute({ getParentRoute: () => rootRoute, path: "/support", component: SupportRoute });
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute });
 const upgradesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/upgrades", component: UpgradesRoute });
 const backupsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/backups", component: BackupsRoute });
@@ -424,6 +431,7 @@ const operatorTree = rootRoute.addChildren([
   healthRoute,
   orgsRoute,
   keysRoute,
+  supportRoute,
   settingsRoute,
   upgradesRoute,
   backupsRoute,

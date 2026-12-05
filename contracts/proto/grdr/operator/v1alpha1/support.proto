@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Operator side of support access: requests, break-glass, and metadata reads under a grant (design/21 sections 8 and 17, D-70).
+syntax = "proto3";
+
+package grdr.operator.v1alpha1;
+
+import "grdr/api/tenancy/v1alpha1/support_access.proto";
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/resources.proto";
+import "grdr/common/v1alpha1/types.proto";
+
+// Asks for metadata access to one organisation.
+message RequestSupportAccessRequest {
+  // Organisation to reach.
+  string org_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // `support` (the organisation approves) or `break_glass` (a second operator approves).
+  string kind = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Support ticket reference shown to the organisation.
+  string ticket_ref = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Why access is needed, shown to the organisation.
+  string reason = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Hours of support access from approval; 0 takes the deployment default. Break-glass has a fixed length.
+  uint32 duration_hours = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The new pending grant.
+message RequestSupportAccessResponse {
+  // Pending grant.
+  grdr.api.tenancy.v1alpha1.SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Second operator approval of a break-glass request.
+message ApproveBreakGlassRequest {
+  // Break-glass grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The break-glass grant, now active.
+message ApproveBreakGlassResponse {
+  // Active grant.
+  grdr.api.tenancy.v1alpha1.SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Withdraws the caller's pending request or ends the caller's access early.
+message EndSupportAccessRequest {
+  // Grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The grant after it ended.
+message EndSupportAccessResponse {
+  // Ended grant.
+  grdr.api.tenancy.v1alpha1.SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Ends an open break-glass grant: its approver or a security on-call operator.
+message RevokeBreakGlassRequest {
+  // Break-glass grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The break-glass grant after it ended.
+message RevokeBreakGlassResponse {
+  // Ended grant.
+  grdr.api.tenancy.v1alpha1.SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for every support grant in the deployment and the operator log of support access.
+message ListSupportGrantsRequest {}
+
+// Support grants, newest first, and the operator log of support access.
+message ListSupportGrantsResponse {
+  // Support grants across organisations.
+  repeated grdr.api.tenancy.v1alpha1.SupportGrant grants = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator-realm audit entries for support access, newest first.
+  repeated grdr.common.v1alpha1.AuditEntry activity = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Organisation this server serves, the one support access can reach.
+  string served_org_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Hours a support grant lasts when the request names no duration.
+  uint32 default_hours = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Longest support grant this server allows, in hours.
+  uint32 max_hours = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Fixed length of break-glass access, in hours.
+  uint32 break_glass_hours = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator the caller signed in as, so a client can tell which grants are theirs.
+  string caller_id = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Reads an organisation's overview under an active grant held by the caller.
+message GetOrganisationOverviewRequest {
+  // Active grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Reads an organisation's audit log under an active grant held by the caller.
+message ListOrganisationAuditEventsRequest {
+  // Active grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Requested page size.
+  uint32 page_size = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Opaque page cursor.
+  string page_token = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// One page of the organisation's audit log.
+message ListOrganisationAuditEventsResponse {
+  // Audit entries.
+  repeated grdr.common.v1alpha1.AuditEntry entries = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Cursor pagination metadata.
+  grdr.common.v1alpha1.PageInfo page_info = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}

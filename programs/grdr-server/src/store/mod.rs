@@ -17,6 +17,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod operator_audit;
 mod overview;
 mod persistence;
 mod policy_ops;
@@ -28,6 +29,11 @@ mod response_ops;
 mod session_evidence;
 mod session_ops;
 mod state_types;
+pub(crate) mod support_access;
+pub(crate) mod support_access_ops;
+pub(crate) mod support_access_owner;
+pub(crate) mod support_access_store;
+pub(crate) mod support_policy;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
 mod surfaces_comply_seed;
@@ -176,6 +182,7 @@ pub struct AppState {
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
+    pub(crate) operator_kv: kv::DurableKv,
 }
 
 impl AppState {
@@ -314,6 +321,7 @@ impl AppState {
             )
         })?;
         let kv = kv::DurableKv::new(storage.clone())?;
+        let operator_kv = kv::DurableKv::operator_realm(storage.clone())?;
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
@@ -326,6 +334,7 @@ impl AppState {
         Ok(Self {
             limits: Arc::new(limits),
             kv,
+            operator_kv,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

@@ -275,6 +275,24 @@ rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
 boot_file_max_bytes = 65536
+# Support access to an organisation (design/21 sections 8 and 17): a customer-approved grant
+# lasts the default unless the request asks for less or more, never past the maximum; operator
+# break-glass lasts a fixed window; ticket references and reasons are capped; at most this many
+# grant records are kept per deployment, oldest ended ones first to go. A request nobody decides
+# lapses after support_pending_hours, and one operator may hold only a few open requests.
+support_grant_default_hours = 24
+support_grant_max_hours = 72
+break_glass_hours = 4
+support_text_max_chars = 256
+support_grant_records = 1000
+support_pending_hours = 72
+support_pending_per_requester = 5
+# The operator audit log and the support records in an organisation's log are kept by age, never
+# by count (design/21 section 12: 13 months); each operator audit write drops at most
+# operator_audit_prune_batch expired records.
+operator_audit_retention_days = 396
+support_record_retention_days = 396
+operator_audit_prune_batch = 64
 
 [server.rest]
 rate_limit_default_per_min = 120

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use super::methods::{ALL_METHODS, IdempotencyLevel, MethodDescriptor};
+use super::methods::{IdempotencyLevel, MethodDescriptor};
 use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
 
 const USER_SVC: &str = "grdr.api.tenancy.v1alpha1.UserService";
@@ -460,10 +460,3 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         None
     ),
 ];
-
-pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
-    ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-        .find(|entry| entry.path == path)
-}

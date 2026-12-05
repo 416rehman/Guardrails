@@ -3524,9 +3524,51 @@
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
       "idempotency": "Unknown",
       "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "ListSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListSupportAccess",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "ListActiveSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "ApproveSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "DenySupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/DenySupportAccess",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "RevokeSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/RevokeSupportAccess",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "UpdateSupportAccessSettings",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/UpdateSupportAccessSettings",
+      "idempotency": "Unknown",
+      "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 39,
+  "x-grdr-descriptor-files": 41,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

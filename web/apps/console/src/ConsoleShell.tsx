@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import { SupportAccessBanner } from "./pages/SupportAccessSection";
 import {
   api,
   getApiToken,
@@ -459,6 +460,7 @@ export function ConsoleShell() {
 
             <main className="main-scroll">
               <Breadcrumbs items={breadcrumbs} />
+              <SupportAccessBanner onReview={() => void navigate({ to: "/settings" })} />
               {loadPhase.kind === "error" && (
                 <Banner
                   status="error"

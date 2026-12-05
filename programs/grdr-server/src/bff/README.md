@@ -21,7 +21,7 @@ When a Console browser origin is configured, the server also uses it for its pub
 
 ## Register the first Operator passkey
 
-Enable `operator.bootstrap` for a deployment that uses a first Operator passkey. The server prints a token once. Copy it from the local server terminal and submit it in the JSON body of `POST /auth/operator/bootstrap/start` on the Operator origin. Use the returned options with the browser's passkey prompt, then send the challenge ID and resulting credential to `POST /auth/operator/bootstrap/finish`. Completion spends the token and signs in the new Operator. Use `/auth/webauthn/login/start` and `/auth/webauthn/login/finish` for subsequent passkey sign-ins.
+Enable `operator.bootstrap` for a deployment that uses a first Operator passkey. The server prints a token once. Copy it from the local server terminal and submit it in the JSON body of `POST /auth/operator/bootstrap/start` on the Operator origin. Use the returned options with the browser's passkey prompt, then send the challenge ID and resulting credential to `POST /auth/operator/bootstrap/finish`. Completion spends the token and signs in the new Operator. From then on the shared `--operator-token` is refused; each operator signs in with their own account, and automation uses its own principal in `--principals-file`. Use `/auth/webauthn/login/start` and `/auth/webauthn/login/finish` for subsequent passkey sign-ins.
 
 ## Use a session
 

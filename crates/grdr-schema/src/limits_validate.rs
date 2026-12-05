@@ -8,6 +8,7 @@ use crate::limits_parse::validate_broker;
 use crate::limits_types::{
     LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
+use crate::limits_types_ops::ServerOperatorLimits;
 use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
 use crate::limits_validate_outbox::{validate_integrations, validate_outbox, validate_retry};
@@ -348,6 +349,61 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         s.operator.boot_file_max_bytes,
         1,
         4_194_304,
+    )?;
+    validate_support_access(&s.operator)
+}
+
+fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> {
+    for (key, value, max) in [
+        (
+            "server.operator.support_grant_max_hours",
+            o.support_grant_max_hours,
+            720,
+        ),
+        ("server.operator.break_glass_hours", o.break_glass_hours, 24),
+        (
+            "server.operator.support_text_max_chars",
+            o.support_text_max_chars,
+            4096,
+        ),
+        (
+            "server.operator.support_grant_records",
+            o.support_grant_records,
+            100_000,
+        ),
+        (
+            "server.operator.support_pending_hours",
+            o.support_pending_hours,
+            720,
+        ),
+        (
+            "server.operator.support_pending_per_requester",
+            o.support_pending_per_requester,
+            100,
+        ),
+        (
+            "server.operator.operator_audit_retention_days",
+            o.operator_audit_retention_days,
+            2_557,
+        ),
+        (
+            "server.operator.support_record_retention_days",
+            o.support_record_retention_days,
+            2_557,
+        ),
+        (
+            "server.operator.operator_audit_prune_batch",
+            o.operator_audit_prune_batch,
+            10_000,
+        ),
+    ] {
+        ensure_range(key, u64::from(value), 1, max)?;
+    }
+    ensure_range(
+        "server.operator.support_grant_default_hours",
+        u64::from(o.support_grant_default_hours),
+        1,
+        u64::from(o.support_grant_max_hours),
     )?;
     Ok(())
 }

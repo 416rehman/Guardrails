@@ -9,6 +9,9 @@ pub mod operator;
 pub mod overview;
 pub mod policy;
 pub mod response;
+pub mod support_access;
+#[cfg(test)]
+mod support_access_tests;
 pub mod surfaces;
 pub mod tenancy;
 pub mod verdict;
