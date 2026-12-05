@@ -41,6 +41,9 @@ pub struct DaemonState {
     pub updater_child: Arc<Mutex<ChildSlot>>,
     pub ipc_drops: Arc<AtomicU64>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
+    /// Held from reading a bundle until the engine has it and its snapshot is saved, so bundles
+    /// reach the engine in epoch order. Supervision never takes it while it holds a slot.
+    pub(crate) bundle_push: Arc<Mutex<()>>,
 }
 
 pub(crate) struct RuleStateBackup {
@@ -322,6 +325,7 @@ impl DaemonState {
             sensor_ingest_limiter: Arc::new(
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
+            bundle_push: Arc::new(Mutex::new(())),
         })
     }
 
@@ -351,11 +355,11 @@ impl DaemonState {
     }
 
     pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
-        let mut slot = self
-            .engine
+        let _in_order = self
+            .bundle_push
             .lock()
-            .map_err(|_| "engine slot lock poisoned".to_string())?;
-        let Some(child) = slot.child.as_mut() else {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(child) = crate::child_loop::live_link(&self.engine) else {
             return Ok(());
         };
         let (bundle, data_dir, state_dir, signing_key, device_id, epoch, in_recovery) = {
@@ -378,7 +382,7 @@ impl DaemonState {
             return Ok(());
         }
         crate::engine_snapshot::export_and_persist_child_snapshot(
-            child,
+            &child,
             &data_dir,
             &state_dir,
             &signing_key,

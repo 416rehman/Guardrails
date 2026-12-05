@@ -10,17 +10,18 @@ use std::sync::{Arc, Mutex};
 
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
-use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
-    open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
-};
+use grdr_peer_os::fs_open::create_private_dir_all;
 use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
 use grdr_store_local::fs_hardening::redact_path_label;
 use jiff::Timestamp;
 
+use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
+use crate::supervisor::child_link::ChildLink;
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
+
+pub(crate) mod pinned_binary;
 
 const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
@@ -60,45 +61,15 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn verify_binary_ancestors_and_file(
-    bin_path: &Path,
-    protected: bool,
-) -> Result<(), String> {
-    if !bin_path.is_absolute() {
-        return Err(format!(
-            "binary path must be absolute: {}",
-            redact_path_label(bin_path)
-        ));
-    }
-    check_no_ancestor_symlinks(bin_path).map_err(|e| {
-        format!(
-            "unsafe binary ancestor {}: {e}",
-            redact_path_label(bin_path)
-        )
-    })?;
-    for anc in bin_path.ancestors().skip(1) {
-        if anc.as_os_str().is_empty() || anc.parent().is_none() {
-            continue;
-        }
-        let dir = open_nofollow_dir(anc)
-            .map_err(|e| format!("open ancestor {}: {e}", redact_path_label(anc)))?;
-        verify_open_dir_trust(&dir, anc, protected)
-            .map_err(|e| format!("untrusted ancestor {}: {e}", redact_path_label(anc)))?;
-    }
-    let bin_file = open_nofollow_file(bin_path, OpenNofollowAccess::ReadOnly, 0o600)
-        .map_err(|e| format!("open child binary {}: {e}", redact_path_label(bin_path)))?;
-    verify_open_file_trust(&bin_file, protected).map_err(|e| {
-        format!(
-            "untrusted child binary {}: {e}",
-            redact_path_label(bin_path)
-        )
-    })
+/// A child command ready to start, with the checked binary handle it must be started from.
+pub(crate) struct PreparedChild {
+    pub(crate) command: Command,
+    pub(crate) sandbox_partial_reason: Option<String>,
+    pub(crate) binary: VerifiedBinary,
 }
 
-pub(crate) fn build_child_command(
-    spec: &RestartSpec,
-) -> Result<(Command, Option<String>), SupervisorError> {
-    verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)
+pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, SupervisorError> {
+    let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)
         .map_err(SupervisorError::ChildError)?;
 
     let safe_env = minimal_child_env();
@@ -109,7 +80,11 @@ pub(crate) fn build_child_command(
                 redact_path_label(&spec.work_dir)
             ))
         })?;
-        let prog_str = spec.bin_path.to_string_lossy().into_owned();
+        let prog_str = binary
+            .launch_program()
+            .map_err(SupervisorError::ChildError)?
+            .to_string_lossy()
+            .into_owned();
         let sandbox = SandboxSpec {
             session_id: "daemon-engine".to_string(),
             agent_name: "grdr-daemon".to_string(),
@@ -118,20 +93,29 @@ pub(crate) fn build_child_command(
             extra_allow_env: vec!["RUST_LOG".to_string()],
             workdir: Some(spec.work_dir.clone()),
         };
-        let (cmd, report) =
+        let (mut command, report) =
             prepare_contained_command(&prog_str, &spec.extra_args, &sandbox, &safe_env).map_err(
                 |err| SupervisorError::ChildError(format!("sandbox prepare failed: {err}")),
             )?;
-        return Ok((cmd, report.partial_reason));
+        binary.name_process(&mut command);
+        return Ok(PreparedChild {
+            command,
+            sandbox_partial_reason: report.partial_reason,
+            binary,
+        });
     }
 
-    let mut cmd = Command::new(&spec.bin_path);
-    cmd.args(&spec.extra_args);
-    cmd.env_clear();
+    let mut command = binary.command().map_err(SupervisorError::ChildError)?;
+    command.args(&spec.extra_args);
+    command.env_clear();
     for (k, v) in safe_env {
-        cmd.env(k, v);
+        command.env(k, v);
     }
-    Ok((cmd, None))
+    Ok(PreparedChild {
+        command,
+        sandbox_partial_reason: None,
+        binary,
+    })
 }
 
 pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_seq: u64) {
@@ -168,10 +152,7 @@ fn supervise_engine_slot(
     };
     let mut respawn_needed = false;
     if let Some(child) = slot.child.as_mut() {
-        let healthy = child
-            .heartbeat_tick(hb_seq, mono, epoch, now)
-            .unwrap_or(false);
-        if !healthy {
+        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
             let reason = child
                 .unhealthy_reason
                 .clone()
@@ -208,8 +189,12 @@ fn supervise_engine_slot(
     };
     drop(slot);
 
-    let spawn_res = SupervisedChild::spawn(&spec, now).and_then(|mut child| {
-        crate::engine_snapshot::initialize_engine_child(&mut child, state)
+    let _in_order = state
+        .bundle_push
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let spawn_res = SupervisedChild::spawn(&spec, now).and_then(|child| {
+        crate::engine_snapshot::initialize_engine_child(child.link(), state)
             .map_err(SupervisorError::ChildError)?;
         Ok(child)
     });
@@ -252,10 +237,7 @@ fn supervise_auxiliary_slot(
     };
     let mut respawn_needed = false;
     if let Some(child) = slot.child.as_mut() {
-        if !child
-            .heartbeat_tick(hb_seq, mono, epoch, now)
-            .unwrap_or(false)
-        {
+        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
             let transition = child.record_crash_event(now, &[]);
             slot.last_ladder_rung = transition.to;
             if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
@@ -298,6 +280,13 @@ fn kill_slot_inner(slot_mutex: &Arc<Mutex<ChildSlot>>, clear_spec: bool) {
             child.kill_and_wait();
         }
     }
+}
+
+/// The healthy child's link, cloned so the caller sends without holding the slot lock.
+pub(crate) fn live_link(slot_mutex: &Mutex<ChildSlot>) -> Option<ChildLink> {
+    let slot = slot_mutex.lock().ok()?;
+    let child = slot.child.as_ref().filter(|child| child.is_healthy())?;
+    Some(child.link().clone())
 }
 
 pub(crate) fn kill_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {

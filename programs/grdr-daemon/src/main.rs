@@ -340,10 +340,10 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             ladder_path: data_dir.join("engine-ladder.bin"),
             protected_profile: is_protected,
         };
-        let mut child = SupervisedChild::spawn(&spec, now_wall())
+        let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
         let partial = child.sandbox_partial_reason.clone();
-        initialize_engine_child(&mut child, &state).map_err(DaemonError::InitFailed)?;
+        initialize_engine_child(child.link(), &state).map_err(DaemonError::InitFailed)?;
         if let Ok(mut guard) = state.inner.lock() {
             guard.sandbox_partial_reason = partial;
         }
