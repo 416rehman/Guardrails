@@ -126,6 +126,9 @@ pub enum LocalCommandKind {
     GetApproval = 15,
     AnswerApproval = 16,
     PrepareQueuedApproval = 17,
+    /// An Activity read over the caller's own receipts: `argument` names the `ActivityService`
+    /// method and `payload` carries its encoded request.
+    ReadActivity = 18,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

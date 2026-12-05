@@ -14,6 +14,7 @@ renders = "none"
 grdr-crypto = { workspace = true }
 grdr-model = { workspace = true }
 grdr-ports = { workspace = true }
+grdr-proto = { workspace = true }
 grdr-schema = { workspace = true }
 jiff = { workspace = true }
 rusqlite = { workspace = true }
@@ -22,6 +23,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+prost = { workspace = true }
 grdr-model = { workspace = true, features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
 

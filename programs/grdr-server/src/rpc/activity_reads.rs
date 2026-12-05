@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! `ActivityService`: every read runs the shared engine in `grdr_model::activity` over this
+//! server's records for the caller's organisation, on a blocking worker so a long scan never
+//! stalls the async runtime.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::Request;
+use axum::response::Response;
+use axum::routing::get;
+use jiff::Timestamp;
+use prost::Message;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use grdr_model::CodedError;
+use grdr_model::activity::{
+    self, ActivityContext, ActivityError, ActivityErrorKind, CODE_ACTIVITY_BUSY,
+    CODE_ACTIVITY_INVALID_LENS, CODE_ACTIVITY_SOURCE, ReadAudience, ReadPrivacy,
+};
+use grdr_ports::{OrgId, SingleCtx};
+use grdr_proto::common::{AuditClass, ErrorClass, find_method};
+
+use crate::auth::AuthContext;
+use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::rpc::run_rpc_ctx;
+use crate::store::AppState;
+use crate::store::activity_reads::ActivityReadPermit;
+
+/// Audit kind of a read that returns events, sessions or people.
+const AUDIT_ACCESS: &str = "audit.access";
+const TAIL_METHOD: &str = "/grdr.api.activity.v1alpha1.ActivityService/TailEvents";
+
+fn activity_error(err: ActivityError) -> ApiError {
+    let (code, reason, class) = match err.kind {
+        ActivityErrorKind::InvalidArgument => (
+            ConnectCode::InvalidArgument,
+            "INVALID_ARGUMENT",
+            ErrorClass::Validation,
+        ),
+        ActivityErrorKind::NotFound => (
+            ConnectCode::NotFound,
+            "RESOURCE_NOT_FOUND",
+            ErrorClass::NotFound,
+        ),
+        ActivityErrorKind::ResourceExhausted => (
+            ConnectCode::ResourceExhausted,
+            "RESOURCE_EXHAUSTED",
+            ErrorClass::RateLimit,
+        ),
+        ActivityErrorKind::PermissionDenied => (
+            ConnectCode::PermissionDenied,
+            "PERMISSION_DENIED",
+            ErrorClass::Permission,
+        ),
+        ActivityErrorKind::Unavailable => (
+            ConnectCode::Unavailable,
+            "UNAVAILABLE",
+            ErrorClass::Internal,
+        ),
+        ActivityErrorKind::Internal => (ConnectCode::Internal, "INTERNAL", ErrorClass::Internal),
+    };
+    ApiError::new(ApiErrorInner {
+        code,
+        grdr_code: err.coded.code,
+        reason: reason.into(),
+        class,
+        message: err.coded.message,
+        fix: err.coded.next_step,
+        metadata: BTreeMap::new(),
+    })
+}
+
+fn admit_read(state: &AppState, tenant: &SingleCtx) -> Result<ActivityReadPermit, ApiError> {
+    state
+        .activity_reads
+        .admit(
+            tenant.organisation_id().as_str(),
+            state.limits.activity.concurrent_reads_per_org,
+        )
+        .ok_or_else(|| {
+            activity_error(ActivityError::new(
+                ActivityErrorKind::ResourceExhausted,
+                CODE_ACTIVITY_BUSY,
+                "This organisation already has the most Activity reads running at once.",
+                "Retry when a running read finishes.",
+            ))
+        })
+}
+
+/// The caller's organisation, which every Activity read is scoped to.
+fn tenant_ctx(auth: &AuthContext) -> Result<SingleCtx, ApiError> {
+    OrgId::new(auth.tenant_id.as_str())
+        .map(SingleCtx::new)
+        .map_err(|_| {
+            activity_error(ActivityError::invalid(
+                CODE_ACTIVITY_INVALID_LENS,
+                "The caller names no organisation.",
+                "Sign in to an organisation before reading Activity.",
+            ))
+        })
+}
+
+/// Refuses a tail poll that comes sooner than `[activity] tail_min_interval_ms` after the
+/// principal's previous one.
+fn admit_tail(state: &AppState, auth: &AuthContext) -> Result<(), ApiError> {
+    let interval = Duration::from_millis(u64::from(state.limits.activity.tail_min_interval_ms));
+    if state.tail_polls.admit(
+        &auth.tenant_id,
+        &auth.principal_id,
+        interval,
+        Instant::now(),
+    ) {
+        return Ok(());
+    }
+    Err(activity_error(ActivityError::new(
+        ActivityErrorKind::ResourceExhausted,
+        CODE_ACTIVITY_BUSY,
+        format!(
+            "Tail polls come at most once every {} ms.",
+            state.limits.activity.tail_min_interval_ms
+        ),
+        "Wait for the interval the last tail returned before polling again.",
+    )))
+}
+
+/// Records who read events, sessions or people, for the methods the descriptor marks as
+/// sensitive reads. The filter is not recorded: it may name a person.
+async fn audit_access(state: &AppState, auth: &AuthContext, method: &str) -> Result<(), ApiError> {
+    let Some(desc) = find_method(method) else {
+        return Ok(());
+    };
+    if desc.audit != AuditClass::SensitiveRead {
+        return Ok(());
+    }
+    state
+        .audit_endpoint(
+            AUDIT_ACCESS,
+            &auth.principal_id,
+            desc.method,
+            &format!("Read Activity with {}", desc.method),
+        )
+        .await
+        .map_err(ApiError::from_coded)
+}
+
+async fn serve<Req, Resp, F>(
+    method: &'static str,
+    state: AppState,
+    request: Request<Body>,
+    read: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Default,
+    Resp: Message + Serialize,
+    Req: Send + 'static,
+    Resp: Send + 'static,
+    F: Fn(&ActivityContext<'_>, &Req) -> Result<Resp, ActivityError> + Send + 'static,
+{
+    run_rpc_ctx(method, state, request, |state, auth, req: Req| async move {
+        if method == TAIL_METHOD {
+            admit_tail(&state, &auth)?;
+        }
+        let resp = read_activity(&state, &auth, move |ctx| read(ctx, &req)).await?;
+        audit_access(&state, &auth, method).await?;
+        Ok((resp, None))
+    })
+    .await
+}
+
+/// Runs `read` over this server's records for the caller's organisation, under the
+/// organisation's concurrency limit, on a blocking worker.
+pub(crate) async fn read_activity<T: Send + 'static>(
+    state: &AppState,
+    auth: &AuthContext,
+    read: impl FnOnce(&ActivityContext<'_>) -> Result<T, ActivityError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let tenant = tenant_ctx(auth)?;
+    let _permit = admit_read(state, &tenant)?;
+    let org = state.org_activity(&tenant).await;
+    let limits = Arc::clone(&state.limits);
+    let now_ms = Timestamp::now().as_millisecond();
+    tokio::task::spawn_blocking(move || {
+        let ctx = ActivityContext {
+            source: &org.source,
+            limits: &limits.activity,
+            filter_limits: &limits.filter,
+            privacy: ReadPrivacy {
+                identity_mode: org.identity_mode,
+                audience: ReadAudience::Organisation,
+            },
+            now_ms,
+        };
+        read(&ctx)
+    })
+    .await
+    .map_err(|_| {
+        ApiError::from_coded(CodedError::new(
+            CODE_ACTIVITY_SOURCE,
+            "The Activity read stopped before it finished.",
+            "Retry the read.",
+        ))
+    })?
+    .map_err(activity_error)
+}
+
+macro_rules! activity_rpc {
+    ($($handler:ident => $method:literal, $read:expr;)*) => {
+        $(
+            pub async fn $handler(State(state): State<AppState>, request: Request<Body>) -> Response {
+                serve(concat!("/grdr.api.activity.v1alpha1.ActivityService/", $method), state, request, $read).await
+            }
+        )*
+    };
+}
+
+activity_rpc! {
+    search_events => "SearchEvents", activity::search_events;
+    aggregate_events => "AggregateEvents", activity::aggregate_events;
+    get_facet_counts => "GetFacetCounts", activity::get_facet_counts;
+    compare_events => "CompareEvents", activity::compare_events;
+    list_event_patterns => "ListEventPatterns", activity::list_event_patterns;
+    get_session_summary => "GetSessionSummary", activity::get_session_summary;
+    list_session_events => "ListSessionEvents", activity::list_session_events;
+    suggest_values => "SuggestValues", activity::suggest_values;
+    tail_events => "TailEvents", activity::tail_events;
+    // No content grant is issued on this path yet, so content is always refused.
+    get_event => "GetEvent", |ctx: &ActivityContext<'_>, req: &grdr_proto::api::activity::GetEventRequest| {
+        activity::get_event(ctx, req, false)
+    };
+}
+
+pub async fn get_activity_schema(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.api.activity.v1alpha1.ActivityService/GetActivitySchema",
+        state,
+        request,
+        |state, _auth, _req: grdr_proto::api::activity::GetActivitySchemaRequest| async move {
+            let identity_mode = state.inner.read().await.privacy.identity_mode;
+            let resp =
+                activity::activity_schema(state.limits.activity.retention_secs, identity_mode)
+                    .map_err(activity_error)?;
+            Ok((resp, None))
+        },
+    )
+    .await
+}
+
+/// Routes of `ActivityService` and `SavedViewService`, mounted behind Console auth.
+pub(crate) fn routes() -> Router<AppState> {
+    use super::saved_views;
+    const ACTIVITY: &str = "/grdr.api.activity.v1alpha1.ActivityService/";
+    const VIEWS: &str = "/grdr.api.activity.v1alpha1.SavedViewService/";
+    let mut router = Router::new();
+    for (method, handler) in [
+        (
+            "GetActivitySchema",
+            get(get_activity_schema).post(get_activity_schema),
+        ),
+        ("SearchEvents", get(search_events).post(search_events)),
+        (
+            "AggregateEvents",
+            get(aggregate_events).post(aggregate_events),
+        ),
+        (
+            "GetFacetCounts",
+            get(get_facet_counts).post(get_facet_counts),
+        ),
+        ("CompareEvents", get(compare_events).post(compare_events)),
+        (
+            "ListEventPatterns",
+            get(list_event_patterns).post(list_event_patterns),
+        ),
+        (
+            "GetSessionSummary",
+            get(get_session_summary).post(get_session_summary),
+        ),
+        (
+            "ListSessionEvents",
+            get(list_session_events).post(list_session_events),
+        ),
+        ("GetEvent", get(get_event).post(get_event)),
+        ("SuggestValues", get(suggest_values).post(suggest_values)),
+        ("TailEvents", get(tail_events).post(tail_events)),
+    ] {
+        router = router.route(&format!("{ACTIVITY}{method}"), handler);
+    }
+    for (method, handler) in [
+        (
+            "ListSavedViews",
+            get(saved_views::list_saved_views).post(saved_views::list_saved_views),
+        ),
+        (
+            "CreateSavedView",
+            axum::routing::post(saved_views::create_saved_view),
+        ),
+        (
+            "UpdateSavedView",
+            axum::routing::post(saved_views::update_saved_view),
+        ),
+        (
+            "DeleteSavedView",
+            axum::routing::post(saved_views::delete_saved_view),
+        ),
+    ] {
+        router = router.route(&format!("{VIEWS}{method}"), handler);
+    }
+    router
+}
+
+#[cfg(test)]
+#[path = "activity_reads_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "activity_access_tests.rs"]
+mod access_tests;

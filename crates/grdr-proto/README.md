@@ -10,6 +10,7 @@ Contributors working on the server, the web console or the endpoint programs. If
 
 - The API messages for each service the server offers: overview, inventory, verdicts, policy, sessions, response, tenancy, operator and surfaces (`src/api/`).
 - Shared enums, identifiers and resources used by all of them (`src/common/`).
+- Activity reads (`api::activity`): `Lens`, `ActivityEvent`, the `ActivityService` and `SavedViewService` messages, and `common::Coverage`, which every Activity answer carries. The field options `groupable`, `facet`, `bubbleup` and `rollup` (`common::Grouping`, `FacetVisibility`, `RollupGrain`) say how each `ActivityEvent` field may be used.
 - A compiled descriptor of the schema (`descriptors/proto.binpb`) and code to keep unknown fields intact when a message is read and written again.
 
 The source of truth for the message shapes is the `.proto` files in [`contracts/proto/`](../../contracts/proto/). This crate follows them. A test (`tests/descriptor_parity.rs`) fails when the two drift apart.

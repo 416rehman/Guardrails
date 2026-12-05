@@ -82,6 +82,36 @@ enum RateClass {
   RATE_CLASS_INGEST = 6 [(wire_name) = "ingest"];
 }
 
+// How a field may be used as a group-by, heatmap axis or comparison dimension.
+enum Grouping {
+  // The field is never a group-by key.
+  GROUPING_UNSPECIFIED = 0;
+  // Groups render with their exact counts.
+  GROUPING_OPEN = 1 [(wire_name) = "open"];
+  // A group can single out a person, so a group smaller than the organisation threshold renders as "fewer than N".
+  GROUPING_PERSON_LINKED = 2 [(wire_name) = "person_linked"];
+}
+
+// Default visibility of a field in the facet rail; the rail orders facets by field declaration order.
+enum FacetVisibility {
+  // The field is not a facet.
+  FACET_VISIBILITY_UNSPECIFIED = 0;
+  // The facet is shown expanded by default.
+  FACET_VISIBILITY_SHOWN = 1 [(wire_name) = "shown"];
+  // The facet is listed collapsed and is counted only once expanded.
+  FACET_VISIBILITY_COLLAPSED = 2 [(wire_name) = "collapsed"];
+}
+
+// Finest roll-up grain that carries a field as a key; coarser grains carry it too.
+enum RollupGrain {
+  // Only raw events carry the field.
+  ROLLUP_GRAIN_UNSPECIFIED = 0;
+  // Hourly and daily roll-ups carry the field.
+  ROLLUP_GRAIN_HOUR = 1 [(wire_name) = "hour"];
+  // Only daily roll-ups carry the field.
+  ROLLUP_GRAIN_DAY = 2 [(wire_name) = "day"];
+}
+
 extend google.protobuf.FieldOptions {
   // Required privacy data class for every protobuf field.
   DataClass data_class = 50001;
@@ -95,6 +125,14 @@ extend google.protobuf.FieldOptions {
   bool filterable = 50005;
   // Whether this field is allowlisted in AIP-158 order_by clauses.
   bool sortable = 50006;
+  // Whether this field may be a group-by key, and whether its small groups are suppressed.
+  Grouping groupable = 50007;
+  // Whether this field is a facet in the Activity facet rail, and its default visibility.
+  FacetVisibility facet = 50008;
+  // Whether BubbleUp and CompareEvents rank this field when no dimensions are named.
+  bool bubbleup = 50009;
+  // Finest roll-up grain that can answer filters and group-bys on this field.
+  RollupGrain rollup = 50010;
 }
 
 extend google.protobuf.EnumValueOptions {

@@ -388,11 +388,13 @@ pub(crate) fn record_decision_audit_with_id(
         .map_err(|e| format!("append decision spool: {e}"))?;
 
     let hashed_session = session_recorder_key(&guard.device_id, &req.session_id);
-    let recorder_seq = match guard.recorder.append_event(
+    let owner = principal.account_key().unwrap_or_default();
+    let recorder_seq = match guard.recorder.append_owned_event(
         now.as_second(),
         "decision",
-        "receipt",
+        grdr_store_local::activity_local::RECEIPT_KIND,
         &hashed_session,
+        &owner,
         &receipt_bytes,
     ) {
         Ok(id) => {

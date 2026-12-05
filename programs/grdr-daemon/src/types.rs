@@ -228,6 +228,19 @@ impl CallerPrincipal {
         self.is_account(other.uid, other.windows_sid.as_deref())
     }
 
+    /// A stable key naming this caller's OS account, under which its records are stored; `None`
+    /// for an unidentified caller, who owns nothing.
+    #[must_use]
+    pub fn account_key(&self) -> Option<String> {
+        self.identified().then(|| {
+            format!(
+                "uid={};sid={}",
+                self.uid.map(|u| u.to_string()).unwrap_or_default(),
+                self.windows_sid.as_deref().unwrap_or_default()
+            )
+        })
+    }
+
     #[must_use]
     pub fn is_account(&self, uid: Option<u32>, windows_sid: Option<&str>) -> bool {
         self.identified() && self.uid == uid && self.windows_sid.as_deref() == windows_sid

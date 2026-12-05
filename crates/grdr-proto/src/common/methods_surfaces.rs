@@ -498,9 +498,14 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ),
 ];
 
-pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
+/// Every method of every service, in table order.
+pub fn every_method() -> impl Iterator<Item = &'static MethodDescriptor> {
     ALL_METHODS
         .iter()
         .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-        .find(|entry| entry.path == path)
+        .chain(super::methods_activity::ACTIVITY_METHODS.iter())
+}
+
+pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
+    every_method().find(|entry| entry.path == path)
 }

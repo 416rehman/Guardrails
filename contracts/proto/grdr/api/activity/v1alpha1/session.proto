@@ -6,6 +6,8 @@ syntax = "proto3";
 
 package grdr.api.activity.v1alpha1;
 
+import "grdr/api/activity/v1alpha1/activity.proto";
+import "grdr/common/v1alpha1/coverage.proto";
 import "grdr/common/v1alpha1/options.proto";
 import "grdr/common/v1alpha1/enums.proto";
 import "grdr/common/v1alpha1/resources.proto";
@@ -116,6 +118,17 @@ message ListSessionsRequest {
   string filter = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Sort specification over sortable SessionSummary fields.
   string order_by = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Only sessions with at least one event the Lens matches.
+  Lens lens = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Events of one session the request's Lens matched.
+message SessionMatchCount {
+  // Session identifier.
+  string session_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Matching events.
+  uint64 match_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   reserved 900 to 999;
 }
 
@@ -127,6 +140,10 @@ message ListSessionsResponse {
   grdr.common.v1alpha1.PageInfo page_info = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Revision and ETag metadata.
   grdr.common.v1alpha1.RevisionMeta revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Matching events per listed session, when the request carried a Lens.
+  repeated SessionMatchCount match_counts = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Exactness of the match counts, when the request carried a Lens.
+  grdr.common.v1alpha1.Coverage coverage = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

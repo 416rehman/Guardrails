@@ -92,7 +92,9 @@ pub async fn list_operator_audit(
                 page_bounds: PageBounds::from_limits(&state.limits.server.rest),
                 page_token: &req.page_token,
                 filter: "",
+                filter_limits: &state.limits.filter,
                 order_by: "",
+                binding: "",
                 hwm: newest_seq,
                 now: Timestamp::now(),
             };

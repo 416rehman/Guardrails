@@ -447,6 +447,7 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
             page_token: String::new(),
             filter: "target = secret".into(),
             order_by: String::new(),
+            lens: None,
         },
     )
     .await;
