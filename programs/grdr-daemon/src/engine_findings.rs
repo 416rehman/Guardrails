@@ -12,8 +12,9 @@ use grdr_store_local::fs_hardening::{
     is_symlink_or_reparse, open_nofollow_append_create, redact_path_label,
 };
 
-use crate::dir_guard::{ensure_dir_secure, scrub_p8_json_bytes};
+use crate::dir_guard::{DirTrust, ensure_dir_secure};
 use crate::engine_snapshot::engine_state_dir;
+use crate::p8_scrub::scrub_p8_json_bytes;
 
 const FINDINGS_LOG_FILE_NAME: &str = "findings-spool.jsonl";
 const FINDINGS_ROTATED_1: &str = "findings-spool.jsonl.1";
@@ -21,15 +22,19 @@ const FINDINGS_ROTATED_2: &str = "findings-spool.jsonl.2";
 
 pub(crate) fn append_daemon_finding(
     state_dir: &Path,
+    dir_trust: DirTrust,
     finding: &grdr_model::Finding,
 ) -> Result<(), String> {
     let line = serde_json::to_vec(finding).map_err(|e| format!("encode finding: {e}"))?;
     let eng_dir = engine_state_dir(state_dir);
-    ensure_dir_secure(&eng_dir, false)?;
-    append_finding_jsonl(&eng_dir, &scrub_p8_json_bytes(&line))
+    append_finding_jsonl(&eng_dir, dir_trust, &scrub_p8_json_bytes(&line))
 }
 
-pub(crate) fn append_finding_jsonl(eng_dir: &Path, payload: &[u8]) -> Result<(), String> {
+pub(crate) fn append_finding_jsonl(
+    eng_dir: &Path,
+    dir_trust: DirTrust,
+    payload: &[u8],
+) -> Result<(), String> {
     let (line_cap, log_cap) = finding_line_and_log_caps()?;
     if payload.is_empty() || payload.len() > line_cap {
         return Err(format!(
@@ -39,7 +44,7 @@ pub(crate) fn append_finding_jsonl(eng_dir: &Path, payload: &[u8]) -> Result<(),
     if payload.contains(&b'\n') || payload.contains(&b'\r') {
         return Err("finding payload contains disallowed newline byte".to_owned());
     }
-    ensure_dir_secure(eng_dir, false)?;
+    ensure_dir_secure(eng_dir, false, dir_trust)?;
     let path = eng_dir.join(FINDINGS_LOG_FILE_NAME);
     check_no_ancestor_symlinks(&path).map_err(|e| e.to_string())?;
     rotate_finding_logs_if_full(eng_dir, &path, log_cap)?;

@@ -7,6 +7,7 @@ This crate is internal. It ships inside the Guardrails daemon and is not a libra
 ## What it does
 
 - **Sees agent activity.** It loads a small set of kernel programs that report process starts (with the command line and the namespaces), file opens, network connects and attempts to tamper with Guardrails itself. Each report is tied to the agent session that caused it.
+- **Keeps working without the kernel programs.** On a host that cannot load them it reads `/proc` and tells processes apart by process id and start time, so a reused process id is reported as the new process it is.
 - **Blocks what policy denies, where the host can.** On a host with the BPF LSM it denies file, exec, socket and signal actions synchronously. Without the BPF LSM it still controls network connects through cgroup programs and holds opens of protected files through fanotify. It tells you which of these it could turn on (`grdr doctor`).
 - **Holds an action for approval only inside an agent session.** A file open outside a session is never delayed.
 - **Keeps agent traffic on named destinations.** An agent connects only to the addresses its policy allows, either listed directly or reached through a domain name your policy allows for that session.

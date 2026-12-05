@@ -39,6 +39,9 @@ pub struct UnixPeerClaims {
     pub has_pidfd: bool,
     pub peer_started_at_ticks: Option<u64>,
     pub local_peertoken_verified: bool,
+    /// The OS login session the peer belongs to (macOS `audit_session_id`, Linux audit
+    /// `sessionid`), when the kernel reports one.
+    pub logon_session: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +50,8 @@ pub struct WindowsPeerClaims {
     pub peer_sid: String,
     pub integrity_rid: u32,
     pub is_app_container: bool,
+    /// The Terminal Services session of the client's token, read while impersonating it.
+    pub logon_session: Option<u32>,
     pub thread_token_open_as_self: bool,
     pub peer_started_at_100ns: Option<u64>,
     pub server_pid_from_pipe: Option<u32>,
@@ -72,6 +77,7 @@ pub struct VerifiedPeer {
     pid: Option<u32>,
     windows_sid: Option<String>,
     integrity_rid: Option<u32>,
+    logon_session: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,18 +175,20 @@ impl VerifiedPeer {
             pid: None,
             windows_sid: None,
             integrity_rid: None,
+            logon_session: None,
         }
     }
 
     #[must_use]
-    pub(crate) const fn unix(profile: Profile, uid: u32, gid: u32, pid: Option<u32>) -> Self {
+    pub(crate) const fn unix(profile: Profile, unix: &UnixPeerClaims) -> Self {
         Self {
             profile,
-            uid: Some(uid),
-            gid: Some(gid),
-            pid,
+            uid: Some(unix.uid),
+            gid: Some(unix.gid),
+            pid: unix.pid,
             windows_sid: None,
             integrity_rid: None,
+            logon_session: unix.logon_session,
         }
     }
 
@@ -193,6 +201,7 @@ impl VerifiedPeer {
             pid: Some(win.pid),
             windows_sid: Some(win.peer_sid.clone()),
             integrity_rid: Some(win.integrity_rid),
+            logon_session: win.logon_session,
         }
     }
 
@@ -224,6 +233,11 @@ impl VerifiedPeer {
     #[must_use]
     pub const fn integrity_rid(&self) -> Option<u32> {
         self.integrity_rid
+    }
+
+    #[must_use]
+    pub const fn logon_session(&self) -> Option<u32> {
+        self.logon_session
     }
 }
 

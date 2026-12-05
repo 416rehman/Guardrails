@@ -12,6 +12,7 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::ipc_server::adopt_service_listener;
 use crate::peer_transport::{AuthContext, IpcServerError, server_identity_policy};
+use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 
 struct OwnedUnixSocket {
     path: std::path::PathBuf,
@@ -23,6 +24,8 @@ pub struct BoundEndpoint {
     pub auth: AuthContext,
     pub endpoint_label: String,
     owned_sock: Option<OwnedUnixSocket>,
+    /// Set when an inherited listener sat at the wrong path and was refused.
+    pub adoption_gap: Option<SensorReport>,
     pub acceptor: grdr_ipc_os::unix_domain::UnixDomainAcceptor,
 }
 
@@ -55,7 +58,21 @@ pub fn bind_platform_endpoint(
         .clone()
         .ok_or_else(|| IpcServerError::Failed("missing Unix socket endpoint path".to_string()))?;
 
-    let (acceptor, owned_sock) = if let Some(listener) = adopt_service_listener(service)? {
+    let (adopted, adoption_gap) = match adopt_service_listener(service)? {
+        Some(listener) => match check_adopted_listener_path(&listener, &sock_path) {
+            Ok(()) => (Some(listener), None),
+            Err(gap) => {
+                tracing::error!(
+                    service = ?service,
+                    "refused inherited listener: its path differs from the resolved endpoint"
+                );
+                (None, Some(gap))
+            }
+        },
+        None => (None, None),
+    };
+
+    let (acceptor, owned_sock) = if let Some(listener) = adopted {
         let acc = UnixDomainAcceptor::from_listener(
             listener,
             LocalEndpointAddress::UnixSocket {
@@ -112,8 +129,40 @@ pub fn bind_platform_endpoint(
         },
         endpoint_label: format!("{:?}", service),
         owned_sock,
+        adoption_gap,
         acceptor,
     })
+}
+
+/// An inherited (launchd or systemd) listener is served only when it sits at the path every client
+/// resolves. Otherwise hooks would connect to a path nothing serves, so it is refused and the gap
+/// is reported in Status.
+pub(crate) fn check_adopted_listener_path(
+    listener: &std::os::unix::net::UnixListener,
+    expected: &std::path::Path,
+) -> Result<(), SensorReport> {
+    let found = listener
+        .local_addr()
+        .ok()
+        .and_then(|addr| addr.as_pathname().map(std::path::Path::to_path_buf));
+    if found.as_deref() == Some(expected) {
+        return Ok(());
+    }
+    let detail = format!(
+        "GRDR-DAEMON-0002: inherited listener at {} but clients resolve {}",
+        found.as_deref().map_or_else(
+            || "an unnamed address".to_owned(),
+            |p| p.display().to_string()
+        ),
+        expected.display()
+    );
+    Err(SensorReport::new(
+        "ipc-endpoint",
+        SensorCoverage::Reduced(SensorReason::with_detail(
+            SensorReasonCode::AdoptedListenerPathMismatch,
+            &detail,
+        )),
+    ))
 }
 
 fn prepare_unix_socket_parent(
@@ -199,6 +248,32 @@ fn prepare_unix_socket_parent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inherited_listener_at_another_path_is_refused_with_a_coded_gap() {
+        let root = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-adopt-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir_all(&root).expect("create dir");
+        let actual = root.join("launchd.sock");
+        let expected = root.join("decide.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&actual).expect("bind");
+
+        let gap = check_adopted_listener_path(&listener, &expected).expect_err("refused");
+        assert_eq!(gap.source, "ipc-endpoint");
+        let SensorCoverage::Reduced(reason) = &gap.coverage else {
+            assert!(matches!(gap.coverage, SensorCoverage::Reduced(_)));
+            return;
+        };
+        assert_eq!(reason.code, SensorReasonCode::AdoptedListenerPathMismatch);
+        assert_eq!(
+            crate::sensor_health::degraded_reason(std::slice::from_ref(&gap)).as_deref(),
+            Some("sensor-reduced:ipc-endpoint:adopted_listener_path_mismatch")
+        );
+        assert!(check_adopted_listener_path(&listener, &actual).is_ok());
+
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn bound_endpoint_drop_preserves_replaced_socket_inode() {

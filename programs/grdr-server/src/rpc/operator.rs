@@ -8,17 +8,29 @@ use axum::response::Response;
 
 use grdr_model::proto_conv::key_to_proto;
 use grdr_proto::api::operator::{
-    ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, GetDeploymentHealthRequest,
-    GetDeploymentHealthResponse, GetOperatorStateRequest, ListDeploymentKeysRequest,
-    ListDeploymentKeysResponse, ResetTargetBreakerRequest, ResetTargetBreakerResponse,
-    RollbackConfigRevisionRequest, RollbackConfigRevisionResponse, RunBackupDrillRequest,
-    RunBackupDrillResponse, RunUpgradePreflightRequest, StageConfigRevisionRequest,
-    StageConfigRevisionResponse,
+    ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, ApproveServerCertificateSwitchRequest,
+    ApproveServerCertificateSwitchResponse, GetDeploymentHealthRequest,
+    GetDeploymentHealthResponse, GetOperatorStateRequest, GetServerCertificateRotationRequest,
+    GetServerCertificateRotationResponse, ListDeploymentKeysRequest, ListDeploymentKeysResponse,
+    ResetTargetBreakerRequest, ResetTargetBreakerResponse, RollbackConfigRevisionRequest,
+    RollbackConfigRevisionResponse, RunBackupDrillRequest, RunBackupDrillResponse,
+    RunUpgradePreflightRequest, ServerCertificateRotation, StageConfigRevisionRequest,
+    StageConfigRevisionResponse, UnconfirmedDevice,
 };
 use grdr_proto::common::CollectionKind;
 
+use crate::aip::pagination::OrderSpec;
 use crate::bff::OperatorBrowser;
-use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+};
+use crate::store::tls_pins::RotationProgress;
+
+const UNCONFIRMED_SORT: &[&str] = &["reported_at", "device_id"];
+const UNCONFIRMED_DEFAULT_ORDER: OrderSpec = OrderSpec {
+    field: "reported_at",
+    desc: false,
+};
 use crate::store::{AppState, OperatorView};
 
 pub async fn get_deployment_health(
@@ -219,4 +231,93 @@ pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Bo
         },
     )
     .await
+}
+
+pub async fn get_server_certificate_rotation(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
+        state,
+        request,
+        |state, auth, req: GetServerCertificateRotationRequest| async move {
+            let progress = state.server_certificate_rotation()?;
+            let rotation = rotation_to_proto(&progress);
+            let (page, rev) = page_collection_ctx(
+                &state,
+                &auth,
+                progress.unconfirmed,
+                PageParams {
+                    page_size: req.page_size,
+                    page_token: &req.page_token,
+                    filter: "",
+                    order_by: "",
+                },
+                CollectionPageSpec {
+                    collection: CollectionKind::OperatorState,
+                    method: "GetServerCertificateRotation",
+                    allowed_filters: &[],
+                    allowed_sort: UNCONFIRMED_SORT,
+                    default_order: UNCONFIRMED_DEFAULT_ORDER,
+                },
+            )?;
+            Ok((
+                GetServerCertificateRotationResponse {
+                    rotation: Some(rotation),
+                    unconfirmed_devices: page
+                        .items
+                        .into_iter()
+                        .map(|device| UnconfirmedDevice {
+                            device_id: device.device_id,
+                            reported_at: device
+                                .reported_at
+                                .map(|at| at.to_string())
+                                .unwrap_or_default(),
+                        })
+                        .collect(),
+                    page_info: Some(page.page_info),
+                },
+                Some(rev),
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn approve_server_certificate_switch(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
+        state,
+        request,
+        |state, auth, req: ApproveServerCertificateSwitchRequest| async move {
+            let progress = state
+                .approve_server_certificate_switch(&req.next_pin, &auth)
+                .await?;
+            state.bump_revision(CollectionKind::OperatorState);
+            state.bump_revision(CollectionKind::AuditEvents);
+            Ok((
+                ApproveServerCertificateSwitchResponse {
+                    rotation: Some(rotation_to_proto(&progress)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+fn rotation_to_proto(progress: &RotationProgress) -> ServerCertificateRotation {
+    ServerCertificateRotation {
+        serving_pin: progress.serving_pin.clone().unwrap_or_default(),
+        next_pin: progress.next_pin.clone().unwrap_or_default(),
+        pinning_devices: progress.pinning_devices,
+        confirmed_devices: progress.confirmed_devices,
+        required_devices: progress.required_devices,
+        switch_approved: progress.switch_approved,
+        unreported_devices: progress.unreported_devices,
+    }
 }

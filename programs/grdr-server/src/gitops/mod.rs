@@ -17,6 +17,8 @@ pub mod types;
 #[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
+mod operations_pg_tests;
+#[cfg(test)]
 mod rollout_race_tests;
 #[cfg(test)]
 mod step_up_tests;
