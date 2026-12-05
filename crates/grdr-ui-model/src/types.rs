@@ -418,6 +418,9 @@ pub struct SettingsVm {
     pub active_grants: Vec<ActiveGrantVm>,
     pub pending_widening: Option<WideningProposalVm>,
     pub pause_state: PauseState,
+    /// Daemon-reported state that held when the confirmation began; a background refresh keeps
+    /// `PendingConfirm` until the daemon reports something else.
+    pub pause_confirm_from: Option<PauseState>,
     pub last_sync_label: String,
 }
 
