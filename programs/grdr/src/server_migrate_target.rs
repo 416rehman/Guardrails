@@ -6,8 +6,8 @@ use std::sync::Arc;
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
 use grdr_ports::{
-    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, ProfileKind, SingleCtx,
-    TenantCtx,
+    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OutboxImportPort,
+    ProfileKind, SingleCtx, TenantCtx,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
@@ -50,6 +50,9 @@ pub(super) struct Targets {
     /// The database's lease table, through which the import fences off cluster servers.
     pub(super) leases: Arc<dyn JobPort>,
     pub(super) bus: Option<NatsJetStreamBus>,
+    /// The shared outbox, sealed under the cluster's outbox key; set when the source outbox
+    /// holds anything to move.
+    pub(super) outbox: Option<Arc<dyn OutboxImportPort>>,
 }
 
 /// The deployment-scoped lease this run holds while it writes.
@@ -152,6 +155,7 @@ pub(super) fn connect(
         leases: relational.clone(),
         relational,
         bus,
+        outbox: None,
     })
 }
 

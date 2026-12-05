@@ -19,6 +19,7 @@ pub(crate) struct TargetFlags {
     pub(crate) object_store_dir: Option<PathBuf>,
     pub(crate) postgres_dsn: Option<String>,
     pub(crate) nats_url: Option<String>,
+    pub(crate) outbox_key_file: Option<PathBuf>,
 }
 
 /// The target cluster, read from its boot configuration when one is given so the migration
@@ -31,6 +32,7 @@ pub(crate) struct TargetSettings {
     pub(crate) bus_url: Option<String>,
     pub(crate) bus_credentials: Option<Zeroizing<String>>,
     pub(crate) ca_pem: Option<String>,
+    pub(crate) outbox_key_file: Option<PathBuf>,
 }
 
 pub(crate) fn resolve_target(
@@ -47,6 +49,7 @@ pub(crate) fn resolve_target(
             bus_url: flags.nats_url,
             bus_credentials: None,
             ca_pem: None,
+            outbox_key_file: flags.outbox_key_file,
         });
     };
     let env = |name: &str| std::env::var(name).ok();
@@ -87,6 +90,12 @@ pub(crate) fn resolve_target(
         boot.bus_url.clone(),
         |a, b| a.trim() == b.trim(),
     )?;
+    let outbox_key_file = agree(
+        "--outbox-key-file",
+        flags.outbox_key_file,
+        boot.outbox_key_file.clone(),
+        |a, b| same_dir(a, b),
+    )?;
     Ok(TargetSettings {
         profile,
         data_dir,
@@ -95,6 +104,7 @@ pub(crate) fn resolve_target(
         bus_url,
         bus_credentials: refs.bus_credentials,
         ca_pem: refs.ca_pem,
+        outbox_key_file,
     })
 }
 
@@ -151,6 +161,7 @@ mod tests {
                 object_store_dir: Some(PathBuf::from("objects")),
                 postgres_dsn: Some("postgres://grdr@db/grdr".into()),
                 nats_url: None,
+                outbox_key_file: None,
             },
         )
         .unwrap();

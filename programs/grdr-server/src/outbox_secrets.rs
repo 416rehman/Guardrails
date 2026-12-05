@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use grdr_crypto::{encode_lower_hex, fill_random, sha256_hex};
+use grdr_crypto::{encode_lower_hex, fill_random};
 use grdr_identity::keystore::OsKeystore;
 use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_identity::secret_store::SecretStore;
@@ -19,17 +19,17 @@ use grdr_ports::OrgId;
 use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
 use crate::store::StorageBackend;
 
-pub(crate) const KEYSTORE_REF_STORE: &str = "keystore";
+pub(crate) use grdr_server_config::outbox_keystore::KEYSTORE_REF_STORE;
+use grdr_server_config::outbox_keystore::{
+    KEYSTORE_ENTROPY, KEYSTORE_NAMESPACE, keystore_key, org_digest,
+};
 pub(crate) const ENV_REF_STORE: &str = "env";
 pub(crate) const OPENBAO_REF_STORE: &str = "openbao";
 const OPENBAO_URL_ENV: &str = "GRDR_OPENBAO_URL";
 const OPENBAO_TOKEN_ENV: &str = "GRDR_OPENBAO_TOKEN";
 const OPENBAO_KV_MOUNT_ENV: &str = "GRDR_OPENBAO_KV_MOUNT";
 const DEFAULT_OPENBAO_KV_MOUNT: &str = "secret";
-const KEYSTORE_NAMESPACE: &str = "grdr-outbox";
-const KEYSTORE_ENTROPY: &[u8] = b"grdr-outbox-secrets";
 const KEYSTORE_SUBDIR: &str = grdr_server_config::state_layout::OUTBOX_SECRETS_DIR;
-const ORG_DIGEST_HEX_CHARS: usize = 32;
 const ENV_SECRET_PREFIX: &str = "GRDR_OUTBOX_SECRET";
 const MAX_SECRET_KEY_CHARS: usize = 64;
 const PROBE_KEY_PREFIX: &str = "outbox-probe-";
@@ -194,17 +194,6 @@ pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
         } => vec![access_key_id, secret_access_key],
         _ => Vec::new(),
     }
-}
-
-fn org_digest(org: &OrgId) -> String {
-    sha256_hex(org.as_str().as_bytes())
-        .chars()
-        .take(ORG_DIGEST_HEX_CHARS)
-        .collect()
-}
-
-fn keystore_key(org: &OrgId, key: &str) -> String {
-    format!("{}.{key}", org_digest(org))
 }
 
 fn env_secret_name(org: &OrgId, key: &str) -> String {
@@ -385,6 +374,30 @@ mod tests {
     }
 
     #[test]
+    fn untyped_settings_name_the_same_secret_references_as_the_typed_sink() {
+        for sink in [
+            r#"{"kind":"splunk_hec","secret_ref":{"key":"hec","store":"keystore"},"index":"main"}"#,
+            r#"{"kind":"object_storage","access_key_id":{"key":"ak","store":"keystore"},"secret_access_key":{"key":"sk","store":"env"},"region":"eu"}"#,
+            r#"{"kind":"webhook_ed25519"}"#,
+            r#"{"kind":"notification","channel":"signed_webhook","routing_key_secret":{"key":"rk","store":"env"},"signing":{"primary":{"scheme":"v1a_ed25519","secret_ref":{"key":"p","store":"keystore"}},"previous":{"key":{"scheme":"v1_hmac_sha256","secret_ref":{"key":"o","store":"openbao"}},"expires_at":"2030-01-01T00:00:00Z"}}}"#,
+            r#"{"kind":"notification","channel":"slack","routing_key_secret":null,"signing":null}"#,
+            r#"{"kind":"smtp_smart_host","config":{"host":"mail.example","port":587,"ehlo_domain":"grdr.example","tls":"start_tls","auth":{"scheme":"plain","username":"u","secret_ref":{"key":"pw","store":"keystore"}},"dkim_signing_enabled":false}}"#,
+            r#"{"kind":"smtp_smart_host","config":{"host":"mail.example","port":587,"ehlo_domain":"grdr.example","tls":"start_tls","auth":{"scheme":"login","username":"u","secret_ref":{"key":"pw","store":"env"}},"dkim_signing_enabled":false}}"#,
+            r#"{"kind":"smtp_smart_host","config":{"host":"mail.example","port":587,"ehlo_domain":"grdr.example","tls":"start_tls","auth":{"scheme":"none"},"dkim_signing_enabled":false}}"#,
+        ] {
+            let spec: OutboxDestinationSpec = serde_json::from_str(&format!(
+                r#"{{"destination_id":"d","endpoint_url":"https://sink.example","host_constraints":[],"paused":false,"sink_kind":{sink}}}"#
+            ))
+            .expect("spec");
+            let mut typed: Vec<SecretRef> = secret_refs(&spec).into_iter().cloned().collect();
+            let mut untyped = SecretRef::all_in(&serde_json::to_value(&spec).expect("value"));
+            typed.sort_by(|a, b| a.key.cmp(&b.key));
+            untyped.sort_by(|a, b| a.key.cmp(&b.key));
+            assert_eq!(typed, untyped, "{sink}");
+        }
+    }
+
+    #[test]
     fn environment_keys_are_scoped_to_the_organisation() {
         let a = OrgId::new("acme.prod").expect("org");
         let b = OrgId::new("acme").expect("org");
@@ -393,13 +406,5 @@ mod tests {
         assert_ne!(a_env.to_ascii_uppercase(), b_env.to_ascii_uppercase());
         assert_ne!(env_secret_name(&b, &a_env), a_env);
         assert_ne!(env_secret_name(&a, "PATH"), "PATH");
-    }
-
-    #[test]
-    fn keystore_keys_cannot_collide_across_organisations() {
-        let a = OrgId::new("acme.prod").expect("org");
-        let b = OrgId::new("acme").expect("org");
-        assert_ne!(keystore_key(&a, "token"), keystore_key(&b, "prod.token"));
-        assert!(keystore_key(&a, "token").len() <= 128);
     }
 }

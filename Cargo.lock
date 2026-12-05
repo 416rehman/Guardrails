@@ -2959,6 +2959,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "jiff 1.1.0",
+ "serde_json",
  "uuid",
 ]
 

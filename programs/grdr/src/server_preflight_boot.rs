@@ -145,7 +145,7 @@ impl PreflightArgs {
         let boot = self.resolve_boot(env)?;
         boot.validate_server_support()?;
         if let Some(path) = boot.outbox_key_file.as_deref() {
-            check_outbox_key_file(path)?;
+            read_outbox_key(path)?;
         }
         let references = boot.resolve_references(
             self.postgres_dsn.clone().map(Zeroizing::new),
@@ -237,7 +237,8 @@ pub(crate) fn verify_boot_file_trust(
     })
 }
 
-fn check_outbox_key_file(path: &Path) -> Result<(), CodedError> {
+/// The cluster's shared outbox key: a private file of exactly 32 raw bytes.
+pub(crate) fn read_outbox_key(path: &Path) -> Result<grdr_crypto::AeadKey, CodedError> {
     const OUTBOX_KEY_LEN_BYTES: usize = 32;
     let file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|err| {
         CodedError::new(
@@ -265,7 +266,13 @@ fn check_outbox_key_file(path: &Path) -> Result<(), CodedError> {
             "Provision a 32-byte shared outbox key file on every replica.",
         ));
     }
-    Ok(())
+    grdr_crypto::AeadKey::try_from_slice(&raw).map_err(|err| {
+        CodedError::new(
+            CODE_BOOT_CONFIG_INVALID,
+            format!("storage.outbox.key_file {}: {err}", path.display()),
+            "Provision a 32-byte shared outbox key file on every replica.",
+        )
+    })
 }
 
 #[cfg(test)]
