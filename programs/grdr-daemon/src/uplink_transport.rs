@@ -10,8 +10,8 @@ use grdr_wire::device_request::{MAX_TRANSPORT_CERT_LIFETIME_S, TransportKeyCerti
 use grdr_wire::frame::WirePayload;
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::UplinkCommandFrame;
-use serde::Deserialize;
-use zeroize::Zeroizing;
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::enrolment_record::read_trusted_file;
 use crate::receipt_audit::now_wall_checked;
@@ -20,7 +20,7 @@ use crate::supervisor::SupervisorError;
 use crate::supervisor::child_link::ChildLink;
 use crate::types::ChildSlot;
 
-const UPLINK_CONFIG_FILE: &str = "uplink-config.json";
+pub(crate) const UPLINK_CONFIG_FILE: &str = "uplink-config.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UplinkOrigin {
@@ -42,11 +42,21 @@ pub(crate) struct UplinkSession {
     lease: Arc<Mutex<TransportLease>>,
 }
 
-#[derive(Deserialize)]
-struct EnrolmentAuth {
-    server_url: Option<String>,
-    deployment_id: Option<String>,
-    enroll_token: Option<String>,
+/// The one-time enrolment key the uplink presents when the server has not admitted the device,
+/// bound to the fleet it was issued for.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct EnrolmentAuth {
+    pub(crate) server_url: Option<String>,
+    pub(crate) deployment_id: Option<String>,
+    pub(crate) enroll_token: Option<String>,
+}
+
+impl Drop for EnrolmentAuth {
+    fn drop(&mut self) {
+        if let Some(token) = self.enroll_token.as_mut() {
+            token.zeroize();
+        }
+    }
 }
 
 impl UplinkSession {
@@ -141,16 +151,12 @@ fn token_for_origin(
     raw: &str,
     origin: &UplinkOrigin,
 ) -> Result<Option<Zeroizing<String>>, SupervisorError> {
-    let EnrolmentAuth {
-        server_url,
-        deployment_id,
-        enroll_token,
-    } = serde_json::from_str(raw)
+    let mut auth: EnrolmentAuth = serde_json::from_str(raw)
         .map_err(|_| transport_error("invalid uplink enrollment configuration".into()))?;
-    let token = enroll_token.map(Zeroizing::new);
+    let token = auth.enroll_token.take().map(Zeroizing::new);
     Ok(token.filter(|token| {
-        server_url.as_deref() == Some(origin.server_url.as_str())
-            && deployment_id.as_deref() == Some(origin.deployment_id.as_str())
+        auth.server_url.as_deref() == Some(origin.server_url.as_str())
+            && auth.deployment_id.as_deref() == Some(origin.deployment_id.as_str())
             && !token.trim().is_empty()
     }))
 }

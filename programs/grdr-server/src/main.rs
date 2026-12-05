@@ -19,6 +19,7 @@ mod device_auth;
 mod device_auth_hardening_tests;
 #[cfg(test)]
 mod device_auth_tests;
+mod enrolment_verify;
 mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
@@ -266,6 +267,10 @@ async fn main() -> ExitCode {
     };
     state.ephemeral_outbox = args.ephemeral_outbox;
     state.outbox_key_file = boot.outbox_key_file.clone();
+    state.device_endpoint = crate::store::DeviceEndpoint {
+        origin: boot.public_url_https().map(str::to_owned),
+        tls_anchors: ca_pem.as_deref().map(str::to_owned),
+    };
     if args.apply_outbox_config {
         return match state.apply_shared_outbox_config().await {
             Ok(()) => ExitCode::SUCCESS,

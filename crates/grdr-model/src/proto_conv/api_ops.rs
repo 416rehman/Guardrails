@@ -157,6 +157,8 @@ pub fn deployment_key_to_proto(k: &DeploymentKey) -> api_pb::inventory::Deployme
         created_at: k.created_at.clone(),
         expires_at: k.expires_at.clone(),
         created_by: k.created_by.clone(),
+        requires_approval: k.requires_approval,
+        readers: k.readers.clone(),
     }
 }
 

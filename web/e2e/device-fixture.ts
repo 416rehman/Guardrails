@@ -23,7 +23,10 @@ function deviceKey() {
   };
 }
 
-export async function enrolTestDevice(request: APIRequestContext) {
+export async function enrolTestDevice(
+  request: APIRequestContext,
+  opts: { hostname?: string; requiresApproval?: boolean } = {},
+) {
   const deploymentId = process.env.GRDR_E2E_DEPLOYMENT_ID?.trim();
   if (!deploymentId) {
     throw new Error("GRDR_E2E_DEPLOYMENT_ID is required to enrol the Playwright device");
@@ -36,7 +39,7 @@ export async function enrolTestDevice(request: APIRequestContext) {
   const transport = deviceKey();
   const idHash = createHash("sha256").update(identity.publicKeyB64).digest("hex");
   const id = `dev-${idHash.slice(0, 24)}`;
-  const hostname = "trace-test-device";
+  const hostname = opts.hostname ?? "trace-test-device";
   const now = Math.floor(Date.now() / 1000);
   const certificate = {
     cert_version: 1,
@@ -105,6 +108,7 @@ export async function enrolTestDevice(request: APIRequestContext) {
     installProfile: "user",
     maxUses: 1,
     ttlDays: 1,
+    requiresApproval: opts.requiresApproval ?? false,
   });
   if (typeof key.plaintextToken !== "string" || !key.plaintextToken) {
     throw new Error("The server did not issue a fixture enrolment token");

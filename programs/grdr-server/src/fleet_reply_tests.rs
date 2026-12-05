@@ -228,6 +228,7 @@ impl Device {
             device_public_key: None,
             last_refusal,
             server_tls: None,
+            leaving: false,
         })
         .expect("request json");
         let headers = self.endpoint.headers(CHECKIN_PATH, &body);

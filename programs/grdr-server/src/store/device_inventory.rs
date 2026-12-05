@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest, DeviceCheckinResponse,
@@ -113,6 +114,16 @@ impl AppState {
             last_refusal,
         };
 
+        let enrolment = match self.device_enrolment(&guard, &device_id, req.leaving) {
+            Ok(enrolment) => enrolment,
+            Err(err) => {
+                if let Some(rollback) = &rollback {
+                    let _ = self.revert_endpoint_enrolment(&device_id, rollback);
+                }
+                return Err(err);
+            }
+        };
+        let admitted = enrolment.admission == DeviceAdmission::Admitted;
         let trusted_keys = self.trusted_keys();
         let server_tls = req.server_tls;
         if let Some(storage) = &self.storage
@@ -182,6 +193,7 @@ impl AppState {
                 guard
                     .packs
                     .iter()
+                    .filter(|_| admitted)
                     .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
                     .cloned()
                     .collect(),
@@ -189,7 +201,8 @@ impl AppState {
                     .grants
                     .iter()
                     .filter(|g| {
-                        g.is_active(now)
+                        admitted
+                            && g.is_active(now)
                             && grant_applies_to(g, &device_id)
                             && verify_grant(g, &trusted_keys) == SignatureStatus::Verified
                     })
@@ -223,6 +236,7 @@ impl AppState {
             server_time: now,
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
+            enrolment: Some(enrolment),
         })
     }
 }

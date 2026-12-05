@@ -25,6 +25,47 @@ pub const OUTBOX_SECRETS_DIR: &str = "outbox-secrets";
 /// Outbox tables holding operator state that a cluster outbox cannot take over yet.
 pub const OUTBOX_OPERATOR_TABLES: &[&str] =
     &["outbox_destination", "outbox_dlq", "outbox_org_egress"];
+/// The longest deployment id a server writes or accepts.
+const MAX_DEPLOYMENT_ID_CHARS: usize = 128;
+
+/// The deployment id that devices pin, generated once and kept in `dir` beside the signing key.
+/// `grdr server init` creates it to sign the enrolment file and the server reads the same file.
+pub fn load_or_create_deployment_id(dir: &Path) -> Result<String, String> {
+    let path = dir.join(DEPLOYMENT_ID_FILE);
+    let mut random = [0_u8; 16];
+    grdr_crypto::fill_random(&mut random).map_err(|e| e.to_string())?;
+    let suffix = grdr_crypto::encode_lower_hex(&random);
+    let id = format!("dep-{suffix}");
+    let staged = dir.join(format!("{DEPLOYMENT_ID_FILE}.{suffix}"));
+    fs::write(&staged, id.as_bytes()).map_err(|e| e.to_string())?;
+    let linked = fs::hard_link(&staged, &path);
+    let _ = fs::remove_file(&staged);
+    match linked {
+        Ok(()) => Ok(id),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let stored = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let id = stored.trim().to_owned();
+            if is_deployment_id(&id) {
+                Ok(id)
+            } else {
+                Err(format!(
+                    "{} holds an unusable deployment id",
+                    path.display()
+                ))
+            }
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn is_deployment_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_DEPLOYMENT_ID_CHARS
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// Subdirectories of `server.data_dir` when no object-store directory is configured.
 pub const CLUSTER_STATE_SUBDIR: &str = "state";
 pub const CLUSTER_OBJECTS_SUBDIR: &str = "blobs";

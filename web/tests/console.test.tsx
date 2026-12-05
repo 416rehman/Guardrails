@@ -500,6 +500,8 @@ function installFetchMock(opts?: {
           created_at: "2026-11-24T10:00:00Z",
           expires_at: "2026-12-24T10:00:00Z",
           created_by: "console-operator",
+          requires_approval: true,
+          readers: ["security@acme.dev"],
         },
         plaintext_token: "grdr_wk_fin123456789abcdef",
       };
@@ -657,6 +659,8 @@ const connectFixture: ConnectConfigResponse = {
       created_at: "2026-11-01T00:00:00Z",
       expires_at: "2026-12-01T00:00:00Z",
       created_by: "maya.chen@acme.dev",
+      requires_approval: false,
+      readers: [],
     },
   ],
   otlp: {
@@ -901,9 +905,22 @@ describe("Console and Operator Plane workflows", () => {
       expect(screen.getByText(/Package as .intunewin/)).toBeTruthy();
     });
 
+    fireEvent.click(screen.getByRole("switch", { name: "Approve each machine" }));
     fireEvent.click(screen.getByRole("button", { name: "Issue wave key" }));
     await waitFor(() => {
       expect(screen.getByText(/One-time wave key issued for Finance Pilot/)).toBeTruthy();
+    });
+    expect(
+      rpcCalls.find((c) => c.path === CONNECT_PATHS.createDeploymentKey)?.body.requiresApproval,
+    ).toBe(true);
+    await waitFor(() => {
+      expect(
+        rpcCalls.some(
+          (c) =>
+            c.path === CONNECT_PATHS.renderMdmConfig &&
+            c.body.enrolmentKey === "grdr_wk_fin123456789abcdef",
+        ),
+      ).toBe(true);
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));

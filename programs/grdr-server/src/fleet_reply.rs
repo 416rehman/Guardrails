@@ -20,8 +20,8 @@ use grdr_wire::WireError;
 use grdr_wire::checkin_reply::sign_checkin_reply;
 use grdr_wire::fleet_response::{
     HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
-    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, ResponseKeyCertificate, is_valid_rfc9421_token,
-    max_response_cert_lifetime_s, sign_response,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, ResponseKeyCertificate, max_response_cert_lifetime_s,
+    sign_response,
 };
 use grdr_wire::limits::embedded_limits;
 use jiff::Timestamp;
@@ -32,8 +32,6 @@ use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode, WireEncoding, encode_connect_error,
 };
 use crate::store::AppState;
-
-const DEPLOYMENT_ID_FILE: &str = grdr_server_config::state_layout::DEPLOYMENT_ID_FILE;
 
 /// Issues the response keys that sign check-in replies and signs each reply.
 pub(crate) struct FleetReplySigner {
@@ -202,28 +200,7 @@ pub(crate) fn load_or_create_deployment_id(dir: Option<&Path>) -> Result<String,
     let Some(dir) = dir else {
         return Ok(fresh());
     };
-    let path = dir.join(DEPLOYMENT_ID_FILE);
-    let staged = dir.join(format!("{DEPLOYMENT_ID_FILE}.{}", Uuid::now_v7().simple()));
-    let id = fresh();
-    std::fs::write(&staged, id.as_bytes()).map_err(|e| io_error(e.to_string()))?;
-    let linked = std::fs::hard_link(&staged, &path);
-    let _ = std::fs::remove_file(&staged);
-    match linked {
-        Ok(()) => Ok(id),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            let stored = std::fs::read_to_string(&path).map_err(|e| io_error(e.to_string()))?;
-            let id = stored.trim().to_owned();
-            if is_valid_rfc9421_token(&id) {
-                Ok(id)
-            } else {
-                Err(io_error(format!(
-                    "{} holds an unusable deployment id",
-                    path.display()
-                )))
-            }
-        }
-        Err(err) => Err(io_error(err.to_string())),
-    }
+    grdr_server_config::state_layout::load_or_create_deployment_id(dir).map_err(io_error)
 }
 
 pub(crate) async fn sign_checkin_response(
@@ -338,7 +315,11 @@ mod tests {
             load_or_create_deployment_id(None).expect("ephemeral"),
             load_or_create_deployment_id(None).expect("ephemeral")
         );
-        std::fs::write(dir.join(DEPLOYMENT_ID_FILE), "bad\"id").expect("corrupt");
+        std::fs::write(
+            dir.join(grdr_server_config::state_layout::DEPLOYMENT_ID_FILE),
+            "bad\"id",
+        )
+        .expect("corrupt");
         assert!(load_or_create_deployment_id(Some(&dir)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

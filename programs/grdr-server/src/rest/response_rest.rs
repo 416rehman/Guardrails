@@ -235,13 +235,18 @@ pub async fn create_deployment_key(
         return api_error_json_response(&err);
     }
     match state
-        .create_deployment_key(ModelCreateKeyReq {
-            label: req.label,
-            wave: req.wave,
-            install_profile: req.install_profile,
-            max_uses: req.max_uses,
-            ttl_days: req.ttl_days,
-        })
+        .create_deployment_key(
+            &auth.tenant_id,
+            ModelCreateKeyReq {
+                label: req.label,
+                wave: req.wave,
+                install_profile: req.install_profile,
+                max_uses: req.max_uses,
+                ttl_days: req.ttl_days,
+                requires_approval: req.requires_approval,
+                readers: req.readers,
+            },
+        )
         .await
     {
         Ok(out) => {

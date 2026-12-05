@@ -775,7 +775,8 @@ async fn connect_auth_rules_exports_keys_and_privacy_modes() {
 
 #[tokio::test]
 async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
-    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let mut state = AppState::init(StorageBackend::Memory, true).unwrap();
+    state.device_endpoint.origin = Some("https://grdr.example.test".into());
     let app = routes::build_router(state, None);
 
     // Connect config + deployment key + MDM + readiness
@@ -797,6 +798,8 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             install_profile: "enforced".into(),
             max_uses: 25,
             ttl_days: 30,
+            requires_approval: false,
+            readers: Vec::new(),
         },
     )
     .await;
@@ -810,11 +813,30 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             deployment_key_id: Some(key.id.clone()),
             include_browser_extension: true,
             update_authority: "managed".into(),
+            enrolment_key: String::new(),
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(mdm.payload.contains(&key.token_preview));
+    assert!(mdm.payload.contains("'join' 'https://grdr.example.test'"));
+    assert!(!mdm.payload.contains(&key.token_preview));
+    let (st, _): (_, serde_json::Value) = rpc_post_json(
+        &app,
+        "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
+        &RenderMdmConfigRequest {
+            format: mdm_format_to_proto(MdmFormat::IntuneWin32),
+            deployment_key_id: Some(key.id.clone()),
+            include_browser_extension: false,
+            update_authority: "managed".into(),
+            enrolment_key: "grdr_wk_not_this_key".into(),
+        },
+    )
+    .await;
+    assert_ne!(
+        st,
+        StatusCode::OK,
+        "an enrolment key must belong to the selected key"
+    );
 
     let (st, revoked): (_, RevokeDeploymentKeyResponse) = rpc_post_json(
         &app,

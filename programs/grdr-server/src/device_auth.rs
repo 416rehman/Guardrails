@@ -58,6 +58,16 @@ impl EndpointRequest {
             _sealed: (),
         })
     }
+
+    /// A request from a machine that is joining with `token`, as the enrolment path admits it.
+    #[cfg(test)]
+    pub(crate) fn joining_for_test(proof: DeviceRequestProof, token: &str) -> Self {
+        Self {
+            proof,
+            enrol_token: Some(Zeroizing::new(token.to_owned())),
+            _sealed: (),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,10 +320,17 @@ pub(crate) async fn require_device_proof(
     if !device_decision.allowed {
         return rate_limited_response(&device_decision, window_secs);
     }
+    let tenant_id = match state.app.endpoint_tenant(
+        &endpoint.proof.device_id,
+        endpoint.enrol_token.as_ref().map(|token| token.as_str()),
+    ) {
+        Ok(tenant_id) => tenant_id,
+        Err(err) => return encode_connect_error(encoding, &request_id, &ApiError::from(err)),
+    };
     parts.headers.remove(ENROL_TOKEN_HEADER);
     parts.extensions.insert(AuthContext {
         principal_id: endpoint.proof.device_id.clone(),
-        tenant_id: DEFAULT_TENANT.into(),
+        tenant_id,
         plane: AuthPlane::Device,
         scopes: vec![scope.to_owned()],
         confirmation: ConfirmAssertion::None,

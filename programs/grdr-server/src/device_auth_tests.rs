@@ -72,10 +72,20 @@ impl TestEndpoint {
         path: &str,
         body: &[u8],
     ) -> crate::device_auth::EndpointRequest {
+        crate::device_auth::EndpointRequest::from_test(state, self.proof(state, path, body))
+            .unwrap()
+    }
+
+    fn proof(
+        &self,
+        state: &AppState,
+        path: &str,
+        body: &[u8],
+    ) -> grdr_wire::device_request::DeviceRequestProof {
         let now = Timestamp::now().as_second();
         let headers = self.headers(path, body);
         let uri = format!("https://{HOST}{path}");
-        let proof = grdr_wire::device_request::SignedDeviceRequest {
+        grdr_wire::device_request::SignedDeviceRequest {
             target: grdr_wire::device_request::DeviceRequestTarget {
                 method: "POST",
                 uri: &uri,
@@ -90,8 +100,19 @@ impl TestEndpoint {
             signature: &headers.signature,
         }
         .verify(state.fleet_replies.deployment_id(), now)
-        .unwrap();
-        crate::device_auth::EndpointRequest::from_test(state, proof).unwrap()
+        .unwrap()
+    }
+
+    /// A verified request from this endpoint that presents `token` to join.
+    pub(crate) fn endpoint_request_with_token(
+        &self,
+        state: &AppState,
+        token: &str,
+    ) -> crate::device_auth::EndpointRequest {
+        crate::device_auth::EndpointRequest::joining_for_test(
+            self.proof(state, CHECKIN_PATH, b"{}"),
+            token,
+        )
     }
 
     pub(crate) fn report(&self, hostname: &str) -> Value {
@@ -167,13 +188,18 @@ pub(crate) fn request_with_proof(
 
 pub(crate) async fn deployment_key(state: &AppState, max_uses: u32) -> CreateDeploymentKeyResponse {
     state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "Fleet".into(),
-            wave: String::new(),
-            install_profile: "user".into(),
-            max_uses,
-            ttl_days: 1,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "Fleet".into(),
+                wave: String::new(),
+                install_profile: "user".into(),
+                max_uses,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .unwrap()
 }
@@ -382,7 +408,9 @@ async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
     expired.id = "key-expired".into();
     expired.expires_at = Timestamp::UNIX_EPOCH.to_string();
     let token = "test-expired-deployment-token";
-    state.issue_deployment_credential(&expired, token).unwrap();
+    state
+        .issue_deployment_credential(crate::auth::DEFAULT_TENANT, &expired, token)
+        .unwrap();
 
     let req = endpoint.request(ENROL_DEVICE_PATH, &endpoint.report("expired"), Some(token));
     assert_eq!(post(&app, req).await.0, StatusCode::FORBIDDEN);

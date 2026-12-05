@@ -98,17 +98,12 @@ fn read_record(state_dir: &Path) -> Result<Option<EnrolledLink>, String> {
         )
     })?;
     record.validate().map_err(|e| format!("{label}: {e}"))?;
-    Ok(match record {
-        DeviceLifecycleState::Standalone { .. } => None,
-        DeviceLifecycleState::Enrolled {
-            server_url,
-            fleet_trust,
-            ..
-        } => Some(EnrolledLink {
-            server_url,
-            trust: *fleet_trust,
-        }),
-    })
+    Ok(record
+        .server_link()
+        .map(|(server_url, trust)| EnrolledLink {
+            server_url: server_url.to_owned(),
+            trust: trust.clone(),
+        }))
 }
 
 /// Reads a regular, non-symlink file within `max_bytes` that passes the owner and mode trust
@@ -203,12 +198,12 @@ pub(crate) mod fixtures {
             server_url: server_url.to_owned(),
             profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
-            local_org_alias: "org_local_standalone".to_owned(),
+            local_org_alias: grdr_model::enrolment::LOCAL_ORG_ID.to_owned(),
             server_org_id: "org_test".to_owned(),
             readers: Vec::new(),
             locked_rules: Vec::new(),
+            admission: grdr_model::enrolment::DeviceAdmission::Admitted,
             backfill_audit: false,
-            enrolled_user: None,
             history_preserved_entries: 0,
             joined_at: Timestamp::UNIX_EPOCH,
             project_root_fingerprint: None,
@@ -221,7 +216,7 @@ pub(crate) mod fixtures {
         DeviceLifecycleState::Standalone {
             profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
-            local_org_id: "org_local_standalone".to_owned(),
+            local_org_id: grdr_model::enrolment::LOCAL_ORG_ID.to_owned(),
             history_preserved_entries: 0,
             updated_at: Timestamp::UNIX_EPOCH,
         }

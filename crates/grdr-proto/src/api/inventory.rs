@@ -64,6 +64,11 @@ pub struct DeploymentKey {
     #[prost(string, tag = "11")]
     #[serde(alias = "created_by")]
     pub created_by: String,
+    #[prost(bool, tag = "12")]
+    #[serde(alias = "requires_approval")]
+    pub requires_approval: bool,
+    #[prost(string, repeated, tag = "13")]
+    pub readers: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -205,6 +210,8 @@ pub struct DeviceCheckinRequest {
     #[prost(message, optional, tag = "15")]
     #[serde(alias = "server_tls")]
     pub server_tls: Option<ServerTlsReport>,
+    #[prost(bool, tag = "16")]
+    pub leaving: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -215,6 +222,21 @@ pub struct ServerTlsReport {
     #[prost(string, repeated, tag = "2")]
     #[serde(alias = "accepted_pins")]
     pub accepted_pins: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceEnrolment {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "org_id")]
+    pub org_id: String,
+    #[prost(string, tag = "2")]
+    pub admission: String,
+    #[prost(string, repeated, tag = "3")]
+    pub readers: Vec<String>,
+    #[prost(string, repeated, tag = "4")]
+    #[serde(alias = "locked_rules")]
+    pub locked_rules: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -286,6 +308,8 @@ pub struct DeviceCheckinResponse {
     #[prost(string, repeated, tag = "7")]
     #[serde(alias = "tls_pins")]
     pub tls_pins: Vec<String>,
+    #[prost(message, optional, tag = "8")]
+    pub enrolment: Option<DeviceEnrolment>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -437,6 +461,11 @@ pub struct CreateDeploymentKeyRequest {
     #[prost(uint32, tag = "5")]
     #[serde(alias = "ttl_days")]
     pub ttl_days: u32,
+    #[prost(bool, tag = "6")]
+    #[serde(alias = "requires_approval")]
+    pub requires_approval: bool,
+    #[prost(string, repeated, tag = "7")]
+    pub readers: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -478,6 +507,9 @@ pub struct RenderMdmConfigRequest {
     #[prost(string, tag = "4")]
     #[serde(alias = "update_authority")]
     pub update_authority: String,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "enrolment_key")]
+    pub enrolment_key: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -497,6 +529,62 @@ pub struct RenderMdmConfigResponse {
     #[serde(alias = "deployment_notes")]
     pub deployment_notes: Vec<String>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceAdmission {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(string, tag = "2")]
+    pub hostname: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "deployment_key_id")]
+    pub deployment_key_id: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "deployment_key_label")]
+    pub deployment_key_label: String,
+    #[prost(string, tag = "5")]
+    pub os: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListDeviceAdmissionsRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListDeviceAdmissionsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub admissions: Vec<DeviceAdmission>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveDeviceAdmissionRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveDeviceAdmissionResponse {
+    #[prost(message, optional, tag = "1")]
+    pub admission: Option<DeviceAdmission>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseDeviceRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseDeviceResponse {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

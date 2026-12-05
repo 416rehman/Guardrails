@@ -29,6 +29,18 @@ pub(crate) fn validate_enrolment(e: &EndpointEnrolmentLimits) -> Result<(), Limi
             1_000,
             120_000,
         ),
+        (
+            "endpoint.enrolment.join_timeout_ms",
+            e.join_timeout_ms,
+            5_000,
+            300_000,
+        ),
+        (
+            "endpoint.enrolment.join_checkin_interval_ms",
+            e.join_checkin_interval_ms,
+            500,
+            30_000,
+        ),
     ] {
         if !(min..=max).contains(&value) {
             return Err(LimitsError::InvalidBound {

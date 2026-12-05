@@ -10,12 +10,13 @@
 use std::collections::BTreeSet;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_model::enrolment::{DeviceAdmission, validate_server_fields};
 use grdr_model::proto_conv::{
     device_to_proto, grant_to_proto, key_to_proto, kill_switch_to_proto, pack_to_proto,
     proto_to_device, proto_to_grant, proto_to_key, proto_to_kill_switch, proto_to_pack,
     proto_to_spki_pins,
 };
-use grdr_model::{DeviceCheckinResponse, KeyPurpose, TrustedKeyInfo};
+use grdr_model::{DeviceCheckinResponse, DeviceEnrolment, KeyPurpose, TrustedKeyInfo};
 use grdr_proto::api::inventory as pb;
 
 use crate::WireError;
@@ -128,7 +129,43 @@ pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceChecki
         server_time: reply.server_time.to_string(),
         trusted_keys: reply.trusted_keys.iter().map(key_to_proto).collect(),
         tls_pins: reply.tls_pins.clone(),
+        enrolment: reply.enrolment.as_ref().map(|e| pb::DeviceEnrolment {
+            org_id: e.org_id.clone(),
+            admission: admission_name(e.admission).to_owned(),
+            readers: e.readers.clone(),
+            locked_rules: e.locked_rules.clone(),
+        }),
     }
+}
+
+const fn admission_name(admission: DeviceAdmission) -> &'static str {
+    match admission {
+        DeviceAdmission::Pending => "pending",
+        DeviceAdmission::Admitted => "admitted",
+        DeviceAdmission::Released => "released",
+    }
+}
+
+fn admission_from_name(name: &str) -> Result<DeviceAdmission, WireError> {
+    [
+        DeviceAdmission::Pending,
+        DeviceAdmission::Admitted,
+        DeviceAdmission::Released,
+    ]
+    .into_iter()
+    .find(|admission| admission_name(*admission) == name)
+    .ok_or_else(|| WireError::Codec("check-in reply admission is not known".into()))
+}
+
+fn decode_enrolment(raw: pb::DeviceEnrolment) -> Result<DeviceEnrolment, WireError> {
+    validate_server_fields(&raw.org_id, &raw.readers, &raw.locked_rules)
+        .map_err(|e| WireError::Codec(format!("check-in reply enrolment invalid: {e}")))?;
+    Ok(DeviceEnrolment {
+        admission: admission_from_name(&raw.admission)?,
+        org_id: raw.org_id,
+        readers: raw.readers,
+        locked_rules: raw.locked_rules,
+    })
 }
 
 /// Decode the Connect JSON bytes of a check-in reply into the device-side model.
@@ -166,6 +203,7 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
             .map(|k| proto_to_key(k).map_err(codec))
             .collect::<Result<_, _>>()?,
         tls_pins: proto_to_spki_pins(message.tls_pins).map_err(codec)?,
+        enrolment: message.enrolment.map(decode_enrolment).transpose()?,
     })
 }
 
@@ -218,6 +256,12 @@ mod tests {
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
             tls_pins: vec!["a".repeat(64), "b".repeat(64)],
+            enrolment: Some(DeviceEnrolment {
+                org_id: "org_b".into(),
+                admission: DeviceAdmission::Pending,
+                readers: vec!["Security team".into()],
+                locked_rules: vec!["essentials.no-secret-exfil".into()],
+            }),
         }
     }
 
@@ -239,6 +283,23 @@ mod tests {
     fn decode_refuses_missing_parts_and_malformed_input() {
         assert!(decode_checkin_reply(b"{}").is_err());
         assert!(decode_checkin_reply(b"not json").is_err());
+        let fleet = SigningKeypair::generate().expect("fleet");
+        for (admission, org) in [
+            ("maybe", "org_b"),
+            ("admitted", ""),
+            (
+                "pending", "org
+b",
+            ),
+        ] {
+            let mut proto = checkin_reply_to_proto(&sample_reply(&fleet));
+            if let Some(enrolment) = proto.enrolment.as_mut() {
+                enrolment.admission = admission.into();
+                enrolment.org_id = org.into();
+            }
+            let bytes = serde_json::to_vec(&proto).expect("encode");
+            assert!(decode_checkin_reply(&bytes).is_err(), "{admission} {org:?}");
+        }
     }
 
     #[test]

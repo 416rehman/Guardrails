@@ -94,9 +94,12 @@ impl WorkerHttpPool {
             return Ok(built);
         }
         let parsed = parse_https_target(server_url)?;
-        let dialer = Dialer::new(network_mode.clone(), proxy.clone())
+        let mut dialer = Dialer::new(network_mode.clone(), proxy.clone())
             .with_tls_pins(tls_pins.clone())
             .with_tls_options(tls_options.clone());
+        if !tls_pins.pinned_certs_der.is_empty() {
+            dialer = dialer.with_pinned_server_origin(&parsed);
+        }
         // Enforce Isolated allowlist BEFORE any DNS resolution leaks hostnames (P16).
         dialer.check_host_allowed(
             &parsed.host,
@@ -146,9 +149,7 @@ impl WorkerHttpPool {
         let (status, headers, body) =
             self.post_bounded_json_response(client, url, body, req_headers, outbound_auth)?;
         if !status.is_success() {
-            return Err(UplinkError::Transport {
-                detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
-            });
+            return Err(UplinkError::from_status(status));
         }
         Ok((headers, body))
     }

@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Shared enrolment record and validation for `grdr join` and `grdr-daemon`.
+//! Shared enrolment record and validation for `grdr join` and `grdr-daemon`. The service is the
+//! only writer of the record; the command line only reads it.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::{InstallProfile, TrustedKeyInfo};
 
 pub const ENROLMENT_RECORD_FILE: &str = "enrolment-state.json";
+/// The organisation a machine belongs to before it joins a server.
+pub const LOCAL_ORG_ID: &str = "org_local_standalone";
+/// The most readers or locked rules a server may name for one machine.
+pub const MAX_ENROLMENT_LIST_ITEMS: usize = 256;
+/// The longest organisation id, reader or rule id a server may name.
+pub const MAX_ENROLMENT_TEXT_CHARS: usize = 256;
 
 const HTTPS_SCHEME: &str = "https://";
 const SPKI_PIN_HEX_LEN: usize = 64;
@@ -20,6 +27,18 @@ const MIN_PUBLIC_KEY_B64_LEN: usize = 32;
 pub enum CaptureLevel {
     Metadata,
     Structural,
+}
+
+/// Where the server stands on one machine, as its signed check-in reply says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceAdmission {
+    /// Enrolled; organisation packs wait until an administrator approves the machine.
+    Pending,
+    /// Enrolled and approved.
+    Admitted,
+    /// The server recorded that the machine left; it may return to standalone.
+    Released,
 }
 
 /// Trust material enrolled for the device's fleet server.
@@ -45,18 +64,38 @@ pub enum DeviceLifecycleState {
         history_preserved_entries: usize,
         updated_at: Timestamp,
     },
+    /// A join the service started and the server has not answered yet. It keeps the record it
+    /// replaces and its deadline, so a restart resumes or rolls back the same join.
+    Enrolling {
+        server_url: String,
+        profile: InstallProfile,
+        capture_level: CaptureLevel,
+        local_org_alias: String,
+        backfill_audit: bool,
+        history_preserved_entries: usize,
+        started_at: Timestamp,
+        deadline: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_root_fingerprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deployment_root_fingerprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<Box<DeviceLifecycleState>>,
+        #[serde(flatten)]
+        fleet_trust: Box<FleetTrust>,
+    },
     Enrolled {
         server_url: String,
         profile: InstallProfile,
         capture_level: CaptureLevel,
         local_org_alias: String,
+        /// The organisation, readers, locked rules and admission come from the server's signed
+        /// reply, never from the person or file that started the join.
         server_org_id: String,
         readers: Vec<String>,
         locked_rules: Vec<String>,
+        admission: DeviceAdmission,
         backfill_audit: bool,
-        /// The person named by the enrolment voucher.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        enrolled_user: Option<String>,
         history_preserved_entries: usize,
         joined_at: Timestamp,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,22 +121,118 @@ pub enum EnrolmentRecordError {
     PinnedKeysWithoutDeployment,
     #[error("server_tls_anchors must be non-empty UTF-8 PEM within size limits")]
     InvalidTlsAnchors,
+    #[error(
+        "{0} must be text of 1 to {MAX_ENROLMENT_TEXT_CHARS} characters without control characters or surrounding blanks, in at most {MAX_ENROLMENT_LIST_ITEMS} entries"
+    )]
+    ServerText(&'static str),
+    #[error("an enrolled record cannot hold a released admission")]
+    Admission,
+    #[error("a joining record must replace a standalone or enrolled record")]
+    Previous,
 }
 
 impl DeviceLifecycleState {
     pub fn validate(&self) -> Result<(), EnrolmentRecordError> {
         match self {
-            Self::Standalone { .. } => Ok(()),
-            Self::Enrolled {
+            Self::Standalone { local_org_id, .. } => validate_text("local_org_id", local_org_id),
+            Self::Enrolling {
                 server_url,
+                local_org_alias,
+                previous,
                 fleet_trust,
                 ..
             } => {
                 validate_server_url(server_url)?;
+                validate_text("local_org_alias", local_org_alias)?;
+                if let Some(previous) = previous {
+                    if matches!(**previous, Self::Enrolling { .. }) {
+                        return Err(EnrolmentRecordError::Previous);
+                    }
+                    previous.validate()?;
+                }
+                fleet_trust.validate()
+            }
+            Self::Enrolled {
+                server_url,
+                local_org_alias,
+                server_org_id,
+                readers,
+                locked_rules,
+                admission,
+                fleet_trust,
+                ..
+            } => {
+                validate_server_url(server_url)?;
+                validate_text("local_org_alias", local_org_alias)?;
+                validate_server_fields(server_org_id, readers, locked_rules)?;
+                if *admission == DeviceAdmission::Released {
+                    return Err(EnrolmentRecordError::Admission);
+                }
                 fleet_trust.validate()
             }
         }
     }
+
+    /// The server this record connects to, while joining or joined.
+    #[must_use]
+    pub fn server_link(&self) -> Option<(&str, &FleetTrust)> {
+        match self {
+            Self::Standalone { .. } => None,
+            Self::Enrolling {
+                server_url,
+                fleet_trust,
+                ..
+            }
+            | Self::Enrolled {
+                server_url,
+                fleet_trust,
+                ..
+            } => Some((server_url, fleet_trust)),
+        }
+    }
+
+    /// The local organisation the machine had before it joined, kept as an alias.
+    #[must_use]
+    pub fn local_org(&self) -> &str {
+        match self {
+            Self::Standalone { local_org_id, .. } => local_org_id,
+            Self::Enrolling {
+                local_org_alias, ..
+            }
+            | Self::Enrolled {
+                local_org_alias, ..
+            } => local_org_alias,
+        }
+    }
+}
+
+/// Checks the organisation, readers and locked rules a server names for a machine.
+pub fn validate_server_fields(
+    org_id: &str,
+    readers: &[String],
+    locked_rules: &[String],
+) -> Result<(), EnrolmentRecordError> {
+    validate_text("server_org_id", org_id)?;
+    for (label, list) in [("readers", readers), ("locked_rules", locked_rules)] {
+        if list.len() > MAX_ENROLMENT_LIST_ITEMS {
+            return Err(EnrolmentRecordError::ServerText(label));
+        }
+        for item in list {
+            validate_text(label, item)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_text(label: &'static str, value: &str) -> Result<(), EnrolmentRecordError> {
+    if value.trim().is_empty()
+        || value.trim() != value
+        || value.chars().count() > MAX_ENROLMENT_TEXT_CHARS
+        || value.chars().any(char::is_control)
+    {
+        return Err(EnrolmentRecordError::ServerText(label));
+    }
+    Ok(())
 }
 
 impl FleetTrust {
@@ -130,6 +265,11 @@ pub fn is_valid_deployment_id(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Whether `pin` is the hex SHA-256 of a certificate's public key (SPKI).
+pub fn is_spki_pin(pin: &str) -> bool {
+    pin.len() == SPKI_PIN_HEX_LEN && pin.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 fn validate_server_url(url: &str) -> Result<(), EnrolmentRecordError> {
     let Some(rest) = url.strip_prefix(HTTPS_SCHEME) else {
         return Err(EnrolmentRecordError::ServerUrl);
@@ -152,10 +292,6 @@ pub fn canonical_spki_pin(pin: &str) -> Option<String> {
     is_spki_pin(pin).then(|| pin.to_ascii_lowercase())
 }
 
-fn is_spki_pin(pin: &str) -> bool {
-    pin.len() == SPKI_PIN_HEX_LEN && pin.chars().all(|c| c.is_ascii_hexdigit())
-}
-
 fn is_pinned_key(key: &TrustedKeyInfo) -> bool {
     !key.key_id.is_empty()
         && key.key_id.trim() == key.key_id
@@ -176,12 +312,12 @@ mod tests {
             server_url: server_url.to_owned(),
             profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
-            local_org_alias: "org_local_standalone".to_owned(),
+            local_org_alias: LOCAL_ORG_ID.to_owned(),
             server_org_id: "org_test".to_owned(),
             readers: Vec::new(),
             locked_rules: Vec::new(),
             backfill_audit: false,
-            enrolled_user: None,
+            admission: DeviceAdmission::Admitted,
             history_preserved_entries: 0,
             joined_at: Timestamp::UNIX_EPOCH,
             project_root_fingerprint: None,
@@ -294,5 +430,95 @@ mod tests {
                 Err(EnrolmentRecordError::InvalidTlsAnchors)
             );
         }
+    }
+
+    #[test]
+    fn server_named_fields_are_bounded_and_plain() {
+        let base = || enrolled("https://fleet.example.test", trusted());
+        let with_fields = |org: &str, readers: Vec<String>, rules: Vec<String>| {
+            let mut record = base();
+            if let DeviceLifecycleState::Enrolled {
+                server_org_id,
+                readers: r,
+                locked_rules: l,
+                ..
+            } = &mut record
+            {
+                *server_org_id = org.to_owned();
+                *r = readers;
+                *l = rules;
+            }
+            record.validate()
+        };
+        assert_eq!(with_fields("org_a", vec!["ops".into()], Vec::new()), Ok(()));
+        for org in [
+            "",
+            " org",
+            "org\n",
+            &"o".repeat(MAX_ENROLMENT_TEXT_CHARS + 1),
+        ] {
+            assert_eq!(
+                with_fields(org, Vec::new(), Vec::new()),
+                Err(EnrolmentRecordError::ServerText("server_org_id")),
+                "{org:?}"
+            );
+        }
+        assert_eq!(
+            with_fields("org_a", vec!["bad\u{7}".into()], Vec::new()),
+            Err(EnrolmentRecordError::ServerText("readers"))
+        );
+        assert_eq!(
+            with_fields(
+                "org_a",
+                Vec::new(),
+                vec!["r".to_owned(); MAX_ENROLMENT_LIST_ITEMS + 1]
+            ),
+            Err(EnrolmentRecordError::ServerText("locked_rules"))
+        );
+    }
+
+    #[test]
+    fn a_joining_record_keeps_the_record_it_replaces_and_round_trips() {
+        let standalone = DeviceLifecycleState::Standalone {
+            profile: InstallProfile::User,
+            capture_level: CaptureLevel::Metadata,
+            local_org_id: LOCAL_ORG_ID.to_owned(),
+            history_preserved_entries: 3,
+            updated_at: Timestamp::UNIX_EPOCH,
+        };
+        let joining = |previous: Option<DeviceLifecycleState>| DeviceLifecycleState::Enrolling {
+            server_url: "https://fleet.example.test".to_owned(),
+            profile: InstallProfile::User,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: LOCAL_ORG_ID.to_owned(),
+            backfill_audit: false,
+            history_preserved_entries: 3,
+            started_at: Timestamp::UNIX_EPOCH,
+            deadline: Timestamp::UNIX_EPOCH,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            previous: previous.map(Box::new),
+            fleet_trust: Box::new(trusted()),
+        };
+        let record = joining(Some(standalone.clone()));
+        assert_eq!(record.validate(), Ok(()));
+        let json = serde_json::to_string(&record).expect("serialise");
+        let back: DeviceLifecycleState = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back, record);
+        assert_eq!(back.local_org(), LOCAL_ORG_ID);
+        assert!(back.server_link().is_some() && standalone.server_link().is_none());
+        assert_eq!(
+            joining(Some(joining(None))).validate(),
+            Err(EnrolmentRecordError::Previous)
+        );
+        let mut released = base_enrolled();
+        if let DeviceLifecycleState::Enrolled { admission, .. } = &mut released {
+            *admission = DeviceAdmission::Released;
+        }
+        assert_eq!(released.validate(), Err(EnrolmentRecordError::Admission));
+    }
+
+    fn base_enrolled() -> DeviceLifecycleState {
+        enrolled("https://fleet.example.test", trusted())
     }
 }

@@ -4,13 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use grdr_wire::enrolment_file::{ENROLMENT_CREDENTIAL_HEADER, ENROLMENT_VERIFY_PATH};
-use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, ClientBuilder, Method, Response};
-use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::{CertificateDer, pem::PemObject as _};
-use rustls_platform_verifier::BuilderVerifierExt as _;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -102,59 +97,6 @@ pub async fn send_pinned(
     })
 }
 
-/// Checks a credential at an already vetted enrolment origin using its optional private roots.
-pub async fn verify_enrolment(
-    mut target: PinnedTarget,
-    token: &str,
-    anchors: Option<&str>,
-    timeout: Duration,
-) -> Result<u16, EgressError> {
-    target.url.set_path(ENROLMENT_VERIFY_PATH);
-    let provider = crate::fips_rustls_provider()?;
-    let versioned = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| EgressError::Settings(format!("TLS 1.3 setup failed: {e}")))?;
-    let tls_config = match anchors {
-        Some(pem) => {
-            let mut roots = RootCertStore::empty();
-            for item in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-                let cert =
-                    item.map_err(|_| EgressError::Settings("invalid enrolment CA bundle".into()))?;
-                parse_x509_ca_constraints_der(cert.as_ref())
-                    .map_err(|_| EgressError::Settings("invalid enrolment CA anchor".into()))?;
-                roots
-                    .add(cert)
-                    .map_err(|_| EgressError::Settings("invalid enrolment CA root".into()))?;
-            }
-            if roots.is_empty() {
-                return Err(EgressError::Settings("empty enrolment CA bundle".into()));
-            }
-            versioned
-                .with_root_certificates(roots)
-                .with_no_client_auth()
-        }
-        None => versioned
-            .with_platform_verifier()
-            .map_err(|e| EgressError::Settings(format!("platform TLS verifier failed: {e}")))?
-            .with_no_client_auth(),
-    };
-    let builder = pinned_client(&target, timeout)
-        .https_only(true)
-        .tls_backend_preconfigured(tls_config);
-    let mut credential = HeaderValue::from_str(token)
-        .map_err(|_| EgressError::InvalidRequest("invalid enrolment credential".into()))?;
-    credential.set_sensitive(true);
-    let response = builder
-        .build()
-        .map_err(client_setup_error)?
-        .post(target.url)
-        .header(ENROLMENT_CREDENTIAL_HEADER, credential)
-        .send()
-        .await
-        .map_err(classify_send_error)?;
-    Ok(response.status().as_u16())
-}
-
 fn pinned_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
     let mut builder = Client::builder()
         .https_only(target.url.scheme() != "http")
@@ -167,7 +109,22 @@ fn pinned_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
     builder
 }
 
-fn client_setup_error(err: reqwest::Error) -> EgressError {
+/// The client for an enrolment request: HTTPS only, no redirects, and the machine's configured
+/// proxy (environment or system settings) when there is one, because a machine joining from a
+/// managed network reaches its server only through it. Without a proxy it dials the vetted
+/// addresses.
+pub(crate) fn enrolment_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
+    let mut builder = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout);
+    if let Some(domain) = target.url.domain() {
+        builder = builder.resolve_to_addrs(domain, &target.addrs);
+    }
+    builder
+}
+
+pub(crate) fn client_setup_error(err: reqwest::Error) -> EgressError {
     EgressError::Settings(format!("pinned HTTP client failed to build: {err}"))
 }
 
@@ -194,7 +151,7 @@ fn header_map(
     Ok(headers)
 }
 
-fn classify_send_error(err: reqwest::Error) -> EgressError {
+pub(crate) fn classify_send_error(err: reqwest::Error) -> EgressError {
     let transient = err.is_connect() || err.is_timeout() || err.is_request() || err.is_body();
     let detail = err.without_url().to_string();
     if transient {
@@ -204,7 +161,10 @@ fn classify_send_error(err: reqwest::Error) -> EgressError {
     }
 }
 
-async fn read_bounded_body(mut resp: Response, cap: usize) -> Result<Vec<u8>, EgressError> {
+pub(crate) async fn read_bounded_body(
+    mut resp: Response,
+    cap: usize,
+) -> Result<Vec<u8>, EgressError> {
     let cap_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
     if let Some(len) = resp.content_length()
         && len > cap_u64

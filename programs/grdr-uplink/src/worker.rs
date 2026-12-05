@@ -276,6 +276,7 @@ impl UplinkWorkerState {
                 checkin_blob: Vec::new(),
                 staged_manifest_path: String::new(),
                 degraded_reason: format!("GRDR-UPLINK-0001: unsupported command `{other}`"),
+                error_code: "GRDR-UPLINK-0001".to_owned(),
                 ..UplinkEventFrame::default()
             },
         }
@@ -470,7 +471,12 @@ impl UplinkWorkerState {
             }
             Err(err) => {
                 let durable = self.watermarks.durable_through_for(lane);
-                if matches!(err, UplinkError::Transport { .. }) {
+                if matches!(
+                    err,
+                    UplinkError::Transport { .. }
+                        | UplinkError::Refused { .. }
+                        | UplinkError::Unauthenticated
+                ) {
                     let _ = self.batcher.requeue_backfill_for_lane(lane, durable);
                 }
                 degraded_event(&cmd.command_id, &cmd.lane, durable, &err)

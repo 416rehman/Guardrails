@@ -23,8 +23,6 @@ use crate::airgap::airgap_s31_authority::{
 use crate::airgap_bundle::{
     AirgapBuildOutcome, AirgapBuildRequest, AirgapFullBuildRequest, build_full_airgap_tar,
 };
-use crate::egress::NetworkMode;
-use crate::enrol::{JoinOptions, execute_join};
 
 fn request<'a>(packs_dir: &'a Path, out: &'a Path, version: &'a str) -> AirgapFullBuildRequest<'a> {
     AirgapFullBuildRequest {
@@ -413,29 +411,11 @@ fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
 
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
-    let enrol_file = base.join("enrol.json");
-    fs::write(
-        &enrol_file,
-        serde_json::to_vec(&serde_json::json!({
-            "token": "enrol-token-with-root-pins",
-            "server_url": "https://server.airgap.test:8443",
-            "project_root_fingerprint": authority.fingerprint,
-            "deployment_root_fingerprint": dep_fp,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    execute_join(&JoinOptions {
-        server: "https://server.airgap.test:8443".into(),
-        enrol_file: Some(enrol_file),
-        readers: Vec::new(),
-        packs_dir: None,
-        backfill: false,
-        network_mode: NetworkMode::Isolated,
-        allow_patterns: vec![".airgap.test".into()],
-        state_dir: Some(state_dir.clone()),
-    })
-    .unwrap();
+    crate::enrol_state::write_enrolled_record_for_tests(
+        &state_dir,
+        Some(&authority.fingerprint),
+        Some(&dep_fp),
+    );
 
     let tar_path = base.join("pinned.tar");
     let summary =
@@ -501,29 +481,11 @@ fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
     // even when a conflicting --expected-fingerprint is passed on the CLI.
     let state_dir2 = base.join("state-fresh-enrolled");
     fs::create_dir_all(&state_dir2).unwrap();
-    let enrol_file2 = base.join("enrol2.json");
-    fs::write(
-        &enrol_file2,
-        serde_json::to_vec(&serde_json::json!({
-            "token": "enrol-token-fresh-pin-check",
-            "server_url": "https://server.airgap.test:8443",
-            "project_root_fingerprint": authority.fingerprint,
-            "deployment_root_fingerprint": dep_fp,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    execute_join(&JoinOptions {
-        server: "https://server.airgap.test:8443".into(),
-        enrol_file: Some(enrol_file2),
-        readers: Vec::new(),
-        packs_dir: None,
-        backfill: false,
-        network_mode: NetworkMode::Isolated,
-        allow_patterns: vec![".airgap.test".into()],
-        state_dir: Some(state_dir2.clone()),
-    })
-    .unwrap();
+    crate::enrol_state::write_enrolled_record_for_tests(
+        &state_dir2,
+        Some(&authority.fingerprint),
+        Some(&dep_fp),
+    );
 
     let other_tar = base.join("other.tar");
     let other_sum =

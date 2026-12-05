@@ -80,6 +80,15 @@ pub struct Device {
     pub last_refusal: Option<CheckinRefusal>,
 }
 
+/// The server's word on one machine's enrolment, carried in every signed check-in reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceEnrolment {
+    pub org_id: String,
+    pub admission: crate::enrolment::DeviceAdmission,
+    pub readers: Vec<String>,
+    pub locked_rules: Vec<String>,
+}
+
 /// The last check-in reply a device refused, with the code that says why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckinRefusal {
@@ -222,6 +231,9 @@ pub struct DeviceCheckinRequest {
     /// `None` only from endpoints that predate the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_tls: Option<ServerTlsReport>,
+    /// The machine is leaving: the server records it and its reply releases the machine.
+    #[serde(default)]
+    pub leaving: bool,
 }
 
 /// The server certificate keys an endpoint accepts.
@@ -265,6 +277,8 @@ pub struct DeviceCheckinResponse {
     /// SHA-256 hashes of the serving server certificate key, then the next one while it waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tls_pins: Vec<String>,
+    #[serde(default)]
+    pub enrolment: Option<DeviceEnrolment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

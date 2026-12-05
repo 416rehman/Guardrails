@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use grdr_crypto::sha256_hex;
 use grdr_model::{
     CodedError, DeploymentKey, DeploymentKeyStatus, TrustedKeyInfo, error::CODE_NOT_FOUND,
 };
@@ -26,23 +25,26 @@ pub(super) fn require_issuing_key(
     Err(forbidden("Issuing deployment key is unavailable."))
 }
 
+/// The domain of the keyed digest a deployment key is stored as.
+const ENROLMENT_KEY_DIGEST_DOMAIN: &str = "grdr.enrolment-key.v1";
+
 pub(super) fn find_active_deployment_key<'a>(
     keys: &'a BTreeMap<String, DeploymentCredential>,
-    token_hash: &str,
+    token_digest: &str,
     now: Timestamp,
 ) -> Option<&'a DeploymentCredential> {
     keys.values().find(|entry| {
-        crate::auth::constant_time_eq(&entry.token_hash, token_hash)
+        crate::auth::constant_time_eq(&entry.token_digest, token_digest)
             && is_deployment_key_usable(&entry.key, now)
     })
 }
 
 pub(super) fn find_deployment_key_mut<'a>(
     keys: &'a mut BTreeMap<String, DeploymentCredential>,
-    token_hash: &str,
+    token_digest: &str,
 ) -> Option<&'a mut DeploymentCredential> {
     keys.values_mut()
-        .find(|entry| crate::auth::constant_time_eq(&entry.token_hash, token_hash))
+        .find(|entry| crate::auth::constant_time_eq(&entry.token_digest, token_digest))
 }
 
 pub(super) fn use_deployment_key(
@@ -68,23 +70,32 @@ fn is_deployment_key_usable(key: &DeploymentKey, now: Timestamp) -> bool {
 }
 
 impl AppState {
+    /// The stored form of an enrolment key: a digest keyed by the server's signing key, so a copy
+    /// of the credential store does not let anyone test guesses offline.
+    pub(super) fn enrolment_key_digest(&self, token: &str) -> String {
+        self.signing_key
+            .keyed_digest_hex(ENROLMENT_KEY_DIGEST_DOMAIN, token.as_bytes())
+    }
+
     pub(crate) fn issue_deployment_credential(
         &self,
+        org_id: &str,
         key: &DeploymentKey,
         token: &str,
     ) -> Result<(), CodedError> {
-        let token_hash = sha256_hex(token.as_bytes());
+        let token_digest = self.enrolment_key_digest(token);
         self.update_credentials(|credentials| {
             if !credentials
                 .deployment_keys
                 .values()
-                .any(|entry| crate::auth::constant_time_eq(&entry.token_hash, &token_hash))
+                .any(|entry| crate::auth::constant_time_eq(&entry.token_digest, &token_digest))
             {
                 credentials.deployment_keys.insert(
                     key.id.clone(),
                     DeploymentCredential {
                         key: key.clone(),
-                        token_hash: token_hash.clone(),
+                        token_digest: token_digest.clone(),
+                        org_id: org_id.to_owned(),
                     },
                 );
             }
@@ -105,6 +116,7 @@ impl AppState {
         let expires = Timestamp::from_second(now.as_second().saturating_add(seconds))
             .map_err(|_| invalid_proof())?;
         self.issue_deployment_credential(
+            crate::auth::DEFAULT_TENANT,
             &DeploymentKey {
                 id: format!("key-bootstrap-{}", Uuid::now_v7().simple()),
                 label: "Server enrollment".into(),
@@ -117,6 +129,8 @@ impl AppState {
                 created_at: now.to_string(),
                 expires_at: expires.to_string(),
                 created_by: "server".into(),
+                requires_approval: false,
+                readers: Vec::new(),
             },
             token,
         )
@@ -178,12 +192,20 @@ impl AppState {
         if proof.expires_at <= now.as_second() {
             return Err(invalid_proof());
         }
+        self.active_deployment_key(token, now).map(|_| ())
+    }
+
+    /// The active deployment key `token` names.
+    pub(super) fn active_deployment_key(
+        &self,
+        token: &str,
+        now: Timestamp,
+    ) -> Result<DeploymentCredential, CodedError> {
         let credentials = self.credentials()?;
-        let token_hash = sha256_hex(token.as_bytes());
-        if find_active_deployment_key(&credentials.deployment_keys, &token_hash, now).is_none() {
-            return Err(forbidden("Deployment key is unavailable for enrollment."));
-        }
-        Ok(())
+        let token_digest = self.enrolment_key_digest(token);
+        find_active_deployment_key(&credentials.deployment_keys, &token_digest, now)
+            .cloned()
+            .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))
     }
 
     pub(crate) async fn preauth_enrol_endpoint(

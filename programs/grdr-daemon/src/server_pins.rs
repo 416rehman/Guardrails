@@ -221,7 +221,7 @@ fn enrolled_at(state_dir: &Path) -> Option<String> {
     let raw = read_trusted_file(&state_dir.join(ENROLMENT_RECORD_FILE), max_bytes).ok()??;
     match serde_json::from_str::<DeviceLifecycleState>(&raw).ok()? {
         DeviceLifecycleState::Enrolled { joined_at, .. } => Some(joined_at.to_string()),
-        DeviceLifecycleState::Standalone { .. } => None,
+        DeviceLifecycleState::Standalone { .. } | DeviceLifecycleState::Enrolling { .. } => None,
     }
 }
 

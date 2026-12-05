@@ -8,6 +8,7 @@ pub mod browser;
 pub mod connect;
 pub mod domain;
 pub mod enrolment;
+pub mod enrolment_join;
 pub mod error;
 pub mod eval;
 mod eval_rules;

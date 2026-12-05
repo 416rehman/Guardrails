@@ -364,13 +364,18 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
     }
 
     let key = state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "laptops".into(),
-            wave: "w1".into(),
-            install_profile: "protected".into(),
-            max_uses: 5,
-            ttl_days: 7,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "laptops".into(),
+                wave: "w1".into(),
+                install_profile: "protected".into(),
+                max_uses: 5,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .expect("key");
     let device_key = grdr_crypto::SigningKeypair::generate().expect("keypair");
@@ -391,7 +396,6 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
                         "hostname": "laptop-7",
                         "boot_id": "boot-1",
                         "public_key_b64": device_key.public_key_b64(),
-                        "approve_admission": true,
                         "owner_user_id": OWNER,
                     })
                     .to_string(),
@@ -430,6 +434,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
                 device_public_key: Some(trusted_device_key),
                 last_refusal: None,
                 server_tls: None,
+                leaving: false,
             },
             Timestamp::now(),
         )

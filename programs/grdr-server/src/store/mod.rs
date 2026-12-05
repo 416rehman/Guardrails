@@ -5,9 +5,11 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
 mod decision_state;
 mod deployment_credentials;
+pub(crate) mod device_admission;
 mod device_audit;
 pub(crate) mod device_credentials;
 mod device_inventory;
@@ -178,6 +180,16 @@ pub struct AppState {
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    /// Where machines reach this server and the roots its certificate chains to, written into
+    /// the enrolment files and MDM scripts the console renders.
+    pub(crate) device_endpoint: DeviceEndpoint,
+}
+
+/// The origin joining machines use and the private roots that authenticate it, from boot.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeviceEndpoint {
+    pub(crate) origin: Option<String>,
+    pub(crate) tls_anchors: Option<String>,
 }
 
 impl AppState {
@@ -344,6 +356,7 @@ impl AppState {
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
+            device_endpoint: DeviceEndpoint::default(),
         })
     }
 

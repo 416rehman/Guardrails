@@ -16,7 +16,7 @@ grdr server init --tls private-ca --data-dir ./grdr-data \
 grdr-server --config ./grdr-data/server.toml
 ```
 
-Setup writes three separate credentials and a private CA into the data directory. Send each machine a copy of the printed `enrol.toml` over a trusted channel. Run `grdr join https://guardrails.example.com:8443 --enrol-file ./enrol.toml` on the machine. The CLI verifies the connection and the enrolment credential before recording the Console origin and its trust anchors. Keep the CA signing key, HTTPS private keys, Console token and Operator token under the server account.
+Setup writes three separate credentials and a private CA into the data directory, and an `enrol.toml` signed with the server's fleet key that names the server, its deployment ID, its CA and the enrolment key. Send each machine a copy over a trusted channel. Run `grdr join https://guardrails.example.com:8443 --enrol-file ./enrol.toml` on the machine. The CLI verifies the file's signature, the connection and the server's signed terms before the machine joins. Keep the CA signing key, HTTPS private keys, Console token and Operator token under the server account.
 
 The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
 
@@ -98,9 +98,18 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 
 ## Device enrollment and reporting
 
-Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. Give the device the enrollment secret through its private uplink configuration. The server stores a digest and shows the secret only when it creates the key. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
+Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave. The server keeps only a keyed digest of each key and shows the key once, when it creates it. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
 
-Use the tenant API's HTTPS origin for `EnrolDevice`, `DeviceCheckin`, and `IngestBatch`. If TLS terminates at a reverse proxy, preserve the public Host header and request path. Enrollment spends one use and registers the device public key. Device requests use [HTTP Message Signatures](https://www.rfc-editor.org/rfc/rfc9421.html) with the device's short-lived transport certificate and a fresh nonce. The server checks every uploaded receipt against that device's registered key. A device receives only active grants that name its ID.
+`RenderMdmConfig` builds the script or profile for an MDM from the same `grdr join` line the CLI parses, with the installed program's absolute path. Each MDM receives the enrolment key through its own secret channel, never inside a shared script:
+
+| MDM | Where the key goes |
+| --- | --- |
+| Jamf Pro | Script parameter 4 |
+| Hexnode | Script parameter 1 |
+| Tanium, Linux repositories | `GRDR_ENROL_KEY` in the deployment environment |
+| Intune | Win32 apps have no secret parameter, so render with `enrolment_key` and the key travels inside the `.intunewin` package |
+
+Use the tenant API's HTTPS origin for `EnrolDevice`, `DeviceCheckin`, and `IngestBatch`. If TLS terminates at a reverse proxy, preserve the public Host header and request path. A device's first check-in carries the enrolment key and is its enrolment (ADR-0058): it spends one use, registers the device public key and returns the organisation and admission in the signed reply. Device requests use [HTTP Message Signatures](https://www.rfc-editor.org/rfc/rfc9421.html) with the device's short-lived transport certificate and a fresh nonce. The server checks every uploaded receipt against that device's registered key. A device receives only active grants that name its ID.
 
 Use `RotateDeviceKey` with signatures from the current and replacement device keys. To recover a device that lost its key, revoke it with `RevokeDevice`, then authorize a specific replacement key with `AllowDeviceReenrolment` before enrolling it again. Revoke a deployment key to stop further enrollments. Revoke an enrolled device to stop its reports. A Console administrator manages these operations on the tenant API origin.
 

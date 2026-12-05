@@ -57,6 +57,10 @@ message DeploymentKey {
   string expires_at = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Creator identity.
   string created_by = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  // An administrator approves each machine that joins with this key before organisation packs apply.
+  bool requires_approval = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Who can read the activity of machines that join with this key, shown to the person joining.
+  repeated string readers = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
 
 // Local OTLP telemetry fanout status and configuration.
@@ -172,6 +176,8 @@ message DeviceCheckinRequest {
   optional grdr.common.v1alpha1.CheckinRefusal last_refusal = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Whether the endpoint pins the server certificate, and which published keys it accepts.
   optional ServerTlsReport server_tls = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The machine is leaving; the server records it and its reply releases the machine.
+  bool leaving = 16 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
 }
 
 // The server certificate keys an endpoint accepts, reported in every check-in.
@@ -180,6 +186,19 @@ message ServerTlsReport {
   bool pinning = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // The keys the server published (SHA-256 hex of each public key) that the endpoint accepts.
   repeated string accepted_pins = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The server's word on one machine's enrolment, carried in every signed check-in reply.
+message DeviceEnrolment {
+  // Organisation of the deployment key that enrolled the machine.
+  string org_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Admission state: pending, admitted or released.
+  string admission = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Who may read this machine's activity, as the deployment key names them.
+  repeated string readers = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Rule ids the organisation locks on this machine.
+  repeated string locked_rules = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -226,6 +245,8 @@ message DeviceCheckinResponse {
   repeated grdr.common.v1alpha1.TrustedKeyInfo trusted_keys = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.
   repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The machine's enrolment as the server records it.
+  DeviceEnrolment enrolment = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -355,6 +376,10 @@ message CreateDeploymentKeyRequest {
   uint32 max_uses = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Validity duration in days.
   uint32 ttl_days = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // An administrator approves each machine that joins with this key before organisation packs apply.
+  bool requires_approval = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Who can read the activity of machines that join with this key.
+  repeated string readers = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -391,6 +416,8 @@ message RenderMdmConfigRequest {
   bool include_browser_extension = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Update authority URL embedded in generated manifests.
   string update_authority = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The enrolment key an enrolling script carries; it must be the key named by deployment_key_id.
+  string enrolment_key = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
   reserved 900 to 999;
 }
 
@@ -409,6 +436,56 @@ message RenderMdmConfigResponse {
   // Rollout guidance notes for administrators.
   repeated string deployment_notes = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
+
+// A machine that joined with a key that needs approval, waiting for an administrator.
+message DeviceAdmission {
+  reserved 900 to 999;
+
+  // The waiting device.
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The hostname the device reported.
+  string hostname = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  // The deployment key the device joined with.
+  string deployment_key_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The label of that deployment key.
+  string deployment_key_label = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The device's operating system.
+  string os = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// Request for ListDeviceAdmissions.
+message ListDeviceAdmissionsRequest {}
+
+// Response for ListDeviceAdmissions.
+message ListDeviceAdmissionsResponse {
+  // Devices waiting for an administrator's approval.
+  repeated DeviceAdmission admissions = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ApproveDeviceAdmission.
+message ApproveDeviceAdmissionRequest {
+  // The device to admit.
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ApproveDeviceAdmission.
+message ApproveDeviceAdmissionResponse {
+  // The device that was admitted.
+  DeviceAdmission admission = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ReleaseDevice.
+message ReleaseDeviceRequest {
+  // The device to release from the organisation.
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ReleaseDevice.
+message ReleaseDeviceResponse {}
 
 // Request for ListIntegrations.
 message ListIntegrationsRequest {}
@@ -486,6 +563,31 @@ service InventoryService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
+  }
+
+  // Lists devices that joined with a key that needs approval and wait for an administrator.
+  rpc ListDeviceAdmissions(ListDeviceAdmissionsRequest) returns (ListDeviceAdmissionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "inventory:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Admits a waiting device so organisation packs and grants reach it.
+  rpc ApproveDeviceAdmission(ApproveDeviceAdmissionRequest) returns (ApproveDeviceAdmissionResponse) {
+    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+  }
+
+  // Releases a device from the organisation; its next check-in returns it to standalone.
+  rpc ReleaseDevice(ReleaseDeviceRequest) returns (ReleaseDeviceResponse) {
+    option (grdr.common.v1alpha1.scope) = "keys:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
   }
 
   // Lists discovered AI coding agents across the fleet with keyset pagination.
