@@ -1010,7 +1010,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         assert!(pending.notice_rule.contains("14d"));
     }
 
-    // Reset back to Standard cleanly to test B4 operator guards from Standard -> WorksCouncil -> Standard.
+    // Reset back to Standard cleanly to verify D-70 isolation between Operator runtime config and
+    // customer Compliance co-approver quorum.
     {
         let mut g = state.inner.write().await;
         g.privacy.identity_mode = IdentityMode::Named;
@@ -1020,41 +1021,24 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         comp.co_approver_group = vec!["council-rep@acme.example".into()];
     }
 
-    // 3. B4: stage_config_revision rejects requires_recorded_basis preset without recorded Compliance basis.
-    assert!(
-        state
-            .stage_config_revision(
-                StageConfigRevisionRequest {
-                    capture_level: "metadata-only".into(),
-                    privacy_profile: "standard".into(),
-                    retention_preset: "eu-ai-act-deployer".into(),
-                    otlp_enabled: false,
-                    release_channel: "stable".into(),
-                    summary: "No basis".into(),
-                },
-                &dpo_a,
-            )
-            .await
-            .is_err()
-    );
-    let std_rev = state
+    // 3. Operator config revisions stay strictly isolated from customer privacy and Compliance state (D-70).
+    let op_rev_eu = state
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
                 privacy_profile: "standard".into(),
-                retention_preset: "default".into(),
+                retention_preset: "eu-ai-act-deployer".into(),
                 otlp_enabled: false,
                 release_channel: "stable".into(),
-                summary: "Baseline standard".into(),
+                summary: "Operator metadata preset independent of tenant Compliance".into(),
             },
             &dpo_a,
+            None,
         )
         .await
         .unwrap();
-    state
-        .apply_config_revision(&std_rev.revision_id, &dpo_a)
-        .await
-        .unwrap();
+    assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
+
     let wc_rev = state
         .stage_config_revision(
             StageConfigRevisionRequest {
@@ -1063,14 +1047,49 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 retention_preset: "default".into(),
                 otlp_enabled: false,
                 release_channel: "stable".into(),
-                summary: "Enable works council".into(),
+                summary: "Operator works-council profile".into(),
+            },
+            &dpo_a,
+            None,
+        )
+        .await
+        .unwrap();
+    state
+        .apply_config_revision(&wc_rev.revision_id, &dpo_a, None)
+        .await
+        .unwrap();
+    {
+        let g = state.inner.read().await;
+        assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
+        assert_eq!(
+            g.surfaces.compliance.as_ref().unwrap().privacy_profile,
+            PrivacyCeilingProfile::Standard
+        );
+    }
+
+    // Customer Compliance enforces its own WorksCouncil -> Standard co-approver quorum.
+    state
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "works-council".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: Some("Works council agreement".into()),
+                capture_level: None,
             },
             &dpo_a,
         )
         .await
         .unwrap();
     state
-        .apply_config_revision(&wc_rev.revision_id, &dpo_a)
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "standard".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: Some("Quorum basis".into()),
+                capture_level: None,
+            },
+            &dpo_a,
+        )
         .await
         .unwrap();
     {
@@ -1081,54 +1100,6 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             PrivacyCeilingProfile::WorksCouncil
         );
     }
-    let std_rev2 = state
-        .stage_config_revision(
-            StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
-                privacy_profile: "standard".into(),
-                retention_preset: "default".into(),
-                otlp_enabled: false,
-                release_channel: "stable".into(),
-                summary: "Attempt weaken".into(),
-            },
-            &dpo_a,
-        )
-        .await
-        .unwrap();
-    assert!(
-        state
-            .apply_config_revision(&std_rev2.revision_id, &dpo_a)
-            .await
-            .is_err()
-    );
-    assert!(
-        state
-            .rollback_config_revision(
-                Some(&std_rev.revision_id),
-                "Attempt rollback weaken",
-                &dpo_a
-            )
-            .await
-            .is_err()
-    );
-    {
-        let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Pseudonymous);
-    }
-
-    // Complete Compliance co-approver quorum downgrade, then operator apply succeeds and stays synchronized.
-    state
-        .update_compliance_policy(
-            UpdateCompliancePolicyRequest {
-                privacy_profile: "standard".into(),
-                presets: vec!["default".into()],
-                override_legal_basis: Some("Quorum basis".into()),
-                capture_level: None,
-            },
-            &dpo_a,
-        )
-        .await
-        .unwrap();
     state
         .update_compliance_policy(
             UpdateCompliancePolicyRequest {
@@ -1139,10 +1110,6 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             },
             &rep_b,
         )
-        .await
-        .unwrap();
-    state
-        .apply_config_revision(&std_rev2.revision_id, &dpo_a)
         .await
         .unwrap();
     {

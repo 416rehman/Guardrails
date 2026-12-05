@@ -17,6 +17,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod operator_realm;
 mod overview;
 mod persistence;
 mod policy_ops;
@@ -170,12 +171,15 @@ pub struct AppState {
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
+    pub(crate) operator_revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
     pub(crate) feed: Arc<EventFeed>,
     pub(crate) vpa: Arc<VpaHooks>,
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
+    pub operator_kv: kv::DurableKv,
+    pub(crate) operator_realm: Arc<operator_realm::OperatorRealmStore>,
 }
 
 impl AppState {
@@ -312,6 +316,11 @@ impl AppState {
             )
         })?;
         let kv = kv::DurableKv::new(storage.clone())?;
+        let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
+        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
+            &operator_kv,
+            limits.server.operator.max_audit_entries,
+        )?);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
@@ -324,6 +333,8 @@ impl AppState {
         Ok(Self {
             limits: Arc::new(limits),
             kv,
+            operator_kv,
+            operator_realm,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -335,6 +346,7 @@ impl AppState {
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
+            operator_revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
@@ -427,40 +439,29 @@ impl AppState {
         });
     }
 
+    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, CodedError> {
+        self.storage.as_deref().ok_or_else(|| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("{op} requires disk-backed EmbeddedStorage."),
+                "Initialize server with StorageBackend::Disk.",
+            )
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake flush requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.flush_lake(now_ms)
+        self.disk_storage("Lake flush")?.flush_lake(now_ms)
     }
 
     #[cfg(test)]
     pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake compaction requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.compact_lake(now_ms)
+        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
     }
 
     #[cfg(test)]
     pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake query requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.query_lake(query)
+        self.disk_storage("Lake query")?.query_lake(query)
     }
 
     pub(crate) fn erase_lake_session(
@@ -469,25 +470,12 @@ impl AppState {
         reason: &str,
         now_ms: i64,
     ) -> Result<ErasureReceipt, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake session erasure requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.erase_lake_session(root_session_id, reason, now_ms)
+        self.disk_storage("Lake session erasure")?
+            .erase_lake_session(root_session_id, reason, now_ms)
     }
 
     #[cfg(test)]
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake manifest requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.lake_manifest()
+        self.disk_storage("Lake manifest")?.lake_manifest()
     }
 }

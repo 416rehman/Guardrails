@@ -35,6 +35,7 @@ pub(crate) const BINDING_KEY: &str = "global";
 #[derive(Clone)]
 pub struct GitopsStore {
     pub(crate) kv: DurableKv,
+    pub(crate) op_kv: DurableKv,
     pub(crate) limits: Arc<LimitsConfig>,
 }
 
@@ -47,8 +48,8 @@ pub(crate) fn tenant_prefix(tenant_id: &str) -> String {
 }
 
 impl GitopsStore {
-    pub fn new(kv: DurableKv, limits: Arc<LimitsConfig>) -> Self {
-        Self { kv, limits }
+    pub fn new(kv: DurableKv, op_kv: DurableKv, limits: Arc<LimitsConfig>) -> Self {
+        Self { kv, op_kv, limits }
     }
 
     pub fn is_agent_lineage(auth: &AuthContext) -> bool {
@@ -61,7 +62,7 @@ impl GitopsStore {
     }
 
     pub(crate) fn load_binding(&self) -> Result<Option<Versioned<GitopsBinding>>, ApiError> {
-        Ok(self.kv.get(NS_BINDING, BINDING_KEY)?)
+        Ok(self.op_kv.get(NS_BINDING, BINDING_KEY)?)
     }
 
     pub(crate) fn active_binding(&self) -> Result<Option<GitopsBinding>, ApiError> {

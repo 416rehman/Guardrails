@@ -59,7 +59,11 @@ async fn checked_change(
 
 fn fixture() -> (AppState, GitopsStore) {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let store = GitopsStore::new(state.kv.clone(), Arc::clone(&state.limits));
+    let store = GitopsStore::new(
+        state.kv.clone(),
+        state.operator_kv.clone(),
+        Arc::clone(&state.limits),
+    );
     (state, store)
 }
 
@@ -227,12 +231,12 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         principal_id: "op-alice".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["policy:write".into()],
+        scopes: vec!["operator:write".into()],
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let binding = serde_json::from_value(git_binding_body()).unwrap();
     store
-        .upsert_binding(&state, &operator, binding)
+        .upsert_binding(&state, &operator, binding, None)
         .await
         .unwrap();
 

@@ -69,8 +69,9 @@ pub use jobs::{
     JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
 };
 pub use relational::{
-    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, PolicyRepo,
-    RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord, UserRepo,
+    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, OperatorKvRepo,
+    PolicyRepo, RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord,
+    UserRepo,
 };
 pub use schema_migration::{
     CODE_MIGRATION_CATALOGUE, CODE_MIGRATION_DIVERGED, CODE_MIGRATION_LOCK_TIMEOUT,
@@ -79,8 +80,9 @@ pub use schema_migration::{
     SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema, validate_catalogue,
 };
 pub use schema_steps::{
-    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL, STEP_CORE_TABLES,
-    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
+    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL,
+    SQLITE_OPERATOR_KV_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
+    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
 };
 pub use tenant::{
     CODE_BLOB_INVALID_PATH, CODE_TENANT_INVALID_ID, CODE_TENANT_SCOPE_MISMATCH,

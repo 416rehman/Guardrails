@@ -74,6 +74,16 @@ CREATE TABLE IF NOT EXISTS tenant_kv (
 );
 "#;
 
+pub const SQLITE_OPERATOR_KV_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS operator_kv (
+    namespace TEXT NOT NULL,
+    entry_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (namespace, entry_key)
+);
+"#;
+
 pub const DEVICE_LAST_SEEN_INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_device_last_seen
     ON device (organisation_id, last_seen DESC, device_id ASC);
@@ -111,9 +121,18 @@ pub const STEP_JOBS_AND_OUTBOX: MigrationStep = MigrationStep {
     requires: 0,
 };
 
+pub const STEP_OPERATOR_KV: MigrationStep = MigrationStep {
+    version: 5,
+    name: "0005_expand_operator_kv",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
 pub const RELATIONAL_SCHEMA_STEPS: &[MigrationStep] = &[
     STEP_CORE_TABLES,
     STEP_ENTITY_SEARCH,
     STEP_DEVICE_LAST_SEEN_INDEX,
     STEP_JOBS_AND_OUTBOX,
+    STEP_OPERATOR_KV,
 ];

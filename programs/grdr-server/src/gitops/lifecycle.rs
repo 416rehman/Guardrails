@@ -9,7 +9,7 @@ use crate::routes::rest::authz::permission_err;
 use crate::step_up::require_step_up;
 use crate::store::AppState;
 
-use super::binding::{apply_packs_to_store, failed_precondition};
+use super::binding::{AuditRealm, apply_packs_to_store, failed_precondition};
 use super::operations::{agent_propose_only_err, gitops_locked_err};
 use super::store::{GitopsStore, NS_CANDIDATES, tenant_key};
 use super::types::{
@@ -294,9 +294,9 @@ impl GitopsStore {
             app_state,
             candidate_packs,
             Some(&diff.effective_hash_before),
+            AuditRealm::Console,
             &auth.principal_id,
             &audit_summary,
-            None,
         )
         .await
         {

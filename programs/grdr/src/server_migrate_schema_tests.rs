@@ -68,7 +68,7 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
     })
     .unwrap();
     assert_eq!(applied.applied_now.len(), RELATIONAL_SCHEMA_STEPS.len());
-    assert_eq!(applied.status.database_version, 4);
+    assert_eq!(applied.status.database_version, 5);
 
     let again = migrate_schema(&SchemaMigrateOptions {
         postgres_dsn: None,
@@ -283,5 +283,82 @@ fn resolve_cli_schema_inputs_reads_boot_config_without_falling_back_to_sqlite_in
     )
     .unwrap_err();
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn discover_and_copy_org_kv_exclude_operator_kv_and_legacy_operator_namespaces() {
+    use grdr_ports::{KvSnapshotRepo as _, OperatorKvRepo as _, OrgId, SingleCtx, TenantCtx};
+    use grdr_rel_sqlite::SqliteRelationalStore;
+
+    use crate::server_migrate::{MigrationReport, copy_org_kv, discover_organisations};
+
+    let dir = temp_dir("operator-isolation");
+    create_private_dir(&dir);
+    let rel_path = dir.join("relational.sqlite3");
+
+    let store = SqliteRelationalStore::open(&rel_path).unwrap();
+    store
+        .put_operator_kv("operator.governance", "state", r#"{"rev":1}"#)
+        .unwrap();
+    store
+        .put_operator_kv("operator.audit", "ledger", r#"{"entries":[]}"#)
+        .unwrap();
+    store
+        .put_operator_kv("bff.operator.v1", "sess-1", r#"{"principal":"op"}"#)
+        .unwrap();
+    store
+        .put_operator_kv("gitops.binding", "binding", r#"{"source":"none"}"#)
+        .unwrap();
+
+    // Operator-only SQLite DB discovers zero customer organisations.
+    assert!(discover_organisations(&rel_path).unwrap().is_empty());
+
+    let org = OrgId::new("org-embedded").unwrap();
+    let single = SingleCtx::new(org.clone());
+    let read_ctx = TenantCtx::Single(single.clone());
+    store
+        .put_kv(&single, "config", "privacy", r#"{"mode":"named"}"#)
+        .unwrap();
+    for legacy_ns in [
+        "operator.governance",
+        "operator.audit",
+        "bff.operator.v1",
+        "gitops.binding",
+        "gitops.operations",
+    ] {
+        store
+            .put_kv(&single, legacy_ns, "legacy-key", r#"{"stale":true}"#)
+            .unwrap();
+    }
+
+    assert_eq!(discover_organisations(&rel_path).unwrap(), vec![org]);
+
+    let mut report = MigrationReport {
+        target_profile: "ha".into(),
+        dry_run: true,
+        organisations_migrated: 1,
+        devices_copied: 0,
+        sessions_copied: 0,
+        findings_copied: 0,
+        packs_copied: 0,
+        users_copied: 0,
+        kv_entries_copied: 0,
+        blobs_copied: 0,
+        bus_messages_replayed: 0,
+        lake_catalogue_rows_copied: 0,
+    };
+    copy_org_kv(
+        &rel_path,
+        &store,
+        None,
+        &single,
+        &read_ctx,
+        true,
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(report.kv_entries_copied, 1);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

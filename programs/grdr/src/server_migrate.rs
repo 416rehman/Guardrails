@@ -419,6 +419,9 @@ fn copy_org_kv(
         .map_err(lake::migrate_sql_err)?;
 
     for ns in namespaces {
+        if is_operator_kv_namespace(&ns) {
+            continue;
+        }
         for (key, val) in src.list_kv(read_ctx, &ns)? {
             if !dry_run && let Some(target) = dst {
                 target.put_kv(single_ctx, &ns, &key, &val)?;
@@ -427,6 +430,12 @@ fn copy_org_kv(
         }
     }
     Ok(())
+}
+
+pub(crate) fn is_operator_kv_namespace(namespace: &str) -> bool {
+    namespace.starts_with("operator.")
+        || namespace.starts_with("bff.operator.")
+        || matches!(namespace, "gitops.binding" | "gitops.operations")
 }
 
 fn copy_org_blobs(

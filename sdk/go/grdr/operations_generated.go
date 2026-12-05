@@ -40,11 +40,12 @@ var OpDeleteWebhookEndpoint = Operation{ID: "delete_webhook_endpoint", Method: "
 var OpDenyPolicyChange = Operation{ID: "deny_policy_change", Method: "POST", Path: "/policy-changes/{id}:deny", Summary: "Deny a PolicyChange", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetDeploymentKey = Operation{ID: "get_deployment_key", Method: "GET", Path: "/deployment-keys/{id}", Summary: "Get one deployment key without its secret", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetGitopsBinding = Operation{ID: "get_gitops_binding", Method: "GET", Path: "/gitops-binding", Summary: "Get active GitOps repository binding and drift state", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
-var OpGetGitopsBundle = Operation{ID: "get_gitops_bundle", Method: "GET", Path: "/gitops-bundle", Summary: "Export the signed policy bundle for Git or Terraform", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
+var OpGetGitopsBundle = Operation{ID: "get_gitops_bundle", Method: "GET", Path: "/gitops-bundle", Summary: "Export the signed policy bundle for Git or Terraform", Idempotent: false, Paginated: false, ItemsField: "", Plane: "operator"}
 var OpGetHealth = Operation{ID: "get_health", Method: "GET", Path: "/health", Summary: "Service health status", Idempotent: false, Paginated: false, ItemsField: "", Plane: "public"}
 var OpGetKillSwitch = Operation{ID: "get_kill_switch", Method: "GET", Path: "/kill-switch", Summary: "Get kill switch state", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetOpenapi = Operation{ID: "get_openapi", Method: "GET", Path: "/openapi.json", Summary: "OpenAPI 3.1 specification document", Idempotent: false, Paginated: false, ItemsField: "", Plane: "public"}
 var OpGetOperation = Operation{ID: "get_operation", Method: "GET", Path: "/operations/{id}", Summary: "Get async operation job status", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
+var OpGetOperatorGitopsBinding = Operation{ID: "get_operator_gitops_binding", Method: "GET", Path: "/operator/gitops-binding", Summary: "Get full operator GitOps repository binding, signers, and drift state", Idempotent: false, Paginated: false, ItemsField: "", Plane: "operator"}
 var OpGetOverview = Operation{ID: "get_overview", Method: "GET", Path: "/overview", Summary: "Control plane overview metrics", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetPolicyChange = Operation{ID: "get_policy_change", Method: "GET", Path: "/policy-changes/{id}", Summary: "Get PolicyChange details and diff", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetSession = Operation{ID: "get_session", Method: "GET", Path: "/sessions/{id}", Summary: "Get single session timeline and receipts", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
@@ -110,6 +111,7 @@ var Operations = []Operation{
 	OpGetKillSwitch,
 	OpGetOpenapi,
 	OpGetOperation,
+	OpGetOperatorGitopsBinding,
 	OpGetOverview,
 	OpGetPolicyChange,
 	OpGetSession,
@@ -264,6 +266,11 @@ func (c *Client) GetOpenapi(ctx context.Context, opts ...CallOption) (map[string
 // GetOperation: Get async operation job status.
 func (c *Client) GetOperation(ctx context.Context, operationID string, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpGetOperation, []string{operationID}, nil, opts...)
+}
+
+// GetOperatorGitopsBinding: Get full operator GitOps repository binding, signers, and drift state.
+func (c *Client) GetOperatorGitopsBinding(ctx context.Context, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpGetOperatorGitopsBinding, nil, nil, opts...)
 }
 
 // GetOverview: Control plane overview metrics.

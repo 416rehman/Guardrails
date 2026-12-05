@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use grdr_crypto::verify_bytes;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::{
-    AuditEntry, Finding, PolicyPack, PolicyRule, SignatureStatus, TrustedKeyInfo, verify_pack,
+    AuditEntry, PolicyPack, PolicyRule, SignatureStatus, TrustedKeyInfo, verify_pack,
 };
 use grdr_proto::common::{CollectionKind, ErrorClass};
 use jiff::Timestamp;
@@ -21,6 +21,12 @@ use super::diff_classify::locked_rule_unchanged;
 use super::types::{GitopsBinding, GitopsBundle};
 
 pub(crate) const BUNDLE_SIGNING_DOMAIN: &str = "grdr.gitops.bundle.v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditRealm {
+    Console,
+    Operator,
+}
 
 /// The fields a bundle signature covers: version, source repo and commit, and the pack hash.
 pub(crate) fn bundle_signing_payload(bundle: &GitopsBundle) -> Vec<u8> {
@@ -155,15 +161,15 @@ pub(crate) fn verify_reconcile_packs(
 }
 
 /// Replaces the policy packs when they still hash to `expected_before`, signs them, and writes
-/// packs, finding and audit entry to the durable store. In-memory state is restored when the
-/// write fails, so memory and storage never disagree.
+/// packs and the realm-scoped audit entry atomically. Restores in-memory and persisted state if
+/// either persistence or operator audit fails.
 pub async fn apply_packs_to_store(
     app_state: &AppState,
     mut next_packs: Vec<PolicyPack>,
     expected_before: Option<&str>,
+    realm: AuditRealm,
     actor: &str,
     summary: &str,
-    drift_finding: Option<Finding>,
 ) -> Result<(), ApiError> {
     let mut store = app_state.inner.write().await;
     if let Some(expected) = expected_before
@@ -177,61 +183,56 @@ pub async fn apply_packs_to_store(
         app_state.sign_published_pack(pack)?;
     }
     let previous_packs = std::mem::replace(&mut store.packs, next_packs);
-    let previous_findings = store.findings.clone();
     let previous_audit = store.audit.clone();
-    if let Some(finding) = drift_finding {
-        store.findings.insert(0, finding);
+    if realm == AuditRealm::Console {
+        store.audit.insert(
+            0,
+            AuditEntry {
+                id: format!("aud_{}", Uuid::now_v7().simple()),
+                timestamp: Timestamp::now(),
+                kind: "policy.gitops.applied".into(),
+                actor: actor.to_owned(),
+                summary: summary.to_owned(),
+                target: "policy".into(),
+            },
+        );
     }
-    store.audit.insert(
-        0,
-        AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: Timestamp::now(),
-            kind: "policy.gitops.applied".into(),
-            actor: actor.to_owned(),
-            summary: summary.to_owned(),
-            target: "policy".into(),
-        },
-    );
     if let Err(err) = app_state.persist_store(&store) {
         store.packs = previous_packs;
-        store.findings = previous_findings;
         store.audit = previous_audit;
+        return Err(ApiError::from_coded(err));
+    }
+    if realm == AuditRealm::Operator
+        && let Err(err) = app_state
+            .record_operator_audit(actor, "policy.gitops.applied", summary, "policy")
+            .await
+    {
+        store.packs = previous_packs;
+        store.audit = previous_audit;
+        if let Err(rollback_err) = app_state.persist_store(&store) {
+            tracing::error!("gitops pack rollback persistence failed: {rollback_err}");
+        }
         return Err(ApiError::from_coded(err));
     }
     drop(store);
     app_state.bump_revision(CollectionKind::Packs);
-    app_state.bump_revision(CollectionKind::AuditEvents);
-    app_state.bump_revision(CollectionKind::Findings);
+    if realm == AuditRealm::Console {
+        app_state.bump_revision(CollectionKind::AuditEvents);
+    }
     Ok(())
 }
 
-/// Appends one audit entry and writes it durably; the in-memory list is restored on failure.
-pub async fn append_audit_entry(
+/// Appends one operator-realm audit entry and persists it in isolated operator metadata storage.
+pub async fn append_operator_audit_entry(
     app_state: &AppState,
     actor: &str,
     kind: &str,
     summary: &str,
 ) -> Result<(), ApiError> {
-    let mut store = app_state.inner.write().await;
-    let previous = store.audit.clone();
-    store.audit.insert(
-        0,
-        AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: Timestamp::now(),
-            kind: kind.to_owned(),
-            actor: actor.to_owned(),
-            summary: summary.to_owned(),
-            target: "policy".into(),
-        },
-    );
-    if let Err(err) = app_state.persist_store(&store) {
-        store.audit = previous;
-        return Err(ApiError::from_coded(err));
-    }
-    drop(store);
-    app_state.bump_revision(CollectionKind::AuditEvents);
+    app_state
+        .record_operator_audit(actor, kind, summary, "gitops-binding")
+        .await
+        .map_err(ApiError::from_coded)?;
     Ok(())
 }
 

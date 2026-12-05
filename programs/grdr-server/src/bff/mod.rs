@@ -148,15 +148,15 @@ impl SignIn {
 impl Bff {
     pub(crate) fn new(app: AppState, plane: AuthPlane, origin: Url) -> Result<Self, Error> {
         let plane = BrowserPlane::from_auth_plane(plane)?;
-        let (realm, cookie_name) = match plane {
-            BrowserPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE),
-            BrowserPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE),
+        let (realm, cookie_name, kv) = match plane {
+            BrowserPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE, app.kv.clone()),
+            BrowserPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE, app.operator_kv.clone()),
         };
         let origin_text = origin.origin().ascii_serialization();
         let (_, authority) = origin_text.split_once("://").ok_or(Error::Invalid)?;
         Ok(Self {
             key: app.signing_key.derive_aead_key(realm),
-            kv: app.kv.clone(),
+            kv,
             rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
             app,
             plane,

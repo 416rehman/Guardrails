@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_ports::{
-    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, STEP_CORE_TABLES,
-    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
+    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, SQLITE_OPERATOR_KV_SQL,
+    STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
+    STEP_OPERATOR_KV,
 };
 
 const CORE_TABLES_SQL: &str = r#"
@@ -288,6 +289,16 @@ CREATE TABLE IF NOT EXISTS entity_search_index (
 );
 "#;
 
+const OPERATOR_KV_POSTGRES_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS operator_kv (
+    namespace TEXT NOT NULL,
+    entry_key TEXT NOT NULL,
+    value_json JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (namespace, entry_key)
+);
+"#;
+
 pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_CORE_TABLES,
@@ -304,6 +315,10 @@ pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_JOBS_AND_OUTBOX,
         sql: include_str!("outbox.sql"),
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV,
+        sql: OPERATOR_KV_POSTGRES_SQL,
     },
 ];
 
@@ -323,5 +338,9 @@ pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_JOBS_AND_OUTBOX,
         sql: OFFLINE_JOBS_AND_OUTBOX_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV,
+        sql: SQLITE_OPERATOR_KV_SQL,
     },
 ];

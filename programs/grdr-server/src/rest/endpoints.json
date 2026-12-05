@@ -25,6 +25,7 @@
       "operation_id": "issue_step_up_challenge",
       "method": "post",
       "path": "/step-up:challenge",
+      "planes": ["console", "operator"],
       "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key"
     },
     {
@@ -376,10 +377,18 @@
       "plane": "operator"
     },
     {
+      "operation_id": "get_operator_gitops_binding",
+      "method": "get",
+      "path": "/operator/gitops-binding",
+      "summary": "Get full operator GitOps repository binding, signers, and drift state",
+      "plane": "operator"
+    },
+    {
       "operation_id": "get_gitops_bundle",
       "method": "get",
       "path": "/gitops-bundle",
-      "summary": "Export the signed policy bundle for Git or Terraform"
+      "summary": "Export the signed policy bundle for Git or Terraform",
+      "plane": "operator"
     },
     {
       "operation_id": "list_webhook_endpoints",

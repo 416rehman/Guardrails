@@ -90,6 +90,8 @@ pub struct EndpointSpec {
     #[serde(default)]
     pub plane: EndpointPlane,
     #[serde(default)]
+    pub planes: Vec<EndpointPlane>,
+    #[serde(default)]
     pub route: Option<String>,
     #[serde(default)]
     pub handler: Option<String>,
@@ -200,6 +202,22 @@ impl EndpointSpec {
         self.handler.as_deref().unwrap_or(&self.operation_id)
     }
 
+    pub fn has_plane(&self, plane: EndpointPlane) -> bool {
+        if self.planes.is_empty() {
+            self.plane == plane
+        } else {
+            self.planes.contains(&plane)
+        }
+    }
+
+    pub fn all_planes(&self) -> Vec<EndpointPlane> {
+        if self.planes.is_empty() {
+            vec![self.plane]
+        } else {
+            self.planes.clone()
+        }
+    }
+
     fn literal_weight(&self) -> usize {
         self.path
             .split('/')
@@ -220,6 +238,15 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
     for endpoint in &manifest.endpoints {
         for binding in &endpoint.terraform {
             binding.validate(&endpoint.operation_id)?;
+        }
+        if endpoint.planes.contains(&EndpointPlane::Operator)
+            && endpoint.planes.len() > 1
+            && !endpoint.planes.contains(&EndpointPlane::Console)
+        {
+            return Err(EndpointManifestError(format!(
+                "endpoint `{}` declares unsupported multi-plane list",
+                endpoint.operation_id
+            )));
         }
     }
     Ok(manifest.endpoints)

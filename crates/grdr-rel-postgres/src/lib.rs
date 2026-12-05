@@ -545,7 +545,7 @@ mod tests {
             .apply_schema(grdr_ports::SchemaApply::Additive)
             .unwrap();
         assert!(report.applied_now.is_empty());
-        assert_eq!(report.status.database_version, 4);
+        assert_eq!(report.status.database_version, 5);
         drop(store);
         let seen = srv.join().unwrap();
         assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
@@ -621,7 +621,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(status.database_version, 4);
+        assert_eq!(status.database_version, 5);
 
         let err = inspect_postgres_runtime_schema(|sql| {
             if sql.contains("to_regclass('schema_migrations')") {
@@ -650,6 +650,6 @@ mod tests {
         })
         .unwrap();
         assert!(!checked_role_before_expand);
-        assert_eq!(empty.pending.len(), 4);
+        assert_eq!(empty.pending.len(), 5);
     }
 }

@@ -7,7 +7,6 @@
 //! key, bound to the operation id and diff hash. Nothing shared is accepted.
 
 use grdr_crypto::{constant_time_eq as bytes_equal, domain_sha256_hex, verify_bytes};
-use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
 use jiff::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
@@ -19,8 +18,8 @@ use crate::store::AppState;
 use crate::store::kv::{Expect, etag_mismatch};
 
 use super::binding::{
-    append_audit_entry, apply_packs_to_store, failed_precondition, invalid_arg,
-    require_operator_plane, validate_binding_request,
+    AuditRealm, append_operator_audit_entry, apply_packs_to_store, failed_precondition,
+    invalid_arg, require_operator_plane, validate_binding_request,
 };
 use super::diff::compute_policy_diff;
 use super::operations::agent_propose_only_err;
@@ -141,8 +140,8 @@ impl GitopsStore {
             attestations: Vec::new(),
             created_unix: Timestamp::now().as_second(),
         };
-        let _gate = self.kv.lock().await;
-        op.version = self.kv.put(NS_OPERATIONS, &op.id, Expect::Absent, &op)?;
+        let _gate = self.op_kv.lock().await;
+        op.version = self.op_kv.put(NS_OPERATIONS, &op.id, Expect::Absent, &op)?;
         Ok(op)
     }
 
@@ -167,7 +166,7 @@ impl GitopsStore {
             i64::try_from(self.limits.server.rest.step_up_challenge_secs).unwrap_or(i64::MAX);
         let expires_unix = now.saturating_add(lifetime);
 
-        let _gate = self.kv.lock().await;
+        let _gate = self.op_kv.lock().await;
         let mut op = self.load_open_operation(operation_id, now)?;
         let version = op.version;
         op.challenges
@@ -177,7 +176,7 @@ impl GitopsStore {
             nonce: nonce.clone(),
             expires_unix,
         });
-        self.kv
+        self.op_kv
             .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
         Ok(ChallengeOut {
             challenge: nonce,
@@ -194,6 +193,7 @@ impl GitopsStore {
         public_key_b64: Option<&str>,
         operation_id: &str,
         req: AttestRequest,
+        expected_version: Option<u64>,
     ) -> Result<AttestOutcome, ApiError> {
         human_operator(auth)?;
         let Some(public_key) = public_key_b64 else {
@@ -203,9 +203,16 @@ impl GitopsStore {
             ));
         };
         let now = Timestamp::now().as_second();
-        let _gate = self.kv.lock().await;
+        let _gate = self.op_kv.lock().await;
         let mut op = self.load_open_operation(operation_id, now)?;
         let version = op.version;
+        if let Some(want) = expected_version
+            && want != version
+        {
+            return Err(etag_mismatch(
+                "If-Match does not match the GitOps operation's current etag.",
+            ));
+        }
 
         let slot = op
             .challenges
@@ -229,7 +236,7 @@ impl GitopsStore {
             )
             .is_ok();
         if !proven {
-            self.kv
+            self.op_kv
                 .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
             return Err(failed_precondition(
                 "ATTESTATION_REJECTED",
@@ -255,9 +262,9 @@ impl GitopsStore {
             .iter()
             .any(|a| a.principal_id != op.requested_by);
         if !(requester_proved && other_proved) {
-            op.version = self
-                .kv
-                .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
+            op.version =
+                self.op_kv
+                    .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
             return Ok(AttestOutcome {
                 operation: op,
                 binding: None,
@@ -269,7 +276,7 @@ impl GitopsStore {
             Ok(binding) => {
                 op.state = GitopsOperationState::Applied;
                 op.version =
-                    self.kv
+                    self.op_kv
                         .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
                 Ok(AttestOutcome {
                     operation: op,
@@ -278,7 +285,7 @@ impl GitopsStore {
             }
             Err(err) => {
                 op.state = GitopsOperationState::Expired;
-                self.kv
+                self.op_kv
                     .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
                 Err(err)
             }
@@ -291,7 +298,7 @@ impl GitopsStore {
         now: i64,
     ) -> Result<GitopsOperation, ApiError> {
         let loaded = self
-            .kv
+            .op_kv
             .get::<GitopsOperation>(NS_OPERATIONS, operation_id)?
             .ok_or_else(|| {
                 failed_precondition("GITOPS_OPERATION_NOT_FOUND", "No such GitOps operation.")
@@ -331,30 +338,40 @@ impl GitopsStore {
                         "Policy packs changed since the operation was requested; request it again.",
                     ));
                 }
-                apply_packs_to_store(
-                    app_state,
-                    candidates,
-                    Some(&op.effective_hash_before),
-                    &approvers.join(","),
-                    &format!("GitOps EditAnyway bypass: {}", op.reason),
-                    Some(drift_finding(&op.reason, &diff.effective_hash_after)),
-                )
-                .await?;
                 let existing = self.load_binding()?.ok_or_else(|| {
                     failed_precondition("GITOPS_NOT_LOCKED", "The GitOps binding no longer exists.")
                 })?;
                 let loaded_version = existing.version;
+                let prev_binding = existing.value.clone();
                 let mut binding = existing.value;
                 binding.drift_status = DriftStatus::Drifted;
                 binding.actual_effective_hash = diff.effective_hash_after;
                 binding.updated_at = Timestamp::now().to_string();
-                binding.edit_anyway_approvers = approvers;
-                binding.version = self.kv.put(
+                binding.edit_anyway_approvers = approvers.clone();
+                binding.version = self.op_kv.put(
                     NS_BINDING,
                     BINDING_KEY,
                     Expect::Version(loaded_version),
                     &binding,
                 )?;
+                if let Err(err) = apply_packs_to_store(
+                    app_state,
+                    candidates,
+                    Some(&op.effective_hash_before),
+                    AuditRealm::Operator,
+                    &approvers.join(","),
+                    &format!("GitOps EditAnyway bypass: {}", op.reason),
+                )
+                .await
+                {
+                    let _ = self.op_kv.put(
+                        NS_BINDING,
+                        BINDING_KEY,
+                        Expect::Version(binding.version),
+                        &prev_binding,
+                    );
+                    return Err(err);
+                }
                 Ok(binding)
             }
             LockChange::ReplaceBinding { binding: request } => {
@@ -362,6 +379,7 @@ impl GitopsStore {
                     failed_precondition("GITOPS_NOT_LOCKED", "The GitOps binding no longer exists.")
                 })?;
                 let loaded_version = existing.version;
+                let prev_binding = existing.value.clone();
                 let mut next = self
                     .binding_from_request(
                         app_state,
@@ -371,19 +389,28 @@ impl GitopsStore {
                     )
                     .await?;
                 next.edit_anyway_approvers = approvers.clone();
-                next.version = self.kv.put(
+                next.version = self.op_kv.put(
                     NS_BINDING,
                     BINDING_KEY,
                     Expect::Version(loaded_version),
                     &next,
                 )?;
-                append_audit_entry(
+                if let Err(err) = append_operator_audit_entry(
                     app_state,
                     &approvers.join(","),
                     "policy.gitops.binding.changed",
                     &format!("GitOps binding changed to {:?}: {}", next.source, op.reason),
                 )
-                .await?;
+                .await
+                {
+                    let _ = self.op_kv.put(
+                        NS_BINDING,
+                        BINDING_KEY,
+                        Expect::Version(next.version),
+                        &prev_binding,
+                    );
+                    return Err(err);
+                }
                 Ok(next)
             }
         }
@@ -406,23 +433,4 @@ fn require_reason(reason: &str) -> Result<(), ApiError> {
         ));
     }
     Ok(())
-}
-
-fn drift_finding(reason: &str, target: &str) -> Finding {
-    Finding {
-        id: format!("fnd_{}", Uuid::now_v7().simple()),
-        session_id: "gitops-drift".into(),
-        device_id: "control-plane".into(),
-        device_name: "gitops".into(),
-        agent_name: "gitops".into(),
-        class: FindingClass::Tamper,
-        finding_class_other: None,
-        severity: FindingSeverity::High,
-        lifecycle: FindingLifecycle::Open,
-        rule_id: None,
-        title: "GitOps policy drift detected (EditAnyway)".into(),
-        summary: reason.to_owned(),
-        target: target.to_owned(),
-        detected_at: Timestamp::now(),
-    }
 }

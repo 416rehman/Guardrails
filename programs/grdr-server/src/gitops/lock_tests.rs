@@ -356,11 +356,18 @@ async fn removing_the_lock_takes_two_operators_and_leaves_an_audit_entry() {
     let (_, gone) = send_req(&app, "GET", "/v1/gitops-binding", "human-admin", None, None).await;
     assert_eq!(gone["binding"]["source"], "none");
 
-    let audit = state.inner.read().await.audit.clone();
-    let entry = audit
+    let customer_audit = state.inner.read().await.audit.clone();
+    assert!(
+        !customer_audit
+            .iter()
+            .any(|a| a.kind == "policy.gitops.binding.changed"),
+        "operator binding changes must not leak into customer audit"
+    );
+    let operator_audit = state.operator_audit_entries().await;
+    let entry = operator_audit
         .iter()
         .find(|a| a.kind == "policy.gitops.binding.changed")
-        .expect("the removal is audited");
+        .expect("the removal is audited in operator realm");
     assert!(entry.actor.contains("op-alice") && entry.actor.contains("op-bob"));
 }
 
@@ -380,7 +387,13 @@ fn ci_signed(exported: &Value, version: u64) -> Value {
 #[tokio::test]
 async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
     let (_state, app, op_app) = bound_apps().await;
-    let (_, exported) = send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    let (st_console_bundle, _) =
+        send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    assert_eq!(st_console_bundle, StatusCode::NOT_FOUND);
+
+    let (st_export, exported) =
+        send_req(&op_app, "GET", "/v1/gitops-bundle", "op-alice", None, None).await;
+    assert_eq!(st_export, StatusCode::OK, "{exported}");
     assert_eq!(exported["version"], 1);
 
     // The server signs its own export, but the server key is not a configured signer.
@@ -461,17 +474,29 @@ async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
 #[tokio::test]
 async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_lock() {
     let token = "operator-token-from-the-file";
+    let read_only_token = "operator-readonly-token-from-file";
     let digest = grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(token.as_bytes()));
+    let ro_digest =
+        grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(read_only_token.as_bytes()));
     let raw = json!({
         "schema": "grdr.principals.v1alpha1",
-        "principals": [{
-            "id": "op-file",
-            "tenant": "operator-realm",
-            "plane": "operator",
-            "scopes": ["policy:read", "policy:write"],
-            "token_sha256": digest,
-            "step_up_public_key": operator_key("op-file").public_key_b64(),
-        }],
+        "principals": [
+            {
+                "id": "op-file",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "scopes": ["operator:read", "operator:write"],
+                "token_sha256": digest,
+                "step_up_public_key": operator_key("op-file").public_key_b64(),
+            },
+            {
+                "id": "op-reader",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "scopes": ["operator:read"],
+                "token_sha256": ro_digest,
+            },
+        ],
     })
     .to_string();
     let loaded = crate::principals::parse_principals(&raw).unwrap();
@@ -485,19 +510,19 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     let body = git_binding_body();
     let op_app = crate::routes::build_operator_router_with_security(state, None, security);
 
-    let (st_built_in, _) = send_req(
+    let (st_ro, _) = send_req(
         &op_app,
         "PUT",
         "/v1/gitops-binding",
-        "built-in-operator",
-        Some("idem-bi"),
+        read_only_token,
+        Some("idem-ro"),
         Some(body.clone()),
     )
     .await;
     assert_eq!(
-        st_built_in,
+        st_ro,
         StatusCode::FORBIDDEN,
-        "the built-in operator carries no policy:write"
+        "read-only operator cannot write gitops binding"
     );
     let (st_file, bound) = send_req(
         &op_app,
@@ -509,4 +534,30 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     )
     .await;
     assert_eq!(st_file, StatusCode::OK, "{bound}");
+    let (st_built_in, pending_bi) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:change",
+        "built-in-operator",
+        Some("idem-bi"),
+        Some(json!({ "reason": "rotate", "binding": { "source": "none" } })),
+    )
+    .await;
+    assert_eq!(st_built_in, StatusCode::OK, "{pending_bi}");
+    let bi_op_id = pending_bi["operation"]["id"].as_str().unwrap();
+    let (st_bi_chal, bi_chal_body) = send_req(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{bi_op_id}:challenge"),
+        "built-in-operator",
+        Some("idem-bi-chal"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_bi_chal,
+        StatusCode::PRECONDITION_FAILED,
+        "built-in operator without step-up approval key cannot challenge lock operation: {bi_chal_body}"
+    );
+    assert_eq!(reason(&bi_chal_body), "STEP_UP_KEY_NOT_REGISTERED");
 }

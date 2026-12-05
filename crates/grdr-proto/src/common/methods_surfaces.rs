@@ -368,7 +368,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         "ListDeploymentKeys",
         "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
         IdempotencyLevel::NoSideEffects,
-        "keys:read",
+        "operator:read",
         AuditClass::Read,
         RateClass::Standard,
         ConfirmClass::None,

@@ -11,13 +11,14 @@ use jiff::Timestamp;
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::AppState;
-use crate::store::kv::Expect;
+use crate::store::kv::{Expect, etag_mismatch};
 
+pub(crate) use super::binding_verify::{
+    AuditRealm, append_operator_audit_entry, apply_packs_to_store, failed_precondition,
+    invalid_arg, not_found_change,
+};
 use super::binding_verify::{
     BUNDLE_SIGNING_DOMAIN, bundle_signing_payload, verify_bundle_envelope, verify_reconcile_packs,
-};
-pub(crate) use super::binding_verify::{
-    append_audit_entry, apply_packs_to_store, failed_precondition, invalid_arg, not_found_change,
 };
 use super::diff::compute_effective_hash;
 use super::store::{BINDING_KEY, GitopsStore, NS_BINDING};
@@ -63,6 +64,7 @@ impl GitopsStore {
         app_state: &AppState,
         auth: &AuthContext,
         req: UpsertGitopsBindingRequest,
+        expected_binding_version: Option<u64>,
     ) -> Result<GitopsBinding, ApiError> {
         require_operator_plane(auth)?;
         if Self::is_agent_lineage(auth) {
@@ -71,8 +73,16 @@ impl GitopsStore {
                 "AgentSession cannot modify GitOps bindings.",
             ));
         }
-        let _gate = self.kv.lock().await;
+        let _gate = self.op_kv.lock().await;
         let existing = self.load_binding()?;
+        let current_version = existing.as_ref().map_or(0, |b| b.version);
+        if let Some(expected) = expected_binding_version
+            && expected != current_version
+        {
+            return Err(etag_mismatch(
+                "If-Match does not match the GitOps binding's current etag.",
+            ));
+        }
         if existing
             .as_ref()
             .is_some_and(|b| b.value.source != GitopsSourceKind::None)
@@ -89,14 +99,30 @@ impl GitopsStore {
         let mut next = self
             .binding_from_request(app_state, &req, &auth.principal_id, bundle_version)
             .await?;
-        next.version = self.kv.put(NS_BINDING, BINDING_KEY, expect, &next)?;
-        append_audit_entry(
+        next.version = self.op_kv.put(NS_BINDING, BINDING_KEY, expect, &next)?;
+        if let Err(err) = append_operator_audit_entry(
             app_state,
             &auth.principal_id,
             "policy.gitops.binding.created",
             &format!("GitOps binding set to {:?}", next.source),
         )
-        .await?;
+        .await
+        {
+            match &existing {
+                Some(prev) => {
+                    let _ = self.op_kv.put(
+                        NS_BINDING,
+                        BINDING_KEY,
+                        Expect::Version(next.version),
+                        &prev.value,
+                    );
+                }
+                None => {
+                    let _ = self.op_kv.delete(NS_BINDING, BINDING_KEY);
+                }
+            }
+            return Err(err);
+        }
         Ok(next)
     }
 
@@ -141,7 +167,12 @@ impl GitopsStore {
         })
     }
 
-    pub async fn export_bundle(&self, app_state: &AppState) -> Result<GitopsBundle, ApiError> {
+    pub async fn export_bundle(
+        &self,
+        app_state: &AppState,
+        auth: &AuthContext,
+    ) -> Result<GitopsBundle, ApiError> {
+        require_operator_plane(auth)?;
         let packs = app_state.inner.read().await.packs.clone();
         let binding = self.load_binding()?.map(|v| v.value).unwrap_or_default();
         let mut bundle = GitopsBundle {
@@ -168,6 +199,7 @@ impl GitopsStore {
         app_state: &AppState,
         auth: &AuthContext,
         req: ReconcileBundleRequest,
+        expected_binding_version: Option<u64>,
     ) -> Result<GitopsBinding, ApiError> {
         require_operator_plane(auth)?;
         if Self::is_agent_lineage(auth) {
@@ -197,9 +229,17 @@ impl GitopsStore {
             ));
         }
 
-        let _gate = self.kv.lock().await;
+        let _gate = self.op_kv.lock().await;
         let existing = self.load_binding()?.ok_or_else(not_bound)?;
         let loaded_version = existing.version;
+        if let Some(expected) = expected_binding_version
+            && expected != loaded_version
+        {
+            return Err(etag_mismatch(
+                "If-Match does not match the GitOps binding's current etag.",
+            ));
+        }
+        let prev_binding = existing.value.clone();
         let mut binding = existing.value;
         if binding.source == GitopsSourceKind::None {
             return Err(not_bound());
@@ -208,20 +248,11 @@ impl GitopsStore {
         let current_packs = app_state.inner.read().await.packs.clone();
         verify_reconcile_packs(&current_packs, &bundle.packs, &binding.signers)?;
 
-        apply_packs_to_store(
-            app_state,
-            bundle.packs,
-            None,
-            &auth.principal_id,
-            &format!(
-                "Reconciled GitOps bundle {}@{}",
-                bundle.repo_url, bundle.commit
-            ),
-            None,
-        )
-        .await?;
-
         let now = Timestamp::now().to_string();
+        let audit_summary = format!(
+            "Reconciled GitOps bundle {}@{}",
+            bundle.repo_url, bundle.commit
+        );
         binding.bundle_version = bundle.version;
         binding.commit = bundle.commit;
         binding.expected_effective_hash = computed.clone();
@@ -229,12 +260,30 @@ impl GitopsStore {
         binding.drift_status = DriftStatus::InSync;
         binding.last_reconciled_at = Some(now.clone());
         binding.updated_at = now;
-        binding.version = self.kv.put(
+        binding.version = self.op_kv.put(
             NS_BINDING,
             BINDING_KEY,
             Expect::Version(loaded_version),
             &binding,
         )?;
+        if let Err(err) = apply_packs_to_store(
+            app_state,
+            bundle.packs,
+            None,
+            AuditRealm::Operator,
+            &auth.principal_id,
+            &audit_summary,
+        )
+        .await
+        {
+            let _ = self.op_kv.put(
+                NS_BINDING,
+                BINDING_KEY,
+                Expect::Version(binding.version),
+                &prev_binding,
+            );
+            return Err(err);
+        }
         Ok(binding)
     }
 }

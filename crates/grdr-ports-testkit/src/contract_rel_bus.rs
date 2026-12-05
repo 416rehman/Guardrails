@@ -308,6 +308,42 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     {
         return Err("expected applied_migrations to be non-empty".into());
     }
+
+    store
+        .put_operator_kv("operator.governance", "state", "{\"ok\":true}")
+        .map_err(|e| e.to_string())?;
+    if store
+        .get_kv(&read_a, "operator.governance", "state")
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("operator_kv must remain isolated from tenant_kv".into());
+    }
+    if store
+        .get_operator_kv("operator.governance", "state")
+        .map_err(|e| e.to_string())?
+        .as_deref()
+        != Some("{\"ok\":true}")
+    {
+        return Err("operator_kv readback failed".into());
+    }
+    if store
+        .list_operator_kv("operator.governance")
+        .map_err(|e| e.to_string())?
+        != vec![("state".into(), "{\"ok\":true}".into())]
+    {
+        return Err("operator_kv listing failed".into());
+    }
+    store
+        .delete_operator_kv("operator.governance", "state")
+        .map_err(|e| e.to_string())?;
+    if store
+        .get_operator_kv("operator.governance", "state")
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("operator_kv delete failed".into());
+    }
     Ok(())
 }
 

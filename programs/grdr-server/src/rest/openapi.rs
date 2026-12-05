@@ -79,6 +79,14 @@ fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
             json!(format!("{:?}", endpoint.plane).to_lowercase()),
         );
     }
+    if !endpoint.planes.is_empty() {
+        let planes: Vec<String> = endpoint
+            .all_planes()
+            .into_iter()
+            .map(|p| format!("{p:?}").to_lowercase())
+            .collect();
+        op.insert("x-grdr-planes".into(), json!(planes));
+    }
     if endpoint.plane == EndpointPlane::Device {
         op.insert("security".into(), json!([{ "deviceSignature": [] }]));
     }
