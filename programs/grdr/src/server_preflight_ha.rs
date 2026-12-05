@@ -17,6 +17,9 @@ use crate::server_preflight::s3_data;
 use crate::server_preflight::s3_probes;
 use crate::server_preflight::storage_probes;
 
+const MISSING_OBJECT_STORE: &str =
+    "Missing --object-store-dir or --object-store-endpoint for HA/Distributed lake storage.";
+
 pub(super) fn check_embedded(opts: &PreflightOptions<'_>, checks: &mut Vec<PreflightCheck>) {
     match opts.data_dir {
         Some(dir) => {
@@ -300,13 +303,13 @@ impl BackendProbe<'_> {
 
         if !has_dir && !has_s3_endpoint && opts.data_dir.is_none() {
             checks.push(mk_check(
-            "PF-04",
-            "object_store_conformance",
-            CheckOutcome::Fail,
-            "Missing --object-store-dir or --object-store-endpoint for HA/Distributed lake storage.".into(),
-            Some(CODE_OBJECT_STORE.into()),
-            None,
-        ));
+                "PF-04",
+                "object_store_conformance",
+                CheckOutcome::Fail,
+                MISSING_OBJECT_STORE.into(),
+                Some(CODE_OBJECT_STORE.into()),
+                None,
+            ));
         }
     }
 }

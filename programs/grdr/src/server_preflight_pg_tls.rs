@@ -40,11 +40,17 @@ pub(super) fn probe_postgres(
     };
 
     if cfg.ssl_mode == PostgresSslMode::Disable {
+        let (outcome, code) = match policy {
+            BackendTransportPolicy::RequireVerifiedTls => {
+                (ProbeOutcomeKind::Fail, ErrCodeSlot::PgConfig)
+            }
+            BackendTransportPolicy::AdapterDefault => (ProbeOutcomeKind::Warn, ErrCodeSlot::None),
+        };
         checks.push(raw_to_check(pg_res(
             "PF-07",
             "postgres_tls_negotiation",
-            ProbeOutcomeKind::Warn,
-            ErrCodeSlot::None,
+            outcome,
+            code,
             "PostgreSQL sslmode=disable: TLS negotiation and authentication were not probed."
                 .into(),
             Some("Set sslmode=verify-full on GRDR_POSTGRES_DSN."),
