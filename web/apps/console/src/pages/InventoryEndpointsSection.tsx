@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { api, type Device } from "@grdr/api";
-import { pluralize, type InventorySectionId } from "@grdr/i18n";
+import { pluralize, type ConsoleRouteId } from "@grdr/i18n";
 import { EntityLink, OsLabel } from "@grdr/kit";
 import {
   Button,
@@ -33,7 +33,7 @@ export function InventoryEndpointsSection({
   selectedDeviceId,
   onAgentFilterChange,
   onSelectDevice,
-  onNavigateSection,
+  onNavigatePage,
 }: {
   devices: Device[];
   searchQuery: string;
@@ -43,13 +43,14 @@ export function InventoryEndpointsSection({
   selectedDeviceId: string | null;
   onAgentFilterChange: (next: string) => void;
   onSelectDevice: (deviceId: string | null) => void;
-  onNavigateSection: (section: InventorySectionId) => void;
+  onNavigatePage: (next: ConsoleRouteId) => void;
 }) {
   const [fallbackView, setFallbackView] = useState<InventoryView>("hexmap");
   const [fallbackOs, setFallbackOs] = useState<string>("all");
   const [fallbackOutliers, setFallbackOutliers] = useState(false);
 
-  const viewMode = urlSearch?.view ?? fallbackView;
+  const viewMode: InventoryView =
+    urlSearch?.view === "table" || urlSearch?.view === "hexmap" ? urlSearch.view : fallbackView;
   const osFilter = urlSearch?.os ?? fallbackOs;
   const outliersOnly = urlSearch?.outliers ?? fallbackOutliers;
 
@@ -256,7 +257,7 @@ export function InventoryEndpointsSection({
         <div className="fleet-card">
           <HStack justify="between" align="center">
             <Text size="sm" color="secondary">Discovered MCP servers</Text>
-            <Button size="sm" variant="ghost" label="View all" onClick={() => onNavigateSection("mcps")} />
+            <Button size="sm" variant="ghost" label="View all" onClick={() => onNavigatePage("inventory.mcp_servers")} />
           </HStack>
           <strong style={{ fontSize: 22 }} className="tabular">{mcps.length}</strong>
           <Text size="sm" color="secondary" className="tabular">{`${pinnedMcps} pinned · ${unpinnedMcps} unpinned`}</Text>

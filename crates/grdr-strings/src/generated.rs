@@ -740,13 +740,23 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.users",
-        lucide: "users",
+        key: "nav.setup",
+        lucide: "check-circle",
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.inventory",
-        lucide: "cpu",
+        key: "nav.why",
+        lucide: "info",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.activity",
+        lucide: "activity",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.events",
+        lucide: "list",
         mirror: false,
     },
     IconRegistryEntry {
@@ -755,8 +765,13 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.protect",
-        lucide: "shield",
+        key: "nav.patterns",
+        lucide: "radar",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.hunt",
+        lucide: "binoculars",
         mirror: false,
     },
     IconRegistryEntry {
@@ -765,13 +780,153 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
+        key: "nav.approvals",
+        lucide: "hand",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.review",
+        lucide: "list",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.findings",
+        lucide: "alert-triangle",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.incidents",
+        lucide: "alert-octagon",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.kill_switch",
+        lucide: "ban",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.protect",
+        lucide: "shield",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.rules",
+        lucide: "shield",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.packs",
+        lucide: "box",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.grants",
+        lucide: "key-round",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.rollouts",
+        lucide: "git-merge",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.browser",
+        lucide: "globe",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.test",
+        lucide: "terminal",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.inventory",
+        lucide: "cpu",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.devices",
+        lucide: "hard-drive",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.add_devices",
+        lucide: "plus-circle",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.agents",
+        lucide: "cpu",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.mcp_servers",
+        lucide: "plug",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.skills",
+        lucide: "file-code",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.model_endpoints",
+        lucide: "server",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.users",
+        lucide: "users",
+        mirror: false,
+    },
+    IconRegistryEntry {
         key: "nav.coverage",
         lucide: "shield-check",
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.tester",
-        lucide: "terminal",
+        key: "nav.matrix",
+        lucide: "layout-grid",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.blind_spots",
+        lucide: "circle-question-mark",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.deployment_health",
+        lucide: "heart-pulse",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.integrations",
+        lucide: "plug",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.settings",
+        lucide: "sliders-horizontal",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.workbench",
+        lucide: "layers",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.organisations",
+        lucide: "building",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.reports",
+        lucide: "file-text",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "notification.digest",
+        lucide: "file-text",
         mirror: false,
     },
     IconRegistryEntry {
@@ -785,58 +940,18 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.operator_settings",
-        lucide: "settings",
-        mirror: false,
-    },
-    IconRegistryEntry {
         key: "nav.operator_audit",
         lucide: "file-text",
         mirror: false,
     },
     IconRegistryEntry {
-        key: "nav.first_run",
-        lucide: "check-circle",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.why",
-        lucide: "info",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.review",
-        lucide: "list",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.compliance",
-        lucide: "file-text",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.settings",
-        lucide: "sliders-horizontal",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.provider",
-        lucide: "layers",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.integrations",
-        lucide: "plug",
+        key: "nav.operator_orgs",
+        lucide: "building",
         mirror: false,
     },
     IconRegistryEntry {
         key: "nav.operator_upgrades",
         lucide: "refresh",
-        mirror: false,
-    },
-    IconRegistryEntry {
-        key: "nav.operator_orgs",
-        lucide: "building",
         mirror: false,
     },
     IconRegistryEntry {
@@ -847,6 +962,11 @@ pub const ICONS: &[IconRegistryEntry] = &[
     IconRegistryEntry {
         key: "nav.operator_backups",
         lucide: "hard-drive",
+        mirror: false,
+    },
+    IconRegistryEntry {
+        key: "nav.operator_settings",
+        lucide: "settings",
         mirror: false,
     },
     IconRegistryEntry {
@@ -2888,34 +3008,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some("Protection strength across agents and operating systems.")
         }
         "console.coverage.title" => Some("Coverage"),
-        "console.nav.compliance" => Some("Compliance"),
-        "console.nav.coverage" => Some("Coverage"),
-        "console.nav.first_run" => Some("First run"),
-        "console.nav.group.fleet" => Some("Fleet & Activity"),
-        "console.nav.group.overview" => Some("Overview"),
-        "console.nav.group.protection" => Some("Protection & Response"),
-        "console.nav.home" => Some("Home"),
-        "console.nav.integrations" => Some("Integrations"),
-        "console.nav.inventory" => Some("Inventory"),
-        "console.nav.inventory.agents" => Some("Agents"),
-        "console.nav.inventory.connect" => Some("Connect & MDM"),
-        "console.nav.inventory.endpoints" => Some("Endpoints"),
-        "console.nav.inventory.mcps" => Some("MCP servers"),
-        "console.nav.inventory.skills" => Some("Skills & rules"),
-        "console.nav.protect" => Some("Protect"),
-        "console.nav.protect.browser" => Some("Browser AI"),
-        "console.nav.protect.rules" => Some("Policy rules"),
-        "console.nav.provider" => Some("Provider"),
-        "console.nav.respond" => Some("Respond"),
-        "console.nav.review" => Some("Review queue"),
-        "console.nav.sessions" => Some("Sessions"),
-        "console.nav.sessions.graph" => Some("Sessions"),
-        "console.nav.sessions.timeline" => Some("Timeline"),
-        "console.nav.sessions.trace" => Some("Trace waterfall"),
-        "console.nav.settings" => Some("Settings & privacy"),
-        "console.nav.tester" => Some("Live Tester"),
-        "console.nav.users" => Some("Users"),
-        "console.nav.why" => Some("Decision explanation"),
+        "console.notification.digest" => Some("Compliance digest"),
         "console.session_label.credential_accessed" => Some("Credential accessed"),
         "console.session_label.repeated_denials" => Some("Repeated denials"),
         "console.session_label.tainted_exfil_risk" => Some("Tainted exfil risk"),
@@ -3293,14 +3386,479 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "operator.context.banner" => Some(
             "Operator context: Deployment administration realm only. No route to tenant prompts or agent content.",
         ),
-        "operator.nav.audit" => Some("Audit log"),
-        "operator.nav.backups" => Some("Backups"),
-        "operator.nav.health" => Some("Health"),
-        "operator.nav.keys" => Some("Keys"),
-        "operator.nav.orgs" => Some("Organisations"),
-        "operator.nav.overview" => Some("Overview"),
-        "operator.nav.settings" => Some("Settings"),
-        "operator.nav.upgrades" => Some("Upgrades"),
+        "operator.route.activity" => Some("Deployment activity"),
+        "operator.route.activity.purpose" => {
+            Some("Who changed this deployment, and can the record be trusted?")
+        }
+        "operator.route.backups" => Some("Backups"),
+        "operator.route.backups.backups" => Some("Backups"),
+        "operator.route.backups.backups.purpose" => {
+            Some("Which backups exist, and are they complete?")
+        }
+        "operator.route.backups.drills" => Some("Restore drills"),
+        "operator.route.backups.drills.purpose" => Some("Did the last restore drill pass?"),
+        "operator.route.backups.purpose" => {
+            Some("Can we restore this deployment, and when did we last prove it?")
+        }
+        "operator.route.group.deployment" => Some("Deployment"),
+        "operator.route.group.monitor" => Some("Monitor"),
+        "operator.route.group.operate" => Some("Operate"),
+        "operator.route.health" => Some("Health"),
+        "operator.route.health.purpose" => {
+            Some("Which targets and checks are failing, and since when?")
+        }
+        "operator.route.keys" => Some("Keys"),
+        "operator.route.keys.kek" => Some("KEK versions"),
+        "operator.route.keys.kek.purpose" => Some("Which key encryption key versions exist?"),
+        "operator.route.keys.passkeys" => Some("Passkeys"),
+        "operator.route.keys.passkeys.purpose" => Some("Which passkeys may sign in to this plane?"),
+        "operator.route.keys.purpose" => {
+            Some("Which keys does this deployment trust, and when were they rotated?")
+        }
+        "operator.route.keys.root" => Some("Root & delegations"),
+        "operator.route.keys.root.purpose" => {
+            Some("Which root key and cell delegations are in force?")
+        }
+        "operator.route.keys.rotation" => Some("Rotation"),
+        "operator.route.keys.rotation.purpose" => Some("When are keys due for rotation?"),
+        "operator.route.organisations" => Some("Organisations"),
+        "operator.route.organisations.purpose" => {
+            Some("Which organisations live here, and in which state?")
+        }
+        "operator.route.overview" => Some("Overview"),
+        "operator.route.overview.purpose" => {
+            Some("Is this deployment healthy, and does anything need me?")
+        }
+        "operator.route.settings" => Some("Settings"),
+        "operator.route.settings.mail" => Some("Mail"),
+        "operator.route.settings.mail.purpose" => Some("How does this deployment send mail?"),
+        "operator.route.settings.purpose" => {
+            Some("How is this deployment configured, and what changed?")
+        }
+        "operator.route.settings.runtime" => Some("Runtime revisions"),
+        "operator.route.settings.runtime.purpose" => {
+            Some("Which runtime configuration is live, and what would change?")
+        }
+        "operator.route.settings.sign_on" => Some("Operator sign-on"),
+        "operator.route.settings.sign_on.purpose" => Some("How do operators sign in?"),
+        "operator.route.settings.verification_keys" => Some("Verification keys"),
+        "operator.route.settings.verification_keys.purpose" => {
+            Some("Which keys verify signed receipts here?")
+        }
+        "operator.route.upgrades" => Some("Upgrades"),
+        "operator.route.upgrades.available" => Some("Available"),
+        "operator.route.upgrades.available.purpose" => {
+            Some("Which bundle is offered, and what changes?")
+        }
+        "operator.route.upgrades.history" => Some("History"),
+        "operator.route.upgrades.history.purpose" => {
+            Some("Which upgrades ran, and how did they go?")
+        }
+        "operator.route.upgrades.import" => Some("Import"),
+        "operator.route.upgrades.import.purpose" => Some("How do I bring in an offline bundle?"),
+        "operator.route.upgrades.preflight" => Some("Preflight"),
+        "operator.route.upgrades.preflight.purpose" => {
+            Some("Would this upgrade work with what is deployed?")
+        }
+        "operator.route.upgrades.purpose" => {
+            Some("Is a newer bundle available, and is it safe to apply?")
+        }
+        "route.activity" => Some("Activity"),
+        "route.activity.device" => Some("My activity"),
+        "route.activity.events" => Some("Events"),
+        "route.activity.events.event" => Some("Event"),
+        "route.activity.events.event.content.purpose" => {
+            Some("What did the agent send or receive?")
+        }
+        "route.activity.events.event.decision.purpose" => Some("Which rule decided, and why?"),
+        "route.activity.events.event.evidence.purpose" => {
+            Some("What evidence was kept for this event?")
+        }
+        "route.activity.events.event.purpose" => {
+            Some("What exactly did the agent try, and what was decided?")
+        }
+        "route.activity.events.event.raw.purpose" => Some("What is the full event record?"),
+        "route.activity.events.event.summary.purpose" => Some("What happened in one sentence?"),
+        "route.activity.events.purpose" => Some("Which agent actions match what I am looking for?"),
+        "route.activity.hunt" => Some("Hunt"),
+        "route.activity.hunt.purpose" => {
+            Some("Does this behaviour appear anywhere in the organisation?")
+        }
+        "route.activity.overview.purpose" => {
+            Some("How much agent activity is there, and where is it concentrated?")
+        }
+        "route.activity.patterns" => Some("Patterns"),
+        "route.activity.patterns.purpose" => {
+            Some("Which behaviours repeat across devices and agents?")
+        }
+        "route.activity.purpose" => Some("What have agents been doing?"),
+        "route.activity.sessions.purpose" => {
+            Some("Which agent sessions ran, and what did each one do?")
+        }
+        "route.activity.sessions.session" => Some("Session"),
+        "route.activity.sessions.session.files.purpose" => {
+            Some("Which files did the session read or change?")
+        }
+        "route.activity.sessions.session.findings.purpose" => {
+            Some("Which Findings did this session raise?")
+        }
+        "route.activity.sessions.session.purpose" => {
+            Some("What happened in this session, step by step?")
+        }
+        "route.activity.sessions.session.receipts.purpose" => {
+            Some("Which signed Receipts prove the decisions in this session?")
+        }
+        "route.activity.sessions.session.trace.purpose" => {
+            Some("In what order did the agent act, and what was decided?")
+        }
+        "route.coverage" => Some("Coverage"),
+        "route.coverage.blind_spots" => Some("Blind spots"),
+        "route.coverage.blind_spots.purpose" => {
+            Some("Where can we not see agent activity, and why?")
+        }
+        "route.coverage.deployment_health" => Some("Deployment health"),
+        "route.coverage.deployment_health.purpose" => {
+            Some("Are sensors installed, current and reporting?")
+        }
+        "route.coverage.matrix" => Some("Matrix"),
+        "route.coverage.matrix.purpose" => {
+            Some("Which agent and operating system pairs reach which Assurance level?")
+        }
+        "route.coverage.overview.purpose" => Some("How much of our agent use is covered?"),
+        "route.coverage.purpose" => Some("Where are we protected, and where are we blind?"),
+        "route.group.administer" => Some("Administer"),
+        "route.group.compliance_audit" => Some("Compliance & audit"),
+        "route.group.control" => Some("Control"),
+        "route.group.data_plan" => Some("Data & plan"),
+        "route.group.monitor" => Some("Monitor"),
+        "route.group.organisation" => Some("Organisation"),
+        "route.group.provider" => Some("Provider"),
+        "route.group.trust_privacy" => Some("Trust & privacy"),
+        "route.group.you" => Some("You"),
+        "route.home" => Some("Home"),
+        "route.home.purpose" => Some("Is everything working, and does anything need me?"),
+        "route.integrations" => Some("Integrations"),
+        "route.integrations.integration" => Some("Integration"),
+        "route.integrations.integration.configuration.purpose" => {
+            Some("How is this integration set up?")
+        }
+        "route.integrations.integration.delivery_health.purpose" => {
+            Some("Is data arriving on time?")
+        }
+        "route.integrations.integration.log.purpose" => {
+            Some("What did this integration send and receive?")
+        }
+        "route.integrations.integration.purpose" => {
+            Some("Is this integration set up and delivering?")
+        }
+        "route.integrations.purpose" => {
+            Some("Which tools do we send data to or receive data from?")
+        }
+        "route.inventory" => Some("Inventory"),
+        "route.inventory.agents.agent" => Some("Agent"),
+        "route.inventory.agents.agent.activity.purpose" => Some("What has this agent done?"),
+        "route.inventory.agents.agent.assurance.purpose" => {
+            Some("Which Assurance level does this agent reach, and why?")
+        }
+        "route.inventory.agents.agent.devices.purpose" => Some("Which devices run this agent?"),
+        "route.inventory.agents.agent.overview.purpose" => {
+            Some("What is this agent, and where does it run?")
+        }
+        "route.inventory.agents.agent.purpose" => {
+            Some("What is this agent, and how well can we control it?")
+        }
+        "route.inventory.agents.agent.rules.purpose" => Some("Which rules apply to this agent?"),
+        "route.inventory.agents.purpose" => {
+            Some("Which agents run here, and at which Assurance level?")
+        }
+        "route.inventory.devices.add" => Some("Add devices"),
+        "route.inventory.devices.add.purpose" => Some("How do I enrol more devices?"),
+        "route.inventory.devices.device" => Some("Device"),
+        "route.inventory.devices.device.activity.purpose" => {
+            Some("What have agents done on this device?")
+        }
+        "route.inventory.devices.device.agents.purpose" => Some("Which agents run on this device?"),
+        "route.inventory.devices.device.commands.purpose" => {
+            Some("Which commands were sent to this device?")
+        }
+        "route.inventory.devices.device.findings.purpose" => {
+            Some("Which Findings involve this device?")
+        }
+        "route.inventory.devices.device.overview.purpose" => {
+            Some("Is this device protected and healthy?")
+        }
+        "route.inventory.devices.device.purpose" => {
+            Some("Is this device protected, and what runs on it?")
+        }
+        "route.inventory.devices.purpose" => {
+            Some("Which devices are enrolled, and are they healthy?")
+        }
+        "route.inventory.mcp_servers" => Some("MCP servers"),
+        "route.inventory.mcp_servers.mcp_server" => Some("MCP server"),
+        "route.inventory.mcp_servers.mcp_server.activity.purpose" => {
+            Some("Which calls went to this MCP server?")
+        }
+        "route.inventory.mcp_servers.mcp_server.devices.purpose" => {
+            Some("Which devices connect to this MCP server?")
+        }
+        "route.inventory.mcp_servers.mcp_server.overview.purpose" => {
+            Some("What is this MCP server, and is it trusted?")
+        }
+        "route.inventory.mcp_servers.mcp_server.purpose" => {
+            Some("What does this MCP server expose, and who uses it?")
+        }
+        "route.inventory.mcp_servers.mcp_server.tools.purpose" => {
+            Some("Which tools does this MCP server offer?")
+        }
+        "route.inventory.mcp_servers.purpose" => Some("Which MCP servers do agents connect to?"),
+        "route.inventory.model_endpoints" => Some("Model endpoints"),
+        "route.inventory.model_endpoints.purpose" => Some("Which model providers do agents call?"),
+        "route.inventory.purpose" => Some("Which devices, agents and tools do we have?"),
+        "route.inventory.skills" => Some("Skills"),
+        "route.inventory.skills.purpose" => Some("Which skills and agent files are installed?"),
+        "route.inventory.skills.skill" => Some("Skill"),
+        "route.inventory.skills.skill.devices.purpose" => {
+            Some("Which devices have this skill installed?")
+        }
+        "route.inventory.skills.skill.overview.purpose" => Some("What does this skill do?"),
+        "route.inventory.skills.skill.purpose" => {
+            Some("What does this skill do, and where is it installed?")
+        }
+        "route.inventory.skills.skill.versions.purpose" => {
+            Some("Which versions of this skill exist?")
+        }
+        "route.inventory.users" => Some("Users"),
+        "route.inventory.users.purpose" => Some("Who uses agents, and on which devices?"),
+        "route.inventory.users.user" => Some("User"),
+        "route.inventory.users.user.activity.purpose" => {
+            Some("What have this person's agents done?")
+        }
+        "route.inventory.users.user.devices.purpose" => {
+            Some("Which devices and agents does this person use?")
+        }
+        "route.inventory.users.user.overview.purpose" => {
+            Some("Who is this person in the directory?")
+        }
+        "route.inventory.users.user.purpose" => {
+            Some("Which devices and agents does this person use?")
+        }
+        "route.organisations" => Some("Organisations"),
+        "route.organisations.purpose" => {
+            Some("Which organisations do we look after, and are they healthy?")
+        }
+        "route.protect" => Some("Protect"),
+        "route.protect.browser" => Some("Browser"),
+        "route.protect.browser.purpose" => {
+            Some("Which browser controls apply to AI sites and extensions?")
+        }
+        "route.protect.grants" => Some("Grants & exceptions"),
+        "route.protect.grants.purpose" => {
+            Some("Which Grants and exceptions are active, and when do they end?")
+        }
+        "route.protect.packs" => Some("Packs"),
+        "route.protect.packs.pack" => Some("Pack"),
+        "route.protect.packs.pack.changes.purpose" => Some("What changed between versions?"),
+        "route.protect.packs.pack.purpose" => {
+            Some("What does this pack contain, and what changed?")
+        }
+        "route.protect.packs.pack.rules.purpose" => Some("Which rules does this pack contain?"),
+        "route.protect.packs.pack.versions.purpose" => Some("Which versions of this pack exist?"),
+        "route.protect.packs.purpose" => {
+            Some("Which rule packs are installed, and at which version?")
+        }
+        "route.protect.purpose" => Some("Which rules protect us, and in which Mode?"),
+        "route.protect.rollouts" => Some("Rollouts"),
+        "route.protect.rollouts.purpose" => {
+            Some("Which policy changes are rolling out, and how far have they got?")
+        }
+        "route.protect.rules.new" => Some("New rule"),
+        "route.protect.rules.new.purpose" => {
+            Some("What should the new rule watch for, and what should it do?")
+        }
+        "route.protect.rules.purpose" => {
+            Some("Which rules are in force, and what does each one do?")
+        }
+        "route.protect.rules.rule" => Some("Rule"),
+        "route.protect.rules.rule.edit.purpose" => Some("How should this rule change?"),
+        "route.protect.rules.rule.history.purpose" => Some("Who changed this rule, and when?"),
+        "route.protect.rules.rule.hits.purpose" => Some("Which actions did this rule match?"),
+        "route.protect.rules.rule.overview.purpose" => {
+            Some("What does this rule do, and in which Mode?")
+        }
+        "route.protect.rules.rule.purpose" => Some("What does this rule do, and in which Mode?"),
+        "route.protect.rules.rule.replay.purpose" => {
+            Some("What would this rule have decided on past activity?")
+        }
+        "route.protect.test" => Some("Test a rule"),
+        "route.protect.test.purpose" => Some("What would the rules decide for this action?"),
+        "route.reports" => Some("Reports"),
+        "route.reports.purpose" => {
+            Some("Which reports do we send to the organisations we look after?")
+        }
+        "route.respond" => Some("Respond"),
+        "route.respond.approvals" => Some("Approvals"),
+        "route.respond.approvals.approval" => Some("Approval"),
+        "route.respond.approvals.approval.purpose" => Some("Should this agent request be allowed?"),
+        "route.respond.approvals.purpose" => {
+            Some("Which agent requests are waiting for my decision?")
+        }
+        "route.respond.findings.finding" => Some("Finding"),
+        "route.respond.findings.finding.evidence.purpose" => {
+            Some("Which events support this Finding?")
+        }
+        "route.respond.findings.finding.history.purpose" => {
+            Some("Who changed this Finding, and when?")
+        }
+        "route.respond.findings.finding.purpose" => {
+            Some("What was found, and what should happen next?")
+        }
+        "route.respond.findings.finding.sessions.purpose" => Some("Which sessions are involved?"),
+        "route.respond.findings.finding.summary.purpose" => {
+            Some("What was found, and how sure are we?")
+        }
+        "route.respond.findings.purpose" => {
+            Some("Which Findings are open, and how severe are they?")
+        }
+        "route.respond.incidents" => Some("Incidents"),
+        "route.respond.incidents.incident" => Some("Incident"),
+        "route.respond.incidents.incident.observables.purpose" => {
+            Some("Which hosts, files and endpoints are involved?")
+        }
+        "route.respond.incidents.incident.purpose" => {
+            Some("What is the scope of this Incident, and what has been done?")
+        }
+        "route.respond.incidents.incident.response.purpose" => {
+            Some("Which response actions were taken?")
+        }
+        "route.respond.incidents.incident.sessions.purpose" => {
+            Some("Which sessions belong to this Incident?")
+        }
+        "route.respond.incidents.incident.summary.purpose" => {
+            Some("What is this Incident about, and how severe is it?")
+        }
+        "route.respond.incidents.incident.timeline.purpose" => {
+            Some("In what order did things happen?")
+        }
+        "route.respond.incidents.purpose" => {
+            Some("Which Incidents are open, and who is working on them?")
+        }
+        "route.respond.kill_switch" => Some("Kill switch"),
+        "route.respond.kill_switch.new" => Some("Freeze"),
+        "route.respond.kill_switch.new.purpose" => Some("What should be frozen, and for how long?"),
+        "route.respond.kill_switch.purpose" => {
+            Some("Is anything frozen, and what would freezing stop?")
+        }
+        "route.respond.purpose" => Some("What needs a decision or a response now?"),
+        "route.respond.review_queue" => Some("Review queue"),
+        "route.respond.review_queue.purpose" => {
+            Some("Which agents and actions should I review and decide on?")
+        }
+        "route.rollout_rings" => Some("Rollout rings"),
+        "route.rollout_rings.purpose" => {
+            Some("Which baseline reaches which organisations, and when?")
+        }
+        "route.settings" => Some("Settings"),
+        "route.settings.audit_log" => Some("Audit log"),
+        "route.settings.audit_log.purpose" => Some("Who changed what, and when?"),
+        "route.settings.branding" => Some("Branding"),
+        "route.settings.branding.purpose" => Some("How does the console look for our people?"),
+        "route.settings.disclosure" => Some("Disclosure ledger"),
+        "route.settings.disclosure.purpose" => {
+            Some("Which content was disclosed, to whom and why?")
+        }
+        "route.settings.enrolment" => Some("Enrolment"),
+        "route.settings.enrolment.purpose" => Some("Which deployment keys can enrol devices?"),
+        "route.settings.evidence" => Some("Evidence"),
+        "route.settings.evidence.purpose" => {
+            Some("Which signed evidence can we hand to an auditor?")
+        }
+        "route.settings.export" => Some("Export & delete"),
+        "route.settings.export.purpose" => Some("How do we take our data out or delete it?"),
+        "route.settings.frameworks" => Some("Frameworks"),
+        "route.settings.frameworks.purpose" => {
+            Some("How do our controls map to the frameworks we report against?")
+        }
+        "route.settings.general" => Some("General"),
+        "route.settings.general.purpose" => {
+            Some("What is our organisation called, and where is its data kept?")
+        }
+        "route.settings.keys" => Some("Keys & roster"),
+        "route.settings.keys.purpose" => Some("Which keys protect our data, and who may approve?"),
+        "route.settings.legal_holds" => Some("Legal holds"),
+        "route.settings.legal_holds.purpose" => Some("Which records must be kept, and until when?"),
+        "route.settings.members" => Some("Members & roles"),
+        "route.settings.members.purpose" => Some("Who can sign in, and what may each person do?"),
+        "route.settings.plan" => Some("Plan"),
+        "route.settings.plan.purpose" => Some("Which plan are we on, and what does it include?"),
+        "route.settings.preferences" => Some("Preferences"),
+        "route.settings.preferences.purpose" => {
+            Some("How should Guardrails look and behave for me?")
+        }
+        "route.settings.privacy" => Some("Privacy"),
+        "route.settings.privacy.purpose" => {
+            Some("What is collected, who can read it, and who looked?")
+        }
+        "route.settings.purpose" => Some("How is Guardrails set up for us?"),
+        "route.settings.reidentification" => Some("Re-identification"),
+        "route.settings.reidentification.new" => Some("Request re-identification"),
+        "route.settings.reidentification.new.purpose" => {
+            Some("Whose real name is needed, and for which Incident?")
+        }
+        "route.settings.reidentification.purpose" => {
+            Some("Who asked to see a real name, and was it approved?")
+        }
+        "route.settings.retention" => Some("Retention"),
+        "route.settings.retention.purpose" => Some("How long is each kind of data kept?"),
+        "route.settings.shortcuts" => Some("Shortcuts"),
+        "route.settings.shortcuts.purpose" => Some("Which keys do what?"),
+        "route.settings.subject_requests" => Some("Subject requests"),
+        "route.settings.subject_requests.purpose" => Some("Which data subject requests are open?"),
+        "route.settings.usage" => Some("Usage"),
+        "route.settings.usage.purpose" => Some("How much are we using, against which quota?"),
+        "route.settings.workload_identity" => Some("Workload identity"),
+        "route.settings.workload_identity.purpose" => {
+            Some("Which workloads may act for us, and how are they proven?")
+        }
+        "route.setup" => Some("Setup"),
+        "route.setup.purpose" => Some("What is left to finish before protection is complete?"),
+        "route.tab.activity" => Some("Activity"),
+        "route.tab.agents" => Some("Agents"),
+        "route.tab.assurance" => Some("Assurance"),
+        "route.tab.changes" => Some("Changes"),
+        "route.tab.commands" => Some("Commands"),
+        "route.tab.configuration" => Some("Configuration"),
+        "route.tab.content" => Some("Content"),
+        "route.tab.decision" => Some("Decision"),
+        "route.tab.delivery_health" => Some("Delivery health"),
+        "route.tab.devices" => Some("Devices"),
+        "route.tab.devices_agents" => Some("Devices & agents"),
+        "route.tab.edit" => Some("Edit"),
+        "route.tab.evidence" => Some("Evidence"),
+        "route.tab.files" => Some("Files"),
+        "route.tab.findings" => Some("Findings"),
+        "route.tab.history" => Some("History"),
+        "route.tab.hits" => Some("Hits"),
+        "route.tab.log" => Some("Log"),
+        "route.tab.observables" => Some("Observables"),
+        "route.tab.overview" => Some("Overview"),
+        "route.tab.raw" => Some("Raw"),
+        "route.tab.receipts" => Some("Receipts"),
+        "route.tab.replay" => Some("Replay"),
+        "route.tab.response" => Some("Response"),
+        "route.tab.rules" => Some("Rules"),
+        "route.tab.rules_in_force" => Some("Rules in force"),
+        "route.tab.sessions" => Some("Sessions"),
+        "route.tab.summary" => Some("Summary"),
+        "route.tab.timeline" => Some("Timeline"),
+        "route.tab.tools" => Some("Tools"),
+        "route.tab.trace" => Some("Trace"),
+        "route.tab.versions" => Some("Versions"),
+        "route.why" => Some("Why"),
+        "route.why.purpose" => Some("Why was this action blocked, held or allowed?"),
+        "route.workbench" => Some("Workbench"),
+        "route.workbench.purpose" => {
+            Some("What needs attention across the organisations we look after?")
+        }
         "tray.freeze.canonical_call" => Some("Freeze every agent action on this device"),
         "tray.freeze.why" => Some("You asked to freeze agent actions on this device."),
         "tray.menu.activity" => Some(".input {$summary :string}\n{{My activity ({$summary})}}"),
@@ -3570,29 +4128,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             ),
             "console.coverage.subtitle" => Some("قوة الحماية عبر الوكلاء وأنظمة التشغيل."),
             "console.coverage.title" => Some("التغطية"),
-            "console.nav.compliance" => Some("الامتثال"),
-            "console.nav.coverage" => Some("التغطية"),
-            "console.nav.first_run" => Some("البدء الأول"),
-            "console.nav.group.fleet" => Some("الأسطول والنشاط"),
-            "console.nav.group.overview" => Some("نظرة عامة"),
-            "console.nav.group.protection" => Some("الحماية والاستجابة"),
-            "console.nav.home" => Some("الرئيسية"),
-            "console.nav.integrations" => Some("التكاملات"),
-            "console.nav.inventory" => Some("الجرد"),
-            "console.nav.inventory.agents" => Some("الوكلاء"),
-            "console.nav.inventory.connect" => Some("الربط وMDM"),
-            "console.nav.inventory.endpoints" => Some("الأجهزة"),
-            "console.nav.inventory.mcps" => Some("خوادم MCP"),
-            "console.nav.inventory.skills" => Some("المهارات والقواعد"),
-            "console.nav.protect" => Some("الحماية"),
-            "console.nav.provider" => Some("المزود"),
-            "console.nav.respond" => Some("الاستجابة"),
-            "console.nav.review" => Some("قائمة المراجعة"),
-            "console.nav.sessions" => Some("الجلسات"),
-            "console.nav.settings" => Some("الإعدادات والخصوصية"),
-            "console.nav.tester" => Some("الاختبار الحي"),
-            "console.nav.users" => Some("المستخدمون"),
-            "console.nav.why" => Some("تفسير القرار"),
             "console.stream.connected" => Some("البث المباشر متصل"),
             "console.stream.reconnecting" => Some("التحديثات متوقفة، جاري إعادة الاتصال"),
             "console.verdict.allow" => Some("سماح"),
@@ -3681,14 +4216,24 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "mode.off.label" => Some("معطل"),
             "mode.watch.desc" => Some("يسجل المطابقات دون مقاطعة أو حظر"),
             "mode.watch.label" => Some("مراقبة"),
-            "operator.nav.audit" => Some("سجل التدقيق"),
-            "operator.nav.backups" => Some("النسخ الاحتياطي"),
-            "operator.nav.health" => Some("الصحة"),
-            "operator.nav.keys" => Some("المفاتيح"),
-            "operator.nav.orgs" => Some("المؤسسات"),
-            "operator.nav.overview" => Some("نظرة عامة"),
-            "operator.nav.settings" => Some("الإعدادات"),
-            "operator.nav.upgrades" => Some("الترقيات"),
+            "operator.route.backups" => Some("النسخ الاحتياطي"),
+            "operator.route.health" => Some("الصحة"),
+            "operator.route.keys" => Some("المفاتيح"),
+            "operator.route.organisations" => Some("المؤسسات"),
+            "operator.route.overview" => Some("نظرة عامة"),
+            "operator.route.settings" => Some("الإعدادات"),
+            "operator.route.upgrades" => Some("الترقيات"),
+            "route.coverage" => Some("التغطية"),
+            "route.home" => Some("الرئيسية"),
+            "route.integrations" => Some("التكاملات"),
+            "route.inventory" => Some("الجرد"),
+            "route.inventory.mcp_servers" => Some("خوادم MCP"),
+            "route.inventory.users" => Some("المستخدمون"),
+            "route.protect" => Some("الحماية"),
+            "route.respond" => Some("الاستجابة"),
+            "route.respond.review_queue" => Some("قائمة المراجعة"),
+            "route.tab.agents" => Some("الوكلاء"),
+            "route.tab.sessions" => Some("الجلسات"),
             "verdict.allow" => Some("سماح"),
             "verdict.defer" => Some("مؤجل"),
             "verdict.deny" => Some("رفض"),
@@ -3708,21 +4253,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => Some(
                 ".input {$count :number}\n.match $count\none {{{$count} eingegrenztes Gerät}}\n* {{{$count} eingegrenzte Geräte}}",
             ),
-            "console.nav.compliance" => Some("Compliance"),
-            "console.nav.coverage" => Some("Abdeckung"),
-            "console.nav.first_run" => Some("Erster Start"),
-            "console.nav.home" => Some("Start"),
-            "console.nav.integrations" => Some("Integrationen"),
-            "console.nav.inventory" => Some("Inventar"),
-            "console.nav.protect" => Some("Schutz"),
-            "console.nav.provider" => Some("Anbieter"),
-            "console.nav.respond" => Some("Reaktion"),
-            "console.nav.review" => Some("Prüfliste"),
-            "console.nav.sessions" => Some("Sitzungen"),
-            "console.nav.settings" => Some("Einstellungen"),
-            "console.nav.tester" => Some("Live-Tester"),
-            "console.nav.users" => Some("Benutzer"),
-            "console.nav.why" => Some("Begründung"),
             "grdr.brand.operator_subtitle" => Some("Betriebsebene"),
             "grdr.brand.subtitle" => Some("Agentenschutz"),
             "kit.approval.allow_hour" => Some("Für eine Stunde erlauben"),
@@ -3747,14 +4277,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "mode.block.label" => Some("Blockieren"),
             "mode.off.label" => Some("Aus"),
             "mode.watch.label" => Some("Beobachten"),
-            "operator.nav.audit" => Some("Prüfprotokoll"),
-            "operator.nav.backups" => Some("Sicherungen"),
-            "operator.nav.health" => Some("Status"),
-            "operator.nav.keys" => Some("Schlüssel"),
-            "operator.nav.orgs" => Some("Organisationen"),
-            "operator.nav.overview" => Some("Übersicht"),
-            "operator.nav.settings" => Some("Einstellungen"),
-            "operator.nav.upgrades" => Some("Aktualisierungen"),
+            "operator.route.backups" => Some("Sicherungen"),
+            "operator.route.health" => Some("Status"),
+            "operator.route.keys" => Some("Schlüssel"),
+            "operator.route.organisations" => Some("Organisationen"),
+            "operator.route.overview" => Some("Übersicht"),
+            "operator.route.settings" => Some("Einstellungen"),
+            "operator.route.upgrades" => Some("Aktualisierungen"),
+            "route.coverage" => Some("Abdeckung"),
+            "route.home" => Some("Start"),
+            "route.integrations" => Some("Integrationen"),
+            "route.inventory" => Some("Inventar"),
+            "route.inventory.users" => Some("Benutzer"),
+            "route.protect" => Some("Schutz"),
+            "route.respond" => Some("Reaktion"),
+            "route.respond.review_queue" => Some("Prüfliste"),
+            "route.tab.sessions" => Some("Sitzungen"),
             "verdict.allow" => Some("Zulassen"),
             "verdict.defer" => Some("Zurückgestellt"),
             "verdict.deny" => Some("Verweigern"),
@@ -3774,21 +4312,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => Some(
                 ".input {$count :number}\n.match $count\none {{{$count} dispositivo contenido}}\n* {{{$count} dispositivos contenidos}}",
             ),
-            "console.nav.compliance" => Some("Cumplimiento"),
-            "console.nav.coverage" => Some("Cobertura"),
-            "console.nav.first_run" => Some("Primer inicio"),
-            "console.nav.home" => Some("Inicio"),
-            "console.nav.integrations" => Some("Integraciones"),
-            "console.nav.inventory" => Some("Inventario"),
-            "console.nav.protect" => Some("Protección"),
-            "console.nav.provider" => Some("Proveedor"),
-            "console.nav.respond" => Some("Respuesta"),
-            "console.nav.review" => Some("Cola de revisión"),
-            "console.nav.sessions" => Some("Sesiones"),
-            "console.nav.settings" => Some("Ajustes y privacidad"),
-            "console.nav.tester" => Some("Probador en vivo"),
-            "console.nav.users" => Some("Usuarios"),
-            "console.nav.why" => Some("Explicación"),
             "grdr.brand.operator_subtitle" => Some("Plano de operador"),
             "grdr.brand.subtitle" => Some("Protección de agentes"),
             "kit.approval.allow_hour" => Some("Permitir una hora"),
@@ -3805,14 +4328,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "mode.block.label" => Some("Bloquear"),
             "mode.off.label" => Some("Desactivado"),
             "mode.watch.label" => Some("Observar"),
-            "operator.nav.audit" => Some("Registro de auditoría"),
-            "operator.nav.backups" => Some("Copias de seguridad"),
-            "operator.nav.health" => Some("Salud"),
-            "operator.nav.keys" => Some("Claves"),
-            "operator.nav.orgs" => Some("Organizaciones"),
-            "operator.nav.overview" => Some("Resumen"),
-            "operator.nav.settings" => Some("Ajustes"),
-            "operator.nav.upgrades" => Some("Actualizaciones"),
+            "operator.route.backups" => Some("Copias de seguridad"),
+            "operator.route.health" => Some("Salud"),
+            "operator.route.keys" => Some("Claves"),
+            "operator.route.organisations" => Some("Organizaciones"),
+            "operator.route.overview" => Some("Resumen"),
+            "operator.route.settings" => Some("Ajustes"),
+            "operator.route.upgrades" => Some("Actualizaciones"),
+            "route.coverage" => Some("Cobertura"),
+            "route.home" => Some("Inicio"),
+            "route.integrations" => Some("Integraciones"),
+            "route.inventory" => Some("Inventario"),
+            "route.inventory.users" => Some("Usuarios"),
+            "route.protect" => Some("Protección"),
+            "route.respond" => Some("Respuesta"),
+            "route.respond.review_queue" => Some("Cola de revisión"),
+            "route.tab.sessions" => Some("Sesiones"),
             "verdict.allow" => Some("Permitir"),
             "verdict.defer" => Some("Diferido"),
             "verdict.deny" => Some("Denegar"),
@@ -3832,21 +4363,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => Some(
                 ".input {$count :number}\n.match $count\none {{{$count} appareil confiné}}\n* {{{$count} appareils confinés}}",
             ),
-            "console.nav.compliance" => Some("Conformité"),
-            "console.nav.coverage" => Some("Couverture"),
-            "console.nav.first_run" => Some("Premier démarrage"),
-            "console.nav.home" => Some("Accueil"),
-            "console.nav.integrations" => Some("Intégrations"),
-            "console.nav.inventory" => Some("Inventaire"),
-            "console.nav.protect" => Some("Protection"),
-            "console.nav.provider" => Some("Fournisseur"),
-            "console.nav.respond" => Some("Réponse"),
-            "console.nav.review" => Some("File d'examen"),
-            "console.nav.sessions" => Some("Sessions"),
-            "console.nav.settings" => Some("Paramètres"),
-            "console.nav.tester" => Some("Testeur en direct"),
-            "console.nav.users" => Some("Utilisateurs"),
-            "console.nav.why" => Some("Explication"),
             "grdr.brand.operator_subtitle" => Some("Plan opérateur"),
             "grdr.brand.subtitle" => Some("Protection des agents"),
             "kit.approval.allow_hour" => Some("Autoriser pendant une heure"),
@@ -3863,14 +4379,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "mode.block.label" => Some("Bloquer"),
             "mode.off.label" => Some("Désactivé"),
             "mode.watch.label" => Some("Observer"),
-            "operator.nav.audit" => Some("Journal d'audit"),
-            "operator.nav.backups" => Some("Sauvegardes"),
-            "operator.nav.health" => Some("Santé"),
-            "operator.nav.keys" => Some("Clés"),
-            "operator.nav.orgs" => Some("Organisations"),
-            "operator.nav.overview" => Some("Vue d'ensemble"),
-            "operator.nav.settings" => Some("Paramètres"),
-            "operator.nav.upgrades" => Some("Mises à niveau"),
+            "operator.route.backups" => Some("Sauvegardes"),
+            "operator.route.health" => Some("Santé"),
+            "operator.route.keys" => Some("Clés"),
+            "operator.route.organisations" => Some("Organisations"),
+            "operator.route.overview" => Some("Vue d'ensemble"),
+            "operator.route.settings" => Some("Paramètres"),
+            "operator.route.upgrades" => Some("Mises à niveau"),
+            "route.coverage" => Some("Couverture"),
+            "route.home" => Some("Accueil"),
+            "route.integrations" => Some("Intégrations"),
+            "route.inventory" => Some("Inventaire"),
+            "route.inventory.users" => Some("Utilisateurs"),
+            "route.protect" => Some("Protection"),
+            "route.respond" => Some("Réponse"),
+            "route.respond.review_queue" => Some("File d'examen"),
+            "route.tab.sessions" => Some("Sessions"),
             "verdict.allow" => Some("Autoriser"),
             "verdict.defer" => Some("Différé"),
             "verdict.deny" => Some("Refuser"),
@@ -3890,21 +4414,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "common.count.sandboxed_devices" => {
                 Some(".input {$count :number}\n.match $count\n* {{{$count}台の分離済みデバイス}}")
             }
-            "console.nav.compliance" => Some("コンプライアンス"),
-            "console.nav.coverage" => Some("カバレッジ"),
-            "console.nav.first_run" => Some("初回セットアップ"),
-            "console.nav.home" => Some("ホーム"),
-            "console.nav.integrations" => Some("連携"),
-            "console.nav.inventory" => Some("インベントリ"),
-            "console.nav.protect" => Some("保護"),
-            "console.nav.provider" => Some("プロバイダー"),
-            "console.nav.respond" => Some("対応"),
-            "console.nav.review" => Some("レビューキュー"),
-            "console.nav.sessions" => Some("セッション"),
-            "console.nav.settings" => Some("設定とプライバシー"),
-            "console.nav.tester" => Some("ライブテスター"),
-            "console.nav.users" => Some("ユーザー"),
-            "console.nav.why" => Some("判断理由"),
             "grdr.brand.operator_subtitle" => Some("運用プレーン"),
             "grdr.brand.subtitle" => Some("エージェント保護"),
             "kit.approval.allow_hour" => Some("1時間許可"),
@@ -3921,14 +4430,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "mode.block.label" => Some("ブロック"),
             "mode.off.label" => Some("オフ"),
             "mode.watch.label" => Some("監視"),
-            "operator.nav.audit" => Some("監査ログ"),
-            "operator.nav.backups" => Some("バックアップ"),
-            "operator.nav.health" => Some("ヘルス"),
-            "operator.nav.keys" => Some("鍵管理"),
-            "operator.nav.orgs" => Some("組織"),
-            "operator.nav.overview" => Some("概要"),
-            "operator.nav.settings" => Some("設定"),
-            "operator.nav.upgrades" => Some("アップグレード"),
+            "operator.route.backups" => Some("バックアップ"),
+            "operator.route.health" => Some("ヘルス"),
+            "operator.route.keys" => Some("鍵管理"),
+            "operator.route.organisations" => Some("組織"),
+            "operator.route.overview" => Some("概要"),
+            "operator.route.settings" => Some("設定"),
+            "operator.route.upgrades" => Some("アップグレード"),
+            "route.coverage" => Some("カバレッジ"),
+            "route.home" => Some("ホーム"),
+            "route.integrations" => Some("連携"),
+            "route.inventory" => Some("インベントリ"),
+            "route.inventory.users" => Some("ユーザー"),
+            "route.protect" => Some("保護"),
+            "route.respond" => Some("対応"),
+            "route.respond.review_queue" => Some("レビューキュー"),
+            "route.tab.sessions" => Some("セッション"),
             "verdict.allow" => Some("許可"),
             "verdict.defer" => Some("保留"),
             "verdict.deny" => Some("拒否"),

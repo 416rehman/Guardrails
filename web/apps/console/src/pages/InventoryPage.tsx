@@ -1,29 +1,37 @@
 import { useEffect, useState } from "react";
 import type { Device } from "@grdr/api";
-import type { InventorySectionId } from "@grdr/i18n";
+import {
+  CONSOLE_ROUTES,
+  routePurpose,
+  routeTitle,
+  type ConsoleRouteId,
+} from "@grdr/i18n";
 import { DeviceAssuranceDrawer, type EntityTarget } from "@grdr/kit";
-import { Button, GrdrIcon, Heading, HStack, Text, UiSdkSegmentedControl, VStack } from "@grdr/ui";
+import { Button, GrdrIcon, Heading, HStack, Text, VStack } from "@grdr/ui";
+import { consoleFlowsOf } from "../consoleRoutes";
 import type { ConsoleSearchParams } from "../searchSchema";
 import { ConnectSection } from "./ConnectSection";
 import { InventoryAgentsSection } from "./InventoryAgentsSection";
 import { InventoryEndpointsSection } from "./InventoryEndpointsSection";
 import { InventoryMcpAndSkills } from "./InventoryMcpAndSkills";
 
-const SECTION_SUBTITLES: Record<InventorySectionId, string> = {
-  endpoints: "Enrolled endpoints, boundary protection status, and fleet topology.",
-  agents: "Discovered AI coding harnesses, hook shims, and assurance tiers across your fleet.",
-  mcps: "Model Context Protocol server definitions, transports, and digest pin status.",
-  skills: "Discovered skills, standing rules, commands, and plugins with risk signals.",
-  connect: "Endpoint installers, deployment wave keys, MDM payloads, and identity sync.",
-};
+/** The inventory routes this screen renders. */
+export type InventoryPageId = Extract<
+  ConsoleRouteId,
+  | "inventory.devices"
+  | "inventory.agents"
+  | "inventory.mcp_servers"
+  | "inventory.skills"
+  | "inventory.devices.add"
+>;
 
 export function InventoryPage({
   devices,
   searchQuery,
   urlSearch,
   onUpdateSearch,
-  section,
-  onSectionChange,
+  page,
+  onNavigatePage,
   selectedDeviceId,
   onSelectDevice,
   focusedEntity,
@@ -35,8 +43,8 @@ export function InventoryPage({
   searchQuery: string;
   urlSearch?: ConsoleSearchParams;
   onUpdateSearch?: (patch: Partial<ConsoleSearchParams>) => void;
-  section: InventorySectionId;
-  onSectionChange: (next: InventorySectionId) => void;
+  page: InventoryPageId;
+  onNavigatePage: (next: ConsoleRouteId) => void;
   selectedDeviceId: string | null;
   onSelectDevice: (deviceId: string | null) => void;
   focusedEntity?: EntityTarget | null;
@@ -64,23 +72,23 @@ export function InventoryPage({
         onSelectDevice(match.id);
         setFallbackAgentFilter("all");
       }
-      onSectionChange("endpoints");
+      onNavigatePage("inventory.devices");
       onClearFocus?.();
     } else if (focusedEntity.kind === "agent") {
       setAgentFilter(focusedEntity.label.toLowerCase());
       onSelectDevice(null);
-      onSectionChange("agents");
+      onNavigatePage("inventory.agents");
       onClearFocus?.();
     } else if (focusedEntity.kind === "mcp") {
       onSelectDevice(null);
-      onSectionChange("mcps");
+      onNavigatePage("inventory.mcp_servers");
       onClearFocus?.();
     } else if (focusedEntity.kind === "artifact") {
       onSelectDevice(null);
-      onSectionChange("skills");
+      onNavigatePage("inventory.skills");
       onClearFocus?.();
     }
-  }, [focusedEntity, devices, onClearFocus, onSectionChange, onSelectDevice]);
+  }, [focusedEntity, devices, onClearFocus, onNavigatePage, onSelectDevice]);
 
   const selectedDevice = devices.find((d) => d.id === selectedDeviceId) ?? null;
 
@@ -88,31 +96,26 @@ export function InventoryPage({
     <VStack gap={4}>
       <div className="page-header">
         <div>
-          <Heading level={1}>Inventory</Heading>
-          <Text color="secondary">{SECTION_SUBTITLES[section]}</Text>
+          <Heading level={1}>{routeTitle(CONSOLE_ROUTES[page])}</Heading>
+          <Text color="secondary">{routePurpose(CONSOLE_ROUTES[page])}</Text>
         </div>
         <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>
-          <div className="inventory-section-tabs">
-            <UiSdkSegmentedControl<InventorySectionId>
-              ariaLabel="Inventory section"
-              value={section}
-              options={[
-                { value: "endpoints", label: "Endpoints" },
-                { value: "agents", label: "Agents" },
-                { value: "mcps", label: "MCP servers" },
-                { value: "skills", label: "Skills & rules" },
-                { value: "connect", label: "Connect & MDM" },
-              ]}
-              onChange={onSectionChange}
-            />
-          </div>
           <Button label="Refresh inventory" icon={<GrdrIcon name="refresh" size={14} />} onClick={onRefresh} />
+          {consoleFlowsOf(page).map((flow) => (
+            <Button
+              key={flow}
+              variant="primary"
+              label={routeTitle(CONSOLE_ROUTES[flow])}
+              icon={<GrdrIcon name="plus" size={14} />}
+              onClick={() => onNavigatePage(flow)}
+            />
+          ))}
         </HStack>
       </div>
 
-      {section === "connect" && <ConnectSection />}
+      {page === "inventory.devices.add" && <ConnectSection />}
 
-      {section === "agents" && (
+      {page === "inventory.agents" && (
         <InventoryAgentsSection
           devices={devices}
           globalQuery={searchQuery}
@@ -124,9 +127,9 @@ export function InventoryPage({
         />
       )}
 
-      {(section === "mcps" || section === "skills") && (
+      {(page === "inventory.mcp_servers" || page === "inventory.skills") && (
         <InventoryMcpAndSkills
-          mode={section}
+          mode={page === "inventory.skills" ? "skills" : "mcps"}
           devices={devices}
           globalQuery={searchQuery}
           urlSearch={urlSearch}
@@ -136,7 +139,7 @@ export function InventoryPage({
         />
       )}
 
-      {section === "endpoints" && (
+      {page === "inventory.devices" && (
         <InventoryEndpointsSection
           devices={devices}
           searchQuery={searchQuery}
@@ -146,7 +149,7 @@ export function InventoryPage({
           selectedDeviceId={selectedDevice?.id ?? null}
           onAgentFilterChange={setAgentFilter}
           onSelectDevice={onSelectDevice}
-          onNavigateSection={onSectionChange}
+          onNavigatePage={onNavigatePage}
         />
       )}
 
