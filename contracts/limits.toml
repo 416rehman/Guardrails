@@ -245,6 +245,9 @@ reload_interval_ms = 2000
 handshake_timeout_ms = 10000
 max_pending_handshakes = 128
 max_pending_handshakes_per_ip = 16
+# Share of the devices that pin the server certificate that must confirm a new certificate's key
+# before the server starts serving it; an Operator can switch earlier.
+rotation_min_ack_percent = 100
 
 [server.keys]
 # KEK cache lifetimes: operator_* for the operator's Keys back end, customer_* for a customer-managed key.
@@ -535,3 +538,4 @@ rule_match_items = 512
 attempt_secondary_actions = 256
 artifact_risk_flags = 64
 key_purposes = 32
+server_tls_pins = 4

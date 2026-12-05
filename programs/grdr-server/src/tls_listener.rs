@@ -27,6 +27,7 @@ use tokio_rustls::server::TlsStream;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
+use crate::tls_rotation::{Admission, CertificateKey, TlsRotation};
 use crate::tls_verify::{build_client_verifier, invalid, read_pem_verified, validate_server_chain};
 
 type IdentityDigest = ([u8; 32], [u8; 32], Option<[u8; 32]>);
@@ -50,6 +51,8 @@ pub struct TlsIdentity {
     peer_name: Option<ServerName<'static>>,
     startup_mode: FipsStartupMode,
     digest: IdentityDigest,
+    serving_key: CertificateKey,
+    rotation: Option<Arc<TlsRotation>>,
 }
 
 struct IdentityPem {
@@ -61,6 +64,14 @@ struct IdentityPem {
 struct TlsSnapshot {
     config: Arc<ServerConfig>,
     digest: IdentityDigest,
+    key: CertificateKey,
+}
+
+/// The certificate files compared with what the listener serves and what it holds back.
+enum Replacement {
+    Unchanged,
+    Held,
+    New(TlsSnapshot),
 }
 
 type Handshake =
@@ -141,6 +152,16 @@ impl Transport {
         matches!(self, Self::Https { .. })
     }
 
+    /// Gates every change of the certificate key on `rotation` and reports the serving key to it.
+    #[must_use]
+    pub fn with_rotation(mut self, rotation: Arc<TlsRotation>) -> Self {
+        if let Self::Https { identity, .. } = &mut self {
+            rotation.serve(identity.serving_key.clone());
+            identity.rotation = Some(rotation);
+        }
+        self
+    }
+
     pub async fn serve(
         self,
         tcp: TcpListener,
@@ -198,6 +219,8 @@ impl TlsIdentity {
             peer_name,
             startup_mode,
             digest: pem.digest(),
+            serving_key: pem.leaf_key()?,
+            rotation: None,
         };
         Ok((identity, current))
     }
@@ -211,16 +234,32 @@ impl TlsIdentity {
         let mut interval = tokio::time::interval(Duration::from_millis(interval_ms));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_error = None;
+        let mut held: Option<TlsSnapshot> = None;
         loop {
             interval.tick().await;
-            match self.read_replacement().await {
-                Ok(Some(snapshot)) => {
-                    sender.send_replace(snapshot.config);
-                    self.digest = snapshot.digest;
+            match self.read_replacement(held.as_ref().map(|s| s.digest)).await {
+                Ok(Replacement::New(snapshot)) => {
                     last_error = None;
-                    info!(plane, "Reloaded HTTPS certificate");
+                    held = self.offer(snapshot, &sender, plane);
+                    if held.is_some() {
+                        info!(
+                            plane,
+                            "Holding the new HTTPS certificate until pinned devices accept its key"
+                        );
+                    }
                 }
-                Ok(None) => last_error = None,
+                Ok(Replacement::Held) => {
+                    last_error = None;
+                    held = held.and_then(|snapshot| self.offer(snapshot, &sender, plane));
+                }
+                Ok(Replacement::Unchanged) => {
+                    last_error = None;
+                    if held.take().is_some()
+                        && let Some(rotation) = &self.rotation
+                    {
+                        rotation.serve(self.serving_key.clone());
+                    }
+                }
                 Err(err) => {
                     let message = err.to_string();
                     if last_error.as_ref() != Some(&message) {
@@ -232,7 +271,30 @@ impl TlsIdentity {
         }
     }
 
-    async fn read_replacement(&self) -> io::Result<Option<TlsSnapshot>> {
+    /// Serves `snapshot` when the rotation gate admits it, otherwise returns it to be held.
+    fn offer(
+        &mut self,
+        snapshot: TlsSnapshot,
+        sender: &tokio::sync::watch::Sender<Arc<ServerConfig>>,
+        plane: &'static str,
+    ) -> Option<TlsSnapshot> {
+        let admission = self.rotation.as_ref().map_or(Admission::Serve, |rotation| {
+            rotation.admit(&snapshot.key, jiff::Timestamp::now().as_second())
+        });
+        if admission == Admission::Wait {
+            return Some(snapshot);
+        }
+        sender.send_replace(snapshot.config);
+        self.digest = snapshot.digest;
+        if let Some(rotation) = &self.rotation {
+            rotation.serve(snapshot.key.clone());
+        }
+        self.serving_key = snapshot.key;
+        info!(plane, "Reloaded HTTPS certificate");
+        None
+    }
+
+    async fn read_replacement(&self, held: Option<IdentityDigest>) -> io::Result<Replacement> {
         let (cert, key, client_ca) = (
             self.cert_path.clone(),
             self.key_path.clone(),
@@ -246,11 +308,15 @@ impl TlsIdentity {
             let pem = IdentityPem::read(&cert, &key, client_ca.as_deref())?;
             let digest = pem.digest();
             if digest == previous {
-                return Ok(None);
+                return Ok(Replacement::Unchanged);
             }
-            Ok(Some(TlsSnapshot {
+            if held == Some(digest) {
+                return Ok(Replacement::Held);
+            }
+            Ok(Replacement::New(TlsSnapshot {
                 config: pem.config(name.as_ref(), peer_name.as_ref(), startup_mode)?,
                 digest,
+                key: pem.leaf_key()?,
             }))
         })
         .await
@@ -278,6 +344,14 @@ impl IdentityPem {
                 .as_deref()
                 .map(|pem| grdr_crypto::sha256_digest(pem.as_slice())),
         )
+    }
+
+    fn leaf_key(&self) -> io::Result<CertificateKey> {
+        let certs = certificates(&self.cert)?;
+        let leaf = certs
+            .first()
+            .ok_or_else(|| invalid("the certificate file holds no certificate"))?;
+        CertificateKey::of_leaf(leaf.as_ref()).map_err(invalid)
     }
 
     fn config(

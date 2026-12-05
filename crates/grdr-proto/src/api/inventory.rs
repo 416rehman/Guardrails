@@ -202,6 +202,9 @@ pub struct DeviceCheckinRequest {
     #[prost(message, optional, tag = "14")]
     #[serde(alias = "last_refusal")]
     pub last_refusal: Option<CheckinRefusal>,
+    #[prost(string, repeated, tag = "15")]
+    #[serde(alias = "tls_pins")]
+    pub tls_pins: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -270,6 +273,9 @@ pub struct DeviceCheckinResponse {
     #[prost(message, repeated, tag = "6")]
     #[serde(alias = "trusted_keys")]
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    #[prost(string, repeated, tag = "7")]
+    #[serde(alias = "tls_pins")]
+    pub tls_pins: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

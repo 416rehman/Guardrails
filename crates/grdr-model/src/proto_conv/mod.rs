@@ -11,7 +11,7 @@ pub mod resources_ops;
 
 pub use crate::MAX_OTHER_LABEL_CHARS;
 pub use api_ops::*;
-pub use bounds::capped_collect;
+pub use bounds::{capped_collect, proto_to_spki_pins};
 pub use enums::*;
 pub use pack::*;
 pub use resources::*;

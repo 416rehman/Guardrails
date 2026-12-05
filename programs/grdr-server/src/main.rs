@@ -37,6 +37,9 @@ mod store;
 #[cfg(test)]
 mod surfaces_tests;
 mod tls_listener;
+mod tls_rotation;
+#[cfg(test)]
+mod tls_rotation_tests;
 #[cfg(test)]
 mod tls_tests;
 mod tls_verify;
@@ -356,7 +359,10 @@ async fn main() -> ExitCode {
         &fips_report,
         &tls_policy,
     ) {
-        Ok(transports) => transports,
+        Ok((console, operator)) => (
+            console.with_rotation(std::sync::Arc::clone(&state.tls_rotation)),
+            operator,
+        ),
         Err(code) => return code,
     };
 

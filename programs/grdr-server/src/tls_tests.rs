@@ -32,7 +32,7 @@ use crate::routes;
 use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::{Transport, server_crypto_provider};
 
-const HOST: &str = "localhost";
+pub(crate) const HOST: &str = "localhost";
 const TENANT_RPC: &str = "/grdr.api.activity.v1alpha1.SessionService/ListSessions";
 
 fn private_test_base_dir() -> PathBuf {
@@ -68,16 +68,16 @@ fn private_test_base_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-struct TestFiles(PathBuf);
+pub(crate) struct TestFiles(PathBuf);
 
 impl TestFiles {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = private_test_base_dir().join(format!("grdr-tls-{}", uuid::Uuid::now_v7()));
         create_private_dir_all(&dir).expect("private test directory");
         Self(dir)
     }
 
-    fn write(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
+    pub(crate) fn write(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
         let path = self.0.join(name);
         let mut file = open_nofollow_file(&path, OpenNofollowAccess::TruncateCreate, 0o600)
             .expect("open private test PEM");
@@ -94,7 +94,7 @@ impl Drop for TestFiles {
     }
 }
 
-fn issuer(name: &str) -> CertifiedIssuer<'static, KeyPair> {
+pub(crate) fn issuer(name: &str) -> CertifiedIssuer<'static, KeyPair> {
     let mut params = CertificateParams::default();
     params.distinguished_name.push(DnType::CommonName, name);
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
@@ -102,7 +102,7 @@ fn issuer(name: &str) -> CertifiedIssuer<'static, KeyPair> {
     CertifiedIssuer::self_signed(params, KeyPair::generate().expect("CA key")).expect("CA cert")
 }
 
-fn leaf(
+pub(crate) fn leaf(
     issuer: &CertifiedIssuer<'_, KeyPair>,
     host: &str,
     usage: ExtendedKeyUsagePurpose,
@@ -114,7 +114,7 @@ fn leaf(
     (params.signed_by(&key, issuer).expect("leaf cert"), key)
 }
 
-async fn bind() -> (TcpListener, SocketAddr) {
+pub(crate) async fn bind() -> (TcpListener, SocketAddr) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("test listener");
@@ -122,7 +122,7 @@ async fn bind() -> (TcpListener, SocketAddr) {
     (listener, address)
 }
 
-async fn open_tls(address: SocketAddr, roots: &RootCertStore) -> TlsStream<TcpStream> {
+pub(crate) async fn open_tls(address: SocketAddr, roots: &RootCertStore) -> TlsStream<TcpStream> {
     let config = ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))

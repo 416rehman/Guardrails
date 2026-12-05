@@ -15,6 +15,7 @@ pub(crate) const TLS_KEYS: &[&str] = &[
     "handshake_timeout_ms",
     "max_pending_handshakes",
     "max_pending_handshakes_per_ip",
+    "rotation_min_ack_percent",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +25,7 @@ pub struct ServerTlsLimits {
     pub handshake_timeout_ms: u64,
     pub max_pending_handshakes: usize,
     pub max_pending_handshakes_per_ip: usize,
+    pub rotation_min_ack_percent: u64,
 }
 
 pub(crate) fn parse_tls(sections: &SectionMap<'_>) -> Result<ServerTlsLimits, LimitsError> {
@@ -37,6 +39,7 @@ pub(crate) fn parse_tls(sections: &SectionMap<'_>) -> Result<ServerTlsLimits, Li
             TLS_SECTION,
             "max_pending_handshakes_per_ip",
         )?,
+        rotation_min_ack_percent: req_u64(sections, TLS_SECTION, "rotation_min_ack_percent")?,
     })
 }
 
@@ -62,6 +65,12 @@ pub(crate) fn validate_tls(tls: &ServerTlsLimits) -> Result<(), LimitsError> {
             as_u64(tls.max_pending_handshakes_per_ip),
             1,
             as_u64(tls.max_pending_handshakes),
+        ),
+        (
+            "rotation_min_ack_percent",
+            tls.rotation_min_ack_percent,
+            1,
+            100,
         ),
     ] {
         if !(min..=max).contains(&value) {

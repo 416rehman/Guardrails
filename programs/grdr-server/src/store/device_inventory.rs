@@ -114,6 +114,7 @@ impl AppState {
         };
 
         let trusted_keys = self.trusted_keys();
+        let tls_pins = req.tls_pins;
         if let Some(storage) = &self.storage
             && let Err(err) = storage.persist_inventory_device(&device)
         {
@@ -199,6 +200,7 @@ impl AppState {
         };
 
         drop(guard);
+        self.record_device_tls_pins(&device.id, &tls_pins)?;
         self.emit_live(
             crate::auth::DEFAULT_TENANT,
             "inventory:read",
@@ -218,6 +220,7 @@ impl AppState {
             kill_switch,
             server_time: now,
             trusted_keys,
+            tls_pins: self.tls_rotation.published_pins(),
         })
     }
 }

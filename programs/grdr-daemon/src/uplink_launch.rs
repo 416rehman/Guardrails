@@ -16,6 +16,7 @@ use crate::enrolment_record::{
 };
 use crate::fleet_trust::reconcile_trusted_keys;
 use crate::pinned_keys::pin_at_start;
+use crate::server_pins::{ServerPinState, with_published_pins};
 use crate::state::{DaemonState, FleetEnrollment, UplinkState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_transport::UplinkOrigin;
@@ -74,7 +75,10 @@ impl UplinkLauncher {
         cli_pins: &[TrustedKeyInfo],
     ) -> Result<(), String> {
         let paths = launch_paths(state).ok_or("daemon state lock poisoned")?;
-        let link = resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?;
+        let link = with_published_pins(
+            &paths.state_dir,
+            resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?,
+        );
         let has_cli_anchor = cli_pins
             .iter()
             .any(|key| key.allows(KeyPurpose::CheckinReply));
@@ -114,7 +118,9 @@ impl UplinkLauncher {
         let Some(paths) = launch_paths(state) else {
             return;
         };
-        match resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides) {
+        match resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)
+            .map(|link| with_published_pins(&paths.state_dir, link))
+        {
             Ok(link) if self.applied.as_ref() != Some(&link) => {
                 self.apply(state, &paths, link, &[])
             }
@@ -131,6 +137,7 @@ impl UplinkLauncher {
         cli_pins: &[TrustedKeyInfo],
     ) {
         retire_uplink(state);
+        record_server_pins(state, &link);
         if let Some(recovery_reason) = state
             .inner
             .lock()
@@ -325,6 +332,21 @@ fn publish_degraded(state: &DaemonState, reason: String) {
         FleetEnrollment::Enrolled,
         UplinkState::Degraded { reason },
     );
+}
+
+/// The pins the uplink about to start enforces, reported in the next check-in.
+fn record_server_pins(state: &DaemonState, link: &FleetLink) {
+    let pins = match link {
+        FleetLink::Enrolled(fleet) => ServerPinState {
+            server_url: Some(fleet.server_url.clone()),
+            enforced: fleet.trust.spki_pins.clone(),
+            published: None,
+        },
+        FleetLink::NotEnrolled | FleetLink::Refused(_) => ServerPinState::default(),
+    };
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.server_pins = pins;
+    }
 }
 
 fn retire_uplink(state: &DaemonState) {
@@ -582,6 +604,74 @@ mod tests {
         daemon.write_record(&record_json(&standalone()));
         uplink.follow_record(&daemon.state);
         assert!(!ca_path.exists());
+    }
+
+    fn spki_pins_of(spec: &RestartSpec) -> Vec<String> {
+        spec.extra_args
+            .windows(2)
+            .filter(|w| w.first().is_some_and(|flag| flag == "--spki-pin"))
+            .filter_map(|w| w.get(1).cloned())
+            .collect()
+    }
+
+    fn state_dir(daemon: &TestDaemon) -> PathBuf {
+        daemon.state.inner.lock().expect("lock").state_dir.clone()
+    }
+
+    #[test]
+    fn published_server_pins_reach_the_uplink_and_the_next_check_in() {
+        let daemon = TestDaemon::new();
+        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        let mut uplink = launcher(Some("grdr-uplink-missing"));
+        uplink.start(&daemon.state, &[]).expect("start");
+        let next = "b".repeat(64);
+
+        crate::server_pins::store_published_pins(
+            &state_dir(&daemon),
+            SERVER,
+            vec![PIN.to_owned(), next.clone()],
+        )
+        .expect("store pins");
+        uplink.follow_record(&daemon.state);
+        let spec = daemon.uplink_spec().expect("uplink restarted");
+        assert_eq!(spki_pins_of(&spec), vec![PIN.to_owned(), next.clone()]);
+        let request =
+            crate::uplink::build_checkin_request(&daemon.state.inner.lock().expect("lock"));
+        assert_eq!(
+            request.tls_pins,
+            vec![PIN.to_owned(), next],
+            "the next check-in confirms the new key"
+        );
+    }
+
+    #[test]
+    fn a_device_that_missed_the_switch_recovers_by_a_local_pin_or_re_enrolment() {
+        let daemon = TestDaemon::new();
+        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        let switched = "c".repeat(64);
+        let mut local = UplinkLauncher::new(
+            Some(PathBuf::from("grdr-uplink-missing")),
+            Profile::User,
+            false,
+            UplinkOverrides {
+                spki_pins: vec![switched.clone()],
+                ..UplinkOverrides::default()
+            },
+        )
+        .expect("user launcher");
+        local.start(&daemon.state, &[]).expect("start");
+        let spec = daemon.uplink_spec().expect("uplink spec");
+        assert_eq!(spki_pins_of(&spec), vec![PIN.to_owned(), switched.clone()]);
+
+        let reenrolled = FleetTrust {
+            spki_pins: vec![switched.clone()],
+            ..trusted()
+        };
+        daemon.write_record(&record_json(&enrolled(SERVER, reenrolled)));
+        let mut uplink = launcher(Some("grdr-uplink-missing"));
+        uplink.start(&daemon.state, &[]).expect("start");
+        let spec = daemon.uplink_spec().expect("uplink spec");
+        assert_eq!(spki_pins_of(&spec), vec![switched]);
     }
 
     #[test]

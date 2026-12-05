@@ -350,3 +350,51 @@ pub struct RunBackupDrillResponse {
     #[prost(message, optional, tag = "1")]
     pub drill: Option<BackupDrillRecord>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServerCertificateRotation {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "serving_pin")]
+    pub serving_pin: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "next_pin")]
+    pub next_pin: String,
+    #[prost(uint64, tag = "3")]
+    #[serde(alias = "pinning_devices")]
+    pub pinning_devices: u64,
+    #[prost(uint64, tag = "4")]
+    #[serde(alias = "confirmed_devices")]
+    pub confirmed_devices: u64,
+    #[prost(uint64, tag = "5")]
+    #[serde(alias = "required_devices")]
+    pub required_devices: u64,
+    #[prost(bool, tag = "6")]
+    #[serde(alias = "switch_approved")]
+    pub switch_approved: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+pub struct GetServerCertificateRotationRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GetServerCertificateRotationResponse {
+    #[prost(message, optional, tag = "1")]
+    pub rotation: Option<ServerCertificateRotation>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveServerCertificateSwitchRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "next_pin")]
+    pub next_pin: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApproveServerCertificateSwitchResponse {
+    #[prost(message, optional, tag = "1")]
+    pub rotation: Option<ServerCertificateRotation>,
+}

@@ -104,6 +104,12 @@ Use the tenant API's HTTPS origin for `EnrolDevice`, `DeviceCheckin`, and `Inges
 
 Use `RotateDeviceKey` with signatures from the current and replacement device keys. To recover a device that lost its key, revoke it with `RevokeDevice`, then authorize a specific replacement key with `AllowDeviceReenrolment` before enrolling it again. Revoke a deployment key to stop further enrollments. Revoke an enrolled device to stop its reports. A Console administrator manages these operations on the tenant API origin.
 
+### Change the key behind the Console certificate
+
+Devices that pin the server certificate accept only the keys they know. When you replace `cert_file` and `key_file` with a certificate that has a new key, the server keeps serving the old certificate and tells every device about the new key in its check-in reply. Devices report the keys they accept in their next check-in, and the server starts serving the new certificate as soon as every device that pins has confirmed it (`server.tls.rotation_min_ack_percent` in [`contracts/limits.toml`](../../contracts/limits.toml)). A renewal that keeps the same key switches at once, and an expired old certificate is replaced at once because it reaches no device.
+
+Follow the progress on the Operator listener with `GetServerCertificateRotation`: it shows the serving and waiting key hashes and how many pinning devices have confirmed. To switch without waiting for devices that are offline, call `ApproveServerCertificateSwitch` with the waiting key hash; the approval is audited. Keep the server running while a key waits: after a restart it serves the files on disk. A device that missed the switch reconnects after it is enrolled again, or, in the user profile, after you add the new hash with `grdr-daemon --spki-pin`.
+
 Review device enrollment, credential changes, and refused reports in the organisation's Console audit log. Use the Console API origin to list or export those records.
 
 ## Limits

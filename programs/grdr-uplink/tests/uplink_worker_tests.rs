@@ -583,6 +583,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         user_display: None,
         device_public_key: None,
         last_refusal: None,
+        tls_pins: Vec::new(),
     };
     let wrap_checkin_directive = |req: &DeviceCheckinRequest,
                                   hdr: &serde_json::Value,
@@ -948,6 +949,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
         user_display: None,
         device_public_key: None,
         last_refusal: None,
+        tls_pins: Vec::new(),
     })?;
 
     let ev = st.handle_command(

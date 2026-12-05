@@ -218,6 +218,9 @@ pub struct DeviceCheckinRequest {
     pub device_public_key: Option<TrustedKeyInfo>,
     #[serde(default)]
     pub last_refusal: Option<CheckinRefusal>,
+    /// SHA-256 hashes of the server certificate public keys this endpoint accepts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls_pins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +251,9 @@ pub struct DeviceCheckinResponse {
     pub server_time: Timestamp,
     #[serde(default)]
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    /// SHA-256 hashes of the serving and, during a rotation, the next server certificate key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls_pins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

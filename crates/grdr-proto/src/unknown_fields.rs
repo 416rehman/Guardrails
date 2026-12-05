@@ -265,6 +265,11 @@ impl_known_field_tags!(
     operator_rpc::ResetTargetBreakerResponse => [1],
     operator_rpc::RunBackupDrillRequest => [1, 2],
     operator_rpc::RunBackupDrillResponse => [1],
+    operator_rpc::ServerCertificateRotation => [1, 2, 3, 4, 5, 6],
+    operator_rpc::GetServerCertificateRotationRequest => [],
+    operator_rpc::GetServerCertificateRotationResponse => [1],
+    operator_rpc::ApproveServerCertificateSwitchRequest => [1],
+    operator_rpc::ApproveServerCertificateSwitchResponse => [1],
 );
 
 impl UnknownFields {
