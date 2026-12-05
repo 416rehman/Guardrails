@@ -13,7 +13,7 @@ use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 
 use super::slots::{HeartbeatSlot, LinkPhase, LinkShared};
-use super::{LinkBudget, LinkFault, LinkOp, LinkReply, Queued, ReplyExpectation, frame_epoch};
+use super::{LinkBudget, LinkFault, LinkOp, LinkReply, Queued, ReplyExpectation};
 use crate::supervisor::{ChildRole, SupervisorError};
 
 pub(super) fn run_io_loop<S: FrameStream>(
@@ -182,5 +182,14 @@ const fn correlated(matches: bool) -> Result<(), LinkFault> {
         Ok(())
     } else {
         Err(LinkFault::StreamDesync)
+    }
+}
+
+/// The policy epoch a bundle or a decision frame belongs to.
+fn frame_epoch(frame: &WireFrame) -> Option<u64> {
+    match &frame.payload {
+        Some(WirePayload::BundleLoad(bundle)) => Some(bundle.epoch),
+        Some(WirePayload::EngineForward(fwd)) => Some(fwd.epoch),
+        _ => None,
     }
 }

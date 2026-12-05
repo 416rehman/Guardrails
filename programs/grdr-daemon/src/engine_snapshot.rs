@@ -27,6 +27,12 @@ use crate::intel_packs::sync_org_intel_packs;
 use crate::state::DaemonState;
 use crate::supervisor::child_link::ChildLink;
 
+mod policy_log;
+
+pub(crate) use self::policy_log::{
+    ENGINE_POLICY_PENDING, log_undelivered_policy, log_unsaved_snapshot,
+};
+
 const ENGINE_STATE_SUBDIR: &str = "engine-state";
 const SNAPSHOT_FILE_NAME: &str = "engine.snapshot";
 const SNAPSHOT_HWM_FILE_NAME: &str = "engine-snapshot-hwm.sig";
@@ -38,8 +44,6 @@ const SNAPSHOT_FILE_PREFIX: &str = "grdrsnap1:";
 const ENGINE_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 const ENGINE_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 const ENGINE_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
-/// Logged when a saved policy change has not reached the engine yet.
-pub(crate) const ENGINE_POLICY_PENDING: &str = "GRDR-DAEM-0018";
 const MAX_SNAPSHOT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_HWM_FILE_BYTES: u64 = 16 * 1024;
 
@@ -315,18 +319,6 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
         link.close();
     }
     Ok(())
-}
-
-/// Logs a policy change the engine did not confirm. The change is saved and is not undone: the
-/// engine gets it from the bundle still waiting on its link, or when supervision restarts it.
-pub(crate) fn log_undelivered_policy(delivered: Result<(), String>) {
-    if let Err(err) = delivered {
-        tracing::warn!(
-            code = ENGINE_POLICY_PENDING,
-            error = %err,
-            "the engine has not confirmed the saved policy change"
-        );
-    }
 }
 
 pub(crate) fn persist_auxiliary_authored_record(

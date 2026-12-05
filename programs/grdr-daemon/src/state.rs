@@ -380,18 +380,21 @@ impl DaemonState {
                 data.lifecycle.is_recovery(),
             )
         };
-        let pushed = match child.send_bundle(bundle).map_err(|e| e.to_string()) {
-            Ok(()) if !in_recovery => crate::engine_snapshot::export_and_persist_child_snapshot(
-                &child,
-                &data_dir,
-                &state_dir,
-                &signing_key,
-                &device_id,
-                epoch,
-            ),
-            sent => sent,
-        };
-        crate::engine_snapshot::log_undelivered_policy(pushed);
+        let sent = child.send_bundle(bundle).map_err(|e| e.to_string());
+        let delivered = sent.is_ok();
+        crate::engine_snapshot::log_undelivered_policy(sent);
+        if delivered && !in_recovery {
+            crate::engine_snapshot::log_unsaved_snapshot(
+                crate::engine_snapshot::export_and_persist_child_snapshot(
+                    &child,
+                    &data_dir,
+                    &state_dir,
+                    &signing_key,
+                    &device_id,
+                    epoch,
+                ),
+            );
+        }
         Ok(())
     }
 

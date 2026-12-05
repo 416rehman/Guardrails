@@ -10,7 +10,10 @@ use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_os_clock::SystemClock;
 use grdr_os_service::supervision::ChildLifecycle;
 use grdr_wire::frame::embedded_max_frame_bytes;
-use grdr_wire::messages::{ErrorFrame, HandoverStage, LocalResponseFrame, UplinkEventFrame};
+use grdr_wire::messages::{
+    BundleLoadFrame, EngineForwardFrame, EngineResultFrame, ErrorFrame, HandoverStage,
+    LocalResponseFrame, UplinkEventFrame,
+};
 use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy, accept};
 
 use super::io_thread::check_reply;
@@ -35,6 +38,8 @@ enum EngineBehaviour {
     StallOnForward,
     /// Answers nothing, like a suspended process, until `release` fires.
     Frozen,
+    /// Answers every frame at once, but reports every engine control command as failed.
+    RefuseControls,
 }
 
 struct FakeEngine {
@@ -142,6 +147,7 @@ fn run_fake_engine(
             std::thread::sleep(delay);
             true
         }
+        EngineBehaviour::RefuseControls => true,
         EngineBehaviour::StallOnForward | EngineBehaviour::Frozen => {
             let _ = release.recv_timeout(Duration::from_secs(20));
             false
@@ -189,7 +195,7 @@ fn run_fake_engine(
                 let _ = controls.send(req.argument);
                 WirePayload::LocalResponse(LocalResponseFrame {
                     request_id: req.request_id,
-                    ok: true,
+                    ok: !matches!(behaviour, EngineBehaviour::RefuseControls),
                     ..LocalResponseFrame::default()
                 })
             }
@@ -972,6 +978,52 @@ fn a_check_in_under_a_full_queue_still_brings_the_engine_its_keys_and_bundle() {
         let _ = caller.join().expect("caller");
     }
     state.engine.lock().expect("slot").child = None;
+    drop(link);
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_failed_trust_key_sync_restarts_the_engine() {
+    let (base, state) = test_state("key-sync-failed");
+    let (channel, engine) =
+        connect_fake_engine(EngineBehaviour::RefuseControls, Duration::from_secs(5));
+    let spec = child_spec(ChildRole::Engine, &base);
+    let child = SupervisedChild::from_channel(
+        &spec,
+        idle_child_process(),
+        channel,
+        budget(Duration::from_secs(5)),
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    {
+        let mut slot = state.engine.lock().expect("slot");
+        slot.spec = Some(spec);
+        slot.child = Some(child);
+    }
+
+    crate::engine_snapshot::sync_engine_trust_keys(&state)
+        .expect("a refused key sync must not fail the saved change");
+    assert_eq!(
+        engine
+            .controls
+            .recv_timeout(Duration::from_secs(5))
+            .as_deref(),
+        Ok("trust_keys_sync")
+    );
+    assert_eq!(
+        link.health(Instant::now()),
+        LinkHealth::Faulted(LinkFault::Closed),
+        "an engine without the new keys must not keep serving"
+    );
+
+    supervise_children(&state, &SystemClock::new(), 1);
+    let slot = state.engine.lock().expect("slot");
+    assert!(slot.child.is_none(), "the engine must be restarted");
+    assert!(slot.spec.is_some(), "the restart spec must be kept");
+    drop(slot);
     drop(link);
     engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);

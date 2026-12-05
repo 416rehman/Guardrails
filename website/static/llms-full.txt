@@ -824,7 +824,7 @@ Retain fenced old primary read-only for forensic diffing; never reattach diverge
 
 Escalate to Security On-Call (`RB-07`) if audit table rows or tenant fencing records show unexpected divergence.
 
-<!-- source: docs/runbooks/RB-07-key-rotation-and-custody.md sha256:87c9d26c99a20312d2f56e73dfd93d0457d9986d221083b8af298d3e6cdde169 -->
+<!-- source: docs/runbooks/RB-07-key-rotation-and-custody.md sha256:3ec1c9ee5e7843445c2ed04d807ebf035eef08ae0536bf11cf17a96be9672e48 -->
 ---
 id: RB-07
 actor: security-oncall
@@ -845,8 +845,17 @@ rpo: 0m
 2. On active key compromise, revoke affected releases immediately (`TUF` expiry bump), bump `kill_switch_epoch` where required, and invoke the yank advisory template (`docs/ops/security-advisories/vex-csaf-template.json`).
 3. Re-sign active floor packs and route tickets exclusively using clean custody keys (`grdr-crypto`).
 
+### Server certificate key (pinned devices)
+
+4. Write the certificate with the new key to the files `tls.next_cert_file` and `tls.next_key_file` name, on every replica. Leave `tls.cert_file` and `tls.key_file` as they are. Every replica keeps serving the current certificate and publishes both key hashes in check-in replies, also after a restart.
+5. Watch `GetServerCertificateRotation` on the Operator listener until `confirmedDevices` reaches `requiredDevices`. `unconfirmedDevices` lists the devices still waited for and when each last reported; a device that never reported (`unreportedDevices`) is waited for too. Every replica then serves the staged certificate within one `rotation_check_interval_ms` and one TLS reload interval.
+6. When devices stay offline, call `ApproveServerCertificateSwitch` with the staged `nextPin` and a step-up verified Operator credential to switch now. The approval is audited before it takes effect.
+7. Once the staged certificate is served, copy it over `tls.cert_file` and `tls.key_file` and remove the staged files. Removing the staged files before the switch cancels it, and staging the same key again waits for the devices again.
+8. On compromise of the old key, switch with step 6. Each device that receives a signed check-in reply after the switch stops accepting the old key for good. A device that has not reached the server since still accepts it, so also revoke the old certificate at its CA and distribute the CRL through `uplink.crl_files`. Devices that missed the switch recover by enrolling again with a record that pins the new key, or in the user profile with `grdr-daemon --spki-pin <new hash>`.
+
 ## Verification
 
+- After a server certificate switch, `GetServerCertificateRotation` reports the new `servingPin` and no `nextPin` on every replica, and the audit log holds `operator.server_certificate.switch_approved` for an approved switch.
 - Confirm `grdr audit verify --json` and bundle signature verification succeed under the rotated public key and fail closed against revoked signatures (`GRDR-SAAS-0005`).
 
 ## Rollback
@@ -1237,7 +1246,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:decb6b3ad23dc7af6f82ced9d011e248763b6a6849f71a13b2756ae105d5b3d0 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:6bff86869c36adc85f624bf33cb13af17d790340923f3cd279a5632df0c721e0 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1259,7 +1268,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (593 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (596 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1407,6 +1416,9 @@ Generated automatically from `contracts/codes/registry.toml` (593 registered cod
 | `GRDR-DAEM-0014` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0018` | `grdr-daemon` | `programs/grdr-daemon/src/engine_snapshot/policy_log.rs` |
+| `GRDR-DAEM-0019` | `grdr-daemon` | `programs/grdr-daemon/src/engine_snapshot/policy_log.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |

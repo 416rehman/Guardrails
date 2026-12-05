@@ -46,9 +46,6 @@ pub(crate) enum SensorThread {
     FailedToStart(String),
 }
 
-/// A sensor thread asked to stop: it starts no new batch.
-pub(crate) struct StoppingSensor(Option<JoinHandle<()>>);
-
 pub(crate) struct PlatformSensor {
     sensor: Option<OsSensor>,
     baseline: Vec<SensorReport>,
@@ -101,26 +98,25 @@ impl SensorThread {
         }
     }
 
-    pub(crate) fn request_stop(self) -> StoppingSensor {
-        match self {
+    /// Stops the sensor around `shutdown`: no new batch starts while it runs, and the batch in
+    /// progress is waited for after it. Stop the engine in `shutdown`, so the rest of that batch is
+    /// answered from the floor at once instead of waiting on the engine.
+    pub(crate) fn stop_after<T>(self, shutdown: impl FnOnce() -> T) -> T {
+        let thread = match self {
+            // Dropping the sender wakes the thread, which then starts no new batch.
             Self::Running { stop, thread } => {
                 drop(stop);
-                StoppingSensor(Some(thread))
+                Some(thread)
             }
-            Self::FailedToStart(_) => StoppingSensor(None),
-        }
-    }
-}
-
-impl StoppingSensor {
-    /// Waits for the batch in progress. Stop the engine first: the rest of the batch is then
-    /// answered from the floor at once instead of waiting on the engine.
-    pub(crate) fn join(self) {
-        if let Some(thread) = self.0
+            Self::FailedToStart(_) => None,
+        };
+        let result = shutdown();
+        if let Some(thread) = thread
             && thread.join().is_err()
         {
             tracing::warn!("GRDR-DAEM-0002: the sensor thread panicked");
         }
+        result
     }
 }
 
@@ -394,7 +390,7 @@ mod tests {
         assert!(wait_until(|| polls.load(Ordering::SeqCst) == 1));
         assert_eq!(sensor.failure(), None);
         let started = Instant::now();
-        sensor.request_stop().join();
+        sensor.stop_after(|| ());
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "stop must not wait a poll period"
@@ -414,9 +410,7 @@ mod tests {
             }
         });
         assert!(wait_until(|| polls.load(Ordering::SeqCst) == 1));
-        let stopping = sensor.request_stop();
-        release.send(()).expect("release the batch in progress");
-        stopping.join();
+        sensor.stop_after(|| release.send(()).expect("release the batch in progress"));
         assert_eq!(polls.load(Ordering::SeqCst), 1);
     }
 
@@ -428,6 +422,6 @@ mod tests {
             sensor.failure().as_deref(),
             Some("the sensor thread exited")
         );
-        sensor.request_stop().join();
+        sensor.stop_after(|| ());
     }
 }
