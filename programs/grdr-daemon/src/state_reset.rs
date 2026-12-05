@@ -157,10 +157,12 @@ fn apply_requested_state_reset(
     })?;
     if let Some(last) = last.filter(|last| is_replay(&request_id, last, unix_now_s(), &limits)) {
         remove_request(&request_path)?;
+        // The same id means this reset finished and only its request was left behind.
+        if request_id == last {
+            return Ok(None);
+        }
         return Err(format!(
-            "ignored and removed a reset request no newer than the last reset carried out (request made at unix {:?}, last reset at unix {:?})",
-            request_made_s(&request_id),
-            request_made_s(&last)
+            "ignored and removed a reset request older than the last reset carried out (request {request_id}, last reset {last})"
         ));
     }
     let marked_done = reset_daemon_state(
