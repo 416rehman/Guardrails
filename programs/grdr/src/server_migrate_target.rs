@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::sync::Arc;
+
+use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
+use grdr_model::CodedError;
+use grdr_ports::{
+    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, ProfileKind, SingleCtx,
+    TenantCtx,
+};
+use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
+use grdr_server_config::state_layout::IMPORT_LEASE;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::server_migrate::{
+    CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_TARGET_NOT_EMPTY, CODE_MIGRATE_TARGET_UNREADY,
+    MigrateOptions,
+};
+use crate::server_preflight::{CheckOutcome, PreflightOptions, build_preflight_report_with_probes};
+
+const MARKER_NAMESPACE: &str = "server_migration";
+const MARKER_KEY: &str = "embedded_import";
+/// The import lease is held until the run completes, however long that takes.
+const IMPORT_LEASE_TTL_MS: i64 = i64::MAX;
+/// Preflight's check for an unfinished import; the migration admits its own import itself.
+const IMPORT_PREFLIGHT_CHECK: &str = "postgres_unfinished_import";
+
+/// Progress of an embedded import, recorded in each target organisation so a failed run
+/// is visibly incomplete and can only be resumed deliberately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MarkerState {
+    InProgress,
+    Complete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Marker {
+    pub(super) state: MarkerState,
+    pub(super) source_dir: String,
+    pub(super) source_fingerprint: String,
+    updated_at: String,
+}
+
+/// The cluster a migration writes into.
+pub(super) struct Targets {
+    pub(super) relational: Arc<PostgresRelationalStore>,
+    /// The database's lease table, through which the import fences off cluster servers.
+    pub(super) leases: Arc<dyn JobPort>,
+    pub(super) bus: Option<NatsJetStreamBus>,
+}
+
+/// The deployment-scoped lease this run holds while it writes.
+pub(super) struct ImportLease {
+    holder: String,
+    fence: FencingToken,
+    /// Taken by this run rather than inherited from an earlier one.
+    pub(super) fresh: bool,
+}
+
+/// The profile to migrate into; `embedded` is the source, never a target.
+pub(super) fn parse_target_profile(raw: &str) -> Result<ProfileKind, CodedError> {
+    let invalid = || {
+        CodedError::new(
+            CODE_MIGRATE_INVALID_TARGET,
+            format!("Unsupported migration target `{raw}`."),
+            "Run `grdr server migrate --to ha` or `--to distributed`.",
+        )
+    };
+    match ProfileKind::parse(raw.trim()).map_err(|_| invalid())? {
+        ProfileKind::Embedded => Err(invalid()),
+        other => Ok(other),
+    }
+}
+
+pub(super) fn required_targets(
+    profile: ProfileKind,
+    opts: &MigrateOptions<'_>,
+) -> Result<(), CodedError> {
+    let missing = |flag: &str, env: &str| {
+        CodedError::new(
+            CODE_MIGRATE_INVALID_TARGET,
+            format!("Migrating to `{}` needs {flag}.", profile.as_str()),
+            format!("Pass {flag} or set {env}."),
+        )
+    };
+    if opts.postgres_dsn.is_none_or(|d| d.trim().is_empty()) {
+        return Err(missing("--postgres-dsn", "GRDR_POSTGRES_DSN"));
+    }
+    if profile == ProfileKind::Distributed && opts.nats_url.is_none_or(|u| u.trim().is_empty()) {
+        return Err(missing("--nats-url", "GRDR_NATS_URL"));
+    }
+    Ok(())
+}
+
+/// Runs the same database and bus probes as `grdr server preflight` and refuses to write
+/// when any of them fails.
+pub(super) fn preflight_gate(
+    profile: ProfileKind,
+    opts: &MigrateOptions<'_>,
+    object_store_dir: &std::path::Path,
+) -> Result<(), CodedError> {
+    let mut pf = PreflightOptions::for_profile(profile.as_str());
+    pf.postgres_dsn = opts.postgres_dsn;
+    pf.boot_ca_pem = opts.ca_pem;
+    pf.nats_url = opts.nats_url;
+    pf.nats_credentials = opts.nats_credentials;
+    pf.object_store_dir = Some(object_store_dir);
+    let report = build_preflight_report_with_probes(&pf, true);
+    let failed: Vec<String> = report
+        .checks
+        .iter()
+        .filter(|c| c.outcome == CheckOutcome::Fail && c.name != IMPORT_PREFLIGHT_CHECK)
+        .map(|c| match &c.code {
+            Some(code) => format!("{} [{code}]: {}", c.name, c.detail),
+            None => format!("{}: {}", c.name, c.detail),
+        })
+        .collect();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(CodedError::new(
+        CODE_MIGRATE_TARGET_UNREADY,
+        format!(
+            "The `{}` target failed preflight, so nothing was written: {}",
+            profile.as_str(),
+            failed.join("; ")
+        ),
+        "Run `grdr server preflight` against the target, fix what it reports (apply the schema with `grdr server migrate --schema`), then retry.",
+    ))
+}
+
+pub(super) fn connect(
+    profile: ProfileKind,
+    opts: &MigrateOptions<'_>,
+) -> Result<Targets, CodedError> {
+    let dsn = opts.postgres_dsn.unwrap_or_default();
+    let config = PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(opts.ca_pem);
+    let relational = Arc::new(PostgresRelationalStore::connect(config)?);
+    relational.check_runtime_schema()?;
+    let bus = match profile {
+        ProfileKind::Distributed => {
+            let url = opts.nats_url.unwrap_or_default();
+            let cfg = NatsConfig::for_server(url, opts.ca_pem, opts.nats_credentials)?;
+            Some(NatsJetStreamBus::connect(cfg)?)
+        }
+        ProfileKind::Embedded | ProfileKind::Ha => None,
+    };
+    Ok(Targets {
+        leases: relational.clone(),
+        relational,
+        bus,
+    })
+}
+
+/// Takes the import lease for this source, or keeps it when an earlier run of the same
+/// migration still holds it. A cluster server refuses to start while it is held.
+pub(super) fn take_import_lease(
+    dst: &dyn JobPort,
+    fingerprint: &str,
+) -> Result<ImportLease, CodedError> {
+    let holder = lease_holder(fingerprint);
+    let now_ms = Timestamp::now().as_millisecond();
+    let inherited = matches!(
+        dst.inspect_lease(IMPORT_LEASE, now_ms)?.state,
+        LeaseState::Held { holder: ref h, .. } if *h == holder
+    );
+    match dst.acquire_lease(IMPORT_LEASE, &holder, now_ms, IMPORT_LEASE_TTL_MS)? {
+        LeaseAcquireOutcome::Acquired(record) => match record.state {
+            LeaseState::Held { fence, .. } => Ok(ImportLease {
+                holder,
+                fence,
+                fresh: !inherited,
+            }),
+            LeaseState::Vacant | LeaseState::Expired { .. } => Err(contended("an unknown run")),
+        },
+        LeaseAcquireOutcome::Contended { current_holder, .. } => Err(contended(&current_holder)),
+    }
+}
+
+pub(super) fn release_import_lease(
+    dst: &dyn JobPort,
+    lease: &ImportLease,
+) -> Result<(), CodedError> {
+    dst.release_lease(IMPORT_LEASE, &lease.holder, lease.fence)
+        .map(|_| ())
+}
+
+fn lease_holder(fingerprint: &str) -> String {
+    let short = fingerprint.get(..16).unwrap_or(fingerprint);
+    format!("grdr-server-migrate:{short}")
+}
+
+fn contended(holder: &str) -> CodedError {
+    CodedError::new(
+        CODE_MIGRATE_TARGET_NOT_EMPTY,
+        format!("Another embedded import into this database is in progress ({holder})."),
+        "Finish that import with --resume from its own embedded directory, or migrate into an empty database.",
+    )
+}
+
+pub(super) fn read_marker(
+    dst: &PostgresRelationalStore,
+    org: &SingleCtx,
+) -> Result<Option<Marker>, CodedError> {
+    let raw = dst.get_kv(
+        &TenantCtx::Single(org.clone()),
+        MARKER_NAMESPACE,
+        MARKER_KEY,
+    )?;
+    raw.map(|text| {
+        serde_json::from_str::<Marker>(&text).map_err(|e| {
+            CodedError::new(
+                CODE_MIGRATE_TARGET_NOT_EMPTY,
+                format!("The target's migration record is unreadable: {e}"),
+                "Migrate into an empty database.",
+            )
+        })
+    })
+    .transpose()
+}
+
+pub(super) fn write_marker(
+    dst: &PostgresRelationalStore,
+    org: &SingleCtx,
+    state: MarkerState,
+    source_dir: &str,
+    fingerprint: &str,
+) -> Result<(), CodedError> {
+    let marker = Marker {
+        state,
+        source_dir: source_dir.to_string(),
+        source_fingerprint: fingerprint.to_string(),
+        updated_at: Timestamp::now().to_string(),
+    };
+    let text = serde_json::to_string(&marker).map_err(|e| {
+        CodedError::new(
+            CODE_MIGRATE_TARGET_NOT_EMPTY,
+            format!("Failed encoding the migration record: {e}"),
+            "Retry the migration.",
+        )
+    })?;
+    dst.put_kv(org, MARKER_NAMESPACE, MARKER_KEY, &text)
+}
+
+/// Decides whether this organisation may be written, from its marker and existing rows. A
+/// resumed run must come from the same embedded install as the run that started it.
+pub(super) fn admit_org(
+    marker: Option<&Marker>,
+    resume: bool,
+    fingerprint: &str,
+    org: &SingleCtx,
+    ensure_empty: impl FnOnce() -> Result<(), CodedError>,
+) -> Result<(), CodedError> {
+    let org_id = org.organisation_id().as_str();
+    match (marker, resume) {
+        (Some(m), _) if m.state == MarkerState::Complete => Err(CodedError::new(
+            CODE_MIGRATE_TARGET_NOT_EMPTY,
+            format!("Organisation `{org_id}` was already migrated into this database."),
+            "Point --postgres-dsn at an empty database.",
+        )),
+        (Some(m), true) if m.source_fingerprint == fingerprint => Ok(()),
+        (Some(m), true) => Err(CodedError::new(
+            CODE_MIGRATE_TARGET_NOT_EMPTY,
+            format!(
+                "Organisation `{org_id}` is being imported from a different embedded install (`{}`).",
+                m.source_dir
+            ),
+            "Resume from the embedded directory that started the import.",
+        )),
+        (Some(_), false) => Err(CodedError::new(
+            CODE_MIGRATE_TARGET_NOT_EMPTY,
+            format!(
+                "An earlier migration of organisation `{org_id}` into this database did not finish."
+            ),
+            "Rerun with --resume to finish it from the same embedded directory.",
+        )),
+        (None, _) => ensure_empty(),
+    }
+}

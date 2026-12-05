@@ -180,6 +180,9 @@ migration_lock_wait_ms = 120000
 migration_lock_poll_ms = 250
 sqlite_busy_timeout_ms = 5000
 schema_health_interval_ms = 5000
+# `grdr server migrate`: bytes per streamed file read and bus messages per replay batch.
+migration_copy_chunk_bytes = 1048576
+migration_bus_batch = 1024
 
 [server.tenancy]
 confirm_interval_s = 300
@@ -206,6 +209,7 @@ synthetic_alarm_max_age_days = 7
 tcp_probe_timeout_ms = 1500
 pg_wire_timeout_ms = 1500
 probe_http_timeout_s = 3
+s3_data_probe_timeout_s = 60
 max_pg_wire_frame_bytes = 65536
 max_pg_frames = 64
 max_pg_query_rows = 4096
