@@ -449,6 +449,15 @@ pub fn build_operator_router_with_security(
             "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
             post(rpc::operator::run_backup_drill),
         )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
+            get(rpc::operator::get_server_certificate_rotation)
+                .post(rpc::operator::get_server_certificate_rotation),
+        )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
+            post(rpc::operator::approve_server_certificate_switch),
+        )
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,

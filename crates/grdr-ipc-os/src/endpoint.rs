@@ -61,16 +61,6 @@ pub struct WindowsPipeOpenPolicy {
     pub reject_remote_clients: bool,
 }
 
-impl EndpointKind {
-    pub const fn slug(self) -> &'static str {
-        match self {
-            Self::Decide => "decide",
-            Self::Local => "local",
-            Self::Provider => "provider",
-        }
-    }
-}
-
 impl TargetOsKind {
     pub fn current() -> Self {
         if cfg!(target_os = "windows") {
@@ -97,78 +87,35 @@ pub fn resolve_endpoint_address(
     os: TargetOsKind,
     kind: EndpointKind,
     profile: InstallProfile,
-    namespace: &str,
     user_runtime_dir: Option<&str>,
     session_suffix: Option<&str>,
 ) -> Result<LocalEndpointAddress, IpcError> {
-    let ns = sanitize_segment(namespace)?;
-    let wire_os = to_wire_platform(os);
-    if ns == "grdr" {
-        let wire_profile = match profile {
-            InstallProfile::Protected => Profile::Protected,
-            InstallProfile::User => Profile::User,
-        };
-        let wire_service = match kind {
-            EndpointKind::Decide => EndpointServiceKind::Decide,
-            EndpointKind::Local => EndpointServiceKind::Local,
-            EndpointKind::Provider => EndpointServiceKind::Unspecified,
-        };
-        let mut overrides = EndpointOverrides::default();
-        if let Some(dir) = user_runtime_dir {
-            let safe = require_safe_user_runtime_dir(Some(dir))?;
-            overrides.xdg_runtime_dir = Some(PathBuf::from(safe));
-        }
-        if let Some(suffix) = session_suffix {
-            overrides.windows_user_sid = Some(sanitize_segment(suffix)?);
-        }
-        let resolved = resolve_endpoint(wire_service, wire_profile, &overrides, wire_os)
-            .map_err(|err| IpcError::InvalidAddress(err.to_string()))?;
-        let addr = match (resolved.unix_path, resolved.pipe_name) {
-            (Some(path), _) => LocalEndpointAddress::UnixSocket { path },
-            (_, Some(pipe_name)) => LocalEndpointAddress::WindowsPipe { pipe_name },
-            (None, None) => {
-                return Err(IpcError::InvalidAddress(
-                    "resolved endpoint produced neither socket nor pipe".into(),
-                ));
-            }
-        };
-        validate_endpoint_address(os, &addr)?;
-        return Ok(addr);
+    let wire_profile = match profile {
+        InstallProfile::Protected => Profile::Protected,
+        InstallProfile::User => Profile::User,
+    };
+    let wire_service = match kind {
+        EndpointKind::Decide => EndpointServiceKind::Decide,
+        EndpointKind::Local => EndpointServiceKind::Local,
+        EndpointKind::Provider => EndpointServiceKind::Unspecified,
+    };
+    let mut overrides = EndpointOverrides::default();
+    if let Some(dir) = user_runtime_dir {
+        let safe = require_safe_user_runtime_dir(Some(dir))?;
+        overrides.xdg_runtime_dir = Some(PathBuf::from(safe));
     }
-
-    let slug = kind.slug();
-    let addr = match (os, profile) {
-        (TargetOsKind::Linux, InstallProfile::Protected) => LocalEndpointAddress::UnixSocket {
-            path: PathBuf::from(format!("/run/{ns}/{slug}.sock")),
-        },
-        (TargetOsKind::Linux, InstallProfile::User) => {
-            let base = require_safe_user_runtime_dir(user_runtime_dir)?;
-            LocalEndpointAddress::UnixSocket {
-                path: PathBuf::from(format!("{base}/{ns}/{slug}.sock")),
-            }
-        }
-        (TargetOsKind::MacOs, InstallProfile::Protected) => LocalEndpointAddress::UnixSocket {
-            path: PathBuf::from(format!("/Library/Application Support/{ns}/run/{slug}.sock")),
-        },
-        (TargetOsKind::MacOs, InstallProfile::User) => {
-            let base = require_safe_user_runtime_dir(user_runtime_dir)?;
-            LocalEndpointAddress::UnixSocket {
-                path: PathBuf::from(format!("{base}/{ns}/run/{slug}.sock")),
-            }
-        }
-        (TargetOsKind::Windows, InstallProfile::Protected) => LocalEndpointAddress::WindowsPipe {
-            pipe_name: format!(r"\\.\pipe\{ns}-protected-{slug}"),
-        },
-        (TargetOsKind::Windows, InstallProfile::User) => {
-            let raw_suffix = session_suffix.ok_or_else(|| {
-                IpcError::InvalidAddress(
-                    "Windows User profile requires explicit per-session suffix".into(),
-                )
-            })?;
-            let suffix = sanitize_segment(raw_suffix)?;
-            LocalEndpointAddress::WindowsPipe {
-                pipe_name: format!(r"\\.\pipe\{ns}-user-{suffix}-{slug}"),
-            }
+    if let Some(suffix) = session_suffix {
+        overrides.windows_user_sid = Some(sanitize_segment(suffix)?);
+    }
+    let resolved = resolve_endpoint(wire_service, wire_profile, &overrides, to_wire_platform(os))
+        .map_err(|err| IpcError::InvalidAddress(err.to_string()))?;
+    let addr = match (resolved.unix_path, resolved.pipe_name) {
+        (Some(path), _) => LocalEndpointAddress::UnixSocket { path },
+        (_, Some(pipe_name)) => LocalEndpointAddress::WindowsPipe { pipe_name },
+        (None, None) => {
+            return Err(IpcError::InvalidAddress(
+                "resolved endpoint produced neither socket nor pipe".into(),
+            ));
         }
     };
     validate_endpoint_address(os, &addr)?;
@@ -269,7 +216,6 @@ mod tests {
             TargetOsKind::MacOs,
             EndpointKind::Decide,
             InstallProfile::Protected,
-            "grdr",
             None,
             None,
         )
@@ -277,7 +223,11 @@ mod tests {
         assert_eq!(
             mac,
             LocalEndpointAddress::UnixSocket {
-                path: PathBuf::from("/Library/Application Support/grdr/run/decide.sock")
+                path: grdr_wire::endpoint::protected_unix_socket_path(
+                    EndpointServiceKind::Decide,
+                    PlatformKind::MacOs,
+                )
+                .unwrap()
             }
         );
 
@@ -285,7 +235,6 @@ mod tests {
             TargetOsKind::Windows,
             EndpointKind::Local,
             InstallProfile::User,
-            "grdr",
             None,
             Some("S-1-5-21-1001"),
         )
@@ -312,7 +261,6 @@ mod tests {
                 TargetOsKind::Linux,
                 EndpointKind::Decide,
                 InstallProfile::User,
-                "grdr",
                 None,
                 None,
             ),
@@ -323,7 +271,6 @@ mod tests {
                 TargetOsKind::Linux,
                 EndpointKind::Decide,
                 InstallProfile::User,
-                "grdr",
                 Some("/tmp"),
                 None,
             ),
@@ -334,7 +281,6 @@ mod tests {
                 TargetOsKind::Windows,
                 EndpointKind::Decide,
                 InstallProfile::User,
-                "grdr",
                 None,
                 None,
             ),
@@ -377,7 +323,6 @@ mod tests {
                     TargetOsKind::Linux,
                     EndpointKind::Decide,
                     InstallProfile::User,
-                    "grdr",
                     Some(forbidden_dir),
                     None,
                 ),

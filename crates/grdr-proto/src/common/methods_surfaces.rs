@@ -459,4 +459,28 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         false,
         None
     ),
+    ext_rpc!(
+        OPERATOR_SVC,
+        "GetServerCertificateRotation",
+        "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
+        IdempotencyLevel::NoSideEffects,
+        "deployment.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    ext_rpc!(
+        OPERATOR_SVC,
+        "ApproveServerCertificateSwitch",
+        "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
+        IdempotencyLevel::Unknown,
+        "deployment.manage",
+        AuditClass::CriticalMutation,
+        RateClass::Critical,
+        ConfirmClass::Consequence,
+        false,
+        None
+    ),
 ];

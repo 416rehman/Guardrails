@@ -1,0 +1,16 @@
+# Generated from the .in template by `cargo run -p grdr-wire --example render_socket_units -- --write`; edit the template.
+[Unit]
+Description=Guardrails ADR Local Hook Decision Socket
+PartOf=grdr-daemon.service
+
+[Socket]
+# Endpoint hooks from any local user connect here; daemon authenticates callers via SO_PEERCRED.
+ListenStream=@socket:decide@
+SocketUser=root
+SocketGroup=root
+SocketMode=0666
+DirectoryMode=0755
+Service=grdr-daemon.service
+
+[Install]
+WantedBy=sockets.target

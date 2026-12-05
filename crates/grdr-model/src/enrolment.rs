@@ -145,6 +145,13 @@ fn validate_server_url(url: &str) -> Result<(), EnrolmentRecordError> {
     Ok(())
 }
 
+/// A server certificate pin in its one written form, 64 lowercase hex characters, or `None`.
+#[must_use]
+pub fn canonical_spki_pin(pin: &str) -> Option<String> {
+    let pin = pin.trim();
+    is_spki_pin(pin).then(|| pin.to_ascii_lowercase())
+}
+
 fn is_spki_pin(pin: &str) -> bool {
     pin.len() == SPKI_PIN_HEX_LEN && pin.chars().all(|c| c.is_ascii_hexdigit())
 }

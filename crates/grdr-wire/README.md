@@ -25,6 +25,8 @@ grdr-wire = { workspace = true }
 cargo test -p grdr-wire --locked
 ```
 
+Socket paths come only from `endpoint::resolve_endpoint`. The launchd plist and the systemd `.socket` units under `deploy/packaging/` are generated from it (`socket_units`): edit the `.in` template and run `cargo run -p grdr-wire --example render_socket_units -- --write`; `tests/socket_units_packaging.rs` fails if a unit is stale or differs from the resolver.
+
 External sensors use `endpoint::resolve_endpoint` with `messages::EndpointServiceKind::SensorIngest`. Use that service in the `HelloFrame`, then exchange the same decision frames as the `Decide` service. The daemon returns the signed Receipt's ID in the Verdict frame.
 
 ## Related

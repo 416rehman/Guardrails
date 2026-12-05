@@ -38,7 +38,11 @@ mod step_up;
 mod store;
 #[cfg(test)]
 mod surfaces_tests;
+mod tls_identity;
 mod tls_listener;
+mod tls_rotation;
+#[cfg(test)]
+mod tls_rotation_tests;
 #[cfg(test)]
 mod tls_tests;
 mod tls_verify;
@@ -370,7 +374,10 @@ async fn main() -> ExitCode {
         &fips_report,
         &tls_policy,
     ) {
-        Ok(transports) => transports,
+        Ok((console, operator)) => match startup::gate_console_transport(&state, &boot, console) {
+            Ok(console) => (console, operator),
+            Err(code) => return code,
+        },
         Err(code) => return code,
     };
 

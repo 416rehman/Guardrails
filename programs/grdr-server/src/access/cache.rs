@@ -25,6 +25,14 @@ pub(crate) struct RoleCache {
 }
 
 impl RoleCache {
+    /// A cache sized by `server.tenancy` in `contracts/limits.toml`.
+    pub(crate) fn from_limits(tenancy: &grdr_schema::limits::ServerTenancyLimits) -> Self {
+        Self::new(
+            tenancy.custom_role_cache_secs,
+            tenancy.custom_role_cache_entries,
+        )
+    }
+
     pub(crate) fn new(ttl_secs: u32, capacity: u32) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),

@@ -53,6 +53,8 @@ pub(crate) enum SensorReasonCode {
     EtwStartFailed,
     PollFailed,
     DispatchFailed,
+    #[cfg(unix)]
+    AdoptedListenerPathMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,6 +118,8 @@ impl SensorReasonCode {
             Self::EtwStartFailed => "etw_start_failed",
             Self::PollFailed => "poll_failed",
             Self::DispatchFailed => "dispatch_failed",
+            #[cfg(unix)]
+            Self::AdoptedListenerPathMismatch => "adopted_listener_path_mismatch",
         }
     }
 }

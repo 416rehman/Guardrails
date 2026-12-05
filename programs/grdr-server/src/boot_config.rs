@@ -68,6 +68,14 @@ pub struct BootFlags {
     #[arg(long)]
     tls_key_file: Option<String>,
 
+    /// Staged Console certificate chain PEM path with a new key, served once pinned devices accept it.
+    #[arg(long)]
+    tls_next_cert_file: Option<String>,
+
+    /// Private key PEM path of the staged Console certificate.
+    #[arg(long)]
+    tls_next_key_file: Option<String>,
+
     /// Operator Plane HTTPS certificate chain PEM path.
     #[arg(long)]
     operator_tls_cert_file: Option<String>,
@@ -104,6 +112,8 @@ impl BootFlags {
             ("storage.object_store.dir", self.object_store_dir),
             ("tls.cert_file", self.tls_cert_file),
             ("tls.key_file", self.tls_key_file),
+            ("tls.next_cert_file", self.tls_next_cert_file),
+            ("tls.next_key_file", self.tls_next_key_file),
             ("tls.operator_cert_file", self.operator_tls_cert_file),
             ("tls.operator_key_file", self.operator_tls_key_file),
             ("tls.operator_client_ca_file", self.operator_client_ca_file),

@@ -17,6 +17,8 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+#[cfg(test)]
+mod lake_test_api;
 mod overview;
 mod persistence;
 mod policy_ops;
@@ -107,6 +109,7 @@ mod surfaces_respond_webauthn;
 mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
+pub(crate) mod tls_pins;
 pub(crate) mod users;
 
 pub(crate) use surfaces_operator::OperatorView;
@@ -124,10 +127,6 @@ use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
 use grdr_ports::{ErasureReceipt, ProfileKind};
-#[cfg(test)]
-use grdr_ports::{
-    LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult,
-};
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
@@ -153,7 +152,6 @@ pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 #[derive(Clone)]
 pub(crate) struct TenantLiveEvent {
     pub tenant: String,
-    /// The catalogue permission a subscriber needs to see the event.
     pub permission: &'static str,
     pub event: LiveEvent,
 }
@@ -177,10 +175,10 @@ pub struct AppState {
     pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
-    /// Roles bound to configured Console principals, for decisions about another subject.
+    /// Roles bound to each configured principal, resolved per request.
     pub(crate) role_bindings: Arc<crate::access::RoleBindings>,
-    /// Custom role permissions recently read, so decisions do not read the store each time.
     pub(crate) role_cache: Arc<crate::access::RoleCache>,
+    pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
 }
 
 impl AppState {
@@ -328,15 +326,15 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
-        let role_cache = Arc::new(crate::access::RoleCache::new(
-            limits.server.tenancy.custom_role_cache_secs,
-            limits.server.tenancy.custom_role_cache_entries,
+        let role_cache = Arc::new(crate::access::RoleCache::from_limits(
+            &limits.server.tenancy,
         ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
             role_bindings: Arc::default(),
             role_cache,
+            tls_rotation: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -440,42 +438,6 @@ impl AppState {
         });
     }
 
-    #[cfg(test)]
-    pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake flush requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.flush_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake compaction requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.compact_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake query requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.query_lake(query)
-    }
-
     pub(crate) fn erase_lake_session(
         &self,
         root_session_id: &str,
@@ -490,17 +452,5 @@ impl AppState {
             ));
         };
         store.erase_lake_session(root_session_id, reason, now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
-        let Some(store) = &self.storage else {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "Lake manifest requires disk-backed EmbeddedStorage.",
-                "Initialize server with StorageBackend::Disk.",
-            ));
-        };
-        store.lake_manifest()
     }
 }
