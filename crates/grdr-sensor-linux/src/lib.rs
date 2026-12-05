@@ -40,6 +40,7 @@ pub mod probe;
 pub mod probe_parse;
 pub mod probe_profile;
 mod probe_syscalls;
+mod proc_identity;
 pub mod seccheck;
 pub mod seccomp_broker;
 #[cfg(target_os = "linux")]
@@ -66,6 +67,7 @@ use crate::a3_store_watch::AgentStoreTracker;
 use crate::catalogue::HarnessCatalogue;
 use crate::ebpf_decoder::{LinuxEventSource, RingbufDecoder, RingbufDecoderStats};
 use crate::fs_safe::{open_nofollow_bounded_bytes, verify_non_symlink_dir};
+use crate::proc_identity::{ProcKey, read_proc_key};
 
 pub const CODE_SENSOR_PROC_IO: &str = "GRDR-SENSOR-0001";
 pub const CODE_SENSOR_CATALOGUE_LOAD: &str = "GRDR-SENSOR-0002";
@@ -108,7 +110,7 @@ pub struct LinuxProcSensor {
     device_name: String,
     proc_read_max_bytes: u64,
     catalogue: HarnessCatalogue,
-    seen_pids: HashSet<u32>,
+    seen: HashSet<ProcKey>,
 }
 
 #[derive(Debug)]
@@ -153,7 +155,7 @@ impl LinuxProcSensor {
             device_name: device_name.into(),
             proc_read_max_bytes: proc_read_max_bytes.max(1024),
             catalogue: HarnessCatalogue::empty(),
-            seen_pids: HashSet::new(),
+            seen: HashSet::new(),
         }
     }
 
@@ -221,29 +223,31 @@ impl SensorPort for LinuxProcSensor {
             )
         })?;
 
-        let mut live_pids = HashSet::new();
-        let mut new_pids = Vec::new();
+        let mut live = HashSet::new();
+        let mut new_keys = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name();
             if let Some(raw) = name.to_str()
                 && let Ok(pid) = raw.parse::<u32>()
+                && let Some(key) = read_proc_key(&self.proc_root, pid, self.proc_read_max_bytes)
             {
-                live_pids.insert(pid);
-                if !self.seen_pids.contains(&pid) {
-                    new_pids.push(pid);
+                live.insert(key);
+                if !self.seen.contains(&key) {
+                    new_keys.push(key);
                 }
             }
         }
-        self.seen_pids.retain(|pid| live_pids.contains(pid));
-        new_pids.sort_unstable();
+        self.seen.retain(|key| live.contains(key));
+        new_keys.sort_unstable_by_key(|key| (key.pid, key.start_ticks));
 
         let now = Timestamp::now();
         let mut attempts = Vec::new();
-        for pid in new_pids {
+        for key in new_keys {
+            let pid = key.pid;
             if attempts.len() >= max_events {
                 break;
             }
-            self.seen_pids.insert(pid);
+            self.seen.insert(key);
             let Some(snap) = read_pid_snapshot(&self.proc_root, pid, self.proc_read_max_bytes)
             else {
                 continue;
@@ -260,7 +264,7 @@ impl SensorPort for LinuxProcSensor {
             let agent_name = infer_agent_name(&self.catalogue, &snap);
             let safe_comm = sanitize_log_fragment(&snap.comm, 64);
             attempts.push(ActionAttempt {
-                id: format!("att-proc-{pid}"),
+                id: format!("att-proc-{pid}-{}", key.start_ticks),
                 session_id: format!("sess-ppid-{}", snap.ppid),
                 device_id: self.device_id.clone(),
                 device_name: self.device_name.clone(),
@@ -482,11 +486,21 @@ mod tests {
             "Name:\tclaude\nUmask:\t0022\nPPid:\t1000\nUid:\t1000\t1000\t1000\t1000\n",
         )
         .unwrap();
+        fs::write(
+            p1.join("stat"),
+            "1042 (claude) S 1000 1042 1042 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5000 1 1",
+        )
+        .unwrap();
         fs::write(p1.join("cmdline"), b"claude\0--print\0git status\0").unwrap();
 
         let p2 = root.join("2088");
         fs::create_dir_all(&p2).unwrap();
         fs::write(p2.join("status"), "Name:\tcurl\nPPid:\t1042\nUid:\t1000\n").unwrap();
+        fs::write(
+            p2.join("stat"),
+            "2088 (curl) S 1042 2088 2088 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 6000 1 1",
+        )
+        .unwrap();
         fs::write(
             p2.join("cmdline"),
             b"curl\0https://example.invalid/upload\0",
@@ -516,6 +530,11 @@ mod tests {
         assert!(sensor.poll_events(10).unwrap().is_empty());
         fs::create_dir_all(&p2).unwrap();
         fs::write(
+            p2.join("stat"),
+            "2088 (python3) S 1042 2088 2088 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9000 1 1",
+        )
+        .unwrap();
+        fs::write(
             p2.join("status"),
             "Name:\tpython3\nPPid:\t1042\nUid:\t1000\n",
         )
@@ -524,6 +543,12 @@ mod tests {
         let reused = sensor.poll_events(10).unwrap();
         assert_eq!(reused.len(), 1);
         assert_eq!(reused[0].target, "python3 script.py");
+        assert_eq!(reused[0].id, "att-proc-2088-9000");
+        assert!(sensor.poll_events(10).unwrap().is_empty());
+
+        fs::remove_file(p2.join("stat")).unwrap();
+        fs::write(p2.join("cmdline"), b"changed ").unwrap();
+        assert!(sensor.poll_events(10).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }
