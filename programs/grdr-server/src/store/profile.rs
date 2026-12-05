@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use grdr_bus_nats::NatsConfig;

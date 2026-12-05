@@ -1154,6 +1154,8 @@ fn spawn_mock_local_approvals_server(
     let id = "apr-0196a3bc400070008000000000000002".to_owned();
     let pending = LocalApproval {
         request: ApprovalRequest {
+            organisation: None,
+            requested_by: None,
             id: id.clone(),
             receipt_id: "rcp-cli".to_owned(),
             session_id: "sess-cli".to_owned(),

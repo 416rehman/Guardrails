@@ -433,6 +433,7 @@ pub fn evaluate_agent_store_read(
     };
 
     let finding = Finding {
+        organisation: None,
         id: format!("fnd-a3-store-{}-{}", event.pid, event.seq),
         session_id: format!("sess-cg-{}", event.cgroup_id),
         device_id: device_id.to_string(),
