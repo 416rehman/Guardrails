@@ -8,7 +8,7 @@ People who run agents on their own machine, and contributors working on the desk
 
 ## Screens
 
-Home, First run, My activity (with the "why" card that explains a Verdict), Rules, Privacy and Settings, with a collapsible side rail and light and dark themes. Text comes from [`grdr-strings`](../../crates/grdr-strings/) and the screens' data from [`grdr-ui-model`](../../crates/grdr-ui-model/).
+Home, First run, My activity (with the "why" card that explains a Verdict), Rules, Privacy and Settings, with a collapsible side rail and light and dark themes. Every visible string is a language token from [`grdr-strings`](../../crates/grdr-strings/) (the `desktop.*` tokens in [`contracts/interface/strings/src/desktop.mf2.toml`](../../contracts/interface/strings/src/desktop.mf2.toml)), read through `words.rs` in the person's language, and the screens' data comes from [`grdr-ui-model`](../../crates/grdr-ui-model/). Radii, icon sizes, control heights and spacing come from [`contracts/interface/tokens.json`](../../contracts/interface/tokens.json) through `tokens.rs`, so a translation or a design change touches one file and no screen.
 
 ## Use it
 
@@ -19,7 +19,7 @@ cargo run --manifest-path desktop/grdr-desktop/Cargo.toml
 cargo test --manifest-path desktop/grdr-desktop/Cargo.toml
 ```
 
-The tests build every screen in both themes and check that the side rail navigates.
+The tests build every screen in both themes and check that the side rail navigates. `tests/token_guard.rs` fails the build when a screen or kit file holds an English literal, a raw radius or a raw icon size.
 
 ## What works today
 
