@@ -121,6 +121,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
     crate::limits_tls::validate_tls(&s.tls)?;
+    crate::limits_keys::validate_keys(&s.keys)?;
     if !(1..=60_000).contains(&s.enrolment.verify_rate_per_min_per_ip) {
         return Err(bound_err(
             "server.enrolment.verify_rate_per_min_per_ip",

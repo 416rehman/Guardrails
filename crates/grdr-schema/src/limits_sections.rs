@@ -3,6 +3,7 @@
 
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
+use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_tls::{TLS_KEYS, TLS_SECTION};
@@ -370,6 +371,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (TLS_SECTION, TLS_KEYS),
+    (KEYS_SECTION, KEYS_KEYS),
     (
         "server.operator",
         &[

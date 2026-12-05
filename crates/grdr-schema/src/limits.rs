@@ -440,6 +440,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
         },
         tls: crate::limits_tls::parse_tls(sections)?,
+        keys: crate::limits_keys::parse_keys(sections)?,
         operator: ServerOperatorLimits {
             settings_apply_timeout_s: req_u64(sections, o, "settings_apply_timeout_s")?,
             rto_relational_minutes: req_u32(sections, o, "rto_relational_minutes")?,
