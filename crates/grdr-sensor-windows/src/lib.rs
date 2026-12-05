@@ -7,12 +7,15 @@ pub mod containment;
 pub mod dev_drive;
 pub mod driver_seam;
 pub mod etw;
+mod etw_manifest;
 mod etw_tamper;
 pub mod eventlog;
 pub mod powershell;
 mod sensor_limits;
 pub mod sysmon;
 pub mod wfp;
+pub mod wfp_conditions;
+pub mod wfp_fences;
 pub mod win_amsi_host;
 pub mod win_containment;
 pub mod win_dev_drive;
@@ -27,13 +30,15 @@ mod wsl_tokens;
 #[cfg(windows)]
 mod win_acl_sys;
 #[cfg(windows)]
-mod win_amsi_bitmap;
+mod win_amsi_lineage;
 #[cfg(windows)]
 mod win_amsi_sys;
 #[cfg(windows)]
 mod win_containment_lowil;
 #[cfg(windows)]
 mod win_containment_sys;
+#[cfg(windows)]
+mod win_dev_drive_sys;
 #[cfg(windows)]
 mod win_driver_sys;
 mod win_etw_clock;
@@ -65,6 +70,8 @@ mod win_pipe_io;
 #[cfg(windows)]
 mod win_process_probe;
 #[cfg(windows)]
+mod win_wfp_bfe;
+#[cfg(windows)]
 mod win_wfp_filters;
 #[cfg(windows)]
 mod win_wfp_sys;
@@ -90,8 +97,9 @@ pub use containment::{
     WriteRestrictedTokenPlan, plan_tool_containment,
 };
 pub use dev_drive::{
-    DevDriveCoverageProbe, DevDriveFilterPolicy, DevDriveTrust, DevDriveVolume,
-    parse_fsutil_devdrv_output, probe_dev_drive_coverage,
+    DevDriveAttachPolicy, DevDriveCoverageProbe, DevDriveFilterPolicy, DevDriveTrust,
+    DevDriveVolume, VolumeQueryError, assess_volume, dev_drive_trust_from_flags,
+    probe_dev_drive_coverage,
 };
 pub use driver_seam::{
     DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX, DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN,
@@ -116,16 +124,22 @@ pub use powershell::{
 pub use sensor_limits::windows_sensor_limits;
 pub use sysmon::{ParsedWindowsEventXml, SysmonNormalizationOutcome, parse_sysmon_event_xml};
 pub use wfp::{
-    WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalKey, WfpSublayerPlan,
-    plan_service_wfp_filters, plan_session_wfp_filters, plan_session_wfp_filters_from_runtime,
+    WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalKey, WfpPrincipalMatch, WfpProtocol,
+    WfpRemoteAddress, WfpSublayerPlan, WfpTraffic, plan_service_wfp_filters,
+    plan_session_wfp_filters, plan_session_wfp_filters_from_runtime, principal_match,
     validate_sid_syntax,
 };
+pub use wfp_fences::{
+    BfeTransition, WfpFenceEngine, WfpFenceRegistry, WfpReconcilePlan, WfpReconcileReport,
+    bfe_transition, plan_reconciliation,
+};
 pub use win_amsi_host::{
-    AMSI_FAULT_MAGIC, AMSI_FORWARD_MAGIC, AmsiForwardRequest, AmsiFrameHeader, AmsiTamperState,
-    amsi_fault_report_finding, probe_amsi_tamper_state, tamper_state_to_finding,
+    AMSI_FAULT_MAGIC, AMSI_FORWARD_MAGIC, AmsiChunkPosition, AmsiForwardRequest, AmsiFrameHeader,
+    AmsiTamperState, ProcessInstance, amsi_fault_report_finding, probe_amsi_tamper_state,
+    tamper_state_to_finding,
 };
 #[cfg(windows)]
-pub use win_amsi_host::{AmsiLineageBitmapWriter, AmsiPipeServer};
+pub use win_amsi_host::{AmsiLineageWriter, AmsiPipeServer};
 #[cfg(windows)]
 pub use win_amsi_sys::{AmsiAccept, AmsiClientOutcome};
 pub use win_containment::{
@@ -133,10 +147,7 @@ pub use win_containment::{
     WinSecurityCapabilitiesHandle, apply_deny_aces, provision_app_container, remove_app_container,
     restore_deny_aces,
 };
-pub use win_dev_drive::{
-    EnumeratedVolume, WindowsDriveKind, enumerate_windows_volumes,
-    probe_dev_drive_trust_from_output,
-};
+pub use win_dev_drive::{EnumeratedVolume, WindowsDriveKind, enumerate_windows_volumes};
 pub use win_etw::{
     EtwSessionState, LiveEtwSessionStatus, LiveWindowsEtwSource, ParsedGuid, filetime_to_timestamp,
     parse_guid_str,
@@ -159,6 +170,8 @@ pub use win_wfp::{
     AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo,
     apply_wfp_sublayer_plan, probe_wfp_coexistence, remove_applied_wfp_filters,
 };
+#[cfg(windows)]
+pub use win_wfp_bfe::{BfeWfpEngine, WfpBfeWatch};
 #[cfg(windows)]
 pub use win_wsl_host::WslEnrollPipeServer;
 pub use win_wsl_host::{WslGuestStreamRecord, brand_wsl_guest_path, decode_wsl_guest_vsock_frame};

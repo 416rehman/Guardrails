@@ -1395,6 +1395,7 @@ dependencies = [
  "grdr-windows-wire",
  "jiff 1.0.3",
  "serde",
+ "serde_json",
  "subtle",
  "thiserror",
  "windows-sys 0.101.0",
