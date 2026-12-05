@@ -25,6 +25,7 @@ pub const CODE_RUN_GATE_UNAVAILABLE: &str = "GRDR-RUN-0003";
 pub const CODE_RUN_FLOOR_UNTRUSTED: &str = "GRDR-RUN-0004";
 pub const CODE_RUN_SPAWN_FAILED: &str = "GRDR-RUN-0005";
 pub const CODE_RUN_SUPERVISOR_UNAVAILABLE: &str = "GRDR-RUN-0006";
+pub const CODE_RUN_INPUT_TOO_LARGE: &str = "GRDR-RUN-0007";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RunError {
@@ -42,6 +43,10 @@ pub enum RunError {
         "GRDR-RUN-0006: this host cannot run the connect supervisor a Protected launch needs: {0}"
     )]
     SupervisorUnavailable(String),
+    #[error(
+        "GRDR-RUN-0007: launch command and workspace are {len} bytes, over the {max} byte limit policy can evaluate"
+    )]
+    InputTooLarge { len: usize, max: usize },
 }
 
 impl From<RunError> for CodedError {
@@ -53,6 +58,7 @@ impl From<RunError> for CodedError {
             RunError::FloorUntrusted => CODE_RUN_FLOOR_UNTRUSTED,
             RunError::SpawnFailed(_) => CODE_RUN_SPAWN_FAILED,
             RunError::SupervisorUnavailable(_) => CODE_RUN_SUPERVISOR_UNAVAILABLE,
+            RunError::InputTooLarge { .. } => CODE_RUN_INPUT_TOO_LARGE,
         };
         CodedError::new(
             code,

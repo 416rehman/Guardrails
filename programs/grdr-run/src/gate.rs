@@ -47,6 +47,7 @@ use crate::ipc_transport::{
 use crate::planner::{ContainmentStrategy, LaunchRequestSpec};
 
 const MAX_CREDIT_FRAMES_PER_WAIT: usize = 16;
+const MAX_LOGGED_REASON_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateVerdict {
@@ -148,8 +149,6 @@ pub fn launch_attempt(req: &LaunchRequestSpec, now: Timestamp) -> ActionAttempt 
         | ContainmentStrategy::Delegate
         | ContainmentStrategy::RequestOnly => ActionClass::AgentSpawn,
     };
-    let safe_target = sanitize_log_fragment(&redact_sensitive_text(&req.program), 256);
-    let safe_ws = sanitize_log_fragment(&req.workspace_root, 256);
     ActionAttempt {
         id: format!("att_{}", Uuid::now_v7().simple()),
         session_id: req.session_id.clone(),
@@ -158,10 +157,11 @@ pub fn launch_attempt(req: &LaunchRequestSpec, now: Timestamp) -> ActionAttempt 
         agent_name: req.agent_name.clone(),
         action_class,
         control_point: ControlPoint::Sandbox,
-        target: safe_target,
+        target: req.program.clone(),
         summary: format!(
-            "grdr-run strategy={} workspace={safe_ws}",
+            "grdr-run strategy={} workspace={}",
             req.strategy.as_str(),
+            req.workspace_root,
         ),
         timestamp: now,
         provenance: ProvenanceSource::Mediated,
@@ -169,15 +169,39 @@ pub fn launch_attempt(req: &LaunchRequestSpec, now: Timestamp) -> ActionAttempt 
     }
 }
 
-pub fn redacted_command_and_cwd(req: &LaunchRequestSpec) -> (String, String) {
-    let joined = if req.args.is_empty() {
+/// The full command line and working directory policy evaluates; nothing is trimmed or redacted.
+pub fn launch_command_and_cwd(req: &LaunchRequestSpec) -> Result<(String, String), RunError> {
+    let command_line = if req.args.is_empty() {
         req.program.clone()
     } else {
         format!("{} {}", req.program, req.args.join(" "))
     };
-    let safe_cmd = sanitize_log_fragment(&redact_sensitive_text(&joined), 1024);
-    let safe_cwd = sanitize_log_fragment(&req.workspace_root, 512);
-    (safe_cmd, safe_cwd)
+    let max_bytes = embedded_limits()
+        .map_err(|e| RunError::InvalidPlan(format!("embedded limits unavailable: {e}")))?
+        .max_frame_bytes;
+    let input_bytes = command_line.len().saturating_add(req.workspace_root.len());
+    if input_bytes > max_bytes {
+        return Err(RunError::InputTooLarge {
+            len: input_bytes,
+            max: max_bytes,
+        });
+    }
+    Ok((command_line, req.workspace_root.clone()))
+}
+
+/// The reason a denied launch reports, redacted after evaluation so no secret reaches a log.
+#[must_use]
+pub fn log_safe_reason(reason: &str) -> String {
+    sanitize_log_fragment(&redact_sensitive_text(reason), MAX_LOGGED_REASON_BYTES)
+}
+
+/// Floor rules match the target, so a wrapped tool is matched on its whole command line.
+fn floor_attempt(attempt: &ActionAttempt, command_line: &str) -> ActionAttempt {
+    let mut floor = attempt.clone();
+    if floor.action_class == ActionClass::Exec {
+        floor.target = command_line.to_owned();
+    }
+    floor
 }
 
 pub async fn authorize_launch<C: LaunchGateClient>(
@@ -198,8 +222,8 @@ pub async fn authorize_launch_with_state_dir<C: LaunchGateClient>(
     now: Timestamp,
 ) -> Result<GateVerdict, RunError> {
     let attempt = launch_attempt(req, now);
-    let (cmd_line, cwd) = redacted_command_and_cwd(req);
-    match client.authorize_request(&attempt, &cmd_line, &cwd).await {
+    let (cmd_line, cwd) = launch_command_and_cwd(req)?;
+    let verdict = match client.authorize_request(&attempt, &cmd_line, &cwd).await {
         Ok(receipt) => match receipt.verdict {
             Verdict::Allow => Ok(GateVerdict::Allow {
                 source: GateDecisionSource::Daemon,
@@ -209,46 +233,66 @@ pub async fn authorize_launch_with_state_dir<C: LaunchGateClient>(
                 reason: format!("verdict {other:?}: {}", receipt.reason),
             }),
         },
-        Err(daemon_err @ RunError::GateUnavailable(_)) => {
-            if let Some((table, trusted_keys)) = floor {
-                return evaluate_in_memory_floor(table, trusted_keys, &attempt, now);
-            }
-            let dir = default_state_dir(profile, state_dir_root)?;
-            let outcome = evaluate_signed_floor_file(
-                &dir,
-                profile == Profile::Protected,
-                &attempt,
-                now,
-                &daemon_err.to_string(),
-            )?;
-            let source = GateDecisionSource::SignedCompiledFloor { degraded: true };
-            if attempt.action_class == ActionClass::AgentSpawn {
-                return Ok(GateVerdict::Deny {
-                    source,
-                    reason: "D-15: session container launch denied while grdr-daemon is offline"
-                        .into(),
-                });
-            }
-            if outcome.stale {
-                return Ok(GateVerdict::Deny {
-                    source,
-                    reason: format!(
-                        "stale signed floor table rejected (rule `{}`): {}",
-                        outcome.rule_id, outcome.reason
-                    ),
-                });
-            }
-            match outcome.verdict {
-                WireVerdict::Allow => Ok(GateVerdict::Allow { source }),
-                WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => {
-                    Ok(GateVerdict::Deny {
-                        source,
-                        reason: format!("rule `{}`: {}", outcome.rule_id, outcome.reason),
-                    })
-                }
-            }
-        }
+        Err(daemon_err @ RunError::GateUnavailable(_)) => evaluate_offline(
+            &floor_attempt(&attempt, &cmd_line),
+            floor,
+            state_dir_root,
+            profile,
+            now,
+            &daemon_err,
+        ),
         Err(fatal_err) => Err(fatal_err),
+    }?;
+    Ok(match verdict {
+        GateVerdict::Deny { source, reason } => GateVerdict::Deny {
+            source,
+            reason: log_safe_reason(&reason),
+        },
+        allow @ GateVerdict::Allow { .. } => allow,
+    })
+}
+
+fn evaluate_offline(
+    attempt: &ActionAttempt,
+    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
+    state_dir_root: Option<&Path>,
+    profile: Profile,
+    now: Timestamp,
+    daemon_err: &RunError,
+) -> Result<GateVerdict, RunError> {
+    if let Some((table, trusted_keys)) = floor {
+        return evaluate_in_memory_floor(table, trusted_keys, attempt, now);
+    }
+    let dir = default_state_dir(profile, state_dir_root)?;
+    let outcome = evaluate_signed_floor_file(
+        &dir,
+        profile == Profile::Protected,
+        attempt,
+        now,
+        &daemon_err.to_string(),
+    )?;
+    let source = GateDecisionSource::SignedCompiledFloor { degraded: true };
+    if attempt.action_class == ActionClass::AgentSpawn {
+        return Ok(GateVerdict::Deny {
+            source,
+            reason: "D-15: session container launch denied while grdr-daemon is offline".into(),
+        });
+    }
+    if outcome.stale {
+        return Ok(GateVerdict::Deny {
+            source,
+            reason: format!(
+                "stale signed floor table rejected (rule `{}`): {}",
+                outcome.rule_id, outcome.reason
+            ),
+        });
+    }
+    match outcome.verdict {
+        WireVerdict::Allow => Ok(GateVerdict::Allow { source }),
+        WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => Ok(GateVerdict::Deny {
+            source,
+            reason: format!("rule `{}`: {}", outcome.rule_id, outcome.reason),
+        }),
     }
 }
 

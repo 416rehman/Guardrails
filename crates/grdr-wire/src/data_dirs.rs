@@ -12,6 +12,13 @@ pub use grdr_schema::brand_data_dirs;
 use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
 
+/// The hook shim's offline spool in a state directory; the daemon seals and clears it.
+pub const HOOK_OFFLINE_SPOOL_FILE: &str = "hook-offline-spool.jsonl";
+/// The lock the shim and the daemon both hold while they change the offline spool.
+pub const HOOK_OFFLINE_SPOOL_LOCK_FILE: &str = "hook-offline-spool.lock";
+/// How many offline spool records the shim dropped to stay under its size cap.
+pub const HOOK_OFFLINE_DROPS_FILE: &str = "hook-offline-drops.count";
+
 const STATE_LEAF: &str = "state";
 const DATA_DIR_ENV: &str = "GRDR_DATA_DIR";
 const STATE_DIR_ENV: &str = "GRDR_STATE_DIR";

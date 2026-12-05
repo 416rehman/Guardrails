@@ -39,6 +39,12 @@ fastpath_uncached_us = 1000
 proxy_added_p99 = 20
 proxy_first_byte_p99 = 5
 
+[endpoint.hook]
+# Deepest JSON nesting the hook shim accepts; MCP tool parameters nest several objects deep.
+json_max_depth = 16
+# The shim's offline spool; past this size the oldest records are dropped and counted.
+offline_spool_cap_bytes = 4194304
+
 [endpoint.ipc]
 max_frame_bytes = 1048576
 connect_timeout_ms = 500

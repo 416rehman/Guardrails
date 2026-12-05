@@ -91,6 +91,8 @@ pub struct EmbeddedLimits {
     pub dialog_reference_chars: u64,
     pub once_grant_ttl_s: u64,
     pub lineage_query_timeout_ms: u64,
+    pub hook_json_max_depth: usize,
+    pub hook_offline_spool_cap_bytes: u64,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -210,6 +212,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         dialog_reference_chars: cfg.endpoint.prompts.dialog_reference_chars,
         once_grant_ttl_s: cfg.endpoint.prompts.once_grant_ttl_s,
         lineage_query_timeout_ms: cfg.cli.lineage_query_timeout_ms,
+        hook_json_max_depth: cfg.endpoint.hook.json_max_depth,
+        hook_offline_spool_cap_bytes: cfg.endpoint.hook.offline_spool_cap_bytes,
     })
 }
 

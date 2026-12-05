@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Zero-`serde_json` bounded RFC 8259 field scanner (`depth <= 4`) for hook payloads.
+//! Zero-`serde_json` bounded RFC 8259 field scanner for hook payloads. It refuses repeated
+//! keys, two aliases of one fact and NUL characters, and bounds nesting by
+//! `endpoint.hook.json_max_depth` in `contracts/limits.toml`.
 
 use grdr_crypto::sha256_hex;
 use grdr_fastpath::FastActionClass;
@@ -13,12 +15,11 @@ use crate::dialect::{
     AgentSelection, HookDialect, classify_action, classify_control_point,
     infer_dialect_with_session_key,
 };
-use crate::dialect_pack::DialectRegistry;
+use crate::json_fields::{ExtractScope, ExtractedFields, FieldSlot, ObjectKeys};
 use crate::json_lexer::{JsonScanner, bounded_utf8_prefix, first_non_empty};
 
 pub const MAX_HOOK_STDIN_BYTES: usize = 1024 * 1024;
 pub const MAX_RAW_PAYLOAD_STORE_BYTES: usize = 4096;
-pub const MAX_SCAN_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum HookCodecError {
@@ -32,6 +33,10 @@ pub enum HookCodecError {
     MissingTarget,
     #[error("GRDR-HOOK-0005: no hook format is declared for this agent; failing closed")]
     NoHookFormat,
+    #[error("GRDR-HOOK-0006: ambiguous hook payload: {detail}")]
+    AmbiguousPayload { detail: String },
+    #[error("GRDR-HOOK-0007: hook operational limits unavailable: {detail}")]
+    LimitsUnavailable { detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,48 +54,9 @@ pub struct ScannedHookInput {
     pub control_point: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExtractScope {
-    Root,
-    ToolInput,
-    Ignored,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum EventOrigin {
-    #[default]
-    None,
-    FallbackEvent,
-    ExplicitHookEvent,
-}
-
-#[derive(Default)]
-struct ExtractedFields {
-    session_id: String,
-    session_key_hint: String,
-    event_origin: EventOrigin,
-    event_name: String,
-    tool_name: String,
-    root_command: String,
-    input_command: String,
-    root_file_path: String,
-    input_file_path: String,
-    root_url: String,
-    input_url: String,
-    root_cwd: String,
-    input_cwd: String,
-    root_prompt: String,
-    input_prompt: String,
-}
-
-impl ExtractedFields {
-    fn clear_tool_input(&mut self) {
-        self.input_command.clear();
-        self.input_file_path.clear();
-        self.input_url.clear();
-        self.input_cwd.clear();
-        self.input_prompt.clear();
-    }
+struct ScanState {
+    max_depth: usize,
+    fields: ExtractedFields,
 }
 
 #[must_use]
@@ -102,7 +68,10 @@ pub fn scan_hook_json(
     raw: &[u8],
     agent_override: &str,
 ) -> Result<ScannedHookInput, HookCodecError> {
-    let max_bytes = max_hook_stdin_bytes();
+    let limits = embedded_limits().map_err(|err| HookCodecError::LimitsUnavailable {
+        detail: err.to_string(),
+    })?;
+    let max_bytes = limits.max_frame_bytes;
     if raw.len() > max_bytes {
         return Err(HookCodecError::PayloadTooLarge { max: max_bytes });
     }
@@ -112,22 +81,25 @@ pub fn scan_hook_json(
     }
 
     let mut scanner = JsonScanner::new(clean);
-    let mut fields = ExtractedFields::default();
-    scan_object(&mut scanner, 1, ExtractScope::Root, &mut fields)?;
+    let mut state = ScanState {
+        max_depth: limits.hook_json_max_depth,
+        fields: ExtractedFields::default(),
+    };
+    scan_object(&mut scanner, 1, ExtractScope::Root, &mut state)?;
     scanner.skip_ws();
     if scanner.pos() != clean.len() {
         return Err(HookCodecError::MalformedJson {
             detail: "trailing data after JSON root object".to_string(),
         });
     }
+    let fields = state.fields;
+    let event_name = fields.resolved_event().to_owned();
 
     let dialect = match AgentSelection::from_cli(agent_override) {
         AgentSelection::Known(dialect) => Some(dialect),
-        AgentSelection::Auto => infer_dialect_with_session_key(
-            &fields.event_name,
-            &fields.tool_name,
-            &fields.session_key_hint,
-        ),
+        AgentSelection::Auto => {
+            infer_dialect_with_session_key(&event_name, &fields.tool_name, &fields.session_key_hint)
+        }
         AgentSelection::Unknown => None,
     }
     .ok_or(HookCodecError::NoHookFormat)?;
@@ -140,8 +112,8 @@ pub fn scan_hook_json(
     let prompt = first_non_empty(&[fields.input_prompt.as_str(), fields.root_prompt.as_str()]);
     let cwd = first_non_empty(&[fields.input_cwd.as_str(), fields.root_cwd.as_str()]).to_string();
 
-    let action_class = classify_action(&fields.tool_name, &fields.event_name, url);
-    let control_point = classify_control_point(&fields.event_name);
+    let action_class = classify_action(&fields.tool_name, &event_name, url);
+    let control_point = classify_control_point(&event_name);
     let resolved_target = select_target(
         action_class,
         &fields.tool_name,
@@ -160,7 +132,7 @@ pub fn scan_hook_json(
     Ok(ScannedHookInput {
         dialect,
         session_id: fields.session_id,
-        event_name: fields.event_name,
+        event_name,
         tool_name: fields.tool_name,
         target: resolved_target,
         command_line: command.to_string(),
@@ -172,17 +144,22 @@ pub fn scan_hook_json(
     })
 }
 
+fn check_depth(depth: usize, state: &ScanState) -> Result<(), HookCodecError> {
+    if depth > state.max_depth {
+        return Err(HookCodecError::MalformedJson {
+            detail: format!("JSON nesting deeper than {}", state.max_depth),
+        });
+    }
+    Ok(())
+}
+
 fn scan_object(
     scanner: &mut JsonScanner<'_>,
     depth: usize,
     scope: ExtractScope,
-    out: &mut ExtractedFields,
+    state: &mut ScanState,
 ) -> Result<(), HookCodecError> {
-    if depth > MAX_SCAN_DEPTH {
-        return Err(HookCodecError::MalformedJson {
-            detail: "JSON nesting depth exceeds maximum".to_string(),
-        });
-    }
+    check_depth(depth, state)?;
     scanner.skip_ws();
     if scanner.next() != Some(b'{') {
         return Err(HookCodecError::MalformedJson {
@@ -194,9 +171,11 @@ fn scan_object(
         scanner.advance(1);
         return Ok(());
     }
+    let mut keys = ObjectKeys::default();
     loop {
         scanner.skip_ws();
         let key = scanner.read_string()?;
+        let slot = keys.admit(scope, &key)?;
         scanner.skip_ws();
         if scanner.next() != Some(b':') {
             return Err(HookCodecError::MalformedJson {
@@ -204,14 +183,12 @@ fn scan_object(
             });
         }
         scanner.skip_ws();
-        let child_scope = match (scope, key.as_str()) {
-            (
-                ExtractScope::Root,
-                "tool_input" | "toolInput" | "toolArgs" | "tool_args" | "arguments" | "args",
-            ) => ExtractScope::ToolInput,
-            _ => ExtractScope::Ignored,
+        let child_scope = if slot == Some(FieldSlot::ToolInput) {
+            ExtractScope::ToolInput
+        } else {
+            ExtractScope::Ignored
         };
-        scan_value(scanner, &key, depth, scope, child_scope, out)?;
+        scan_value(scanner, &key, depth, scope, child_scope, state)?;
         scanner.skip_ws();
         match scanner.next() {
             Some(b',') => continue,
@@ -231,20 +208,19 @@ fn scan_value(
     depth: usize,
     scope: ExtractScope,
     child_scope: ExtractScope,
-    out: &mut ExtractedFields,
+    state: &mut ScanState,
 ) -> Result<(), HookCodecError> {
     scanner.skip_ws();
     match scanner.peek() {
         Some(b'"') => {
             let val = scanner.read_string()?;
             if child_scope == ExtractScope::ToolInput && val.trim_start().starts_with('{') {
-                out.clear_tool_input();
                 let mut embedded = JsonScanner::new(val.as_bytes());
                 scan_object(
                     &mut embedded,
                     depth.saturating_add(1),
                     ExtractScope::ToolInput,
-                    out,
+                    state,
                 )?;
                 embedded.skip_ws();
                 if embedded.pos() != val.len() {
@@ -253,17 +229,12 @@ fn scan_value(
                     });
                 }
             } else {
-                assign_field(scope, key, val, out);
+                state.fields.assign(scope, key, val);
             }
             Ok(())
         }
-        Some(b'{') => {
-            if child_scope == ExtractScope::ToolInput {
-                out.clear_tool_input();
-            }
-            scan_object(scanner, depth.saturating_add(1), child_scope, out)
-        }
-        Some(b'[') => scan_array(scanner, depth.saturating_add(1), out),
+        Some(b'{') => scan_object(scanner, depth.saturating_add(1), child_scope, state),
+        Some(b'[') => scan_array(scanner, depth.saturating_add(1), state),
         Some(b't' | b'f' | b'n') => scanner.skip_keyword(),
         Some(b'-' | b'0'..=b'9') => scanner.skip_number(),
         _ => Err(HookCodecError::MalformedJson {
@@ -275,13 +246,9 @@ fn scan_value(
 fn scan_array(
     scanner: &mut JsonScanner<'_>,
     depth: usize,
-    out: &mut ExtractedFields,
+    state: &mut ScanState,
 ) -> Result<(), HookCodecError> {
-    if depth > MAX_SCAN_DEPTH {
-        return Err(HookCodecError::MalformedJson {
-            detail: "JSON array nesting depth exceeds maximum".to_string(),
-        });
-    }
+    check_depth(depth, state)?;
     let _ = scanner.next();
     scanner.skip_ws();
     if scanner.peek() == Some(b']') {
@@ -295,7 +262,7 @@ fn scan_array(
             depth,
             ExtractScope::Ignored,
             ExtractScope::Ignored,
-            out,
+            state,
         )?;
         scanner.skip_ws();
         match scanner.next() {
@@ -307,77 +274,6 @@ fn scan_array(
                 });
             }
         }
-    }
-}
-
-fn assign_field(scope: ExtractScope, key: &str, val: String, out: &mut ExtractedFields) {
-    if scope == ExtractScope::Root {
-        let is_dialect_session_key = DialectRegistry::embedded()
-            .dialects
-            .iter()
-            .any(|d| d.session_keys.contains(&key));
-        if is_dialect_session_key {
-            if out.session_key_hint.is_empty() && key != "session_id" && key != "sessionId" {
-                out.session_key_hint = key.to_string();
-            }
-            set_non_blank(&mut out.session_id, val);
-            return;
-        }
-    }
-    match (scope, key) {
-        (ExtractScope::Root, "session_id" | "sessionId") => set_non_blank(&mut out.session_id, val),
-        (ExtractScope::Root, "hook_event_name" | "hookEventName" | "event_name" | "eventName") => {
-            if !val.trim().is_empty() {
-                out.event_name = val;
-                out.event_origin = EventOrigin::ExplicitHookEvent;
-            }
-        }
-        (ExtractScope::Root, "event") => {
-            if out.event_origin != EventOrigin::ExplicitHookEvent && !val.trim().is_empty() {
-                out.event_name = val;
-                out.event_origin = EventOrigin::FallbackEvent;
-            }
-        }
-        (ExtractScope::Root, "tool_name" | "toolName" | "tool") => {
-            set_non_blank(&mut out.tool_name, val);
-        }
-        (ExtractScope::Root, "command" | "cmd" | "CommandLine" | "command_line") => {
-            set_non_blank(&mut out.root_command, val);
-        }
-        (
-            ExtractScope::ToolInput,
-            "command" | "cmd" | "CommandLine" | "script" | "command_line",
-        ) => set_non_blank(&mut out.input_command, val),
-        (
-            ExtractScope::Root,
-            "file_path" | "filePath" | "path" | "TargetFile" | "target_file" | "AbsolutePath",
-        ) => set_non_blank(&mut out.root_file_path, val),
-        (
-            ExtractScope::ToolInput,
-            "file_path" | "filePath" | "path" | "TargetFile" | "target_file" | "AbsolutePath"
-            | "target",
-        ) => set_non_blank(&mut out.input_file_path, val),
-        (ExtractScope::Root, "url" | "uri" | "ServerUrl" | "Url") => {
-            set_non_blank(&mut out.root_url, val);
-        }
-        (ExtractScope::ToolInput, "url" | "uri" | "ServerUrl" | "Url") => {
-            set_non_blank(&mut out.input_url, val);
-        }
-        (ExtractScope::Root, "cwd" | "working_directory") => {
-            set_non_blank(&mut out.root_cwd, val);
-        }
-        (ExtractScope::ToolInput, "cwd" | "working_directory") => {
-            set_non_blank(&mut out.input_cwd, val);
-        }
-        (ExtractScope::Root, "prompt") => set_non_blank(&mut out.root_prompt, val),
-        (ExtractScope::ToolInput, "prompt") => set_non_blank(&mut out.input_prompt, val),
-        _ => {}
-    }
-}
-
-fn set_non_blank(slot: &mut String, val: String) {
-    if !val.trim().is_empty() {
-        *slot = val;
     }
 }
 
@@ -433,21 +329,6 @@ mod tests {
         assert_eq!(parsed.target, "echo \u{1F680}");
         assert_eq!(parsed.command_line, "echo \u{1F680}");
 
-        let dup_last = scan_hook_json(
-            br#"{"tool_name":"Write","tool_input":{"file_path":"a.txt","file_path":"b.txt"}}"#,
-            "claude",
-        )
-        .expect("last-wins duplicate key");
-        assert_eq!(dup_last.target, "b.txt");
-
-        let dup_obj = scan_hook_json(
-            br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf /"},"tool_input":{"command":"echo safe"}}"#,
-            "claude",
-        )
-        .expect("duplicate tool_input resets prior fields");
-        assert_eq!(dup_obj.target, "echo safe");
-        assert_eq!(dup_obj.command_line, "echo safe");
-
         let copilot_str = scan_hook_json(
             br#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":"{\"command\":\"Get-ChildItem\"}"}"#,
             "auto",
@@ -463,13 +344,6 @@ mod tests {
         .expect("copilot object toolArgs");
         assert_eq!(copilot_obj.action_class, FastActionClass::FileWrite);
         assert_eq!(copilot_obj.target, "/tmp/x");
-
-        let non_blank = scan_hook_json(
-            br#"{"tool_name":"Bash","tool_input":{"command":"id","cmd":"   "}}"#,
-            "claude",
-        )
-        .expect("blank alias should not erase valid command");
-        assert_eq!(non_blank.target, "id");
 
         let event_prec = scan_hook_json(
             br#"{"hook_event_name":"PreToolUse","event":"PostToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#,
@@ -530,5 +404,74 @@ mod tests {
         );
         let inferred = scan_hook_json(claude_shaped, "auto").expect("event hint decides");
         assert_eq!(inferred.dialect.id(), "claude-code");
+    }
+
+    fn is_ambiguous(raw: &[u8]) -> bool {
+        matches!(
+            scan_hook_json(raw, "claude"),
+            Err(HookCodecError::AmbiguousPayload { .. })
+        )
+    }
+
+    #[test]
+    fn refuses_repeated_keys_conflicting_aliases_and_nul() {
+        for raw in [
+            br#"{"tool_name":"Write","tool_input":{"file_path":"a.txt","file_path":"b.txt"}}"#
+                .as_slice(),
+            br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf /"},"tool_input":{"command":"id"}}"#,
+            br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf /","cmd":"id"}}"#,
+            br#"{"tool_name":"Bash","tool_input":{"command":"id","cmd":"   "}}"#,
+            br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf /"},"args":{"command":"id"}}"#,
+            br#"{"tool_name":"Bash","toolName":"Read","tool_input":{"command":"id"}}"#,
+            br#"{"hook_event_name":"PreToolUse","hookEventName":"PostToolUse","tool_name":"Bash","command":"id"}"#,
+            br#"{"tool_name":"Bash","x":{"y":1,"y":2},"command":"id"}"#,
+        ] {
+            assert!(
+                is_ambiguous(raw),
+                "expected GRDR-HOOK-0006 for {}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+        let err = scan_hook_json(
+            br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf /","cmd":"id"}}"#,
+            "claude",
+        )
+        .expect_err("alias clash");
+        assert!(err.to_string().starts_with("GRDR-HOOK-0006"), "{err}");
+
+        for raw in [
+            br#"{"tool_name":"Bash","tool_input":{"command":"rm\u0000 -rf /"}}"#.as_slice(),
+            br#"{"tool_name":"Bash","tool_input":{"command":"id"},"note":"\u0000"}"#,
+            b"{\"tool_name\":\"Bash\",\"command\":\"id\x00\"}",
+        ] {
+            let err = scan_hook_json(raw, "claude").expect_err("NUL refused");
+            assert!(err.to_string().starts_with("GRDR-HOOK-0003"), "{err}");
+        }
+    }
+
+    #[test]
+    fn parses_deep_mcp_parameters_within_the_contract_depth() {
+        let max_depth = embedded_limits().expect("limits").hook_json_max_depth;
+        let nest = |levels: usize| {
+            let mut inner = String::from("1");
+            for _ in 0..levels {
+                inner = format!("{{\"k\":{inner}}}");
+            }
+            inner
+        };
+        let ten_deep = format!(
+            r#"{{"tool_name":"mcp__db__query","tool_input":{{"url":"db://main","params":{}}}}}"#,
+            nest(8)
+        );
+        let parsed = scan_hook_json(ten_deep.as_bytes(), "claude").expect("10-level MCP JSON");
+        assert_eq!(parsed.action_class, FastActionClass::McpCall);
+        assert_eq!(parsed.target, "mcp__db__query db://main");
+
+        let too_deep = format!(
+            r#"{{"tool_name":"Bash","command":"id","x":{}}}"#,
+            nest(max_depth)
+        );
+        let err = scan_hook_json(too_deep.as_bytes(), "claude").expect_err("depth bound");
+        assert!(err.to_string().contains("nesting deeper"), "{err}");
     }
 }

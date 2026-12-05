@@ -78,6 +78,12 @@ pub(crate) fn resolve_hook_manifest<'a>(
             manifest.id
         ));
     }
+    if let Some(bad) = manifest.hook.events.iter().find(|ev| !is_event_token(ev)) {
+        return Err(format!(
+            "GRDR-AGENTS-0001: manifest `{}` declares hook event `{bad}` that is not a plain name",
+            manifest.id
+        ));
+    }
     validate_safe_rel_path(&manifest.hook.config_rel, false, false, false).map_err(|e| {
         format!(
             "GRDR-AGENTS-0001: unsafe hook config_rel in `{}`: {e}",
@@ -85,6 +91,14 @@ pub(crate) fn resolve_hook_manifest<'a>(
         )
     })?;
     Ok(manifest)
+}
+
+/// An event name the installer may write into a command line unquoted.
+fn is_event_token(event: &str) -> bool {
+    !event.is_empty()
+        && event
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 pub(crate) fn require_hook_format(manifest: &AgentManifest) -> Result<(), String> {
@@ -175,7 +189,7 @@ fn collect_pending_entries(
         }
         pending.push((
             event_key.clone(),
-            build_entry_for_manifest(manifest, hook_command),
+            build_entry_for_manifest(manifest, hook_command, event_key),
         ));
     }
     Ok(pending)
@@ -207,7 +221,7 @@ fn merge_new_hook_entries(
             .get_mut(event_key.as_str())
             .and_then(Value::as_array_mut)
             .ok_or_else(|| format!("`{root_key}.{event_key}` must be a JSON array"))?;
-        arr.push(build_entry_for_manifest(manifest, hook_command));
+        arr.push(build_entry_for_manifest(manifest, hook_command, event_key));
         added.push(event_key.clone());
     }
     Ok(added)
@@ -242,15 +256,28 @@ pub(crate) fn remove_grdr_entries(
     changed
 }
 
-pub(crate) fn format_hook_command(manifest: &AgentManifest, hook_command: &str) -> String {
+/// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
+/// infer pre-action or post-action from the payload alone.
+pub(crate) fn format_hook_command(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> String {
     match manifest.hook.agent_flag {
-        AgentFlagMode::Append => format!("{hook_command} --agent {}", manifest.hook.dialect),
-        AgentFlagMode::Omit => hook_command.to_owned(),
+        AgentFlagMode::Append => format!(
+            "{hook_command} --agent {} --event {event_key}",
+            manifest.hook.dialect
+        ),
+        AgentFlagMode::Omit => format!("{hook_command} --event {event_key}"),
     }
 }
 
-pub(crate) fn build_entry_for_manifest(manifest: &AgentManifest, hook_command: &str) -> Value {
-    let command = format_hook_command(manifest, hook_command);
+pub(crate) fn build_entry_for_manifest(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> Value {
+    let command = format_hook_command(manifest, hook_command, event_key);
     match manifest.hook.entry_style {
         HookEntryStyle::CommandItem => json!({ "command": command }),
         HookEntryStyle::MatcherHooks | HookEntryStyle::TomlHook | HookEntryStyle::None => {

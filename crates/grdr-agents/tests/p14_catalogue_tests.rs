@@ -458,7 +458,8 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
         &TestFs,
     )
     .unwrap();
-    assert!(cursor.preview_json.contains("--agent cursor"));
+    assert!(cursor.preview_json.contains("--agent cursor --event beforeShellExecution"));
+    assert!(cursor.preview_json.contains("--agent cursor --event preToolUse"));
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1031,6 +1032,7 @@ hook:
     let mut mdm_manifest = mdm_cat.resolve("mdm-flags-agent").unwrap().clone();
     let mdm_json = render_mdm_snippet(&mdm_manifest, "/opt/grdr", MdmTemplateFormat::Json).unwrap();
     assert!(!mdm_json.contains("--agent"));
+    assert!(mdm_json.contains("/opt/grdr --event "), "{mdm_json}");
     assert!(mdm_json.contains("\"timeout\": 2"));
     assert!(mdm_json.contains("\"name\": \"guardrails-check\""));
     mdm_manifest.hook.mdm_ids.plist_domain = Some("..evil.domain".into());

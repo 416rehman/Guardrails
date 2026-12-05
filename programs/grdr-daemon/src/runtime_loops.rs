@@ -3,7 +3,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Trusted sibling binary discovery, `grdr-proxy` supervision, and jittered
-//! scheduler ticks for discovery, uplink check-in, spool flush, and updater handover.
+//! scheduler ticks for discovery, uplink check-in, spool flush, offline hook spool ingest, and
+//! updater handover.
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -23,10 +24,13 @@ use crate::supervisor::child_link::ChildLink;
 use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
 use crate::uplink_transport::UplinkSession;
 
+mod hook_spool_ingest;
+
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
 const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
+const HOOK_SPOOL_INGEST_CADENCE_SECS: u64 = 30;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
 
@@ -65,6 +69,7 @@ pub(crate) struct SchedulerCadence {
     next_checkin_tick: u64,
     next_flush_tick: u64,
     next_updater_tick: u64,
+    next_hook_spool_tick: u64,
     pub(crate) handover_requested: bool,
 }
 
@@ -135,6 +140,7 @@ impl SchedulerCadence {
             next_checkin_tick: 2u64.saturating_add(jitter),
             next_flush_tick: 5u64.saturating_add(jitter),
             next_updater_tick: 10u64.saturating_add(jitter),
+            next_hook_spool_tick: 1,
             handover_requested: false,
         }
     }
@@ -156,6 +162,10 @@ impl SchedulerCadence {
                 .saturating_add(self.device_jitter_s);
             run_uplink_flush_tick(seq, state);
         }
+        if seq >= self.next_hook_spool_tick {
+            self.next_hook_spool_tick = seq.saturating_add(HOOK_SPOOL_INGEST_CADENCE_SECS);
+            run_hook_spool_ingest(state, state_dir);
+        }
         if seq >= self.next_updater_tick {
             self.next_updater_tick = seq
                 .saturating_add(UPDATER_CHECK_CADENCE_SECS)
@@ -164,6 +174,21 @@ impl SchedulerCadence {
                 self.handover_requested = true;
             }
         }
+    }
+}
+
+/// Seals the hook shim's offline spool on the first tick after start and then on a cadence; a
+/// failure keeps the batch on disk for the next pass.
+fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
+    match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
+        Ok(report) if report.sealed > 0 || report.malformed > 0 => tracing::info!(
+            sealed = report.sealed,
+            malformed = report.malformed,
+            dropped_by_shim = report.dropped_by_shim,
+            "offline hook spool sealed into the audit spool"
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "offline hook spool ingest deferred"),
     }
 }
 
