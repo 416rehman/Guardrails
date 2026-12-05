@@ -20,7 +20,8 @@ use prost::Message;
 use crate::approval_ops::{
     handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
 };
-use crate::dir_guard::{scrub_p8_text, session_recorder_key};
+use crate::dir_guard::session_recorder_key;
+use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{
     AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin, now_wall,
@@ -226,9 +227,11 @@ fn dispatch_with_access(
     let kind = LocalCommandKind::try_from(req.kind).unwrap_or(LocalCommandKind::Unspecified);
     let privileged_caller = access == LocalAccess::Privileged;
     let accessible = match kind {
-        LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool => true,
-        LocalCommandKind::ListReceipts
-        | LocalCommandKind::PrepareApproval
+        LocalCommandKind::Ping
+        | LocalCommandKind::Status
+        | LocalCommandKind::QuerySpool
+        | LocalCommandKind::ListReceipts => true,
+        LocalCommandKind::PrepareApproval
         | LocalCommandKind::ListApprovals
         | LocalCommandKind::GetApproval
         | LocalCommandKind::AnswerApproval
@@ -421,10 +424,9 @@ fn handle_list_receipts(
         .iter()
         .rev()
         .filter(|r| {
-            let owner_ok = guard
-                .receipt_owners
-                .iter()
-                .any(|owner| owner.receipt_id == r.receipt_id && &owner.principal == caller);
+            let owner_ok = guard.receipt_owners.iter().any(|owner| {
+                owner.receipt_id == r.receipt_id && owner.principal.same_account(caller)
+            });
             owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
         })
         .take(limit)
@@ -1166,6 +1168,7 @@ mod tests {
             peer_started_at_ticks: Some(10),
             has_pidfd: true,
             local_peertoken_verified: false,
+            logon_session: None,
         });
         let policy = ServerIdentityPolicy {
             profile: Profile::User,
@@ -1451,6 +1454,7 @@ mod tests {
             hw_dir.join("state"),
             InstallProfile::User,
             grdr_crypto::KeyFileScope::User,
+            crate::dir_guard::DirTrust::UserOwned,
             Some(Box::new(StubDeviceKeyStore {
                 fail_with: None,
                 tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
@@ -1468,6 +1472,7 @@ mod tests {
                 hw_dir.join("state"),
                 InstallProfile::Protected,
                 grdr_crypto::KeyFileScope::Protected,
+                crate::dir_guard::DirTrust::PrivilegedOwned,
                 None,
             );
             assert!(
@@ -1517,6 +1522,7 @@ mod tests {
             sw_dir.join("state"),
             InstallProfile::User,
             grdr_crypto::KeyFileScope::User,
+            crate::dir_guard::DirTrust::UserOwned,
             Some(Box::new(StubDeviceKeyStore {
                 fail_with: Some(
                     grdr_identity::device_keystore::DeviceKeyError::Unavailable {

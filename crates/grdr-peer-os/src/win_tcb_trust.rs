@@ -15,6 +15,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
 
 use crate::PeerError;
+use crate::win_tcb_revocation::{
+    RevocationCheck, WvtOutcome, configured_policy, verify_with_revocation_policy,
+};
 use crate::win_tcb_signer::verify_wvt_microsoft_os_signer;
 
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
@@ -28,11 +31,13 @@ const GLOBAL_SYSTEM_ROOT: &str = r"\\?\GLOBALROOT\SystemRoot";
 const GLOBAL_SYSTEM32: &str = r"\\?\GLOBALROOT\SystemRoot\System32";
 const TRUST_E_NOSIGNATURE_CODE: i32 = -2146762496;
 const WTD_UI_NONE: u32 = 2;
+const WTD_REVOKE_NONE: u32 = 0;
 const WTD_REVOKE_WHOLECHAIN: u32 = 1;
 const WTD_CHOICE_FILE: u32 = 1;
 const WTD_CHOICE_CATALOG: u32 = 2;
 const WTD_STATEACTION_VERIFY: u32 = 1;
 const WTD_STATEACTION_CLOSE: u32 = 2;
+const WTD_REVOCATION_CHECK_NONE: u32 = 0x0010;
 const WTD_REVOCATION_CHECK_CHAIN: u32 = 0x0040;
 const WTD_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x1000;
 const MAX_CATALOG_ENUM_COUNT: usize = 64;
@@ -391,10 +396,6 @@ pub(crate) fn verify_system32_binary_trusted(leaf: &str) -> bool {
     verify_disk_binary_trusted(&open_path, ExpectedPath::Nt(&expected))
 }
 
-#[allow(
-    unsafe_code,
-    reason = "Win32 WinVerifyTrust and CryptCATAdmin digital signature verification"
-)]
 pub(crate) fn verify_disk_binary_trusted(open_path: &str, expected: ExpectedPath<'_>) -> bool {
     let Ok(file) = OpenOptions::new()
         .read(true)
@@ -417,6 +418,30 @@ pub(crate) fn verify_disk_binary_trusted(open_path: &str, expected: ExpectedPath
         h_file: handle,
         pg_known_subject: null(),
     };
+    let union_ptr = (&mut file_info as *mut WinTrustFileInfo).cast();
+    match verify_microsoft_signed(WTD_CHOICE_FILE, union_ptr) {
+        WvtOutcome::Status(status) if status == TRUST_E_NOSIGNATURE_CODE => {}
+        outcome => return outcome.trusted(),
+    }
+    verify_catalog_signature(handle, &path_w)
+}
+
+/// A Microsoft signature, with revocation handled by the configured offline policy.
+fn verify_microsoft_signed(union_choice: u32, union_ptr: *mut c_void) -> WvtOutcome {
+    verify_with_revocation_policy(configured_policy(), |check| {
+        run_wvt(union_choice, union_ptr, check)
+    })
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Win32 WinVerifyTrust over a caller-built subject union"
+)]
+fn run_wvt(union_choice: u32, union_ptr: *mut c_void, check: RevocationCheck) -> WvtOutcome {
+    let (revocation_checks, revocation_flag) = match check {
+        RevocationCheck::WholeChain => (WTD_REVOKE_WHOLECHAIN, WTD_REVOCATION_CHECK_CHAIN),
+        RevocationCheck::Skipped => (WTD_REVOKE_NONE, WTD_REVOCATION_CHECK_NONE),
+    };
     let mut wvt = WvtStateGuard {
         action: WINTRUST_ACTION_GENERIC_VERIFY_V2,
         data: WinTrustData {
@@ -424,19 +449,19 @@ pub(crate) fn verify_disk_binary_trusted(open_path: &str, expected: ExpectedPath
             p_policy_callback_data: null_mut(),
             p_sip_client_data: null_mut(),
             dw_ui_choice: WTD_UI_NONE,
-            fdw_revocation_checks: WTD_REVOKE_WHOLECHAIN,
-            dw_union_choice: WTD_CHOICE_FILE,
-            union_ptr: (&mut file_info as *mut WinTrustFileInfo).cast(),
+            fdw_revocation_checks: revocation_checks,
+            dw_union_choice: union_choice,
+            union_ptr,
             dw_state_action: WTD_STATEACTION_VERIFY,
             h_wvt_state_data: null_mut(),
             pwsz_url_reference: null_mut(),
-            dw_prov_flags: WTD_REVOCATION_CHECK_CHAIN | WTD_CACHE_ONLY_URL_RETRIEVAL,
+            dw_prov_flags: revocation_flag | WTD_CACHE_ONLY_URL_RETRIEVAL,
             dw_ui_context: 0,
             p_signature_settings: null_mut(),
         },
         active: true,
     };
-    // SAFETY: `wvt.action` and `wvt.data` are initialized C ABI WinTrust structs referencing live `file_info` and `file` handle.
+    // SAFETY: `wvt` holds initialized WinTrust structs whose subject union the caller keeps alive.
     let status = unsafe {
         WinVerifyTrust(
             null_mut(),
@@ -444,16 +469,16 @@ pub(crate) fn verify_disk_binary_trusted(open_path: &str, expected: ExpectedPath
             (&mut wvt.data as *mut WinTrustData).cast(),
         )
     };
-    if status == 0 {
-        let trusted = verify_wvt_microsoft_os_signer(wvt.data.h_wvt_state_data);
-        drop(wvt);
-        return trusted;
+    if status != 0 {
+        return WvtOutcome::Status(status);
     }
+    let trusted = verify_wvt_microsoft_os_signer(wvt.data.h_wvt_state_data);
     drop(wvt);
-    if status != TRUST_E_NOSIGNATURE_CODE {
-        return false;
+    if trusted {
+        WvtOutcome::Trusted
+    } else {
+        WvtOutcome::Untrusted
     }
-    verify_catalog_signature(handle, &path_w)
 }
 
 #[allow(
@@ -537,36 +562,8 @@ fn verify_catalog_signature(handle: HANDLE, path_w: &[u16]) -> bool {
             pc_catalog_context: null(),
             h_cat_admin: admin,
         };
-        let mut wvt = WvtStateGuard {
-            action: WINTRUST_ACTION_GENERIC_VERIFY_V2,
-            data: WinTrustData {
-                cb_struct: u32::try_from(size_of::<WinTrustData>()).unwrap_or(0),
-                p_policy_callback_data: null_mut(),
-                p_sip_client_data: null_mut(),
-                dw_ui_choice: WTD_UI_NONE,
-                fdw_revocation_checks: WTD_REVOKE_WHOLECHAIN,
-                dw_union_choice: WTD_CHOICE_CATALOG,
-                union_ptr: (&mut cat_wvt_info as *mut WinTrustCatalogInfo).cast(),
-                dw_state_action: WTD_STATEACTION_VERIFY,
-                h_wvt_state_data: null_mut(),
-                pwsz_url_reference: null_mut(),
-                dw_prov_flags: WTD_REVOCATION_CHECK_CHAIN | WTD_CACHE_ONLY_URL_RETRIEVAL,
-                dw_ui_context: 0,
-                p_signature_settings: null_mut(),
-            },
-            active: true,
-        };
-        // SAFETY: verifies catalog trust against open catalog info and member file handle.
-        let verify_status = unsafe {
-            WinVerifyTrust(
-                null_mut(),
-                &wvt.action,
-                (&mut wvt.data as *mut WinTrustData).cast(),
-            )
-        };
-        let trusted =
-            verify_status == 0 && verify_wvt_microsoft_os_signer(wvt.data.h_wvt_state_data);
-        drop(wvt);
+        let union_ptr = (&mut cat_wvt_info as *mut WinTrustCatalogInfo).cast();
+        let trusted = verify_microsoft_signed(WTD_CHOICE_CATALOG, union_ptr).trusted();
         if trusted {
             return true;
         }
