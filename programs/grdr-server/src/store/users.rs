@@ -192,7 +192,7 @@ pub(crate) fn build_user_profiles(data: &StoreData) -> Vec<UserProfile> {
                 last_active,
             };
 
-            apply_privacy_mask(&mut profile, &data.privacy);
+            apply_privacy_mask(&mut profile, &data.effective_privacy());
             profile
         })
         .collect();
@@ -221,7 +221,7 @@ pub(crate) fn apply_privacy_mask(profile: &mut UserProfile, privacy: &OrgPrivacy
 }
 
 pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData) {
-    if data.privacy.identity_mode != IdentityMode::Pseudonymous {
+    if data.effective_privacy().identity_mode != IdentityMode::Pseudonymous {
         return;
     }
     let pseudo_by_id: BTreeMap<&str, &str> = data
@@ -241,7 +241,7 @@ pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData) {
 }
 
 pub(crate) fn mask_attempts(attempts: &mut [ActionAttempt], data: &StoreData) {
-    if data.privacy.identity_mode != IdentityMode::Pseudonymous {
+    if data.effective_privacy().identity_mode != IdentityMode::Pseudonymous {
         return;
     }
     let pseudo_by_id: BTreeMap<&str, &str> = data
@@ -335,7 +335,7 @@ impl AppState {
             receipts,
             findings,
             artifacts,
-            identity_mode: guard.privacy.identity_mode,
+            identity_mode: guard.effective_privacy().identity_mode,
             recent_session_details: Vec::new(),
         })
     }
@@ -359,7 +359,7 @@ impl AppState {
 
     pub async fn privacy_config(&self) -> OrgPrivacyConfig {
         let guard = self.inner.read().await;
-        guard.privacy.clone()
+        guard.effective_privacy()
     }
 
     pub async fn update_privacy_config_with_auth(
@@ -413,6 +413,7 @@ impl AppState {
             },
         );
         self.persist_store(&guard)?;
+        let effective = guard.effective_privacy();
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
@@ -421,7 +422,7 @@ impl AppState {
             format!("Privacy mode changed to {:?}", updated.identity_mode),
             None,
         );
-        Ok(updated)
+        Ok(effective)
     }
 }
 

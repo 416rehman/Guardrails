@@ -12,6 +12,8 @@ use crate::pack_loader::{
 };
 
 const EMBEDDED_RETENTION_YAML: &str = include_str!("../data/retention-presets.yaml");
+/// The scope a deployment-wide default resolves under, in place of an organisation id.
+pub const DEPLOYMENT_RETENTION_SCOPE: &str = "deployment";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -169,6 +171,38 @@ pub fn resolve_retention_policy(
 ) -> Result<RetentionPolicy, ComplyError> {
     let cat = default_retention_catalogue()?;
     resolve_retention_policy_with_catalogue(proposal, &cat)
+}
+
+/// Resolves the deployment-wide retention default the operator plane stages. It belongs to no
+/// organisation, so the caller passes none; each preset uses its catalogue legal basis.
+pub fn resolve_deployment_retention_default(
+    presets: &[RetentionPreset],
+    ceiling_profile: PrivacyCeilingProfile,
+) -> Result<RetentionPolicy, ComplyError> {
+    let cat = default_retention_catalogue()?;
+    let mut legal_basis = BTreeMap::new();
+    for preset in presets {
+        let spec = cat
+            .presets
+            .get(preset)
+            .ok_or_else(|| ComplyError::MissingLegalBasis(format!("{preset:?}")))?;
+        legal_basis.insert(*preset, spec.legal_basis.clone());
+    }
+    resolve_retention_policy_with_catalogue(
+        &RetentionProposal {
+            organisation: DEPLOYMENT_RETENTION_SCOPE.to_owned(),
+            presets: presets.to_vec(),
+            ceiling_profile,
+            legal_basis,
+            override_legal_basis: None,
+            content_days: None,
+            activity_days: None,
+            decision_days: None,
+            audit_days: None,
+            hot_days: None,
+        },
+        &cat,
+    )
 }
 
 pub fn resolve_retention_policy_with_catalogue(
