@@ -26,9 +26,28 @@ pub(crate) const SNAPSHOT_HWM_FILE: &str = "daemon-snapshot-hwm.sig";
 pub(crate) const AUDIT_CHECKPOINT_FILE: &str = "audit.checkpoint";
 pub(crate) const RECORDER_FILE: &str = "recorder.db";
 pub(crate) const DAEMON_SIGNING_KEY_FILE: &str = "daemon-signing.key";
-const SNAPSHOT_KEYSTORE_DIR: &str = "snapshot-keystore";
-const SNAPSHOT_FALLBACK_KEY_FILE: &str = "snapshot-sealing.key";
+pub(crate) const SNAPSHOT_KEYSTORE_DIR: &str = "snapshot-keystore";
+pub(crate) const SNAPSHOT_FALLBACK_KEY_FILE: &str = "snapshot-sealing.key";
 const STORE_EPOCH_FILE: &str = "store.epoch";
+const RESET_HINT: &str = "to discard the saved state and start over, stop the daemon and run `grdr-daemon --reset-state`";
+
+/// Why the sealed daemon state could not be opened.
+#[derive(Debug)]
+pub(crate) enum SnapshotOpenError {
+    /// The first start could not create its sealing key or seal its first snapshot. Nothing was
+    /// saved, so the start fails and is retried instead of entering safe recovery.
+    FirstStart(StoreError),
+    /// Saved state exists, or was deleted, and cannot be verified.
+    SavedState(StoreError),
+}
+
+impl std::fmt::Display for SnapshotOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FirstStart(err) | Self::SavedState(err) => err.fmt(f),
+        }
+    }
+}
 
 pub(crate) struct RecoveryDetails {
     pub(crate) code: &'static str,
@@ -45,45 +64,55 @@ pub(crate) fn open_daemon_snapshot_store(
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
     read_only: bool,
-) -> Result<LocalStore, StoreError> {
+) -> Result<LocalStore, SnapshotOpenError> {
+    use SnapshotOpenError::{FirstStart, SavedState};
     let snapshot_path = data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME);
-    let persisted = persisted_snapshot_state(&snapshot_path, &data_dir.join(SNAPSHOT_HWM_FILE))?;
+    let persisted = persisted_snapshot_state(&snapshot_path, &data_dir.join(SNAPSHOT_HWM_FILE))
+        .map_err(SavedState)?;
     if persisted == PersistedSnapshotState::Missing
-        && let Some(evidence) = prior_run_evidence(data_dir, state_dir)?
+        && let Some(evidence) = prior_run_evidence(data_dir, state_dir).map_err(SavedState)?
     {
-        return Err(StoreError::Rollback(format!(
+        return Err(SavedState(StoreError::Rollback(format!(
             "sealed snapshot and its high-water mark are missing on a device that has run before ({evidence} remains)"
-        )));
+        ))));
     }
     let first_start = persisted == PersistedSnapshotState::Missing && !read_only;
-    let sealing_key = resolve_sealing_key(data_dir, signing_key, key_scope, first_start)?;
+    let classify = |err| {
+        if first_start {
+            FirstStart(err)
+        } else {
+            SavedState(err)
+        }
+    };
+    let sealing_key =
+        resolve_sealing_key(data_dir, signing_key, key_scope, first_start).map_err(classify)?;
     if persisted == PersistedSnapshotState::Sealed && sealing_key.is_none() {
-        return Err(StoreError::SealInvalid(
+        return Err(SavedState(StoreError::SealInvalid(
             "snapshot sealing key missing for existing sealed snapshot".to_owned(),
-        ));
+        )));
     }
-    let store = open_store(data_dir, signing_key, sealing_key, read_only)?;
+    let store = open_store(data_dir, signing_key, sealing_key, read_only).map_err(classify)?;
     if first_start {
-        store.save_snapshot(&first_start_snapshot(signing_key))?;
+        store
+            .save_snapshot(&first_start_snapshot(signing_key))
+            .map_err(FirstStart)?;
     }
     Ok(store)
 }
 
-/// Seals an empty snapshot in a directory whose state the caller has moved aside, keeping the
-/// sealing key and raising the store epoch to at least `min_epoch`.
+/// Seals an empty snapshot in a store whose saved state the caller has moved aside, raising the
+/// store epoch to at least `min_epoch`.
 pub(crate) fn seal_fresh_daemon_state(
-    data_dir: &Path,
+    store: &LocalStore,
     signing_key: &SigningKeypair,
-    key_scope: KeyFileScope,
     min_epoch: u64,
 ) -> Result<(), StoreError> {
-    let sealing_key = resolve_sealing_key(data_dir, signing_key, key_scope, true)?;
-    let store = open_store(data_dir, signing_key, sealing_key, false)?;
     store.raise_epoch_to(min_epoch)?;
     store.save_snapshot(&first_start_snapshot(signing_key))
 }
 
-/// Names the first file still on disk that the daemon writes only after its first sealed snapshot.
+/// Names the first file still on disk that the daemon writes only after its first sealed snapshot
+/// (a first start that cannot seal fails before writing any of them).
 fn prior_run_evidence(
     data_dir: &Path,
     state_dir: &Path,
@@ -115,7 +144,7 @@ fn prior_run_evidence(
     Ok(None)
 }
 
-fn resolve_sealing_key(
+pub(crate) fn resolve_sealing_key(
     data_dir: &Path,
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
@@ -133,7 +162,7 @@ fn resolve_sealing_key(
     .map_err(|e| StoreError::Key(e.to_string()))
 }
 
-fn open_store(
+pub(crate) fn open_store(
     data_dir: &Path,
     signing_key: &SigningKeypair,
     sealing_key: Option<AeadKey>,
@@ -199,7 +228,11 @@ pub(crate) fn load_daemon_snapshot_or_recover(
                 Ok((store, None, Some(recovery)))
             }
         },
-        Err(err) => {
+        Err(SnapshotOpenError::FirstStart(err)) => Err(format!(
+            "GRDR-DAEM-0001: seal the first daemon state: {}; nothing was saved, so the next start tries again",
+            scrub_p8_text(&err.to_string())
+        )),
+        Err(SnapshotOpenError::SavedState(err)) => {
             let store = open_store(data_dir, signing_key, None, true)
                 .map_err(|open_err| format!("{CODE_DAEM_SAFE_RECOVERY}: {open_err}"))?;
             let recovery = build_recovery_details(&err);
@@ -217,7 +250,7 @@ pub(crate) fn load_daemon_snapshot_or_recover(
 
 fn build_recovery_details(err: &StoreError) -> RecoveryDetails {
     let snapshot_code = err.code();
-    let detail = scrub_p8_text(&err.to_string());
+    let detail = format!("{}; {RESET_HINT}", scrub_p8_text(&err.to_string()));
     let summary = format!(
         "{CODE_DAEM_SAFE_RECOVERY}: safe-recovery ({snapshot_code}): {detail}; running fail-closed floor without stale persisted trust"
     );

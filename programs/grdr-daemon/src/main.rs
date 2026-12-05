@@ -14,6 +14,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod data_dir_lock;
 mod decision;
 mod decision_outcome;
 mod dir_guard;
@@ -290,6 +291,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
 
     let (data_dir, state_dir) = resolve_dirs(args, profile)?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
+    crate::dir_guard::ensure_dir_secure(&data_dir, false).map_err(DaemonError::InitFailed)?;
+    let _data_dir_lock = data_dir_lock::lock_data_dir(&data_dir)
+        .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let state = DaemonState::initialize_with_keystore(
         data_dir.clone(),
         state_dir.clone(),

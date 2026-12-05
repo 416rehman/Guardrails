@@ -96,3 +96,35 @@ fn reset_refuses_a_directory_where_the_daemon_never_ran() {
     let err = reset_daemon_state(&dirs.data, &dirs.state, KeyFileScope::User).unwrap_err();
     assert!(err.contains("never run"), "{err}");
 }
+
+#[test]
+fn reset_refuses_while_a_daemon_holds_the_data_directory() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let running = crate::data_dir_lock::lock_data_dir(&dirs.data).unwrap();
+
+    let err = reset_daemon_state(&dirs.data, &dirs.state, KeyFileScope::User).unwrap_err();
+    assert!(err.contains("daemon is running"), "{err}");
+    assert!(dirs.snapshot_path().is_file(), "refused reset moved state");
+    assert!(dirs.hwm_path().is_file(), "refused reset moved the HWM");
+
+    drop(running);
+    reset(&dirs);
+    assert_healthy_fresh(&dirs.start());
+}
+
+#[test]
+fn reset_replaces_a_sealing_key_that_cannot_be_read() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let _ = std::fs::remove_dir_all(dirs.data.join(SNAPSHOT_KEYSTORE_DIR));
+    let _ = std::fs::remove_file(dirs.data.join(SNAPSHOT_FALLBACK_KEY_FILE));
+    std::fs::create_dir(dirs.data.join(SNAPSHOT_FALLBACK_KEY_FILE)).unwrap();
+    assert!(dirs.start().inner.lock().unwrap().lifecycle.is_recovery());
+
+    let backup_dir = reset(&dirs);
+    assert!(backup_dir.join(SNAPSHOT_FALLBACK_KEY_FILE).is_dir());
+    assert!(backup_dir.join(SNAPSHOT_FILE_NAME).is_file());
+    assert_healthy_fresh(&dirs.start());
+    assert_healthy_fresh(&dirs.start());
+}

@@ -248,7 +248,54 @@ fn deleting_snapshot_and_hwm_beside_the_sealing_key_enters_safe_recovery() {
         true,
     )
     .unwrap_err();
+    let SnapshotOpenError::SavedState(err) = err else {
+        panic!("a deleted snapshot is saved state: {err}");
+    };
     assert_eq!(err.code(), CODE_STORE_ROLLBACK);
+}
+
+#[test]
+fn first_start_that_cannot_read_its_sealing_key_fails_and_the_retry_is_healthy() {
+    let dirs = Dirs::create();
+    let unreadable_key = dirs.data.join(SNAPSHOT_FALLBACK_KEY_FILE);
+    std::fs::create_dir_all(&unreadable_key).unwrap();
+
+    let err = dirs
+        .try_start()
+        .err()
+        .expect("first start without a key fails");
+    assert!(err.contains("nothing was saved"), "{err}");
+    for written_after_seal in [
+        dirs.data.join(RECORDER_FILE),
+        dirs.data.join(SNAPSHOT_DIR_NAME).join(STORE_EPOCH_FILE),
+        dirs.state.join(AUDIT_CHECKPOINT_FILE),
+    ] {
+        assert!(
+            !written_after_seal.exists(),
+            "{} written by a failed first start",
+            written_after_seal.display()
+        );
+    }
+
+    std::fs::remove_dir(&unreadable_key).unwrap();
+    let retried = dirs.start();
+    let guard = retried.inner.lock().unwrap();
+    assert_eq!(
+        guard.lifecycle,
+        crate::types::DaemonLifecycle::Healthy,
+        "{}",
+        guard.degraded_reason
+    );
+}
+
+#[test]
+fn safe_recovery_reason_names_the_reset_command() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    std::fs::remove_file(dirs.snapshot_path()).unwrap();
+    let reason = dirs.start().health_summary().degraded_reason;
+    assert!(reason.contains("grdr-daemon --reset-state"), "{reason}");
 }
 
 #[test]
