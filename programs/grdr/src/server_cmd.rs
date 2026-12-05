@@ -59,6 +59,11 @@ pub struct ServerMigrateArgs {
     #[arg(long, env = "GRDR_NATS_URL", conflicts_with = "schema")]
     nats_url: Option<String>,
 
+    /// The cluster's shared outbox key (`storage.outbox.key_file`), which seals the export
+    /// destinations and dead letters the migration moves.
+    #[arg(long, env = "GRDR_OUTBOX_KEY_FILE", conflicts_with = "schema")]
+    outbox_key_file: Option<PathBuf>,
+
     /// Finish a migration into this database that an earlier run started but did not complete.
     #[arg(long, default_value_t = false, conflicts_with = "schema")]
     resume: bool,
@@ -152,6 +157,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 target_data_dir,
                 postgres_dsn,
                 nats_url,
+                outbox_key_file,
                 resume,
                 migration_dsn,
                 dry_run,
@@ -177,6 +183,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             object_store_dir: target_object_store_dir,
                             postgres_dsn,
                             nats_url,
+                            outbox_key_file,
                         },
                     ) {
                         Ok(target) => target,
@@ -195,6 +202,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
+                            outbox_key_file: target.outbox_key_file.as_deref(),
                             dry_run,
                             resume,
                         },

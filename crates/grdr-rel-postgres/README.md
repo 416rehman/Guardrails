@@ -28,7 +28,7 @@ The startup migration step creates and upgrades the Guardrails tables before the
 
 Run `grdr server preflight` to see the database's migration status. Preview pending changes with `grdr server migrate --schema --dry-run`.
 
-The default tests run without a live database. To run the migration integration test against a disposable empty database, set `GRDR_TEST_PG_DSN` to its owner DSN and `GRDR_TEST_PG_RUNTIME_DSN` to a login named `grdr_runtime` with database connect and schema usage, then run `cargo test --locked -p grdr-rel-postgres --test live_schema_tests -- --ignored`. To check outbox fencing, tenant isolation and receipt retention, point `GRDR_TEST_POSTGRES_DSN` at a migrated disposable database using the restricted serving role and run `cargo test --locked -p grdr-rel-postgres --test outbox_live -- --ignored`.
+The default tests run without a live database. To run the migration integration test against a disposable empty database, set `GRDR_TEST_PG_DSN` to its owner DSN and `GRDR_TEST_PG_RUNTIME_DSN` to a login named `grdr_runtime` with database connect and schema usage, then run `cargo test --locked -p grdr-rel-postgres --test live_schema_tests -- --ignored`. To check outbox fencing, tenant isolation, receipt retention and the sealed outbox import, point `GRDR_TEST_POSTGRES_DSN` at a migrated disposable database using the restricted serving role and run `cargo test --locked -p grdr-rel-postgres --test outbox_live -- --ignored`.
 
 ## Limits
 

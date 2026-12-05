@@ -7,6 +7,8 @@ mod bus;
 mod copy;
 #[path = "server_migrate_jobs.rs"]
 mod jobs;
+#[path = "server_migrate_outbox.rs"]
+mod outbox;
 #[path = "server_migrate_schema.rs"]
 pub(crate) mod schema;
 #[path = "server_migrate_source.rs"]
@@ -23,8 +25,12 @@ pub(crate) mod trust;
 use std::path::Path;
 use std::process::ExitCode;
 
+use std::sync::Arc;
+
+use grdr_crypto::AeadKey;
 use grdr_model::CodedError;
-use grdr_ports::{BusPort, ProfileKind, SingleCtx};
+use grdr_ports::{BusPort, OutboxImportPort, ProfileKind, SingleCtx};
+use grdr_rel_postgres::{OutboxSeal, SealedOutboxImport};
 use grdr_rel_sqlite::SqliteRelationalStore;
 use grdr_server_config::state_layout::{
     BUS_FILE, ClusterDirs, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
@@ -46,7 +52,7 @@ pub const CODE_MIGRATE_PARITY: &str = "GRDR-MIGRATE-0008";
 pub const CODE_MIGRATE_INCOMPLETE: &str = "GRDR-MIGRATE-0009";
 pub const CODE_MIGRATE_TARGET_IO: &str = "GRDR-MIGRATE-0010";
 pub const CODE_MIGRATE_SOURCE_RUNNING: &str = "GRDR-MIGRATE-0011";
-pub const CODE_MIGRATE_OUTBOX_NOT_EMPTY: &str = "GRDR-MIGRATE-0012";
+pub const CODE_MIGRATE_OUTBOX_SECRET: &str = "GRDR-MIGRATE-0012";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MigrationReport {
@@ -69,6 +75,8 @@ pub struct MigrateOptions<'a> {
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
     pub ca_pem: Option<&'a str>,
+    /// The cluster's shared outbox key (`storage.outbox.key_file`).
+    pub outbox_key_file: Option<&'a Path>,
     pub dry_run: bool,
     pub resume: bool,
 }
@@ -76,6 +84,9 @@ pub struct MigrateOptions<'a> {
 struct Plan {
     profile: ProfileKind,
     inventory: SourceInventory,
+    outbox: outbox::SourceOutbox,
+    /// Read only when the source outbox holds something to seal.
+    outbox_key: Option<AeadKey>,
     dirs: ClusterDirs,
     chunk_bytes: usize,
     bus_batch: usize,
@@ -125,7 +136,13 @@ pub fn migrate_embedded(opts: &MigrateOptions<'_>) -> Result<MigrationReport, Co
     if opts.dry_run {
         return execute(&plan, opts, None);
     }
-    let targets = target::connect(plan.profile, opts)?;
+    let mut targets = target::connect(plan.profile, opts)?;
+    targets.outbox = plan.outbox_key.clone().map(|key| {
+        Arc::new(SealedOutboxImport::new(
+            Arc::clone(&targets.relational),
+            OutboxSeal::new(key),
+        )) as Arc<dyn OutboxImportPort>
+    });
     execute(&plan, opts, Some(&targets))
 }
 
@@ -174,9 +191,24 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
             "Rebuild grdr from a tree with a valid contracts/limits.toml.",
         )
     })?;
+    let outbox = outbox::read_source(&inventory)?;
+    let outbox_key = if outbox.is_empty() {
+        None
+    } else {
+        let path = opts.outbox_key_file.ok_or_else(|| {
+            CodedError::new(
+                CODE_MIGRATE_INVALID_TARGET,
+                "The embedded server has export destinations, dead letters or egress settings, and the migration needs the cluster's outbox key to seal them.",
+                "Pass --config with storage.outbox.key_file, or --outbox-key-file.",
+            )
+        })?;
+        Some(crate::server_preflight::boot::read_outbox_key(path)?)
+    };
     let plan = Plan {
         profile,
         inventory,
+        outbox,
+        outbox_key,
         dirs,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
@@ -302,6 +334,9 @@ fn admit(
             || copy::ensure_target_org_empty(&t.relational, rel_path, org),
         )?;
     }
+    if !opts.resume {
+        outbox::ensure_target_empty(&plan.outbox, t.outbox.as_deref())?;
+    }
     if let (Some(nats), false) = (&t.bus, opts.resume) {
         let partitions = bus::source_partitions(plan.source(BUS_FILE)?)?;
         bus::ensure_target_empty(nats, &partitions)?;
@@ -343,12 +378,17 @@ fn copy_everything(
                 verification.push(jobs::copy_jobs(path, leases)?);
                 continue;
             }
-            // The outbox was checked to hold no operator state, host-bound secrets cannot be
-            // opened on another machine, and the lock file belongs to a running server.
-            (
-                Migration::Rows | Migration::Outbox | Migration::HostBound | Migration::Runtime,
-                _,
-            ) => continue,
+            (Migration::Outbox, _) => {
+                let port = targets
+                    .map(|t| outbox::target_port(t, &plan.outbox))
+                    .transpose()?
+                    .flatten();
+                verification.extend(outbox::copy_outbox(&plan.outbox, port, state)?);
+                continue;
+            }
+            // The outbox step moves the keystore secrets destinations name, and the lock
+            // file belongs to a running server.
+            (Migration::Rows | Migration::HostBound | Migration::Runtime, _) => continue,
         };
         verification.push(state::copy_entry(
             entry,
@@ -430,13 +470,15 @@ fn migrate_with_targets(
 #[cfg(test)]
 fn offline_targets(
     relational: grdr_rel_postgres::PostgresRelationalStore,
-    leases: std::sync::Arc<dyn grdr_ports::JobPort>,
+    leases: Arc<dyn grdr_ports::JobPort>,
     bus: Option<grdr_bus_nats::NatsJetStreamBus>,
+    outbox: Option<Arc<dyn OutboxImportPort>>,
 ) -> Targets {
     Targets {
-        relational: std::sync::Arc::new(relational),
+        relational: Arc::new(relational),
         leases,
         bus,
+        outbox,
     }
 }
 

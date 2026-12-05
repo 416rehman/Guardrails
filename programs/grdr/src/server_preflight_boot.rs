@@ -145,7 +145,7 @@ impl PreflightArgs {
         let boot = self.resolve_boot(env)?;
         boot.validate_server_support()?;
         if let Some(path) = boot.outbox_key_file.as_deref() {
-            check_outbox_key_file(path)?;
+            read_outbox_key(path)?;
         }
         let references = boot.resolve_references(
             self.postgres_dsn.clone().map(Zeroizing::new),
@@ -237,7 +237,8 @@ pub(crate) fn verify_boot_file_trust(
     })
 }
 
-fn check_outbox_key_file(path: &Path) -> Result<(), CodedError> {
+/// The cluster's shared outbox key: a private file of exactly 32 raw bytes.
+pub(crate) fn read_outbox_key(path: &Path) -> Result<grdr_crypto::AeadKey, CodedError> {
     const OUTBOX_KEY_LEN_BYTES: usize = 32;
     let file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|err| {
         CodedError::new(
@@ -255,17 +256,18 @@ fn check_outbox_key_file(path: &Path) -> Result<(), CodedError> {
             "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private regular 32-byte key file.",
         )
     })?;
-    if raw.len() != OUTBOX_KEY_LEN_BYTES {
-        return Err(CodedError::new(
+    let bytes: [u8; OUTBOX_KEY_LEN_BYTES] = raw.as_slice().try_into().map_err(|_| {
+        CodedError::new(
             CODE_BOOT_CONFIG_INVALID,
             format!(
                 "storage.outbox.key_file {} must be {OUTBOX_KEY_LEN_BYTES} raw bytes",
                 path.display()
             ),
             "Provision a 32-byte shared outbox key file on every replica.",
-        ));
-    }
-    Ok(())
+        )
+    })?;
+    let bytes = Zeroizing::new(bytes);
+    Ok(grdr_crypto::AeadKey::from_bytes(*bytes))
 }
 
 #[cfg(test)]

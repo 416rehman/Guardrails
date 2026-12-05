@@ -7,15 +7,11 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::sha256_hex;
 use grdr_model::CodedError;
 use grdr_server_config::dir_lock;
-use grdr_server_config::state_layout::{
-    self, DEPLOYMENT_ID_FILE, EntryKind, LayoutEntry, OUTBOX_JOBS_FILE, OUTBOX_OPERATOR_TABLES,
-};
+use grdr_server_config::state_layout::{self, DEPLOYMENT_ID_FILE, EntryKind, LayoutEntry};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::fs_safe;
-use crate::server_migrate::{
-    CODE_MIGRATE_OUTBOX_NOT_EMPTY, CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_SOURCE_RUNNING,
-};
+use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_SOURCE_RUNNING};
 
 /// The embedded entries present in the source directory, checked before anything moves.
 pub(super) struct SourceInventory {
@@ -33,8 +29,8 @@ impl SourceInventory {
     }
 }
 
-/// Lists the source directory, refusing anything the server does not own, a running server
-/// and an outbox this release cannot move.
+/// Lists the source directory, refusing anything the server does not own and a running
+/// server.
 pub(super) fn inspect_source(dir: &Path) -> Result<SourceInventory, CodedError> {
     fs_safe::reject_symlinks_on_existing_prefixes(dir)
         .map_err(|e| invalid(format!("Refused source directory: {e}")))?;
@@ -93,9 +89,6 @@ pub(super) fn inspect_source(dir: &Path) -> Result<SourceInventory, CodedError> 
         }
     }
     refuse_running_server(dir)?;
-    if let Some(outbox) = inventory.path_of(OUTBOX_JOBS_FILE) {
-        refuse_outbox_state(outbox)?;
-    }
     Ok(inventory)
 }
 
@@ -127,35 +120,6 @@ fn refuse_running_server(dir: &Path) -> Result<(), CodedError> {
         ));
     }
     Ok(())
-}
-
-fn refuse_outbox_state(outbox: &Path) -> Result<(), CodedError> {
-    let conn = open_sqlite_readonly(outbox)?;
-    let mut held = Vec::new();
-    for table in OUTBOX_OPERATOR_TABLES {
-        if !table_exists(&conn, table)? {
-            continue;
-        }
-        let rows: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
-                r.get(0)
-            })
-            .map_err(migrate_sql_err)?;
-        if rows > 0 {
-            held.push(format!("{table}: {rows}"));
-        }
-    }
-    if held.is_empty() {
-        return Ok(());
-    }
-    Err(CodedError::new(
-        CODE_MIGRATE_OUTBOX_NOT_EMPTY,
-        format!(
-            "The export outbox still holds destinations, dead letters or egress settings ({}); a cluster keeps its outbox in PostgreSQL and this release cannot move them.",
-            held.join(", ")
-        ),
-        "Note each export destination's settings, delete the destinations and resolve their dead letters, migrate, then add the destinations again on the cluster.",
-    ))
 }
 
 pub(super) fn table_exists(conn: &Connection, table: &str) -> Result<bool, CodedError> {

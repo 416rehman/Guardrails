@@ -350,3 +350,20 @@ fn outbox_pruning_advances_acknowledged_cursors_past_an_expired_gap() {
         cursor
     );
 }
+
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
+fn sealed_outbox_import_keeps_the_port_contract() {
+    let db = std::sync::Arc::new(runtime_store().unwrap());
+    let import = grdr_rel_postgres::SealedOutboxImport::new(
+        db,
+        grdr_rel_postgres::OutboxSeal::new(grdr_crypto::AeadKey::from_bytes([3; 32])),
+    );
+    let ticks = jiff::Timestamp::now().as_nanosecond();
+    grdr_ports_testkit::assert_outbox_import_port_contract(
+        &import,
+        &format!("org-pg-import-a-{ticks}"),
+        &format!("org-pg-import-b-{ticks}"),
+    )
+    .unwrap();
+}

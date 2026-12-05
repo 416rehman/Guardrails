@@ -31,6 +31,7 @@ grdr-crypto = { workspace = true }
 grdr-egress = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-jobs = { workspace = true }
+grdr-identity = { workspace = true }
 grdr-integrations = { workspace = true }
 grdr-llm-proto = { workspace = true }
 grdr-model = { workspace = true }

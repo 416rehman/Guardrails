@@ -16,6 +16,7 @@ pub mod fs;
 pub mod hunt_sql;
 pub mod jobs;
 pub mod keys;
+pub mod outbox;
 pub mod relational;
 pub mod schema_migration;
 mod schema_steps;
@@ -74,6 +75,7 @@ pub use keys::{
     CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
     KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret,
 };
+pub use outbox::{OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort, OutboxSnapshot};
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, PolicyRepo,
     RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord, UserRepo,

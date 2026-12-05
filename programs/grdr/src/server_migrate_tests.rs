@@ -28,6 +28,9 @@ use jiff::Timestamp;
 
 use super::*;
 
+#[path = "server_migrate_outbox_tests.rs"]
+mod outbox_tests;
+
 const ORG: &str = "org-embedded";
 const STATE_FILES: &[(&str, &[u8])] = &[
     ("signing.key", b"signing-key-bytes"),
@@ -74,6 +77,7 @@ impl Fixture {
             nats_url: Some("tls://127.0.0.1:1"),
             nats_credentials: None,
             ca_pem: None,
+            outbox_key_file: None,
             dry_run: false,
             resume: false,
         }
@@ -290,6 +294,7 @@ fn offline_with(bus: Option<NatsJetStreamBus>) -> Targets {
         PostgresRelationalStore::open_offline().unwrap(),
         Arc::new(MemoryJobJournal::default()),
         bus,
+        None,
     )
 }
 
@@ -362,7 +367,7 @@ fn migrate_fails_preflight_on_unreachable_database_without_writing() {
 }
 
 #[test]
-fn migrate_refuses_unknown_entries_a_running_server_and_outbox_state() {
+fn migrate_refuses_unknown_entries_and_a_running_server() {
     let fx = Fixture::new("source");
     std::fs::write(fx.src.join("notes.txt"), b"mine").unwrap();
     let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
@@ -375,16 +380,6 @@ fn migrate_refuses_unknown_entries_a_running_server_and_outbox_state() {
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_RUNNING, "{err:?}");
     drop(running);
 
-    let outbox = rusqlite::Connection::open(fx.src.join("outbox-jobs.sqlite3")).unwrap();
-    outbox
-        .execute_batch(
-            "CREATE TABLE outbox_destination (id TEXT PRIMARY KEY);
-             INSERT INTO outbox_destination VALUES ('splunk');",
-        )
-        .unwrap();
-    drop(outbox);
-    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
-    assert_eq!(err.code, CODE_MIGRATE_OUTBOX_NOT_EMPTY, "{err:?}");
     assert!(!fx.bucket.exists());
 }
 
@@ -737,6 +732,7 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
         leases: pg.clone(),
         relational: pg,
         bus: None,
+        outbox: None,
     };
     let fx = Fixture::new("live");
     let catalogue = fx.src.join("lake-catalogue.sqlite3");

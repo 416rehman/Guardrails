@@ -7,6 +7,7 @@
 
 pub mod dir_lock;
 mod io;
+pub mod outbox_keystore;
 mod public_url;
 pub mod render;
 mod schema;
