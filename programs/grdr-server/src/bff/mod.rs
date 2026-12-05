@@ -326,7 +326,7 @@ impl IntoResponse for Error {
             Self::BootstrapExpired => (
                 StatusCode::UNAUTHORIZED,
                 bootstrap::CODE_BOOTSTRAP_TOKEN,
-                "The bootstrap token has expired. Restart the server to issue a new one.",
+                "The bootstrap token has expired. The server issues a new one shortly; read the token again.",
             ),
             Self::Forbidden => (
                 StatusCode::FORBIDDEN,

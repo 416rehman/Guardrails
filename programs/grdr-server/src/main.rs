@@ -494,6 +494,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(operator) = &browser.operator {
+        operator.start_bootstrap_worker();
+    }
     security.bff = browser.operator;
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),

@@ -59,6 +59,7 @@ pub struct ServerOperatorLimits {
     pub rollback_circuit_breaker_pct: u32,
     pub boot_file_max_bytes: u64,
     pub bootstrap_ttl_s: u64,
+    pub bootstrap_holder_lease_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

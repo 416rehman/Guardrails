@@ -401,3 +401,184 @@ fn only_a_loopback_listener_without_a_state_directory_prints_the_token() {
         ));
     }
 }
+
+fn lapse_lease(bff: &Bff) {
+    let record = bff.kv.get::<Bootstrap>(bff.realm, SLOT).unwrap().unwrap();
+    let Bootstrap::Available {
+        digest,
+        expires_at,
+        holder: Some(holder),
+    } = record.value
+    else {
+        panic!("a replica holds the open token");
+    };
+    let lapsed = Bootstrap::Available {
+        digest,
+        expires_at,
+        holder: Some(Holder {
+            lease_until: Timestamp::now().as_second(),
+            ..holder
+        }),
+    };
+    bff.kv
+        .put(bff.realm, SLOT, Expect::Version(record.version), &lapsed)
+        .unwrap();
+}
+
+fn lease_until(bff: &Bff) -> i64 {
+    match bff
+        .kv
+        .get::<Bootstrap>(bff.realm, SLOT)
+        .unwrap()
+        .unwrap()
+        .value
+    {
+        Bootstrap::Available {
+            holder: Some(holder),
+            ..
+        } => holder.lease_until,
+        _ => panic!("a replica holds the open token"),
+    }
+}
+
+fn tended(bff: &Bff, seen: &mut Option<String>) -> Option<Notice> {
+    match lease::tend(bff, seen).unwrap() {
+        lease::Tended::Open(notice) => notice,
+        lease::Tended::Enrolled => panic!("the token is still open"),
+    }
+}
+
+async fn register(router: &Router, token: &str) -> Response {
+    let response = start(router, token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = flow_cookie(&response);
+    let challenge: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+    let credential = SoftPasskey::generate().registration_json(
+        challenge["options"]["publicKey"]["challenge"]
+            .as_str()
+            .unwrap(),
+        OPERATOR,
+        &format!("https://{OPERATOR}"),
+    );
+    post(
+        router,
+        "/auth/operator/bootstrap/finish",
+        &cookie,
+        json!({ "id": challenge["id"], "credential": credential }),
+    )
+    .await
+}
+
+#[test]
+fn the_holder_renews_its_lease_and_other_replicas_leave_the_token_alone() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(shows_file(&pod_a));
+    let token = file_token(&dir_a.token_file());
+    lapse_lease(&pod_a);
+    let lapsed = lease_until(&pod_a);
+
+    let (mut seen_a, mut seen_b) = (None, None);
+    assert!(tended(&pod_a, &mut seen_a).is_none());
+    assert!(lease_until(&pod_a) > lapsed);
+    assert!(tended(&pod_b, &mut seen_b).is_none());
+    assert!(!dir_b.token_file().exists());
+    assert_eq!(file_token(&dir_a.token_file()), token);
+}
+
+#[test]
+fn a_running_replica_takes_over_a_token_whose_holder_is_gone() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(shows_file(&pod_a));
+    let first = file_token(&dir_a.token_file());
+    let (mut seen_a, mut seen_b) = (None, None);
+    assert!(tended(&pod_a, &mut seen_a).is_none());
+    assert!(tended(&pod_b, &mut seen_b).is_none());
+
+    lapse_lease(&pod_a);
+    assert!(matches!(
+        tended(&pod_b, &mut seen_b),
+        Some(Notice::File { path, .. }) if path == dir_b.token_file()
+    ));
+    let second = file_token(&dir_b.token_file());
+    assert_ne!(first, second);
+
+    assert!(matches!(
+        tended(&pod_a, &mut seen_a),
+        Some(Notice::Replica { host, .. }) if host == "pod-b"
+    ));
+    assert!(!dir_a.token_file().exists());
+    assert!(tended(&pod_a, &mut seen_a).is_none());
+    assert_eq!(file_token(&dir_b.token_file()), second);
+}
+
+#[test]
+fn a_replica_started_after_the_holder_lease_lapsed_reissues_the_token() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    assert!(shows_file(&pod_a));
+    let first = file_token(&dir_a.token_file());
+    lapse_lease(&pod_a);
+
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(shows_file(&pod_b));
+    assert_ne!(file_token(&dir_b.token_file()), first);
+    assert_eq!(names_replica(&pod_a), "pod-b");
+    assert!(!dir_a.token_file().exists());
+}
+
+#[test]
+fn a_running_server_reissues_an_expired_or_deleted_token() {
+    let dir = TempDir::new();
+    let path = dir.token_file();
+    let (_app, bff) = operator(Delivery::LocalFile(path.clone()));
+    assert!(shows_file(&bff));
+    let first = file_token(&path);
+    let mut seen = None;
+    assert!(tended(&bff, &mut seen).is_none());
+    assert_eq!(file_token(&path), first);
+
+    expire(&bff);
+    assert!(matches!(tended(&bff, &mut seen), Some(Notice::File { .. })));
+    let second = file_token(&path);
+    assert_ne!(first, second);
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(tended(&bff, &mut seen), Some(Notice::File { .. })));
+    assert_ne!(file_token(&path), second);
+}
+
+#[test]
+fn an_expired_token_is_not_offered_for_sign_in() {
+    let (_app, bff) = operator(Delivery::Terminal);
+    terminal_token(&bff);
+    assert_eq!(availability(&bff).unwrap(), (true, false));
+    expire(&bff);
+    assert_eq!(availability(&bff).unwrap(), (false, false));
+}
+
+#[tokio::test]
+async fn the_holder_removes_its_token_file_after_another_replica_registers() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(shows_file(&pod_a));
+    let mut seen_a = None;
+    assert!(tended(&pod_a, &mut seen_a).is_none());
+
+    let router = operator_router(app, &pod_b);
+    let response = register(&router, &file_token(&dir_a.token_file())).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(dir_a.token_file().exists());
+
+    assert!(matches!(
+        lease::tend(&pod_a, &mut seen_a).unwrap(),
+        lease::Tended::Enrolled
+    ));
+    assert!(!dir_a.token_file().exists());
+    assert_eq!(availability(&pod_a).unwrap(), (false, true));
+}

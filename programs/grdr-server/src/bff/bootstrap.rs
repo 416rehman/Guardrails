@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "bootstrap_lease.rs"]
+mod lease;
+
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -35,9 +38,16 @@ enum Bootstrap {
         digest: String,
         expires_at: i64,
         /// The replica holding the token file, when several share the store.
-        holder: Option<String>,
+        holder: Option<Holder>,
     },
     Enrolled(Box<Passkey>),
+}
+
+/// A replica that stops renewing its lease is treated as gone, so another one reissues.
+#[derive(Deserialize, Serialize)]
+struct Holder {
+    host: String,
+    lease_until: i64,
 }
 
 #[derive(Deserialize)]
@@ -77,7 +87,7 @@ pub(crate) fn initialize(bff: &Bff) -> Result<Option<Notice>, Error> {
                     expires_at,
                     holder,
                 },
-        }) => match locate(delivery, &digest, expires_at, holder.as_deref())? {
+        }) => match locate(delivery, &digest, expires_at, holder.as_ref())? {
             Located::Readable(notice) => return Ok(Some(notice)),
             Located::Shown => return Ok(None),
             Located::Lost => Expect::Version(version),
@@ -103,13 +113,26 @@ fn locate(
     delivery: &Delivery,
     digest: &str,
     expires_at: i64,
-    holder: Option<&str>,
+    holder: Option<&Holder>,
 ) -> Result<Located, Error> {
     if expired(expires_at) {
         return Ok(Located::Lost);
     }
     let expiry = Timestamp::from_second(expires_at).map_err(|_| Error::Unavailable)?;
-    Ok(delivery.locate(digest, expiry, holder))
+    let live_holder = holder
+        .filter(|holder| !expired(holder.lease_until))
+        .map(|holder| holder.host.as_str());
+    Ok(delivery.locate(digest, expiry, live_holder))
+}
+
+fn holder(bff: &Bff, delivery: &Delivery) -> Option<Holder> {
+    delivery.host().map(|host| Holder {
+        host: host.to_owned(),
+        lease_until: add_duration(
+            Timestamp::now().as_second(),
+            bff.app.limits.server.operator.bootstrap_holder_lease_s,
+        ),
+    })
 }
 
 fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice>, Error> {
@@ -121,7 +144,7 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice
     let record = Bootstrap::Available {
         digest: digest.clone(),
         expires_at,
-        holder: delivery.holder(),
+        holder: holder(bff, delivery),
     };
     let version = match bff.kv.put(bff.realm, SLOT, expect, &record) {
         Ok(version) => version,
@@ -134,7 +157,7 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice
             let undelivered = Bootstrap::Available {
                 digest,
                 expires_at: issued_at,
-                holder: delivery.holder(),
+                holder: None,
             };
             bff.kv
                 .put(bff.realm, SLOT, Expect::Version(version), &undelivered)
@@ -158,10 +181,30 @@ fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Option<Notice>, Er
     else {
         return Ok(None);
     };
-    match locate(delivery, &digest, expires_at, holder.as_deref())? {
+    match locate(delivery, &digest, expires_at, holder.as_ref())? {
         Located::Readable(notice) => Ok(Some(notice)),
         Located::Shown | Located::Lost => Ok(None),
     }
+}
+
+/// The record version while `digest` is still the live, unexpired token.
+fn open_version(bff: &Bff, digest: &str) -> Result<u64, Error> {
+    let record = read(bff)?.ok_or(Error::Invalid)?;
+    let Bootstrap::Available {
+        digest: live,
+        expires_at,
+        ..
+    } = record.value
+    else {
+        return Err(Error::Invalid);
+    };
+    if !constant_time_eq(&live, digest) {
+        return Err(Error::Invalid);
+    }
+    if expired(expires_at) {
+        return Err(Error::BootstrapExpired);
+    }
+    Ok(record.version)
 }
 
 fn expired(expires_at: i64) -> bool {
@@ -178,6 +221,7 @@ pub(super) fn availability(bff: &Bff) -> Result<(bool, bool), Error> {
         return Ok((false, false));
     }
     match read(bff)?.map(|record| record.value) {
+        Some(Bootstrap::Available { expires_at, .. }) if expired(expires_at) => Ok((false, false)),
         Some(Bootstrap::Available { .. }) | None => Ok((true, false)),
         Some(Bootstrap::Enrolled(_)) => Ok((false, true)),
     }
@@ -275,31 +319,27 @@ async fn enroll_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result<
     }
     let registration: Registration =
         bff.take_pending(&flow_key(ENROLLMENT_FLOW, &finish.id, &browser))?;
-    let record = read(&bff)?.ok_or(Error::Invalid)?;
-    let Bootstrap::Available {
-        digest, expires_at, ..
-    } = record.value
-    else {
-        return Err(Error::Invalid);
-    };
-    if !constant_time_eq(&digest, &registration.digest) {
-        return Err(Error::Invalid);
-    }
-    if expired(expires_at) {
-        return Err(Error::BootstrapExpired);
-    }
+    let version = open_version(&bff, &registration.digest)?;
     let passkey = bff
         .webauthn()?
         .finish_passkey_registration(&finish.credential, &registration.state)
         .map_err(|_| Error::Invalid)?;
-    bff.kv
-        .put(
-            bff.realm,
-            SLOT,
-            Expect::Version(record.version),
-            &Bootstrap::Enrolled(Box::new(passkey)),
-        )
-        .map_err(write_error)?;
+    let enrolled = Bootstrap::Enrolled(Box::new(passkey));
+    match bff
+        .kv
+        .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
+    {
+        Err(KvError::Mismatch { .. }) => {
+            // The holder's lease renewal moves the version without changing the token.
+            let version = open_version(&bff, &registration.digest)?;
+            bff.kv
+                .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
+                .map_err(write_error)?;
+        }
+        result => {
+            result.map_err(write_error)?;
+        }
+    }
     if let Some(delivery) = &bff.bootstrap {
         delivery.discard();
     }

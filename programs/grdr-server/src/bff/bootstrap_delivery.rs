@@ -16,9 +16,10 @@ use crate::auth::constant_time_eq;
 use crate::store::StorageBackend;
 
 use super::Error;
-use super::bootstrap::CODE_BOOTSTRAP_TOKEN;
 
 pub(super) const TOKEN_FILE: &str = "operator-bootstrap-token";
+pub(super) const CODE_BOOTSTRAP_HOST_UNKNOWN: &str = "GRDR-AUTH-0005";
+pub(super) const CODE_BOOTSTRAP_NEEDS_STATE: &str = "GRDR-AUTH-0006";
 const HOST_SOURCES: [&str; 2] = ["HOSTNAME", "COMPUTERNAME"];
 const LINUX_HOST_FILE: &str = "/proc/sys/kernel/hostname";
 
@@ -68,7 +69,7 @@ impl Delivery {
             | StorageBackend::Distributed { state_dir, .. } => {
                 let Some(host) = host else {
                     tracing::error!(
-                        code = CODE_BOOTSTRAP_TOKEN,
+                        code = CODE_BOOTSTRAP_HOST_UNKNOWN,
                         "Set HOSTNAME so replicas can name the one that holds the Operator bootstrap token"
                     );
                     return Err(Error::Invalid);
@@ -81,7 +82,7 @@ impl Delivery {
             StorageBackend::Memory if listen.ip().is_loopback() => Ok(Self::Terminal),
             StorageBackend::Memory => {
                 tracing::error!(
-                    code = CODE_BOOTSTRAP_TOKEN,
+                    code = CODE_BOOTSTRAP_NEEDS_STATE,
                     "Operator bootstrap off loopback needs --data-dir to keep its token in a private file"
                 );
                 Err(Error::Invalid)
@@ -89,11 +90,32 @@ impl Delivery {
         }
     }
 
-    /// The replica that will hold the token file, recorded so the others can name it.
-    pub(super) fn holder(&self) -> Option<String> {
+    /// This replica's name, recorded with the token it holds so the others can name it.
+    pub(super) fn host(&self) -> Option<&str> {
         match self {
-            Self::ReplicaFile { host, .. } => Some(host.clone()),
+            Self::ReplicaFile { host, .. } => Some(host),
             Self::LocalFile(_) | Self::Terminal => None,
+        }
+    }
+
+    /// Where to read a token that the replica `holder` now holds.
+    pub(super) fn elsewhere(&self, holder: String, expires_at: Timestamp) -> Option<Notice> {
+        match self {
+            Self::ReplicaFile { path, .. } => Some(Notice::Replica {
+                host: holder,
+                path: path.clone(),
+                expires_at,
+            }),
+            Self::LocalFile(_) | Self::Terminal => None,
+        }
+    }
+
+    /// Removes this server's token file unless it holds the live token `digest`.
+    pub(super) fn discard_stale(&self, digest: &str) {
+        if let Self::LocalFile(path) | Self::ReplicaFile { path, .. } = self
+            && !holds(path, digest)
+        {
+            self.discard();
         }
     }
 

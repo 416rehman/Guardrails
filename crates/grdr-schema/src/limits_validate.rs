@@ -355,6 +355,12 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         60,
         604_800,
     )?;
+    ensure_range(
+        "server.operator.bootstrap_holder_lease_s",
+        s.operator.bootstrap_holder_lease_s,
+        15,
+        3_600,
+    )?;
     Ok(())
 }
 
