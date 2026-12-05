@@ -8,7 +8,7 @@ Security and IT teams (through the browser), and contributors who change it.
 
 ## Screens
 
-The routes come from [`contracts/interface/routes.toml`](../../../contracts/interface/routes.toml): Home, First run, Users, Inventory (endpoints, agents, Model Context Protocol (MCP) servers, skills and rules, connect and device management), Sessions (graph, trace waterfall and timeline), Protect (policy rules and browser AI), Respond (including the kill switch and approvals), Coverage, Live Tester (try a rule against an action), Decision explanation (why a Verdict was given), Review queue, Compliance, Settings and privacy, Provider and Integrations. Pages are in `src/pages/`.
+The routes, the rail, each area's page row, the settings navigation, breadcrumbs and browser tab titles all come from [`contracts/interface/routes.toml`](../../../contracts/interface/routes.toml) through the generated `@grdr/i18n` route tree. The rail groups areas into Monitor (Home, Activity, Respond), Control (Protect, Inventory, Coverage), Administer (Settings) and Provider (Workbench). Today the console shows Activity's Sessions; Respond's Approvals, Review queue, Findings, Incidents and Kill switch; Protect's Rules, Browser and Test a rule; Inventory's Devices (with Add devices), Agents, MCP servers, Skills and Users; Coverage; and Settings' Privacy and Frameworks, plus Setup and the decision explanation (`/why/<receipt>`). Pages are in `src/pages/`; `src/router.tsx` maps each route id to its screen, so a route the registry renders on the web without a screen fails the type check.
 
 ## Use it
 

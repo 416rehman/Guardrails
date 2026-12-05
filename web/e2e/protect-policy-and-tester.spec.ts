@@ -73,7 +73,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await expect(page.getByRole("heading", { name: /Replay impact before promoting/ })).toHaveCount(0);
     await waitRpcsSettled();
 
-    await page.goto("/tester");
+    await page.goto("/protect/test");
     await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester initial");
 

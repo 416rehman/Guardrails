@@ -1,0 +1,12 @@
+# expect: pages sit under an area
+
+[[route]]
+id = "protect.rules.sub"
+parent = "protect.rules"
+kind = "page"
+segment = "extra"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"

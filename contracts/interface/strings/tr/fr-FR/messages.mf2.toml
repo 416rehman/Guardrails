@@ -48,75 +48,6 @@ msg = "AL3 Confiné"
 ["assurance.al4"]
 msg = "AL4 Appliqué"
 
-["console.nav.home"]
-msg = "Accueil"
-
-["console.nav.first_run"]
-msg = "Premier démarrage"
-
-["console.nav.users"]
-msg = "Utilisateurs"
-
-["console.nav.inventory"]
-msg = "Inventaire"
-
-["console.nav.sessions"]
-msg = "Sessions"
-
-["console.nav.protect"]
-msg = "Protection"
-
-["console.nav.review"]
-msg = "File d'examen"
-
-["console.nav.respond"]
-msg = "Réponse"
-
-["console.nav.why"]
-msg = "Explication"
-
-["console.nav.compliance"]
-msg = "Conformité"
-
-["console.nav.settings"]
-msg = "Paramètres"
-
-["console.nav.provider"]
-msg = "Fournisseur"
-
-["console.nav.coverage"]
-msg = "Couverture"
-
-["console.nav.tester"]
-msg = "Testeur en direct"
-
-["console.nav.integrations"]
-msg = "Intégrations"
-
-["operator.nav.overview"]
-msg = "Vue d'ensemble"
-
-["operator.nav.health"]
-msg = "Santé"
-
-["operator.nav.settings"]
-msg = "Paramètres"
-
-["operator.nav.upgrades"]
-msg = "Mises à niveau"
-
-["operator.nav.orgs"]
-msg = "Organisations"
-
-["operator.nav.keys"]
-msg = "Clés"
-
-["operator.nav.backups"]
-msg = "Sauvegardes"
-
-["operator.nav.audit"]
-msg = "Journal d'audit"
-
 ["common.count.sandboxed_devices"]
 msg = '''
 .input {$count :number}
@@ -162,3 +93,51 @@ msg = "Fermer {$title}"
 
 ["kit.quoted.bidi_badge"]
 msg = "Bidi retiré"
+
+["route.home"]
+msg = "Accueil"
+
+["route.inventory.users"]
+msg = "Utilisateurs"
+
+["route.inventory"]
+msg = "Inventaire"
+
+["route.tab.sessions"]
+msg = "Sessions"
+
+["route.protect"]
+msg = "Protection"
+
+["route.respond.review_queue"]
+msg = "File d'examen"
+
+["route.respond"]
+msg = "Réponse"
+
+["route.coverage"]
+msg = "Couverture"
+
+["route.integrations"]
+msg = "Intégrations"
+
+["operator.route.overview"]
+msg = "Vue d'ensemble"
+
+["operator.route.health"]
+msg = "Santé"
+
+["operator.route.settings"]
+msg = "Paramètres"
+
+["operator.route.upgrades"]
+msg = "Mises à niveau"
+
+["operator.route.organisations"]
+msg = "Organisations"
+
+["operator.route.keys"]
+msg = "Clés"
+
+["operator.route.backups"]
+msg = "Sauvegardes"

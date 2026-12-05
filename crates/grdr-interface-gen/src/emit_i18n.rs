@@ -126,38 +126,6 @@ pub fn render_i18n_generated_ts(bundle: &InterfaceBundle) -> String {
     }
     out.push_str("] as const;\n\n");
 
-    out.push_str("export const INTERFACE_ROUTES = [\n");
-    for route in &bundle.routes {
-        let scopes: Vec<String> = route.scopes.iter().map(|s| ts_str(s)).collect();
-        let _ = writeln!(
-            out,
-            "  {{ id: {}, titleKey: {}, iconKey: {}, area: {}, scopes: [{}], requires: {}, path: {}, shellNav: {} }},",
-            ts_str(&route.id),
-            ts_str(&route.title),
-            ts_str(&route.icon),
-            ts_str(&route.area),
-            scopes.join(", "),
-            ts_str(&route.requires),
-            ts_str(&route.path),
-            route.shell_nav,
-        );
-    }
-    out.push_str("] as const;\n\n");
-
-    out.push_str("export type InterfaceRouteId = (typeof INTERFACE_ROUTES)[number][\"id\"];\n");
-    out.push_str(
-        "export type AllConsoleRouteId = Extract<(typeof INTERFACE_ROUTES)[number], { area: \"console\" }>[\"id\"];\n",
-    );
-    out.push_str(
-        "export type ConsoleRouteId = Extract<(typeof INTERFACE_ROUTES)[number], { area: \"console\"; shellNav: true }>[\"id\"];\n",
-    );
-    out.push_str(
-        "export type AllOperatorRouteId = Extract<(typeof INTERFACE_ROUTES)[number], { area: \"operator\" }>[\"id\"];\n",
-    );
-    out.push_str(
-        "export type OperatorRouteId = Extract<(typeof INTERFACE_ROUTES)[number], { area: \"operator\"; shellNav: true }>[\"id\"];\n\n",
-    );
-
     out.push_str("export const MESSAGES = {\n");
     for msg in &bundle.messages {
         let _ = writeln!(out, "  {}: {},", ts_str(&msg.id), ts_str(&msg.msg));

@@ -1756,6 +1756,7 @@ dependencies = [
  "grdr-server-config",
  "grdr-store-local",
  "grdr-strings",
+ "grdr-ui-model",
  "grdr-update",
  "grdr-wire",
  "jiff 1.1.0",
@@ -2872,6 +2873,7 @@ dependencies = [
  "grdr-wire",
  "jiff 1.1.0",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
