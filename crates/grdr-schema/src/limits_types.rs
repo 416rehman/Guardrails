@@ -237,6 +237,8 @@ pub struct EndpointEnrolmentLimits {
     pub credential_file_max_bytes: u64,
     pub audit_scan_max_bytes: u64,
     pub verify_timeout_ms: u64,
+    pub state_reset_request_ttl_s: u64,
+    pub state_reset_request_max_future_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -4,23 +4,51 @@
 
 //! Device snapshot sealing key resolution and fail-closed recovery bootstrap.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use grdr_crypto::{KeyFileScope, SigningKeypair};
+use grdr_crypto::{AeadKey, KeyFileScope, SigningKeypair};
 use grdr_identity::{SnapshotSealingRequest, resolve_snapshot_sealing_key};
+use grdr_model::KillSwitchState;
 use grdr_store_local::{
-    LocalStore, PersistedDaemonSnapshot, SnapshotSealConfig, StoreError, has_sealed_state_or_hwm,
+    LocalStore, PersistedDaemonSnapshot, PersistedSnapshotState, SNAPSHOT_SCHEMA_VERSION,
+    SnapshotSealConfig, StoreError, persisted_snapshot_state,
 };
 
-use crate::dir_guard::scrub_p8_text;
+use crate::brand::platform_hostname;
+use crate::dir_guard::{derive_device_id, scrub_p8_text};
+use crate::engine_snapshot::ENGINE_SNAPSHOT_HWM_FILE;
 
 pub(crate) const CODE_DAEM_SAFE_RECOVERY: &str = "GRDR-DAEM-0012";
 
-const SNAPSHOT_DIR_NAME: &str = "snapshot-store";
-const SNAPSHOT_FILE_NAME: &str = "state.json";
-const SNAPSHOT_KEYSTORE_DIR: &str = "snapshot-keystore";
-const SNAPSHOT_FALLBACK_KEY_FILE: &str = "snapshot-sealing.key";
-const SNAPSHOT_HWM_FILE: &str = "daemon-snapshot-hwm.sig";
+pub(crate) const SNAPSHOT_DIR_NAME: &str = "snapshot-store";
+pub(crate) const SNAPSHOT_FILE_NAME: &str = "state.json";
+pub(crate) const SNAPSHOT_HWM_FILE: &str = "daemon-snapshot-hwm.sig";
+pub(crate) const AUDIT_CHECKPOINT_FILE: &str = "audit.checkpoint";
+pub(crate) const RECORDER_FILE: &str = "recorder.db";
+pub(crate) const DAEMON_SIGNING_KEY_FILE: &str = "daemon-signing.key";
+pub(crate) const SNAPSHOT_KEYSTORE_DIR: &str = "snapshot-keystore";
+pub(crate) const SNAPSHOT_FALLBACK_KEY_FILE: &str = "snapshot-sealing.key";
+const STORE_EPOCH_FILE: &str = "store.epoch";
+const RESET_HINT: &str = "to discard the saved state and start over, stop the daemon and run `grdr-daemon --reset-state`";
+
+/// Why the sealed daemon state could not be opened.
+#[derive(Debug)]
+pub(crate) enum SnapshotOpenError {
+    /// Nothing shows the daemon has saved state here, and the start could not check its files,
+    /// create its sealing key or seal its first snapshot. Nothing was saved, so the start fails
+    /// and is retried instead of entering safe recovery.
+    FirstStart(StoreError),
+    /// Saved state exists, or was deleted, and cannot be verified.
+    SavedState(StoreError),
+}
+
+impl std::fmt::Display for SnapshotOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FirstStart(err) | Self::SavedState(err) => err.fmt(f),
+        }
+    }
+}
 
 pub(crate) struct RecoveryDetails {
     pub(crate) code: &'static str,
@@ -29,50 +57,175 @@ pub(crate) struct RecoveryDetails {
     pub(crate) summary: String,
 }
 
+/// Opens the sealed daemon state. A first start seals an empty snapshot before it returns, so
+/// every later start finds sealed state; state missing on a device that has run before is refused.
 pub(crate) fn open_daemon_snapshot_store(
     data_dir: &Path,
+    state_dir: &Path,
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
     read_only: bool,
-) -> Result<LocalStore, StoreError> {
-    let snap_dir = data_dir.join(SNAPSHOT_DIR_NAME);
-    let snapshot_path = snap_dir.join(SNAPSHOT_FILE_NAME);
-    let hwm_path = data_dir.join(SNAPSHOT_HWM_FILE);
-    let vault_dir = data_dir.join(SNAPSHOT_KEYSTORE_DIR);
-    let fallback_key_path = data_dir.join(SNAPSHOT_FALLBACK_KEY_FILE);
-    let seal_key_id = format!("snapshot-seal-{}", signing_key.key_id());
+) -> Result<LocalStore, SnapshotOpenError> {
+    use SnapshotOpenError::{FirstStart, SavedState};
+    let snapshot_path = data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME);
+    let persisted =
+        match persisted_snapshot_state(&snapshot_path, &data_dir.join(SNAPSHOT_HWM_FILE)) {
+            Ok(persisted) => persisted,
+            Err(err) => {
+                return Err(match prior_run_evidence(data_dir, state_dir) {
+                    Ok(Some(_)) => SavedState(err),
+                    _ => FirstStart(err),
+                });
+            }
+        };
+    if persisted == PersistedSnapshotState::Missing {
+        match prior_run_evidence(data_dir, state_dir) {
+            Ok(None) => {}
+            Ok(Some(evidence)) => {
+                return Err(SavedState(StoreError::Rollback(format!(
+                    "sealed snapshot and its high-water mark are missing on a device that has run before ({evidence} remains)"
+                ))));
+            }
+            Err(err) => return Err(FirstStart(err)),
+        }
+    }
+    let first_start = persisted == PersistedSnapshotState::Missing && !read_only;
+    let classify = |err| {
+        if first_start {
+            FirstStart(err)
+        } else {
+            SavedState(err)
+        }
+    };
+    let sealing_key =
+        resolve_sealing_key(data_dir, signing_key, key_scope, first_start).map_err(classify)?;
+    if persisted == PersistedSnapshotState::Sealed && sealing_key.is_none() {
+        return Err(SavedState(StoreError::Key(
+            "snapshot sealing key missing for existing sealed snapshot".to_owned(),
+        )));
+    }
+    let store = open_store(data_dir, signing_key, sealing_key, read_only).map_err(classify)?;
+    if first_start {
+        store
+            .save_snapshot(&first_start_snapshot(signing_key, None))
+            .map_err(FirstStart)?;
+    }
+    Ok(store)
+}
 
-    let sealed_or_hwm = has_sealed_state_or_hwm(&snapshot_path, &hwm_path)?;
-    let create_if_missing = !read_only && !sealed_or_hwm;
-    let sealing_key = resolve_snapshot_sealing_key(SnapshotSealingRequest {
-        vault_dir: &vault_dir,
-        fallback_key_path: &fallback_key_path,
+/// Seals an empty snapshot that records `reset_id` in a store whose saved state the caller has
+/// moved aside, raising the store epoch to at least `min_epoch`.
+pub(crate) fn seal_fresh_daemon_state(
+    store: &LocalStore,
+    signing_key: &SigningKeypair,
+    min_epoch: u64,
+    reset_id: &str,
+) -> Result<(), StoreError> {
+    store.raise_epoch_to(min_epoch)?;
+    store.save_snapshot(&first_start_snapshot(
+        signing_key,
+        Some(reset_id.to_owned()),
+    ))
+}
+
+/// Names the first file still on disk that the daemon writes only after its first sealed snapshot
+/// (a first start that cannot seal fails before writing any of them). A file that cannot be
+/// checked is an error only when none of the others is found.
+fn prior_run_evidence(
+    data_dir: &Path,
+    state_dir: &Path,
+) -> Result<Option<&'static str>, StoreError> {
+    let candidates: [(PathBuf, &'static str); 4] = [
+        (
+            data_dir.join(SNAPSHOT_DIR_NAME).join(STORE_EPOCH_FILE),
+            STORE_EPOCH_FILE,
+        ),
+        (data_dir.join(RECORDER_FILE), RECORDER_FILE),
+        (
+            data_dir.join(ENGINE_SNAPSHOT_HWM_FILE),
+            ENGINE_SNAPSHOT_HWM_FILE,
+        ),
+        (state_dir.join(AUDIT_CHECKPOINT_FILE), AUDIT_CHECKPOINT_FILE),
+    ];
+    let mut unchecked = None;
+    for (path, label) in candidates {
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(Some(label)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                unchecked.get_or_insert(StoreError::Io {
+                    path: label.to_owned(),
+                    detail: err.to_string(),
+                });
+            }
+        }
+    }
+    unchecked.map_or(Ok(None), Err)
+}
+
+pub(crate) fn resolve_sealing_key(
+    data_dir: &Path,
+    signing_key: &SigningKeypair,
+    key_scope: KeyFileScope,
+    create_if_missing: bool,
+) -> Result<Option<AeadKey>, StoreError> {
+    let seal_key_id = format!("snapshot-seal-{}", signing_key.key_id());
+    resolve_snapshot_sealing_key(SnapshotSealingRequest {
+        vault_dir: &data_dir.join(SNAPSHOT_KEYSTORE_DIR),
+        fallback_key_path: &data_dir.join(SNAPSHOT_FALLBACK_KEY_FILE),
         key_id: &seal_key_id,
         key_scope,
         create_if_missing,
     })
-    .map_err(|e| StoreError::Key(e.to_string()))?;
+    .map(|resolved| resolved.map(|resolved| resolved.key))
+    .map_err(|e| StoreError::Key(e.to_string()))
+}
 
-    if sealing_key.is_none() && sealed_or_hwm {
-        return Err(StoreError::SealInvalid(
-            "snapshot sealing key missing for existing sealed snapshot".to_owned(),
-        ));
-    }
-
+pub(crate) fn open_store(
+    data_dir: &Path,
+    signing_key: &SigningKeypair,
+    sealing_key: Option<AeadKey>,
+    read_only: bool,
+) -> Result<LocalStore, StoreError> {
     LocalStore::open_sealed(
-        snap_dir,
+        data_dir.join(SNAPSHOT_DIR_NAME),
         SnapshotSealConfig {
-            sealing_key: sealing_key.map(|resolved| resolved.key),
+            sealing_key,
             signing_key: signing_key.clone(),
-            hwm_path,
+            hwm_path: data_dir.join(SNAPSHOT_HWM_FILE),
             read_only,
-            allow_unsealed_upgrade: !read_only,
         },
     )
 }
 
+fn first_start_snapshot(
+    signing_key: &SigningKeypair,
+    last_state_reset_id: Option<String>,
+) -> PersistedDaemonSnapshot {
+    PersistedDaemonSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        device_id: derive_device_id(signing_key),
+        hostname: platform_hostname(),
+        packs: Vec::new(),
+        grants: Vec::new(),
+        approvals: Vec::new(),
+        approval_streaks: Default::default(),
+        revoked_grant_ids: Vec::new(),
+        trusted_keys: Vec::new(),
+        operator_pins: Vec::new(),
+        kill_switch: KillSwitchState::Inactive,
+        attempts: Vec::new(),
+        receipts: Vec::new(),
+        pending_attempts: Vec::new(),
+        pending_receipts: Vec::new(),
+        last_checkin_server_s: None,
+        last_state_reset_id,
+    }
+}
+
 pub(crate) fn load_daemon_snapshot_or_recover(
     data_dir: &Path,
+    state_dir: &Path,
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
 ) -> Result<
@@ -83,7 +236,7 @@ pub(crate) fn load_daemon_snapshot_or_recover(
     ),
     String,
 > {
-    match open_daemon_snapshot_store(data_dir, signing_key, key_scope, false) {
+    match open_daemon_snapshot_store(data_dir, state_dir, signing_key, key_scope, false) {
         Ok(store) => match store.load_snapshot() {
             Ok(snap) => Ok((store, snap, None)),
             Err(err) => {
@@ -98,18 +251,13 @@ pub(crate) fn load_daemon_snapshot_or_recover(
                 Ok((store, None, Some(recovery)))
             }
         },
-        Err(err) => {
-            let store = LocalStore::open_sealed(
-                data_dir.join(SNAPSHOT_DIR_NAME),
-                SnapshotSealConfig {
-                    sealing_key: None,
-                    signing_key: signing_key.clone(),
-                    hwm_path: data_dir.join(SNAPSHOT_HWM_FILE),
-                    read_only: true,
-                    allow_unsealed_upgrade: false,
-                },
-            )
-            .map_err(|open_err| format!("{CODE_DAEM_SAFE_RECOVERY}: {open_err}"))?;
+        Err(SnapshotOpenError::FirstStart(err)) => Err(format!(
+            "GRDR-DAEM-0001: start without saved state: {}; nothing was saved, so the next start tries again",
+            scrub_p8_text(&err.to_string())
+        )),
+        Err(SnapshotOpenError::SavedState(err)) => {
+            let store = open_store(data_dir, signing_key, None, true)
+                .map_err(|open_err| format!("{CODE_DAEM_SAFE_RECOVERY}: {open_err}"))?;
             let recovery = build_recovery_details(&err);
             tracing::error!(
                 recovery_code = recovery.code,
@@ -125,7 +273,7 @@ pub(crate) fn load_daemon_snapshot_or_recover(
 
 fn build_recovery_details(err: &StoreError) -> RecoveryDetails {
     let snapshot_code = err.code();
-    let detail = scrub_p8_text(&err.to_string());
+    let detail = format!("{}; {RESET_HINT}", scrub_p8_text(&err.to_string()));
     let summary = format!(
         "{CODE_DAEM_SAFE_RECOVERY}: safe-recovery ({snapshot_code}): {detail}; running fail-closed floor without stale persisted trust"
     );
@@ -136,3 +284,7 @@ fn build_recovery_details(err: &StoreError) -> RecoveryDetails {
         summary,
     }
 }
+
+#[cfg(test)]
+#[path = "snapshot_custody_tests.rs"]
+pub(crate) mod tests;

@@ -56,6 +56,10 @@ record_max_bytes = 65536
 credential_file_max_bytes = 65536
 audit_scan_max_bytes = 16777216
 verify_timeout_ms = 15000
+# How long a daemon state reset request stays valid after it is written.
+state_reset_request_ttl_s = 86400
+# How far ahead of the daemon clock a state reset request may be dated (clock correction).
+state_reset_request_max_future_s = 300
 
 [endpoint.prompts]
 median_per_dev_day = 3
