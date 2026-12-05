@@ -288,6 +288,8 @@ GRDR-HOOK-0002 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan
 GRDR-HOOK-0003 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0004 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0005 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
+GRDR-HOOK-0006 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
+GRDR-HOOK-0007 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
@@ -388,6 +390,8 @@ GRDR-NATS-0001 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/con
 GRDR-NATS-0002 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0003 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0004 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
+GRDR-OPERATOR-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/store/operator_realm_ledger.rs" }
+GRDR-OPERATOR-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/store/surfaces_operator_ops.rs" }
 GRDR-PEER-0001 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
 GRDR-PEER-0002 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
 GRDR-PEER-0003 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
@@ -457,6 +461,7 @@ GRDR-RUN-0003 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0004 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0005 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0006 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
+GRDR-RUN-0007 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-SAAS-0001 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }
 GRDR-SAAS-0002 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }
 GRDR-SAAS-0003 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }

@@ -33,7 +33,7 @@ use grdr_hook::floor_fallback::evaluate_signed_floor_fallback;
 use grdr_hook::ipc_client::evaluate_against_daemon_or_floor;
 use grdr_hook::json_scan::scan_hook_json;
 use grdr_hook::offline_spool::{
-    HOOK_OFFLINE_SPOOL_CAP_BYTES, active_handover_remaining_ms, enqueue_offline_metadata,
+    active_handover_remaining_ms, enqueue_offline_metadata, hook_offline_spool_cap_bytes,
 };
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -126,7 +126,7 @@ fn run_fail_closed_check() -> Result<(), Box<dyn Error>> {
     for bad_input in [
         &b""[..],
         &b"{not-json"[..],
-        &b"{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":1}}}}}"[..],
+        format!(r#"{{"tool_name":"Bash","command":"id","x":{}1{}}}"#, "[".repeat(17), "]".repeat(17)).as_bytes(),
         br#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"\uD83D"}}"#,
     ] {
         let mut child = Command::new(exe)
@@ -673,13 +673,13 @@ fn run_spool_rotation_and_handover_checks() -> Result<(), Box<dyn Error>> {
         "valid handover remaining ms",
     )?;
 
+    let cap_bytes = hook_offline_spool_cap_bytes()?;
     let mut seed = Vec::with_capacity(
-        usize::try_from(HOOK_OFFLINE_SPOOL_CAP_BYTES.saturating_sub(128))
-            .unwrap_or(4 * 1024 * 1024),
+        usize::try_from(cap_bytes.saturating_sub(128)).unwrap_or(4 * 1024 * 1024),
     );
     let sample = b"{\"ts_ms\":1,\"agent\":\"claude\",\"session_sha\":\"00\",\"target_sha\":\"11\",\"verdict\":\"allow\",\"reason\":\"ok\"}\n";
     while u64::try_from(seed.len().saturating_add(sample.len())).unwrap_or(u64::MAX)
-        < HOOK_OFFLINE_SPOOL_CAP_BYTES.saturating_sub(10)
+        < cap_bytes.saturating_sub(10)
     {
         seed.extend_from_slice(sample);
     }
@@ -694,7 +694,7 @@ fn run_spool_rotation_and_handover_checks() -> Result<(), Box<dyn Error>> {
         "connect failed https://secret.example/path \"rm -rf /\"",
         42,
     )?;
-    if rot.total_bytes >= HOOK_OFFLINE_SPOOL_CAP_BYTES || rot.dropped_count == 0 {
+    if rot.total_bytes >= cap_bytes || rot.dropped_count == 0 {
         return Err(format!("rotation invariant failed: {rot:?}").into());
     }
     let body = fs::read_to_string(&rot.path)?;
@@ -1666,4 +1666,89 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
     );
     assert!(err.is_err());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hook_bound_pre_event_never_takes_the_post_action_offline_allow() {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let state_dir = temp_state_dir("bound-phase").expect("temp dir");
+    let missing_sock = if cfg!(windows) {
+        r"\\.\pipe\grdr-nonexistent-phase-9992".to_string()
+    } else {
+        state_dir
+            .join("missing.sock")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let post_payload = br#"{"hook_event_name":"PostToolUse","session_id":"s-phase","tool_name":"Bash","tool_input":{"command":"rm -rf /"}}"#;
+
+    let unbound = run_hook_with_stdin(
+        exe,
+        &[
+            "--agent",
+            "claude",
+            "--socket",
+            &missing_sock,
+            "--state-dir",
+        ],
+        &state_dir,
+        post_payload,
+    )
+    .expect("run grdr-hook");
+    assert_eq!(
+        unbound.status.code(),
+        Some(0),
+        "an unbound post-action event is logged offline and allowed"
+    );
+
+    for bound in ["pre", "PreToolUse"] {
+        let out = run_hook_with_stdin(
+            exe,
+            &[
+                "--agent",
+                "claude",
+                "--event",
+                bound,
+                "--socket",
+                &missing_sock,
+                "--state-dir",
+            ],
+            &state_dir,
+            post_payload,
+        )
+        .expect("run grdr-hook");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "--event {bound} must fail closed"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("\"permissionDecision\":\"deny\""),
+            "{stdout}"
+        );
+    }
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn hook_refuses_ambiguous_payloads_with_a_coded_reason() {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let state_dir = temp_state_dir("ambiguous").expect("temp dir");
+    for payload in [
+        br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /","cmd":"id"}}"#.as_slice(),
+        br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /"},"args":{"command":"id"}}"#,
+    ] {
+        let out = run_hook_with_stdin(
+            exe,
+            &["--agent", "claude", "--event", "PreToolUse", "--state-dir"],
+            &state_dir,
+            payload,
+        )
+        .expect("run grdr-hook");
+        assert_eq!(out.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("GRDR-HOOK-0006"), "{stderr}");
+    }
+    let _ = fs::remove_dir_all(&state_dir);
 }
