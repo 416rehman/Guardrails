@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Reserved `SealKeyBroker` port for endpoint-sealed fields. Sensors seal `sealable` fields with HPKE (RFC 9180) to an organisation
-//! recipient key whose private half stays in a customer-run broker; the server only stores
-//! the envelope and keyed blind-index tokens. No server path opens a sealed field.
+//! Reserved `SealKeyBroker` port for endpoint-sealed fields (key mode 3). Sensors seal
+//! `sealable` fields with HPKE (RFC 9180) to an organisation recipient key whose private half
+//! stays in a customer-run broker; the server only stores the envelope and keyed blind-index
+//! tokens. No server path opens a sealed field.
+//!
+//! The port is reserved on purpose and has no producer yet: design 21 section 11 and work item
+//! K5 fix this seam ahead of K6 so decoders tolerate sealed fields before any sensor emits one.
 
 use serde::{Deserialize, Serialize};
 

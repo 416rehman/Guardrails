@@ -10,7 +10,17 @@ use serde_json::{Value, json};
 
 use grdr_ports::{KeyBackendKind, KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret};
 
+use crate::cipher::AesKey;
 use crate::foreign_key;
+
+/// Transit key types that authenticate `associated_data`; any other type would silently drop
+/// the organisation and version binding.
+const AEAD_KEY_TYPES: &[&str] = &["aes256-gcm96", "chacha20-poly1305"];
+/// Key settings that must be off so the root key cannot leave OpenBao or be deleted by a
+/// token that can only encrypt and decrypt.
+const MUST_BE_FALSE: &[&str] = &["exportable", "allow_plaintext_backup", "deletion_allowed"];
+const PROBE_AAD: &[u8] = b"grdr.keys.openbao.probe.v1\0a";
+const PROBE_OTHER_AAD: &[u8] = b"grdr.keys.openbao.probe.v1\0b";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitMethod {
@@ -65,6 +75,36 @@ impl<T: TransitTransport> OpenBaoTransit<T> {
             key_name: key_name.into(),
             key_ref: format!("openbao:{ns}/{mount}/{key_name}"),
         })
+    }
+
+    /// Checks the Transit key before first use: an AEAD key type, no export, no plaintext
+    /// backup, no deletion; then proves with a probe that a wrap under one associated data
+    /// does not open under another.
+    pub fn verify(&self) -> Result<(), KeyError> {
+        let key_path = format!("{}/keys/{}", self.mount, self.key_name);
+        let data = check(self.transport.call(TransitMethod::Get, &key_path, None)?)?;
+        let key_type = data.get("type").and_then(Value::as_str).unwrap_or_default();
+        if !AEAD_KEY_TYPES.contains(&key_type) {
+            return Err(unsafe_key(
+                "is not an AEAD key type, so associated data would be ignored",
+            ));
+        }
+        for flag in MUST_BE_FALSE {
+            if data.get(*flag).and_then(Value::as_bool) != Some(false) {
+                return Err(unsafe_key(&format!("does not have {flag} turned off")));
+            }
+        }
+        let probe = AesKey::generate()
+            .map_err(|_| KeyError::unavailable("No entropy for a probe.", "Retry."))?;
+        let wrapped = self.root_wrap(PROBE_AAD, probe.expose())?;
+        if self.root_unwrap(PROBE_AAD, &wrapped)?.expose() != probe.expose() {
+            return Err(unsafe_key("did not return the probe it encrypted"));
+        }
+        match self.root_unwrap(PROBE_OTHER_AAD, &wrapped) {
+            Err(e) if e.failure == KeyFailure::Integrity => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(unsafe_key("ignores associated data")),
+        }
     }
 
     fn post(&self, op: &str, body: &Value) -> Result<Value, KeyError> {
@@ -134,7 +174,8 @@ impl<T: TransitTransport> KeyPort for OpenBaoTransit<T> {
     }
 }
 
-/// Maps a Transit answer to its `data` member or to a classified failure.
+/// Maps a Transit answer to its `data` member or to a classified failure. The server's
+/// `errors` text only drives classification; it is untrusted and never enters a message.
 pub(crate) fn check(reply: TransitReply) -> Result<Value, KeyError> {
     if (200..300).contains(&reply.status) {
         return Ok(reply.body.get("data").cloned().unwrap_or(Value::Null));
@@ -155,23 +196,28 @@ pub(crate) fn check(reply: TransitReply) -> Result<Value, KeyError> {
     Err(match failure {
         KeyFailure::Unavailable => KeyError::unavailable(
             message,
-            "Check that OpenBao is reachable and unsealed; the server retries.",
+            "Check that OpenBao is reachable and unsealed and that the server's token is valid \
+             and allowed to use the Transit key; the server retries.",
         ),
         KeyFailure::Denied => KeyError::denied(
             message,
-            "The Transit key or token was revoked, deleted or lacks permission; restore access.",
+            "The Transit key was deleted or disabled for decryption; restore it.",
         ),
         KeyFailure::Integrity => KeyError::integrity(
             message,
             "Check that the record belongs to this organisation and was not altered.",
         ),
         KeyFailure::Invalid => KeyError::invalid(
-            format!("{message} {detail}"),
+            message,
             "Check the OpenBao Transit mount, key name and key type (aes256-gcm96).",
         ),
     })
 }
 
+/// `Denied` is kept for answers about the key itself (deleted, or decryption disabled for the
+/// version), the only failures that can come from a key owner revoking it. Token and
+/// permission failures (401, 403) are the server's own credentials, renewed by an agent, so
+/// they are transient; 404 is a wrong address, mount or key name.
 fn classify(status: u16, detail: &str) -> KeyFailure {
     const INTEGRITY: &[&str] = &[
         "message authentication failed",
@@ -181,8 +227,8 @@ fn classify(status: u16, detail: &str) -> KeyFailure {
     ];
     const DENIED: &[&str] = &["disallowed", "not found", "deleted", "disabled"];
     match status {
-        401 | 403 | 404 => KeyFailure::Denied,
-        429 | 500..=599 => KeyFailure::Unavailable,
+        401 | 403 | 429 | 500..=599 => KeyFailure::Unavailable,
+        404 => KeyFailure::Invalid,
         400 if INTEGRITY.iter().any(|m| detail.contains(m)) => KeyFailure::Integrity,
         400 if DENIED.iter().any(|m| detail.contains(m)) => KeyFailure::Denied,
         _ => KeyFailure::Invalid,
@@ -193,6 +239,14 @@ fn str_field<'a>(data: &'a Value, field: &str) -> Result<&'a str, KeyError> {
     data.get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| malformed_reply(&format!("missing {field}")))
+}
+
+fn unsafe_key(detail: &str) -> KeyError {
+    KeyError::invalid(
+        format!("The OpenBao Transit key {detail}."),
+        "Use an aes256-gcm96 key with exportable, allow_plaintext_backup and \
+         deletion_allowed all false.",
+    )
 }
 
 fn malformed_reply(detail: &str) -> KeyError {
@@ -219,7 +273,13 @@ mod tests {
     fn classifies_transit_failures() {
         assert_eq!(classify(503, "vault is sealed"), KeyFailure::Unavailable);
         assert_eq!(classify(429, ""), KeyFailure::Unavailable);
-        assert_eq!(classify(403, "permission denied"), KeyFailure::Denied);
+        assert_eq!(classify(403, "permission denied"), KeyFailure::Unavailable);
+        assert_eq!(classify(401, ""), KeyFailure::Unavailable);
+        assert_eq!(classify(404, ""), KeyFailure::Invalid);
+        assert_eq!(
+            classify(400, "encryption key not found"),
+            KeyFailure::Denied
+        );
         assert_eq!(
             classify(400, "cipher: message authentication failed"),
             KeyFailure::Integrity

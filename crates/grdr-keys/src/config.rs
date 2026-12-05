@@ -42,6 +42,9 @@ pub enum KeyBackendConfig {
         token_file: PathBuf,
         #[serde(default)]
         ca_cert_file: Option<PathBuf>,
+        /// PEM client certificate chain and private key for OpenBao TLS certificate auth.
+        #[serde(default)]
+        client_identity_file: Option<PathBuf>,
     },
 }
 
@@ -87,22 +90,22 @@ pub fn open_key_port(
             key_name,
             token_file,
             ca_cert_file,
+            client_identity_file,
         } => {
             let transport = HttpTransit::new(OpenBaoEndpoint {
                 address: address.clone(),
                 namespace: namespace.clone(),
                 token_file: token_file.clone(),
                 ca_cert_file: ca_cert_file.clone(),
+                client_identity_file: client_identity_file.clone(),
+                client_threads: limits.kms_client_threads,
                 connect_timeout_ms: limits.kms_connect_timeout_ms,
                 request_timeout_ms: limits.kms_request_timeout_ms,
                 max_response_bytes: limits.kms_max_response_bytes,
             })?;
-            Ok(Arc::new(OpenBaoTransit::new(
-                transport,
-                namespace.as_deref(),
-                mount,
-                key_name,
-            )?))
+            let port = OpenBaoTransit::new(transport, namespace.as_deref(), mount, key_name)?;
+            port.verify()?;
+            Ok(Arc::new(port))
         }
     }
 }

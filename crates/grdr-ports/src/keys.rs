@@ -15,7 +15,6 @@ pub const CODE_KEYS_UNAVAILABLE: &str = "GRDR-KEYS-0001";
 pub const CODE_KEYS_DENIED: &str = "GRDR-KEYS-0002";
 pub const CODE_KEYS_INTEGRITY: &str = "GRDR-KEYS-0003";
 pub const CODE_KEYS_CONFIG: &str = "GRDR-KEYS-0004";
-pub const CODE_KEYS_IO: &str = "GRDR-KEYS-0005";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,8 +51,8 @@ pub struct WrappedRootSecret {
     pub ciphertext: String,
 }
 
-/// Plaintext key material that is wiped on drop and never printed.
-#[derive(Clone, PartialEq, Eq)]
+/// Plaintext key material that is wiped on drop and never printed. Deliberately not
+/// `PartialEq`: compare secrets with a constant-time comparison where one is needed.
 pub struct SecretBytes(Vec<u8>);
 
 pub trait KeyPort: Send + Sync {

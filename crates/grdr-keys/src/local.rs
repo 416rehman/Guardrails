@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! `local` root key back end: versioned root keys in an owner-only key file, or a read-only
-//! systemd credential (TPM-sealed with `systemd-creds encrypt --with-key=tpm2`).
+//! `local` root key back end: versioned AES-256 root keys in an owner-only key file, or a
+//! read-only systemd credential (TPM-sealed with `systemd-creds encrypt --with-key=tpm2`).
+//! Several processes may share one key file: rotation holds an exclusive lock on a sibling
+//! `.lock` file and re-reads the file under it, so no rotation overwrites another.
 
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
+use std::time::SystemTime;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -14,22 +18,25 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use grdr_crypto::{
-    AeadKey, KeyFileScope, MAX_KEY_FILE_BYTES, domain_sha256_hex, fill_random, open_token,
-    read_verified_key_bytes, seal_token, write_private_key_bytes,
+    KeyFileScope, domain_sha256_hex, read_verified_key_bytes, write_private_key_bytes,
     write_private_key_bytes_no_clobber,
 };
 use grdr_ports::{KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
 
+use crate::cipher::{AesKey, KEY_LEN, bound_aad};
 use crate::foreign_key;
 
 const FILE_FORMAT: &str = "grdr.keys.local.v1";
-const WRAP_DOMAIN: &str = "grdr.keys.local.root.v1";
+const WRAP_DOMAIN: &[u8] = b"grdr.keys.local.root.v1";
 const KEY_REF_DOMAIN: &str = "grdr.keys.local.ref.v1";
-const KEY_LEN: usize = 32;
 const KEY_REF_HEX_LEN: usize = 24;
+const LOCK_SUFFIX: &str = "lock";
+/// Upper bounds of the JSON layout: the document frame, and one version entry
+/// (`{"version":4294967295,"key":"<43 base64url chars>"},` is 75 bytes).
+const FILE_FRAME_BYTES: usize = 128;
+const VERSION_ENTRY_BYTES: usize = 80;
 
-type RootKey = Zeroizing<[u8; KEY_LEN]>;
-type RootKeys = BTreeMap<u32, RootKey>;
+type RootKeys = BTreeMap<u32, AesKey>;
 
 /// Where the local root key material lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +51,17 @@ pub struct LocalRootKeys {
     source: LocalRootSource,
     key_ref: String,
     max_versions: u32,
+    max_file_bytes: usize,
     keys: RwLock<RootKeys>,
+    /// Modification time and length of the file as last read, so unknown versions only
+    /// trigger a re-read once the file has actually changed.
+    seen: Mutex<Option<FileStamp>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: SystemTime,
+    len: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,22 +78,29 @@ struct KeyFileVersion {
 
 impl LocalRootKeys {
     pub fn open(source: LocalRootSource, max_versions: u32) -> Result<Self, KeyError> {
+        let max_file_bytes = max_file_bytes(max_versions);
         let keys = match &source {
-            LocalRootSource::File(path) => load_or_create(path)?,
-            LocalRootSource::Credential(path) => read_keys(path)?.ok_or_else(|| {
-                KeyError::invalid(
-                    format!("Root key credential {} is missing.", path.display()),
-                    "Provide the credential with LoadCredentialEncrypted= in the server unit.",
-                )
-            })?,
+            LocalRootSource::File(path) => load_or_create(path, max_file_bytes)?,
+            LocalRootSource::Credential(path) => {
+                read_keys(path, max_file_bytes)?.ok_or_else(|| {
+                    KeyError::invalid(
+                        format!("Root key credential {} is missing.", path.display()),
+                        "Provide the credential with LoadCredentialEncrypted= in the server unit.",
+                    )
+                })?
+            }
         };
         let key_ref = derive_key_ref(&keys)?;
-        Ok(Self {
+        let port = Self {
             source,
             key_ref,
             max_versions,
+            max_file_bytes,
             keys: RwLock::new(keys),
-        })
+            seen: Mutex::new(None),
+        };
+        port.remember_stamp();
+        Ok(port)
     }
 
     fn path(&self) -> &Path {
@@ -85,22 +109,38 @@ impl LocalRootKeys {
         }
     }
 
-    /// Picks up versions another process added to the key file.
-    fn reload(&self) -> Result<(), KeyError> {
-        let fresh = read_keys(self.path())?.ok_or_else(|| {
-            KeyError::denied(
+    fn remember_stamp(&self) {
+        let stamp = file_stamp(self.path());
+        if let Ok(mut seen) = self.seen.lock() {
+            *seen = stamp;
+        }
+    }
+
+    /// Picks up versions another process added. Returns `false` without reading when the
+    /// file is unchanged since the last read.
+    fn reload_if_changed(&self) -> Result<bool, KeyError> {
+        let stamp = file_stamp(self.path());
+        {
+            let seen = self.seen.lock().map_err(|_| poisoned())?;
+            if stamp.is_some() && *seen == stamp {
+                return Ok(false);
+            }
+        }
+        let fresh = read_keys(self.path(), self.max_file_bytes)?.ok_or_else(|| {
+            KeyError::invalid(
                 format!("Root key file {} disappeared.", self.path().display()),
                 "Restore the root key file from backup.",
             )
         })?;
         if derive_key_ref(&fresh)? != self.key_ref {
-            return Err(KeyError::denied(
+            return Err(KeyError::invalid(
                 "Root key file now holds a different root key.",
                 "Restore the original root key file from backup.",
             ));
         }
         *self.keys.write().map_err(|_| poisoned())? = fresh;
-        Ok(())
+        *self.seen.lock().map_err(|_| poisoned())? = stamp;
+        Ok(true)
     }
 
     fn open_with(
@@ -108,13 +148,13 @@ impl LocalRootKeys {
         version: u32,
         aad: &[u8],
         token: &str,
-    ) -> Option<Result<Vec<u8>, KeyError>> {
+    ) -> Option<Result<Zeroizing<Vec<u8>>, KeyError>> {
         let keys = match self.keys.read() {
             Ok(k) => k,
             Err(_) => return Some(Err(poisoned())),
         };
-        let key = AeadKey::from_bytes(**keys.get(&version)?);
-        Some(open_token(&key, WRAP_DOMAIN, aad, token).map_err(|_| {
+        let key = keys.get(&version)?;
+        Some(key.open(&wrap_aad(aad), token).map_err(|_| {
             KeyError::integrity(
                 "Wrapped key did not authenticate under the local root key.",
                 "Check that the record belongs to this organisation and was not altered.",
@@ -135,13 +175,9 @@ impl KeyPort for LocalRootKeys {
     fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
         let keys = self.keys.read().map_err(|_| poisoned())?;
         let (version, key) = keys.last_key_value().ok_or_else(empty_key_file)?;
-        let token =
-            seal_token(&AeadKey::from_bytes(**key), WRAP_DOMAIN, aad, secret).map_err(|e| {
-                KeyError::unavailable(
-                    format!("Local root wrap failed: {e}"),
-                    "Retry the operation.",
-                )
-            })?;
+        let token = key.seal(&wrap_aad(aad), secret).map_err(|_| {
+            KeyError::unavailable("Local root wrap failed.", "Retry the operation.")
+        })?;
         Ok(WrappedRootSecret {
             backend: KeyBackendKind::Local,
             key_ref: self.key_ref.clone(),
@@ -159,16 +195,17 @@ impl KeyPort for LocalRootKeys {
         }
         let (version, token) = parse_envelope(&wrapped.ciphertext)?;
         if let Some(res) = self.open_with(version, aad, token) {
-            return res.map(SecretBytes::new);
+            return res.map(|s| SecretBytes::new(s.to_vec()));
         }
-        self.reload()?;
-        match self.open_with(version, aad, token) {
-            Some(res) => res.map(SecretBytes::new),
-            None => Err(KeyError::denied(
-                format!("Local root key version {version} no longer exists."),
-                "Restore the root key file that still holds this version.",
-            )),
+        if self.reload_if_changed()?
+            && let Some(res) = self.open_with(version, aad, token)
+        {
+            return res.map(|s| SecretBytes::new(s.to_vec()));
         }
+        Err(KeyError::invalid(
+            format!("Local root key version {version} does not exist."),
+            "Restore the root key file that still holds this version.",
+        ))
     }
 
     fn rotate_root(&self) -> Result<u32, KeyError> {
@@ -178,37 +215,86 @@ impl KeyPort for LocalRootKeys {
                 "Rotate by re-encrypting the credential with systemd-creds, then restart.",
             ));
         };
-        let mut keys = self.keys.write().map_err(|_| poisoned())?;
-        if u32::try_from(keys.len()).unwrap_or(u32::MAX) >= self.max_versions {
+        let _lock = lock_exclusive(path)?;
+        let mut disk = read_keys(path, self.max_file_bytes)?.ok_or_else(|| {
+            KeyError::invalid(
+                format!("Root key file {} disappeared.", path.display()),
+                "Restore the root key file from backup.",
+            )
+        })?;
+        if derive_key_ref(&disk)? != self.key_ref {
             return Err(KeyError::invalid(
-                format!("The root key already has {} versions.", keys.len()),
+                "Root key file now holds a different root key.",
+                "Restore the original root key file from backup.",
+            ));
+        }
+        if u32::try_from(disk.len()).unwrap_or(u32::MAX) >= self.max_versions {
+            return Err(KeyError::invalid(
+                format!("The root key already has {} versions.", disk.len()),
                 "Raise server.keys.max_root_key_versions, or rewrap and retire old versions.",
             ));
         }
-        let current = keys.last_key_value().map_or(0, |(v, _)| *v);
+        let current = disk.last_key_value().map_or(0, |(v, _)| *v);
         let next = current.checked_add(1).ok_or_else(empty_key_file)?;
-        let mut updated = keys.clone();
-        updated.insert(next, generate_key()?);
-        write_keys(path, &updated, true)?;
-        *keys = updated;
+        disk.insert(next, generate_key()?);
+        write_keys(path, &disk, true, self.max_file_bytes)?;
+        *self.keys.write().map_err(|_| poisoned())? = disk;
+        self.remember_stamp();
         Ok(next)
     }
 }
 
-fn load_or_create(path: &Path) -> Result<RootKeys, KeyError> {
-    if let Some(keys) = read_keys(path)? {
+/// Largest key file `max_versions` versions can produce; reads and writes share it.
+fn max_file_bytes(max_versions: u32) -> usize {
+    usize::try_from(max_versions)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(VERSION_ENTRY_BYTES)
+        .saturating_add(FILE_FRAME_BYTES)
+}
+
+fn wrap_aad(aad: &[u8]) -> Vec<u8> {
+    bound_aad(&[WRAP_DOMAIN, aad])
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok()?,
+        len: meta.len(),
+    })
+}
+
+/// Exclusive advisory lock on `<key file>.lock`, released when the handle drops.
+fn lock_exclusive(path: &Path) -> Result<File, KeyError> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".");
+    lock_path.push(LOCK_SUFFIX);
+    let lock_path = PathBuf::from(lock_path);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| file_error(&lock_path, &format!("cannot open lock file: {e}")))?;
+    file.lock()
+        .map_err(|e| file_error(&lock_path, &format!("cannot lock: {e}")))?;
+    Ok(file)
+}
+
+fn load_or_create(path: &Path, max_bytes: usize) -> Result<RootKeys, KeyError> {
+    if let Some(keys) = read_keys(path, max_bytes)? {
         return Ok(keys);
     }
     let mut keys = RootKeys::new();
     keys.insert(1, generate_key()?);
-    if write_keys(path, &keys, false)? {
+    if write_keys(path, &keys, false, max_bytes)? {
         return Ok(keys);
     }
-    read_keys(path)?.ok_or_else(empty_key_file)
+    read_keys(path, max_bytes)?.ok_or_else(empty_key_file)
 }
 
-fn read_keys(path: &Path) -> Result<Option<RootKeys>, KeyError> {
-    let Some(raw) = read_verified_key_bytes(path, MAX_KEY_FILE_BYTES, KeyFileScope::User)
+fn read_keys(path: &Path, max_bytes: usize) -> Result<Option<RootKeys>, KeyError> {
+    let Some(raw) = read_verified_key_bytes(path, max_bytes, KeyFileScope::User)
         .map_err(|e| file_error(path, &e.to_string()))?
     else {
         return Ok(None);
@@ -227,12 +313,15 @@ fn read_keys(path: &Path) -> Result<Option<RootKeys>, KeyError> {
             B64.decode(entry.key.as_bytes())
                 .map_err(|_| file_error(path, "key is not base64url"))?,
         );
-        let mut key = Zeroizing::new([0u8; KEY_LEN]);
-        if bytes.len() != KEY_LEN {
-            return Err(file_error(path, "key is not 32 bytes"));
-        }
-        key.copy_from_slice(&bytes);
-        if entry.version == 0 || keys.insert(entry.version, key).is_some() {
+        let key: &[u8; KEY_LEN] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| file_error(path, "key is not 32 bytes"))?;
+        if entry.version == 0
+            || keys
+                .insert(entry.version, AesKey::from_bytes(key))
+                .is_some()
+        {
             return Err(file_error(path, "duplicate or zero key version"));
         }
     }
@@ -243,12 +332,18 @@ fn read_keys(path: &Path) -> Result<Option<RootKeys>, KeyError> {
 }
 
 /// Returns `false` when `overwrite` is off and another process created the file first.
-fn write_keys(path: &Path, keys: &RootKeys, overwrite: bool) -> Result<bool, KeyError> {
+/// Refuses a document larger than `read_keys` accepts, so a written file always reopens.
+fn write_keys(
+    path: &Path,
+    keys: &RootKeys,
+    overwrite: bool,
+    max_bytes: usize,
+) -> Result<bool, KeyError> {
     let versions = keys
         .iter()
         .map(|(version, key)| KeyFileVersion {
             version: *version,
-            key: B64.encode(key.as_slice()),
+            key: B64.encode(key.expose()),
         })
         .collect();
     let doc = Zeroizing::new(
@@ -258,6 +353,12 @@ fn write_keys(path: &Path, keys: &RootKeys, overwrite: bool) -> Result<bool, Key
         })
         .map_err(|e| file_error(path, &e.to_string()))?,
     );
+    if doc.len() > max_bytes {
+        return Err(KeyError::invalid(
+            format!("Root key file would exceed {max_bytes} bytes."),
+            "Raise server.keys.max_root_key_versions, or rewrap and retire old versions.",
+        ));
+    }
     if overwrite {
         write_private_key_bytes(path, &doc, KeyFileScope::User, true)
             .map_err(|e| file_error(path, &e.to_string()))?;
@@ -267,22 +368,16 @@ fn write_keys(path: &Path, keys: &RootKeys, overwrite: bool) -> Result<bool, Key
         .map_err(|e| file_error(path, &e.to_string()))
 }
 
-fn generate_key() -> Result<RootKey, KeyError> {
-    let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
-    fill_random(bytes.as_mut_slice()).map_err(|e| {
-        KeyError::unavailable(
-            format!("No entropy for a root key: {e}"),
-            "Retry the operation.",
-        )
-    })?;
-    Ok(bytes)
+fn generate_key() -> Result<AesKey, KeyError> {
+    AesKey::generate()
+        .map_err(|_| KeyError::unavailable("No entropy for a root key.", "Retry the operation."))
 }
 
 /// Identity of the root key: a digest of its first version, so a moved or restored file
 /// keeps its identity and a different file is recognised as foreign.
 fn derive_key_ref(keys: &RootKeys) -> Result<String, KeyError> {
     let (_, first) = keys.first_key_value().ok_or_else(empty_key_file)?;
-    let digest = domain_sha256_hex(KEY_REF_DOMAIN, first.as_slice());
+    let digest = domain_sha256_hex(KEY_REF_DOMAIN, first.expose());
     let short = digest.get(..KEY_REF_HEX_LEN).unwrap_or(&digest);
     Ok(format!("local:{short}"))
 }
@@ -316,4 +411,26 @@ fn empty_key_file() -> KeyError {
 
 fn poisoned() -> KeyError {
     KeyError::unavailable("Root key state lock was poisoned.", "Restart the server.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_bound_covers_the_largest_version_entry() {
+        let mut keys = RootKeys::new();
+        for v in (u32::MAX - 9)..=u32::MAX {
+            keys.insert(v, generate_key().unwrap());
+        }
+        let dir = std::env::temp_dir().join(format!("grdr-keys-bound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bound.key");
+        let _ = std::fs::remove_file(&path);
+        assert!(write_keys(&path, &keys, true, max_file_bytes(10)).unwrap());
+        assert_eq!(
+            read_keys(&path, max_file_bytes(10)).unwrap().unwrap().len(),
+            10
+        );
+    }
 }

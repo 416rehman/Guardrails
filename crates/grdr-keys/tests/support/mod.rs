@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -14,6 +14,12 @@ use serde_json::{Value, json};
 use grdr_crypto::{AeadKey, open_token, seal_token};
 use grdr_keys::{TransitMethod, TransitReply, TransitTransport};
 use grdr_ports::{Clock, KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
+
+/// Writes an owner-only file, as an OpenBao agent writes its token sink.
+pub fn write_owner_only(path: &Path, content: &[u8]) {
+    grdr_crypto::write_private_key_bytes(path, content, grdr_crypto::KeyFileScope::User, true)
+        .unwrap();
+}
 
 pub fn temp_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("grdr-keys-{}", uuid::Uuid::now_v7()));
@@ -48,10 +54,11 @@ pub const UP: u8 = 0;
 pub const DOWN: u8 = 1;
 pub const REVOKED: u8 = 2;
 
-/// Puts a real back end behind a switch that models a stopped helper or a revoked key.
+/// Puts a real back end behind a switch that models an unreachable back end or a revoked key.
 pub struct Switchable<P: KeyPort> {
     pub inner: P,
     pub mode: AtomicU8,
+    pub unwraps: AtomicUsize,
 }
 
 impl<P: KeyPort> Switchable<P> {
@@ -59,6 +66,7 @@ impl<P: KeyPort> Switchable<P> {
         Self {
             inner,
             mode: AtomicU8::new(UP),
+            unwraps: AtomicUsize::new(0),
         }
     }
 
@@ -66,9 +74,13 @@ impl<P: KeyPort> Switchable<P> {
         self.mode.store(mode, Ordering::SeqCst);
     }
 
+    pub fn unwraps(&self) -> usize {
+        self.unwraps.load(Ordering::SeqCst)
+    }
+
     fn gate(&self) -> Result<(), KeyError> {
         match self.mode.load(Ordering::SeqCst) {
-            DOWN => Err(KeyError::unavailable("helper stopped", "restart it")),
+            DOWN => Err(KeyError::unavailable("back end unreachable", "restore it")),
             REVOKED => Err(KeyError::denied("key revoked", "restore it")),
             _ => Ok(()),
         }
@@ -94,6 +106,7 @@ impl<P: KeyPort> KeyPort for Switchable<P> {
         aad: &[u8],
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
+        self.unwraps.fetch_add(1, Ordering::SeqCst);
         self.gate()?;
         self.inner.root_unwrap(aad, wrapped)
     }
@@ -104,16 +117,94 @@ impl<P: KeyPort> KeyPort for Switchable<P> {
     }
 }
 
+/// A back end whose unwraps hang until released, like a customer KMS that stopped answering.
+pub struct Stalled<P: KeyPort> {
+    pub inner: P,
+    pub entered: AtomicBool,
+    open: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl<P: KeyPort> Stalled<P> {
+    pub fn new(inner: P) -> Self {
+        Self {
+            inner,
+            entered: AtomicBool::new(false),
+            open: Mutex::new(true),
+            wake: Condvar::new(),
+        }
+    }
+
+    pub fn close(&self) {
+        *self.open.lock().unwrap() = false;
+    }
+
+    pub fn release(&self) {
+        *self.open.lock().unwrap() = true;
+        self.wake.notify_all();
+    }
+}
+
+impl<P: KeyPort> KeyPort for Stalled<P> {
+    fn backend(&self) -> KeyBackendKind {
+        self.inner.backend()
+    }
+
+    fn key_ref(&self) -> &str {
+        self.inner.key_ref()
+    }
+
+    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+        self.inner.root_wrap(aad, secret)
+    }
+
+    fn root_unwrap(
+        &self,
+        aad: &[u8],
+        wrapped: &WrappedRootSecret,
+    ) -> Result<SecretBytes, KeyError> {
+        self.entered.store(true, Ordering::SeqCst);
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.wake.wait(open).unwrap();
+        }
+        drop(open);
+        self.inner.root_unwrap(aad, wrapped)
+    }
+
+    fn rotate_root(&self) -> Result<u32, KeyError> {
+        self.inner.rotate_root()
+    }
+}
+
 /// In-process stand-in for the OpenBao Transit HTTP API, answering as OpenBao does
 /// (`vault:vN:` envelopes, `errors` arrays, 400 on authentication failure).
 pub struct TransitServer {
     keys: Mutex<Vec<AeadKey>>,
+    /// Answer for `GET transit/keys/grdr-root` besides `latest_version`.
+    pub key_info: Mutex<Value>,
+    /// Models a server or key type that drops `associated_data`.
+    pub ignore_aad: bool,
 }
 
 impl TransitServer {
     pub fn new() -> Self {
         Self {
             keys: Mutex::new(vec![AeadKey::generate().unwrap()]),
+            key_info: Mutex::new(json!({
+                "type": "aes256-gcm96",
+                "exportable": false,
+                "allow_plaintext_backup": false,
+                "deletion_allowed": false,
+            })),
+            ignore_aad: false,
+        }
+    }
+
+    pub fn ignoring_aad() -> Self {
+        Self {
+            ignore_aad: true,
+            ..Self::new()
         }
     }
 }
@@ -146,7 +237,11 @@ impl TransitTransport for TransitServer {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let aad = B64.decode(field("associated_data")).unwrap_or_default();
+        let aad = if self.ignore_aad {
+            Vec::new()
+        } else {
+            B64.decode(field("associated_data")).unwrap_or_default()
+        };
         Ok(match (method, path) {
             (TransitMethod::Post, "transit/encrypt/grdr-root") => {
                 let plain = B64.decode(field("plaintext")).unwrap();
@@ -179,7 +274,11 @@ impl TransitTransport for TransitServer {
                 }
             }
             (TransitMethod::Get, "transit/keys/grdr-root") => {
-                ok(json!({ "latest_version": keys.len() }))
+                let mut info = self.key_info.lock().unwrap().clone();
+                info.as_object_mut()
+                    .unwrap()
+                    .insert("latest_version".into(), json!(keys.len()));
+                ok(info)
             }
             _ => err(404, "no handler for route"),
         })

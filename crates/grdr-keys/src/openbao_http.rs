@@ -1,37 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! HTTPS transport for OpenBao Transit. Calls run on a dedicated worker thread with its own
-//! runtime so the synchronous `KeyPort` can be used from any context.
+//! HTTPS transport for OpenBao Transit. Calls run on a small runtime owned by the transport
+//! (`kms_client_threads` workers), so the synchronous `KeyPort` can be called from any
+//! thread, concurrently, and a runtime that cannot start fails construction.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
-use reqwest::{Certificate, Client, Method, redirect};
+use reqwest::{Certificate, Client, Identity, Method, redirect};
 use serde_json::Value;
+use tokio::runtime::Runtime;
 use url::Url;
 use zeroize::Zeroizing;
 
+use grdr_crypto::{CryptoError, KeyFileScope, read_verified_key_bytes};
 use grdr_ports::KeyError;
 
 use crate::openbao::{TransitMethod, TransitReply, TransitTransport};
 
 const TOKEN_HEADER: &str = "x-vault-token";
 const NAMESPACE_HEADER: &str = "x-vault-namespace";
-const MAX_TOKEN_BYTES: u64 = 8_192;
+const MAX_TOKEN_BYTES: usize = 8_192;
 const MAX_CA_BYTES: u64 = 262_144;
+const MAX_IDENTITY_BYTES: usize = 65_536;
 
 /// Connection settings for an OpenBao (or Vault) server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenBaoEndpoint {
     pub address: Url,
     pub namespace: Option<String>,
-    /// File holding the client token, re-read on every call so an agent can renew it.
+    /// Owner-only file holding the client token, re-read on every call so an agent can
+    /// renew it.
     pub token_file: PathBuf,
     pub ca_cert_file: Option<PathBuf>,
+    /// Owner-only PEM file with a client certificate chain and its private key, for OpenBao
+    /// TLS certificate auth.
+    pub client_identity_file: Option<PathBuf>,
+    pub client_threads: u32,
     pub connect_timeout_ms: u64,
     pub request_timeout_ms: u64,
     pub max_response_bytes: u64,
@@ -39,48 +47,35 @@ pub struct OpenBaoEndpoint {
 
 pub struct HttpTransit {
     endpoint: OpenBaoEndpoint,
-    sender: Option<mpsc::Sender<Task>>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-struct Task {
-    method: Method,
-    url: Url,
-    headers: HeaderMap,
-    body: Option<Value>,
-    reply: mpsc::SyncSender<Result<TransitReply, KeyError>>,
+    client: Client,
+    runtime: Option<Runtime>,
 }
 
 impl HttpTransit {
     pub fn new(endpoint: OpenBaoEndpoint) -> Result<Self, KeyError> {
         validate_address(&endpoint.address)?;
         let client = build_client(&endpoint)?;
-        let max_bytes = endpoint.max_response_bytes;
-        let (tx, rx) = mpsc::channel::<Task>();
-        let worker = thread::Builder::new()
-            .name("grdr-keys-openbao".into())
-            .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                while let Ok(task) = rx.recv() {
-                    let res = rt.block_on(execute(&client, max_bytes, &task));
-                    let _ = task.reply.send(res);
-                }
-            })
-            .map_err(|e| unavailable(&format!("cannot start worker thread: {e}")))?;
+        let threads = usize::try_from(endpoint.client_threads).unwrap_or(1).max(1);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .thread_name("grdr-keys-openbao")
+            .enable_all()
+            .build()
+            .map_err(|e| {
+                KeyError::unavailable(
+                    format!("Cannot start the OpenBao client runtime: {e}"),
+                    "Check the server's thread limits.",
+                )
+            })?;
         Ok(Self {
             endpoint,
-            sender: Some(tx),
-            worker: Some(worker),
+            client,
+            runtime: Some(runtime),
         })
     }
 
     fn headers(&self) -> Result<HeaderMap, KeyError> {
-        let token = read_bounded(&self.endpoint.token_file, MAX_TOKEN_BYTES)?;
+        let token = read_token(&self.endpoint.token_file)?;
         let token = Zeroizing::new(
             String::from_utf8(token.to_vec())
                 .map_err(|_| token_error(&self.endpoint.token_file, "not UTF-8"))?,
@@ -119,38 +114,42 @@ impl TransitTransport for HttpTransit {
             TransitMethod::Get => Method::GET,
             TransitMethod::Post => Method::POST,
         };
-        let sender = self
-            .sender
+        let headers = self.headers()?;
+        let runtime = self
+            .runtime
             .as_ref()
-            .ok_or_else(|| unavailable("worker stopped"))?;
+            .ok_or_else(|| unavailable("client stopped"))?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        sender
-            .send(Task {
-                method,
-                url,
-                headers: self.headers()?,
-                body: body.cloned(),
-                reply: reply_tx,
-            })
-            .map_err(|_| unavailable("worker stopped"))?;
-        reply_rx.recv().map_err(|_| unavailable("worker stopped"))?
+        let client = self.client.clone();
+        let max_bytes = self.endpoint.max_response_bytes;
+        let body = body.cloned();
+        runtime.spawn(async move {
+            let res = execute(&client, max_bytes, method, url, headers, body).await;
+            let _ = reply_tx.send(res);
+        });
+        reply_rx.recv().map_err(|_| unavailable("client stopped"))?
     }
 }
 
 impl Drop for HttpTransit {
+    /// Shuts the runtime down without blocking, so dropping is safe on an async thread too.
     fn drop(&mut self) {
-        self.sender.take();
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
         }
     }
 }
 
-async fn execute(client: &Client, max_bytes: u64, task: &Task) -> Result<TransitReply, KeyError> {
-    let mut req = client
-        .request(task.method.clone(), task.url.clone())
-        .headers(task.headers.clone());
-    if let Some(body) = &task.body {
+async fn execute(
+    client: &Client,
+    max_bytes: u64,
+    method: Method,
+    url: Url,
+    headers: HeaderMap,
+    body: Option<Value>,
+) -> Result<TransitReply, KeyError> {
+    let mut req = client.request(method, url).headers(headers);
+    if let Some(body) = &body {
         req = req.json(body);
     }
     let mut resp = req
@@ -197,6 +196,16 @@ fn build_client(endpoint: &OpenBaoEndpoint) -> Result<Client, KeyError> {
             )
         })?;
         builder = builder.tls_certs_only(certs);
+    }
+    if let Some(path) = &endpoint.client_identity_file {
+        let pem = read_owner_only(path, MAX_IDENTITY_BYTES)?;
+        let identity = Identity::from_pem(&pem).map_err(|e| {
+            KeyError::invalid(
+                format!("OpenBao client identity {} is invalid: {e}", path.display()),
+                "Provide one PEM file with the client certificate chain and its private key.",
+            )
+        })?;
+        builder = builder.identity(identity);
     }
     builder.build().map_err(|e| {
         KeyError::invalid(
@@ -245,10 +254,43 @@ fn read_bounded(path: &Path, max: u64) -> Result<Zeroizing<Vec<u8>>, KeyError> {
     Ok(buf)
 }
 
+/// The token file must be owner-only. A missing file is transient: an agent renewing the
+/// token replaces it by rename.
+fn read_token(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+    match read_verified_key_bytes(path, MAX_TOKEN_BYTES, KeyFileScope::User) {
+        Ok(Some(token)) => Ok(token),
+        Ok(None) => Err(unavailable(&format!(
+            "token file {} is missing",
+            path.display()
+        ))),
+        Err(CryptoError::Io(e)) => Err(unavailable(&format!(
+            "reading token file {} failed: {e}",
+            path.display()
+        ))),
+        Err(e) => Err(token_error(path, &format!("not usable ({e})"))),
+    }
+}
+
+fn read_owner_only(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+    read_verified_key_bytes(path, max, KeyFileScope::User)
+        .map_err(|e| {
+            KeyError::invalid(
+                format!("Cannot read {}: {e}", path.display()),
+                "Make the file owner-only and readable by the server.",
+            )
+        })?
+        .ok_or_else(|| {
+            KeyError::invalid(
+                format!("{} does not exist.", path.display()),
+                "Point the setting at the right file.",
+            )
+        })
+}
+
 fn token_error(path: &Path, detail: &str) -> KeyError {
     KeyError::invalid(
         format!("OpenBao token file {} is {detail}.", path.display()),
-        "Write the client token on a single line.",
+        "Write the client token on a single line in an owner-only file.",
     )
 }
 

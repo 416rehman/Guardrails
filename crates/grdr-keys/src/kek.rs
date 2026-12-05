@@ -3,20 +3,19 @@
 
 //! Organisation KEK versions and the in-process level of the hierarchy: data keys, content
 //! keys, pseudonym keys, signing keys and integration secrets are wrapped under an unwrapped
-//! KEK, never by the root back end.
+//! KEK with AES-256-GCM, never by the root back end.
 
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use grdr_crypto::{AeadKey, fill_random, open_token, seal_token};
 use grdr_ports::{KeyError, OrgId, WrappedRootSecret};
+
+use crate::cipher::{AesKey, bound_aad};
 
 const KEK_AAD_DOMAIN: &[u8] = b"grdr.keys.kek.v1";
 const SECRET_AAD_DOMAIN: &[u8] = b"grdr.keys.secret.v1";
-const SECRET_SEAL_DOMAIN: &str = "grdr.keys.secret.v1";
-pub(crate) const KEY_LEN: usize = 32;
 
 /// Which root holds an organisation's KEK (key modes 1 and 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -69,28 +68,21 @@ pub(crate) fn kek_aad(org: &OrgId, version: u32) -> Vec<u8> {
     ])
 }
 
-pub(crate) fn generate_secret() -> Result<Zeroizing<[u8; KEY_LEN]>, KeyError> {
-    let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
-    fill_random(bytes.as_mut_slice()).map_err(|e| {
-        KeyError::unavailable(format!("No entropy for a key: {e}"), "Retry the operation.")
-    })?;
-    Ok(bytes)
+pub(crate) fn generate_kek() -> Result<AesKey, KeyError> {
+    AesKey::generate().map_err(|_| entropy())
 }
 
 pub(crate) fn wrap_under_kek(
-    kek: &AeadKey,
+    kek: &AesKey,
     org: &OrgId,
     kek_version: u32,
     purpose: &str,
     secret: &[u8],
 ) -> Result<KekWrappedSecret, KeyError> {
     let aad = secret_aad(org, kek_version, purpose);
-    let token = seal_token(kek, SECRET_SEAL_DOMAIN, &aad, secret).map_err(|e| {
-        KeyError::unavailable(
-            format!("Wrap under KEK failed: {e}"),
-            "Retry the operation.",
-        )
-    })?;
+    let token = kek
+        .seal(&aad, secret)
+        .map_err(|_| KeyError::unavailable("Wrap under KEK failed.", "Retry the operation."))?;
     Ok(KekWrappedSecret {
         kek_version,
         purpose: purpose.into(),
@@ -98,20 +90,28 @@ pub(crate) fn wrap_under_kek(
     })
 }
 
+/// Opens a secret for the purpose the caller expects. The AAD is built from
+/// `expected_purpose`, never from the stored record, so a blob wrapped for one purpose cannot
+/// be substituted into another purpose's slot.
 pub(crate) fn unwrap_under_kek(
-    kek: &AeadKey,
+    kek: &AesKey,
     org: &OrgId,
+    expected_purpose: &str,
     wrapped: &KekWrappedSecret,
 ) -> Result<Zeroizing<Vec<u8>>, KeyError> {
-    let aad = secret_aad(org, wrapped.kek_version, &wrapped.purpose);
-    open_token(kek, SECRET_SEAL_DOMAIN, &aad, &wrapped.token)
-        .map(Zeroizing::new)
-        .map_err(|_| {
-            KeyError::integrity(
-                "Wrapped secret did not authenticate under the organisation KEK.",
-                "Check that the record belongs to this organisation, version and purpose.",
-            )
-        })
+    if wrapped.purpose != expected_purpose {
+        return Err(KeyError::integrity(
+            "Wrapped secret was made for a different purpose.",
+            "Check that the record belongs to the slot it was read from.",
+        ));
+    }
+    let aad = secret_aad(org, wrapped.kek_version, expected_purpose);
+    kek.open(&aad, &wrapped.token).map_err(|_| {
+        KeyError::integrity(
+            "Wrapped secret did not authenticate under the organisation KEK.",
+            "Check that the record belongs to this organisation, version and purpose.",
+        )
+    })
 }
 
 fn secret_aad(org: &OrgId, kek_version: u32, purpose: &str) -> Vec<u8> {
@@ -123,25 +123,13 @@ fn secret_aad(org: &OrgId, kek_version: u32, purpose: &str) -> Vec<u8> {
     ])
 }
 
-/// Length-prefixed concatenation, so no two part lists encode to the same bytes.
-fn bound_aad(parts: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for part in parts {
-        let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
-        out.extend_from_slice(&len.to_be_bytes());
-        out.extend_from_slice(part);
-    }
-    out
+fn entropy() -> KeyError {
+    KeyError::unavailable("No entropy for a key.", "Retry the operation.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn aad_parts_cannot_be_shifted() {
-        assert_ne!(bound_aad(&[b"ab", b"c"]), bound_aad(&[b"a", b"bc"]));
-    }
 
     #[test]
     fn data_key_purpose_rejects_separators() {
@@ -152,5 +140,18 @@ mod tests {
         );
         assert!(data_key_purpose("decision/../x", day).is_err());
         assert!(data_key_purpose("", day).is_err());
+    }
+
+    #[test]
+    fn a_blob_for_one_purpose_never_opens_for_another() {
+        let kek = generate_kek().unwrap();
+        let org = OrgId::new("org-a").unwrap();
+        let blob = wrap_under_kek(&kek, &org, 1, "integration-secret/psa", b"s").unwrap();
+        assert!(unwrap_under_kek(&kek, &org, "integration-secret/psa", &blob).is_ok());
+        let mut relabelled = blob.clone();
+        relabelled.purpose = "data-key/decision/2026-12-05".into();
+        let err = unwrap_under_kek(&kek, &org, "data-key/decision/2026-12-05", &relabelled);
+        assert!(err.is_err());
+        assert!(unwrap_under_kek(&kek, &org, "data-key/decision/2026-12-05", &blob).is_err());
     }
 }

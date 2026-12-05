@@ -71,8 +71,8 @@ pub use jobs::{
     JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
 };
 pub use keys::{
-    CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_IO, CODE_KEYS_UNAVAILABLE,
-    KeyBackendKind, KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret,
+    CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
+    KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret,
 };
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, PolicyRepo,
