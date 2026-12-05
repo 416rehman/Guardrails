@@ -7,6 +7,8 @@ import { join, resolve } from "node:path";
 const ROOT = resolve(import.meta.dirname, "..");
 
 function findLucideIconsDir() {
+  const override = process.env.GRDR_LUCIDE_ICONS_DIR;
+  if (override && existsSync(override)) return override;
   const direct = join(ROOT, "web/packages/ui/node_modules/lucide-react/dist/esm/icons");
   if (existsSync(direct)) return direct;
   const pnpmDir = join(ROOT, "web/node_modules/.pnpm");
@@ -46,7 +48,25 @@ const ICON_MAP = [
   ["PANEL_OPEN", "panel-left-open"],
   ["CHECK_CIRCLE", "circle-check"],
   ["ARROW_RIGHT", "arrow-right"],
+  ["LAYOUT_GRID", "layout-grid"],
 ];
+
+function assertOsIconsCovered() {
+  const registry = readFileSync(join(ROOT, "contracts/interface/icons.toml"), "utf8");
+  const known = new Set(ICON_MAP.map(([, slug]) => slug));
+  const missing = [];
+  for (const block of registry.split("[[os_icon]]").slice(1)) {
+    const entry = block.split(/^\[\[/m)[0];
+    const id = entry.match(/^id = "([^"]+)"/m)?.[1];
+    const lucide = entry.match(/^lucide = "([^"]+)"/m)?.[1];
+    if (lucide && !known.has(lucide)) missing.push(`${id}: ${lucide}`);
+  }
+  if (missing.length > 0) {
+    throw new Error(`ICON_MAP lacks registry os_icon glyphs: ${missing.join(", ")}`);
+  }
+}
+
+assertOsIconsCovered();
 
 function serializeNode([tag, attrs]) {
   const merged = {

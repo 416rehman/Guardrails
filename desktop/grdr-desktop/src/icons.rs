@@ -164,6 +164,12 @@ pub static ARROW_RIGHT: Icon = Icon {
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 12h14"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m12 5 7 7-7 7"/>"#,
 };
 
+pub static LAYOUT_GRID: Icon = Icon {
+    name: "lucide-layout-grid",
+    view: 24.0,
+    body: r#"<rect fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="7" height="7" x="3" y="3" rx="1"/><rect fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="7" height="7" x="14" y="3" rx="1"/><rect fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="7" height="7" x="14" y="14" rx="1"/><rect fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="7" height="7" x="3" y="14" rx="1"/>"#,
+};
+
 #[must_use]
 pub fn for_mode(mode: ModeLevel) -> &'static Icon {
     match mode {
