@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::ceremony::{CeremonyParticipant, RootCeremonyBundle, build_transcript};
+use crate::ceremony_online::{
+    OnlineKeyContribution, certify_online_keys, check_online_keys, online_participants,
+};
 use crate::project_root_layout::{check_project_root_separation, project_roles};
 use crate::tuf_types::{
     RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TUF_SIG_DOMAIN, TufRole,
@@ -37,6 +40,9 @@ pub struct RootDraft {
     pub ceremony_id: String,
     pub root: RootMetadata,
     pub contributions: Vec<CeremonyContribution>,
+    /// Online deployment keys the root certifies, one per online role, in role order.
+    #[serde(default)]
+    pub online_keys: Vec<OnlineKeyContribution>,
     pub created_at: Timestamp,
 }
 
@@ -108,9 +114,13 @@ pub fn draft_project_root(
     Ok(draft)
 }
 
+/// Drafts a deployment root. With `online_keys` the custodians hold only the root role and each
+/// online role gets its one online key; without them the custodians hold every role, for a
+/// deployment that signs everything offline.
 pub fn draft_deployment_root(
     ceremony_id: &str,
     contributions: &[CeremonyContribution],
+    online_keys: &[OnlineKeyContribution],
     threshold: u32,
     expires: Timestamp,
     now: Timestamp,
@@ -142,6 +152,11 @@ pub fn draft_deployment_root(
             ));
         }
     }
+    let online = if online_keys.is_empty() {
+        Vec::new()
+    } else {
+        check_online_keys(ceremony_id, contributions, online_keys)?
+    };
     let key_ids: Vec<String> = contributions.iter().map(|c| c.key_id.clone()).collect();
     let mut roles = BTreeMap::new();
     for role in [
@@ -159,14 +174,18 @@ pub fn draft_deployment_root(
             },
         );
     }
-    finish_draft(
+    let mut draft = finish_draft(
         ceremony_id,
         TufRootKind::Deployment,
         contributions,
         roles,
         expires,
         now,
-    )
+    )?;
+    if !online.is_empty() {
+        certify_online_keys(&mut draft, online);
+    }
+    Ok(draft)
 }
 
 /// Signs `draft` as the custodian `role` in `environment`. The signer re-derives the draft it
@@ -299,7 +318,7 @@ pub fn combine_draft(
     };
     verify_role_signatures(&draft.root, TufRole::Root, &signed_root)?;
 
-    let participants = draft
+    let mut participants: Vec<CeremonyParticipant> = draft
         .contributions
         .iter()
         .map(|c| CeremonyParticipant {
@@ -312,6 +331,7 @@ pub fn combine_draft(
             signed_root: verified_keyids.contains(&c.key_id),
         })
         .collect();
+    participants.extend(online_participants(draft)?);
     let transcript = build_transcript(&draft.ceremony_id, now, participants, &signed_root)?;
     Ok(RootCeremonyBundle {
         signed_root,
@@ -421,6 +441,7 @@ fn finish_draft(
             roles,
         },
         contributions: normalized,
+        online_keys: Vec::new(),
         created_at: now,
     })
 }

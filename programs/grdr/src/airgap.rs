@@ -44,6 +44,11 @@ pub mod airgap_state;
 pub mod airgap_update_import;
 #[path = "airgap_verify_flow.rs"]
 pub mod airgap_verify_flow;
+#[path = "server_keys.rs"]
+pub mod server_keys;
+#[cfg(test)]
+#[path = "server_keys_tests.rs"]
+mod server_keys_tests;
 #[path = "verify_artefact.rs"]
 pub mod verify_artefact;
 #[path = "verify_artefact_sigstore.rs"]
@@ -111,6 +116,8 @@ pub enum AirgapCliError {
     },
     #[error("{0}")]
     Update(#[from] UpdateError),
+    #[error("{0}")]
+    Keys(#[from] grdr_ports::KeyError),
 }
 
 pub fn handle_airgap_command(cmd: AirgapCommand) -> ExitCode {

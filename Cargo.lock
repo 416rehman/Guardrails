@@ -1742,6 +1742,7 @@ dependencies = [
  "grdr-integrations",
  "grdr-ipc-os",
  "grdr-jobs",
+ "grdr-keys",
  "grdr-lake",
  "grdr-llm-proto",
  "grdr-model",

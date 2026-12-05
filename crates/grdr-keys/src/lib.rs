@@ -10,6 +10,7 @@
 mod bucket;
 mod cipher;
 mod config;
+mod deployment;
 mod kek;
 mod keyring;
 mod local;
@@ -20,6 +21,7 @@ mod retry;
 mod slot;
 
 pub use config::{KeyBackendConfig, open_key_port};
+pub use deployment::{DEPLOYMENT_KEYS_FILE, OnlineKeyRecord, OnlineKeySet, OnlineSigners};
 pub use kek::{KekVersionRecord, KekWrappedSecret, KeyMode, data_key_purpose};
 pub use keyring::KeyRing;
 pub use local::{LocalRootKeys, LocalRootSource};

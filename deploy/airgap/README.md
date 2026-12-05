@@ -22,7 +22,7 @@ Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSO
 3. Verify the bundle offline against the ceremony root (or an already-initialized `--state-dir`): `grdr airgap verify --bundle ... --root 1.root.json --expected-fingerprint <ceremony_fp> --state-dir <dir> --accept-terms <manifest_sha256>` (`--print-root` inspects unverified metadata only).
 4. Import into site server storage and audit log: `grdr server airgap import ...`; on a standalone host stage from removable media with `grdr update import ...`
 5. Verify standalone release artefacts offline against the pinned `trusted_root.json`: `grdr verify-artefact ...`
-6. Synchronize a site TUF mirror from an `https://` origin or a directory, export delta, content or metadata bundles, or vouch for freshness: `grdr server mirror sync --from <origin>`, `grdr server mirror export`, `grdr server mirror vouch`.
+6. Synchronize a site TUF mirror from an `https://` origin or a directory, export delta, content or metadata bundles, or vouch for freshness: `grdr server mirror sync --from <origin>`, `grdr server mirror export`, `grdr server mirror vouch --data-dir <server data dir>` (signs with the fleet key the server holds; see the deployment root below).
 
 ## Checking a release before you install it
 
@@ -99,3 +99,21 @@ its own key directory in its custodian's environment; `draft` and `combine` read
 2. `grdr server keys init --ceremony --phase draft --kind project --ceremony-id <id> --contribution <each of the ten> --out root.draft.json`
 3. In each environment, with its root key: `grdr server keys init --ceremony --phase sign --ceremony-id <id> --role <custodian>-root --environment <where> --key-dir <its private dir> --draft root.draft.json --out <custodian>-root.sig.json`. The sign phase rebuilds the draft from the public contributions and its own terms, and refuses a draft that differs, a key that is not a root key, or a role from another environment. Pass `--expires-days` if the draft used one.
 4. `grdr server keys init --ceremony --phase combine --draft root.draft.json --signature release-signer-root.sig.json --signature rebuilder-root.sig.json --out-dir out` writes `1.root.json` and the transcript, and prints the fingerprint to publish.
+
+## Creating a deployment root and its online keys
+
+A deployment root certifies the keys the server signs with every day: the fleet key (freshness
+statements, check-in replies) and the deployment `targets`, `snapshot` and `timestamp` keys (policy
+bundles and their metadata). Those four keys live in the server's Keys back end and never exist as
+key files: each is sealed under a deployment key-encryption key that only the root key in the back
+end can unwrap. The custodians hold only the root role, offline.
+
+1. On the server, with the Keys back end it uses: `grdr server keys init --ceremony --phase place --data-dir <server data dir> --out online-keys.json`. Add `--keys-config <file>` when the root key is not the default `root.key` in the data directory (for example an OpenBao Transit key, in the JSON form the `grdr-keys` README shows), and `--deployment-id <id>` before the server's first start. It writes `deployment-keys.json` to the data directory and refuses to place a second set.
+2. Each custodian, on its own offline machine: `grdr server keys init --ceremony --phase contribute --kind deployment --ceremony-id <id> --role custodian-1 --environment <where> --key-dir <private dir> --out custodian-1.json`.
+3. `grdr server keys init --ceremony --phase draft --kind deployment --ceremony-id <id> --threshold <n> --contribution custodian-1.json --contribution custodian-2.json --online-keys online-keys.json --out root.draft.json`. Threshold 1 of 2 is the default shape and 2 of 3 is recommended.
+4. Each custodian checks and signs: `grdr server keys init --ceremony --phase sign --kind deployment --ceremony-id <id> --threshold <n> --role custodian-1 --environment <where> --key-dir <private dir> --draft root.draft.json --online-keys online-keys.json --out custodian-1.sig.json`. It refuses a draft that certifies other online keys than the `online-keys.json` it was given.
+5. `grdr server keys init --ceremony --phase combine --draft root.draft.json --signature custodian-1.sig.json --out-dir out` writes `1.root.json` and a transcript naming each online key and the back end that holds it, and prints the fingerprint enrolment files pin.
+
+`grdr server keys rotate-root --data-dir <server data dir> [--keys-config <file>]` starts a new root
+key version in the back end and rewraps `deployment-keys.json` under it; earlier versions keep
+unwrapping, so nothing else changes.

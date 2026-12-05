@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! The deployment's online signing keys (fleet, and the deployment `targets`, snapshot and
+//! timestamp roles). Each Ed25519 seed is sealed under a deployment KEK, and only that KEK
+//! reaches the root back end, so the Keys port is called once per load, never per signature.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use grdr_crypto::SigningKeypair;
+use grdr_ports::{KeyError, KeyPort, WrappedRootSecret};
+
+use crate::cipher::{AesKey, KEY_LEN, bound_aad};
+
+/// File name of the online key set in the server data directory.
+pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
+
+const KEK_AAD_DOMAIN: &[u8] = b"grdr.keys.deployment-kek.v1";
+const SEED_AAD_DOMAIN: &[u8] = b"grdr.keys.deployment-key.v1";
+const SEED_LEN: usize = 32;
+
+/// The online keys of one deployment as stored at rest: public halves in the clear, seeds
+/// sealed under a KEK that only the root back end can unwrap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnlineKeySet {
+    pub deployment_id: String,
+    pub created_at: Timestamp,
+    pub kek: WrappedRootSecret,
+    pub keys: Vec<OnlineKeyRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnlineKeyRecord {
+    pub role: String,
+    pub key_id: String,
+    pub public_key_b64: String,
+    pub sealed_seed: String,
+}
+
+/// Unsealed online keys, held in memory only.
+pub struct OnlineSigners {
+    signers: Vec<(String, SigningKeypair)>,
+}
+
+impl OnlineKeySet {
+    /// Generates one key per role and seals each under a fresh deployment KEK wrapped by `port`.
+    pub fn place(
+        port: &dyn KeyPort,
+        deployment_id: &str,
+        roles: &[&str],
+        now: Timestamp,
+    ) -> Result<Self, KeyError> {
+        check_label(deployment_id, "Deployment id")?;
+        if roles.is_empty() {
+            return Err(KeyError::invalid(
+                "No online roles were named.",
+                "Name the deployment roles whose keys to place.",
+            ));
+        }
+        let kek = AesKey::generate().map_err(|_| entropy())?;
+        let wrapped = port.root_wrap(&kek_aad(deployment_id), kek.expose())?;
+        let mut keys: Vec<OnlineKeyRecord> = Vec::with_capacity(roles.len());
+        for role in roles {
+            check_label(role, "Role")?;
+            if keys.iter().any(|k| k.role == *role) {
+                return Err(KeyError::invalid(
+                    format!("Role `{role}` is named twice."),
+                    "Name each online role once.",
+                ));
+            }
+            let mut seed = Zeroizing::new([0u8; SEED_LEN]);
+            grdr_crypto::fill_random(seed.as_mut_slice()).map_err(|_| entropy())?;
+            let keypair = SigningKeypair::from_seed(*seed);
+            let aad = seed_aad(deployment_id, role, keypair.key_id());
+            let sealed_seed = kek.seal(&aad, seed.as_slice()).map_err(|_| {
+                KeyError::unavailable("Sealing a key failed.", "Retry the ceremony.")
+            })?;
+            keys.push(OnlineKeyRecord {
+                role: (*role).to_owned(),
+                key_id: keypair.key_id().to_owned(),
+                public_key_b64: keypair.public_key_b64(),
+                sealed_seed,
+            });
+        }
+        Ok(Self {
+            deployment_id: deployment_id.to_owned(),
+            created_at: now,
+            kek: wrapped,
+            keys,
+        })
+    }
+
+    /// Unwraps the KEK once through `port` and unseals every key, checking each against the
+    /// public key recorded beside it.
+    pub fn open(&self, port: &dyn KeyPort) -> Result<OnlineSigners, KeyError> {
+        let kek = self.unwrap_kek(port)?;
+        let mut signers = Vec::with_capacity(self.keys.len());
+        for record in &self.keys {
+            let aad = seed_aad(&self.deployment_id, &record.role, &record.key_id);
+            let seed = kek.open(&aad, &record.sealed_seed).map_err(|_| {
+                KeyError::integrity(
+                    format!("The `{}` key did not authenticate.", record.role),
+                    "Restore the deployment key file this deployment placed.",
+                )
+            })?;
+            let seed: Zeroizing<[u8; SEED_LEN]> =
+                Zeroizing::new(seed.as_slice().try_into().map_err(|_| {
+                    KeyError::integrity(
+                        format!("The `{}` key has the wrong length.", record.role),
+                        "Restore the deployment key file this deployment placed.",
+                    )
+                })?);
+            let keypair = SigningKeypair::from_seed(*seed);
+            if keypair.key_id() != record.key_id
+                || keypair.public_key_b64() != record.public_key_b64
+            {
+                return Err(KeyError::integrity(
+                    format!("The `{}` key does not match its public key.", record.role),
+                    "Restore the deployment key file this deployment placed.",
+                ));
+            }
+            signers.push((record.role.clone(), keypair));
+        }
+        Ok(OnlineSigners { signers })
+    }
+
+    /// Wraps the KEK again under the root back end's current version, after `rotate_root`.
+    pub fn rewrap(&self, port: &dyn KeyPort) -> Result<Self, KeyError> {
+        let kek = self.unwrap_kek(port)?;
+        let kek_wrapped = port.root_wrap(&kek_aad(&self.deployment_id), kek.expose())?;
+        Ok(Self {
+            kek: kek_wrapped,
+            ..self.clone()
+        })
+    }
+
+    fn unwrap_kek(&self, port: &dyn KeyPort) -> Result<AesKey, KeyError> {
+        if self.kek.backend != port.backend() || self.kek.key_ref != port.key_ref() {
+            return Err(crate::foreign_key());
+        }
+        let secret = port.root_unwrap(&kek_aad(&self.deployment_id), &self.kek)?;
+        let bytes: &[u8; KEY_LEN] = secret.expose().try_into().map_err(|_| {
+            KeyError::integrity(
+                "The deployment KEK has the wrong length.",
+                "Restore the deployment key file this deployment placed.",
+            )
+        })?;
+        Ok(AesKey::from_bytes(bytes))
+    }
+}
+
+impl OnlineSigners {
+    pub fn signer(&self, role: &str) -> Option<&SigningKeypair> {
+        self.signers
+            .iter()
+            .find(|(name, _)| name == role)
+            .map(|(_, keypair)| keypair)
+    }
+}
+
+impl std::fmt::Debug for OnlineSigners {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.signers.iter().map(|(role, kp)| (role, kp.key_id())))
+            .finish()
+    }
+}
+
+fn kek_aad(deployment_id: &str) -> Vec<u8> {
+    bound_aad(&[KEK_AAD_DOMAIN, deployment_id.as_bytes()])
+}
+
+fn seed_aad(deployment_id: &str, role: &str, key_id: &str) -> Vec<u8> {
+    bound_aad(&[
+        SEED_AAD_DOMAIN,
+        deployment_id.as_bytes(),
+        role.as_bytes(),
+        key_id.as_bytes(),
+    ])
+}
+
+fn check_label(value: &str, what: &str) -> Result<(), KeyError> {
+    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(KeyError::invalid(
+            format!("{what} `{value}` is empty or has spaces or control characters."),
+            format!("Pass a plain {}.", what.to_lowercase()),
+        ));
+    }
+    Ok(())
+}
+
+fn entropy() -> KeyError {
+    KeyError::unavailable("No entropy for a key.", "Retry the ceremony.")
+}

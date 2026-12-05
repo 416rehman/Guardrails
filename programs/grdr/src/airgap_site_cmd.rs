@@ -13,6 +13,7 @@ use crate::airgap::airgap_mirror::{
     run_mirror_export, run_mirror_sync, run_mirror_vouch,
 };
 use crate::airgap::airgap_update_import::{UpdateImportArgs, handle_update_import};
+use crate::airgap::server_keys::{KeysRotateRootArgs, rotate_root};
 use crate::airgap::{AirgapCliError, exit_code_of};
 
 #[derive(Debug, Subcommand)]
@@ -27,7 +28,7 @@ pub enum SiteServerCommand {
         #[command(subcommand)]
         action: MirrorCommand,
     },
-    /// Create project or deployment trust roots.
+    /// Create trust roots and the deployment's online keys, or rotate the root key.
     Keys {
         #[command(subcommand)]
         action: KeysCommand,
@@ -46,8 +47,11 @@ pub enum MirrorCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum KeysCommand {
-    /// Run a multi-custodian root ceremony writing `1.root.json` and its transcript.
-    Init(KeysInitArgs),
+    /// Run a multi-custodian root ceremony writing `1.root.json` and its transcript; for a
+    /// deployment root, `--phase place` first creates the online keys in the Keys back end.
+    Init(Box<KeysInitArgs>),
+    /// Start a new root key version in the Keys back end and rewrap the deployment keys under it.
+    RotateRoot(KeysRotateRootArgs),
 }
 
 #[derive(Debug, Args)]
@@ -117,7 +121,27 @@ fn run_mirror_command(cmd: MirrorCommand) -> Result<ExitCode, AirgapCliError> {
 }
 
 fn run_keys_command(cmd: KeysCommand) -> Result<ExitCode, AirgapCliError> {
-    let KeysCommand::Init(args) = cmd;
+    let args = match cmd {
+        KeysCommand::Init(args) => args,
+        KeysCommand::RotateRoot(args) => {
+            let outcome = rotate_root(&args)?;
+            if args.json {
+                print_json_pretty(&outcome)?;
+            } else {
+                println!(
+                    "Root key version {} is current in the {} back end{}",
+                    outcome.root_version,
+                    outcome.backend,
+                    if outcome.deployment_keys_rewrapped {
+                        "; deployment keys rewrapped under it"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
     if !args.ceremony {
         return Err(AirgapCliError::InvalidInput(
             "`keys init` runs the root ceremony only; pass --ceremony".into(),

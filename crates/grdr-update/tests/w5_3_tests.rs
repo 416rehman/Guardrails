@@ -306,7 +306,7 @@ fn deployment_root(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let draft = draft_deployment_root(ceremony_id, &contributions, threshold, expires, now)?;
+    let draft = draft_deployment_root(ceremony_id, &contributions, &[], threshold, expires, now)?;
     let signatures = custodians
         .iter()
         .enumerate()
@@ -561,7 +561,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     ];
     check(
         matches!(
-            draft_deployment_root("dep-same", &same_dep_env, 2, expires, now),
+            draft_deployment_root("dep-same", &same_dep_env, &[], 2, expires, now),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "deployment custodians sharing one environment must be rejected for threshold >= 2",
@@ -896,7 +896,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
     ];
     check(
         matches!(
-            draft_deployment_root("dep-2of3", &skewed, 2, expires, now),
+            draft_deployment_root("dep-2of3", &skewed, &[], 2, expires, now),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "2-of-3 with single normalized environment holding >= threshold must be rejected",

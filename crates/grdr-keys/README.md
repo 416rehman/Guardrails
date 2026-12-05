@@ -21,6 +21,7 @@ The server, which keeps one key-encryption key (KEK) per organisation and wraps 
   - `evict` drops an organisation's cached keys at once, for revocation and crypto-shredding. Replacing a customer key evicts too.
   - One organisation's slow key never delays another's, nor reads of its own state.
 - `KeyRing` blocks on root calls. From async code, call it through `tokio::task::spawn_blocking`.
+- `OnlineKeySet`: the deployment's online signing keys (fleet, and the deployment `targets`, snapshot and timestamp roles), which `grdr server keys init --ceremony --phase place` creates. Each Ed25519 seed is sealed with AES-256-GCM under a deployment KEK bound to the deployment id, role and key id, and only the KEK goes to the root back end, so opening the set is one root call. `open` refuses a seed moved to another role or deployment, a public key that does not match its seed, and a set wrapped by another root key; `rewrap` moves the KEK to the current root version after `rotate_root`. The set is stored as `deployment-keys.json` in the server data directory, beside the `local` root key, and holds nothing usable without the root back end.
 
 Example settings:
 
@@ -46,7 +47,7 @@ GRDR_TEST_OPENBAO_ADDR=http://127.0.0.1:8200 GRDR_TEST_OPENBAO_TOKEN_FILE=~/.vau
 
 ## Status
 
-The `local` and `openbao_transit` back ends and the KEK hierarchy are implemented. Still to come, each tracked in its own issue: AWS KMS and Google Cloud KMS back ends, the isolated PKCS#11 helper (`grdr-keys-pkcs11`), the `grdr server keys init --ceremony` command, wiring the server's stores to per-organisation KEKs, endpoint-sealed fields (K6), third-party checkpoint witnesses (K7), the portable organisation bundle (L4) and signed usage statements (L5).
+The `local` and `openbao_transit` back ends and the KEK hierarchy are implemented. Still to come, each tracked in its own issue: AWS KMS and Google Cloud KMS back ends, the isolated PKCS#11 helper (`grdr-keys-pkcs11`), the server signing with the online deployment keys and wiring its stores to per-organisation KEKs, endpoint-sealed fields (K6), third-party checkpoint witnesses (K7), the portable organisation bundle (L4) and signed usage statements (L5).
 
 ## Related
 
