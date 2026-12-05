@@ -12,6 +12,7 @@ pub mod local_fs;
 mod macos_tcp_peer;
 mod parent_chain;
 pub mod path_check;
+pub mod process_name;
 mod scm_probe;
 pub mod tcp_peer;
 #[cfg(target_os = "linux")]

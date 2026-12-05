@@ -80,7 +80,11 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
                 redact_path_label(&spec.work_dir)
             ))
         })?;
-        let prog_str = binary.launch_program().to_string_lossy().into_owned();
+        let prog_str = binary
+            .launch_program()
+            .map_err(SupervisorError::ChildError)?
+            .to_string_lossy()
+            .into_owned();
         let sandbox = SandboxSpec {
             session_id: "daemon-engine".to_string(),
             agent_name: "grdr-daemon".to_string(),
@@ -101,7 +105,7 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
         });
     }
 
-    let mut command = binary.command();
+    let mut command = binary.command().map_err(SupervisorError::ChildError)?;
     command.args(&spec.extra_args);
     command.env_clear();
     for (k, v) in safe_env {
@@ -185,6 +189,10 @@ fn supervise_engine_slot(
     };
     drop(slot);
 
+    let _in_order = state
+        .bundle_push
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let spawn_res = SupervisedChild::spawn(&spec, now).and_then(|child| {
         crate::engine_snapshot::initialize_engine_child(child.link(), state)
             .map_err(SupervisorError::ChildError)?;

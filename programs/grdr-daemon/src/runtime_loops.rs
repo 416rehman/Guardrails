@@ -21,6 +21,7 @@ use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::child_link::ChildLink;
 use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
+use crate::uplink_transport::UplinkSession;
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
@@ -191,7 +192,7 @@ pub(crate) fn discover_trusted_sibling(base_name: &str, protected: bool) -> Opti
 
 fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
     let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)?;
-    let mut cmd = binary.command();
+    let mut cmd = binary.command()?;
     cmd.env_clear();
     for (k, v) in minimal_child_env() {
         cmd.env(k, v);
@@ -213,15 +214,13 @@ fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
     binary.spawn(&mut cmd)
 }
 
-/// Refreshes the uplink transport key under the slot lock and returns the link to send on.
+/// Refreshes the uplink transport key outside the slot lock and returns the link to send on.
 fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
-    let mut slot = state.uplink_child.lock().ok()?;
-    let child = slot.child.as_mut()?;
-    if let Err(error) = crate::uplink_transport::refresh_transport(child, state) {
-        tracing::debug!(%error, "uplink transport provisioning failed");
-        return None;
-    }
-    Some(child.link().clone())
+    let session = UplinkSession::from_slot(&state.uplink_child)?;
+    session
+        .ready_link(state)
+        .inspect_err(|error| tracing::debug!(%error, "uplink transport provisioning failed"))
+        .ok()
 }
 
 fn refresh_state_discovery(state: &DaemonState) {

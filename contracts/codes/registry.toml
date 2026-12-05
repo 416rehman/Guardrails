@@ -144,6 +144,10 @@ GRDR-DAEM-0009 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/uplin
 GRDR-DAEM-0010 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinned_keys.rs" }
 GRDR-DAEM-0011 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinned_keys.rs" }
 GRDR-DAEM-0012 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/snapshot_custody.rs" }
+GRDR-DAEM-0013 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
+GRDR-DAEM-0014 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
+GRDR-DAEM-0015 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/child_loop/pinned_binary.rs" }
+GRDR-DAEM-0016 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }

@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
@@ -25,6 +26,7 @@ use thiserror::Error;
 use self::child_link::{ChildLink, LinkBudget, LinkHealth};
 use crate::child_loop::{PreparedChild, build_child_command};
 use crate::ladder_codec::{load_ladder_state, persist_ladder_state};
+use crate::uplink_transport::TransportLease;
 
 pub(crate) mod child_link;
 
@@ -32,6 +34,12 @@ pub(crate) mod child_link;
 pub enum SupervisorError {
     #[error("GRDR-DAEM-0005: supervised child lifecycle error: {0}")]
     ChildError(String),
+    #[error("GRDR-DAEM-0013: {role} is busy; the request was refused before it was sent")]
+    Overloaded { role: &'static str },
+    #[error("GRDR-DAEM-0014: {role} request channel failed: {reason}")]
+    LinkFailed { role: &'static str, reason: String },
+    #[error("GRDR-DAEM-0016: helper request limits are unavailable: {0}")]
+    LimitsUnavailable(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +81,7 @@ pub struct SupervisedChild {
     awaiting_heartbeat: bool,
     crash_epochs_s: Vec<i64>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
-    pub(crate) transport_lease: Option<(u64, i64)>,
+    pub(crate) transport_lease: Arc<Mutex<TransportLease>>,
 }
 
 impl ChildRole {
@@ -180,7 +188,14 @@ impl SupervisedChild {
                 "missing child stdio pipes".to_string(),
             ));
         };
-        let budget = LinkBudget::from_limits();
+        let budget = match LinkBudget::from_limits() {
+            Ok(budget) => budget,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
         let stream = ProtoIpcStream::with_timeouts(
             DuplexPipe::new(child_stdout, child_stdin),
             budget.frame_io,
@@ -235,7 +250,7 @@ impl SupervisedChild {
             awaiting_heartbeat: false,
             crash_epochs_s,
             uplink_origin: spec.uplink_origin.clone(),
-            transport_lease: None,
+            transport_lease: Arc::new(Mutex::new(TransportLease::default())),
         })
     }
 
@@ -252,7 +267,8 @@ impl SupervisedChild {
     }
 
     /// One supervision tick. Reads the link's status, records the last heartbeat reply or a miss,
-    /// and queues the next heartbeat. Never waits on the child.
+    /// enforces the memory rungs from the OS reading, and queues the next heartbeat. Never waits
+    /// on the child.
     pub fn heartbeat_tick(&mut self, seq: u64, mono_ms: u64, epoch: u64, now: Timestamp) -> bool {
         if let Ok(Some(status)) = self.child.try_wait() {
             self.unhealthy_reason = Some(format!("child-exited:{status}"));
@@ -267,30 +283,37 @@ impl SupervisedChild {
             }
             LinkHealth::Live { acked } => acked,
         };
+        let reported_rss = acked.as_ref().map(|hb| hb.rss_bytes);
         let alive = match acked {
-            Some(hb) => {
+            Some(_) => {
                 self.awaiting_heartbeat = false;
                 self.monitor.record_heartbeat(now);
                 let _ = self.ladder.tick_stability(now);
-                self.last_rss_bytes = child_process_rss_bytes(&mut self.child)
-                    .map_or(hb.rss_bytes, |kernel_bytes| kernel_bytes.max(hb.rss_bytes));
-                self.check_rss_rungs_and_enforce()
+                true
             }
             None if self.awaiting_heartbeat => self.record_missed_heartbeat(now),
             None => true,
         };
-        if alive
-            && self.link.queue_heartbeat(HeartbeatFrame {
-                seq,
-                monotonic_ms: mono_ms,
-                rss_bytes: 0,
-                queue_depth: self.link.pending(),
-                epoch,
-            })
-        {
+        if !alive {
+            return false;
+        }
+        self.last_rss_bytes = match child_process_rss_bytes(&mut self.child) {
+            Some(kernel_bytes) => kernel_bytes.max(reported_rss.unwrap_or(0)),
+            None => reported_rss.unwrap_or(self.last_rss_bytes),
+        };
+        if !self.check_rss_rungs_and_enforce() {
+            return false;
+        }
+        if self.link.queue_heartbeat(HeartbeatFrame {
+            seq,
+            monotonic_ms: mono_ms,
+            rss_bytes: 0,
+            queue_depth: self.link.pending(),
+            epoch,
+        }) {
             self.awaiting_heartbeat = true;
         }
-        alive
+        true
     }
 
     pub fn kill_and_wait(&mut self) {
@@ -331,7 +354,7 @@ impl SupervisedChild {
             self.unhealthy_reason = Some(
                 decision
                     .health_condition
-                    .unwrap_or("child-unresponsive")
+                    .unwrap_or(child_link::CHILD_UNRESPONSIVE)
                     .to_string(),
             );
             self.kill_and_wait();
