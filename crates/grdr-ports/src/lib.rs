@@ -15,10 +15,12 @@ pub mod events;
 pub mod fs;
 pub mod hunt_sql;
 pub mod jobs;
+pub mod keys;
 pub mod operator_namespaces;
 pub mod relational;
 pub mod schema_migration;
 mod schema_steps;
+pub mod seal;
 pub mod server_boot;
 pub mod tenant;
 
@@ -69,6 +71,10 @@ pub use jobs::{
     JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobRecord, JobState, JobStepRecord,
     JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
 };
+pub use keys::{
+    CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
+    KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret,
+};
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, OperatorKvRepo,
     PolicyRepo, RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord,
@@ -85,6 +91,7 @@ pub use schema_steps::{
     SQLITE_OPERATOR_KV_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
     STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
 };
+pub use seal::{HpkeSuite, SealKeyBroker, SealRecipient, SealedField};
 pub use tenant::{
     CODE_BLOB_INVALID_PATH, CODE_TENANT_INVALID_ID, CODE_TENANT_SCOPE_MISMATCH,
     CODE_TENANT_WRITE_FORBIDDEN, FencingToken, OrgId, ProfileKind, SetCtx, SingleCtx, TenantCtx,

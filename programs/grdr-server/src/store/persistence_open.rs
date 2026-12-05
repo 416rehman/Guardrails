@@ -62,10 +62,17 @@ fn migration_stdin_config_err() -> CodedError {
 impl EmbeddedStorage {
     pub(crate) fn open(dir: &Path) -> Result<Self, CodedError> {
         let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
-            &dir.join("relational.sqlite3"),
+            &dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
         )?);
-        let bus = ServerBus::Log(SqliteLogBus::open(&dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(dir, &dir.join("blobs"), relational, bus)
+        let bus = ServerBus::Log(SqliteLogBus::open(
+            &dir.join(grdr_server_config::state_layout::BUS_FILE),
+        )?);
+        Self::open_with_adapters(
+            dir,
+            &dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            relational,
+            bus,
+        )
     }
 
     pub(crate) fn open_ha(
@@ -76,7 +83,9 @@ impl EmbeddedStorage {
     ) -> Result<Self, CodedError> {
         create_state_dir(state_dir)?;
         let relational = ServerRelational::connect_postgres(postgres_dsn, ca_pem)?;
-        let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
+        let bus = ServerBus::Log(SqliteLogBus::open(
+            &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
+        )?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }
 
