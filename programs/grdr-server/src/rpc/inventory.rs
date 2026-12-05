@@ -360,7 +360,10 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&state, &auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            let key = state
+                .revoke_deployment_key(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -396,7 +399,8 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                     include_browser_extension: req.include_browser_extension,
                     update_authority: req.update_authority,
                 })
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             Ok((mdm_render_to_proto(&rendered), None))
         },
     )
@@ -437,7 +441,10 @@ pub async fn check_integration_readiness(
         state,
         request,
         |state, _auth, req: CheckIntegrationReadinessRequest| async move {
-            let entry = state.check_integration_readiness(&req.id).await?;
+            let entry = state
+                .check_integration_readiness(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((

@@ -979,3 +979,277 @@ fn respond_state_is_isolated_per_organisation_in_shared_object_store() {
     );
     let _ = std::fs::remove_dir_all(&shared_dir);
 }
+
+#[tokio::test]
+async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_keys() {
+    use grdr_core::policy;
+    use grdr_model::{
+        ActionAttempt, ActionClass, AuditEntry, ControlPoint, KillSwitchState, ProvenanceSource,
+        SpanKind,
+    };
+    use grdr_proto::api::operator::{
+        ListDeploymentKeysResponse, RunBackupDrillResponse, StageConfigRevisionResponse,
+    };
+    use grdr_proto::api::operator_organisation::{CREATE, DELETE, SUSPEND};
+
+    let dir = std::env::temp_dir().join(format!("grdr-op-iso-{}", uuid::Uuid::now_v7().simple()));
+    let app = AppState::init_with_profile(
+        ProfileKind::Embedded,
+        StorageBackend::Disk(dir.clone()),
+        false,
+        Some("Primary Co".into()),
+        None,
+    )
+    .unwrap();
+
+    // Seed tenant secret marker that must NEVER leak into OperatorPlaneData or backup drills.
+    let now = Timestamp::now();
+    {
+        let mut store = app.inner.write().await;
+        let attempt = ActionAttempt {
+            id: "att_secret_iso".into(),
+            session_id: "ses_secret_iso".into(),
+            device_id: "dev_secret_iso".into(),
+            device_name: "secret-workstation".into(),
+            agent_name: "secret-agent".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "/var/secret-tenant-payload".into(),
+            summary: "SECRET_TENANT_CANARY".into(),
+            timestamp: now,
+            user_id: None,
+            user_display: None,
+            turn_index: 1,
+            span_id: None,
+            parent_span_id: None,
+            span_kind: SpanKind::ExecuteTool,
+            duration_ms: 1,
+            provenance: ProvenanceSource::Observed,
+            secondary_actions: Vec::new(),
+            skill_used: None,
+            compaction: false,
+        };
+        let receipt =
+            policy::evaluate(&attempt, &store.packs, &[], &KillSwitchState::Inactive, now);
+        store.attempts.push(attempt);
+        store.receipts.push(receipt);
+        store.audit.push(AuditEntry {
+            organisation: Some(app.org_id().to_string()),
+            id: "aud_tenant_only".into(),
+            timestamp: now,
+            kind: "tenant.baseline".into(),
+            actor: "console-admin".into(),
+            summary: "Tenant baseline".into(),
+            target: "baseline".into(),
+        });
+        app.persist_store(&mut store).unwrap();
+    }
+    let tenant_audit_before = app.inner.read().await.audit.clone();
+
+    let security = ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    };
+    let operator = crate::routes::build_operator_router_with_security(app.clone(), None, security);
+
+    // 1. Primary org key is listed in ListDeploymentKeys; embedded storage rejects extra Create.
+    let (st_dup, _) = post(&operator, CREATE, "operator", json!({"name": "Second Co"})).await;
+    assert_eq!(st_dup, StatusCode::PRECONDITION_FAILED);
+
+    let (st, listed_raw) = post(
+        &operator,
+        "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+        "operator",
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{listed_raw}");
+    let listed: ListDeploymentKeysResponse = serde_json::from_value(listed_raw).unwrap();
+    assert_eq!(listed.keys.len(), 1, "must include primary active org key");
+
+    // Multi-org ListDeploymentKeys enumerates all active org keys and evicts deleted org keys.
+    {
+        let multi = AppState::init(StorageBackend::Memory, false).unwrap();
+        let multi_op = crate::routes::build_operator_router_with_security(
+            multi.clone(),
+            None,
+            ServerSecurityConfig {
+                api_token: Some("console".into()),
+                operator_token: Some("operator".into()),
+                ..Default::default()
+            },
+        );
+        let second = super::organisation::Organisation::new(
+            "Second Multi Co",
+            super::organisation::OwnerOfRecord::Customer,
+            "operator-admin".to_owned(),
+        )
+        .unwrap();
+        multi
+            .organisation_directory
+            .insert_test_organisation(&second)
+            .unwrap();
+        let kp2 = grdr_crypto::SigningKeypair::generate().unwrap();
+        let kp2_info = grdr_model::SigningKeypairExt::public_info_for(
+            &kp2,
+            &grdr_model::KeyPurpose::fleet_delegable(),
+        );
+        multi
+            .operator_plane
+            .register_deployment_keys(&second.id, vec![kp2_info.clone()])
+            .unwrap();
+        let (st, multi_list_raw) = post(
+            &multi_op,
+            "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+            "operator",
+            json!({}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{multi_list_raw}");
+        let multi_list: ListDeploymentKeysResponse =
+            serde_json::from_value(multi_list_raw).unwrap();
+        assert_eq!(multi_list.keys.len(), 2);
+        assert!(multi_list.keys.iter().any(|k| k.key_id == kp2_info.key_id));
+
+        assert_eq!(
+            post(
+                &multi_op,
+                SUSPEND,
+                "operator",
+                json!({"organisationId": second.id.as_str()})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            post(
+                &multi_op,
+                DELETE,
+                "operator",
+                json!({"organisationId": second.id.as_str()})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let (st, after_del_raw) = post(
+            &multi_op,
+            "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+            "operator",
+            json!({}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let after_del: ListDeploymentKeysResponse = serde_json::from_value(after_del_raw).unwrap();
+        assert_eq!(after_del.keys.len(), 1);
+        assert!(!after_del.keys.iter().any(|k| k.key_id == kp2_info.key_id));
+    }
+
+    // 2. Operator BIOS config + drill leave tenant audit/store untouched and isolate drill payload.
+    let (st, staged_raw) = post(
+        &operator,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        "operator",
+        json!({
+            "captureLevel": "metadata-only",
+            "privacyProfile": "standard",
+            "retentionPreset": "default",
+            "otlpEnabled": false,
+            "releaseChannel": "stable",
+            "summary": "BIOS test"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{staged_raw}");
+    let _: StageConfigRevisionResponse = serde_json::from_value(staged_raw).unwrap();
+
+    let (st, drill_raw) = post(
+        &operator,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        "operator",
+        json!({"kind": "backup", "note": "BIOS drill"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{drill_raw}");
+    let drill: RunBackupDrillResponse = serde_json::from_value(drill_raw).unwrap();
+    assert!(drill.drill.is_some());
+
+    // Operator sqlite must never hold tenant canary content.
+    let op_bytes = std::fs::read(dir.join("operator.sqlite3")).unwrap();
+    let op_text = String::from_utf8_lossy(&op_bytes);
+    assert!(
+        !op_text.contains("SECRET_TENANT_CANARY"),
+        "operator.sqlite3 must never serialize tenant StoreData"
+    );
+
+    // Tenant audit log must have ZERO operator.* entries.
+    let tenant_audit_after = app.inner.read().await.audit.clone();
+    assert_eq!(tenant_audit_before, tenant_audit_after);
+    assert!(
+        !tenant_audit_after
+            .iter()
+            .any(|a| a.kind.starts_with("operator.")),
+        "operator events must never enter tenant guard.audit"
+    );
+
+    // 3. Suspend + delete primary org appends verifiable hash-chained operator audit.
+    assert_eq!(
+        post(
+            &operator,
+            SUSPEND,
+            "operator",
+            json!({"organisationId": app.org_id().as_str()})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post(
+            &operator,
+            DELETE,
+            "operator",
+            json!({"organisationId": app.org_id().as_str()})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (st, listed_after) = post(
+        &operator,
+        "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+        "operator",
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let listed_after: ListDeploymentKeysResponse = serde_json::from_value(listed_after).unwrap();
+    assert!(
+        listed_after.keys.is_empty(),
+        "deleted org deployment key must be evicted from ListDeploymentKeys"
+    );
+
+    let op_audit = app.operator_plane.audit_snapshot().unwrap();
+    assert!(super::operator_state::verify_operator_audit_chain(
+        &op_audit
+    ));
+    for kind in [
+        "operator.config.staged",
+        "operator.drill.backup",
+        "operator.organisation.suspended",
+        "operator.organisation.deleted",
+    ] {
+        assert!(
+            op_audit
+                .iter()
+                .any(|e| e.kind == kind && e.realm == "operator"),
+            "missing hash-chained operator audit entry `{kind}`"
+        );
+    }
+
+    drop(operator);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

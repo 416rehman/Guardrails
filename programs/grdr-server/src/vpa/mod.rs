@@ -21,7 +21,7 @@ use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::OrgId;
 
 pub(crate) use declared::{VpaInstance, VpaVendor};
-pub use declared::{VpaInstanceSpec, declared_instances};
+pub use declared::{VpaInstanceSpec, declared_instance_orgs, declared_instances_scoped};
 
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
@@ -99,7 +99,17 @@ impl AppState {
 
     /// Starts answering the vendor hooks named by the operator's VPA instances file, if any.
     pub fn start_vpa_hooks(&self) -> Result<usize, CodedError> {
-        self.vpa.load(declared_instances(self.org_id())?)
+        let multi_org = self.outbox_mode() == crate::store::OutboxMode::Shared;
+        self.vpa
+            .load(declared_instances_scoped(self.org_id(), multi_org)?)
+    }
+
+    pub(crate) fn vpa_instance_ids(&self) -> Vec<String> {
+        self.vpa
+            .instances
+            .get()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     }
 }
 

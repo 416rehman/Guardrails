@@ -263,7 +263,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
         if receipt.verdict == Verdict::StepUp {
             approvals.push(ApprovalRequest {
                 organisation: None,
-                requested_by: None,
+                requested_by: attempt.user_id.clone(),
                 id: format!("apr-demo-{}", spec.id),
                 receipt_id: receipt.receipt_id.clone(),
                 session_id: attempt.session_id.clone(),

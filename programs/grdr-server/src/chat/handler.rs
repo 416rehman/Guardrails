@@ -144,10 +144,24 @@ pub(super) async fn callback(
     else {
         return refused();
     };
-    let Some(principal) = spec.chat_users.get(chat_user) else {
+    let Some(principal) = spec
+        .chat_users
+        .get(chat_user)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    else {
         tracing::warn!(instance = %instance_id, "chat callback from an unmapped user refused");
         return refused();
     };
+    if !state
+        .organisation_directory
+        .get(state.org_id())
+        .is_ok_and(|org| {
+            org.is_some_and(|o| o.state == crate::store::organisation::OrganisationState::Active)
+        })
+    {
+        return refused();
+    }
     let (approval, author, packs) = {
         let guard = state.inner.read().await;
         let Some(approval) = guard
@@ -163,12 +177,26 @@ pub(super) async fn callback(
             .get(&approval.device_id)
             .filter(|owner| owner.bound_at <= approval.requested_at)
             .map(|owner| owner.user_id.clone());
+        let device_user = guard
+            .devices
+            .iter()
+            .find(|d| d.id == approval.device_id)
+            .and_then(|d| d.user_id.clone());
+        if device_user.as_deref() == Some(principal.as_str())
+            || approval.requested_by.as_deref() == Some(principal.as_str())
+        {
+            return refused();
+        }
         (approval, author, guard.packs.clone())
     };
     let Some(author) = author else {
         tracing::warn!(approval = %approval.id, "chat approval refused: no owner was bound before the Ask");
         return refused();
     };
+    if principal == author {
+        tracing::warn!(approval = %approval.id, "chat approval refused: mapped principal owns the device");
+        return refused();
+    }
     if !chat_may_decide(&packs, &approval.rule_id, now) {
         tracing::warn!(approval = %approval.id, "chat approval refused: the rule is not one chat may decide");
         return refused();
@@ -180,7 +208,7 @@ pub(super) async fn callback(
         signature,
         secret.as_bytes(),
         &body,
-        principal,
+        &principal,
     ) {
         tracing::warn!(error = %err, "chat callback refused");
         return refused();

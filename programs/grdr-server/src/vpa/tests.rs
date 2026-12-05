@@ -21,7 +21,7 @@ use jiff::Timestamp;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
-use super::declared::{CalloutSpec, VpaInstanceSpec, VpaVendor, parse_instances};
+use super::declared::{CalloutSpec, VpaInstanceSpec, VpaVendor, parse_instances_scoped};
 use crate::routes;
 use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::OutboxWorker;
@@ -342,7 +342,12 @@ fn instances_are_validated_when_the_file_is_read() {
     let limits = &tuning().expect("tuning").integrations;
     let org = grdr_ports::OrgId::new(FIXTURE_ID).expect("org");
     let parse = |specs: Vec<VpaInstanceSpec>| {
-        parse_instances(&serde_json::to_string(&specs).expect("json"), limits, &org)
+        parse_instances_scoped(
+            &serde_json::to_string(&specs).expect("json"),
+            limits,
+            &org,
+            false,
+        )
     };
     assert_eq!(
         parse(vec![spec(anthropic(), Vec::new())])

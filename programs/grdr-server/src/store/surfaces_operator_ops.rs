@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fs;
 use std::time::Instant;
 
 use jiff::Timestamp;
@@ -11,8 +12,8 @@ use grdr_compat::{
     negotiate_compatibility,
 };
 use grdr_crypto::sha256_hex;
+use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
-use grdr_model::{AuditEntry, CodedError, IdentityMode};
 use grdr_proto::api::operator::{
     BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
 };
@@ -21,13 +22,15 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
 
-use super::surfaces_types::{
-    BackupDrillStateRecord, ConfigRevLifecycle, DrillLifecycle, OperatorConfigSnapshot,
-    OperatorGovernanceState, OperatorRevisionRecord, TargetHealthLifecycle, TargetHealthRecord,
+use super::operator_state::{
+    OperatorPlaneData, OperatorPlaneState, append_operator_audit, verify_operator_audit_chain,
 };
-use super::{AppState, StoreData};
+use super::organisation::Organisation;
+use super::surfaces_types::{
+    BackupDrillStateRecord, DrillLifecycle, TargetHealthLifecycle, TargetHealthRecord,
+};
 
-impl AppState {
+impl OperatorPlaneState {
     pub async fn run_upgrade_preflight(
         &self,
         target_version: &str,
@@ -43,27 +46,18 @@ impl AppState {
             )
         })?;
 
-        let mut guard = self.inner.write().await;
-        ensure_operator_seeded(&mut guard, now);
-        if let Some(ref mut op) = guard.surfaces.operator {
-            op.target_upgrade_version = trimmed.to_owned();
-        }
-        let (matrix, overall) = compute_compat_matrix(&guard, trimmed)?;
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                organisation: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "operator.upgrade.preflight".to_owned(),
-                actor: auth.principal_id.clone(),
-                summary: format!(
-                    "Ran compatibility preflight for target v{trimmed} (compatible={overall})"
-                ),
-                target: trimmed.to_owned(),
-            },
+        let mut guard = self.write_data()?;
+        guard.governance.target_upgrade_version = trimmed.to_owned();
+        let (matrix, overall) = compute_compat_matrix(trimmed)?;
+        append_operator_audit(
+            &mut guard.audit,
+            "operator.upgrade.preflight",
+            &auth.principal_id,
+            trimmed,
+            format!("Ran compatibility preflight for target v{trimmed} (compatible={overall})"),
+            now,
         );
-        self.persist_store(&mut guard)?;
+        self.persist_data(&guard)?;
 
         Ok(RunUpgradePreflightResponse {
             target_version: trimmed.to_owned(),
@@ -80,29 +74,23 @@ impl AppState {
         let now = Timestamp::now();
         let started = Instant::now();
         let needle = target_id.trim();
-        let mut guard = self.inner.write().await;
-        ensure_operator_seeded(&mut guard, now);
+        let mut guard = self.write_data()?;
 
         let probe_ok: Result<(), String> = match needle {
-            "target-relational" => match self.persist_store(&mut guard) {
+            "target-relational" => match self
+                .persist_data(&guard)
+                .and_then(|()| self.organisation_directory.list().map(|_| ()))
+            {
                 Ok(()) => Ok(()),
                 Err(e) => Err(format!(
-                    "Relational persistence check failed: {}",
+                    "Operator relational & directory check failed: {}",
                     e.message
                 )),
             },
-            "target-lake-blob" => match &self.storage {
-                Some(storage) => match storage.lake_manifest() {
-                    Ok(_) => Ok(()),
-                    Err(e) => Err(format!("Lake manifest probe failed: {}", e.message)),
-                },
-                None => Ok(()),
-            },
+            "target-lake-blob" => probe_infrastructure_blob_target(self),
             "target-otlp-fanout" => {
-                if !guard.otlp_config.enabled {
+                if !guard.governance.current.otlp_enabled {
                     Err("OTLP fan-out exporter is disabled in runtime configuration".to_owned())
-                } else if guard.otlp_config.downstream_targets.is_empty() {
-                    Err("OTLP fan-out collector downstream targets are not configured".to_owned())
                 } else {
                     Ok(())
                 }
@@ -110,10 +98,8 @@ impl AppState {
             _ => Err(format!("Unknown delivery target `{needle}`")),
         };
 
-        let op = guard.surfaces.operator.as_mut().ok_or_else(|| {
-            CodedError::new(CODE_NOT_FOUND, "Operator state uninitialized.", "Reload.")
-        })?;
-        let idx = op
+        let idx = guard
+            .governance
             .targets
             .iter()
             .position(|t| t.id == needle)
@@ -127,7 +113,7 @@ impl AppState {
 
         let elapsed_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
         let updated = {
-            let Some(slot) = op.targets.get_mut(idx) else {
+            let Some(slot) = guard.governance.targets.get_mut(idx) else {
                 return Err(CodedError::new(
                     CODE_NOT_FOUND,
                     "Target missing.",
@@ -153,22 +139,19 @@ impl AppState {
             slot.clone()
         };
 
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                organisation: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "operator.target.breaker_reset".to_owned(),
-                actor: auth.principal_id.clone(),
-                summary: format!(
-                    "Probed {} after breaker reset -> {:?}",
-                    updated.name, updated.status
-                ),
-                target: updated.id.clone(),
-            },
+        let target_key = updated.id.clone();
+        append_operator_audit(
+            &mut guard.audit,
+            "operator.target.breaker_reset",
+            &auth.principal_id,
+            &target_key,
+            format!(
+                "Probed {} after breaker reset -> {:?}",
+                updated.name, updated.status
+            ),
+            now,
         );
-        self.persist_store(&mut guard)?;
+        self.persist_data(&guard)?;
         Ok(target_to_proto(&updated))
     }
 
@@ -192,47 +175,44 @@ impl AppState {
             }
         };
 
-        let mut guard = self.inner.write().await;
-        ensure_operator_seeded(&mut guard, now);
-
-        let snapshot_bytes = serde_json::to_vec(&*guard).map_err(|e| {
+        let mut guard = self.write_data()?;
+        let orgs = self.organisation_directory.list()?;
+        let snapshot_bytes = serde_json::to_vec(&(&*guard, &orgs)).map_err(|e| {
             CodedError::new(
                 CODE_INVALID_INPUT,
-                format!("Failed serializing snapshot for drill verification: {e}"),
-                "Check store consistency and retry.",
+                format!("Failed serializing operator BIOS state for drill verification: {e}"),
+                "Check operator store consistency and retry.",
             )
         })?;
         let digest = sha256_hex(&snapshot_bytes);
-        let roundtrip_ok = serde_json::from_slice::<StoreData>(&snapshot_bytes).is_ok();
-        let storage_ok = match &self.storage {
-            Some(storage) => {
-                self.persist_store(&mut guard).is_ok() && storage.lake_manifest().is_ok()
-            }
-            None => true,
-        };
+        let roundtrip_ok =
+            serde_json::from_slice::<(OperatorPlaneData, Vec<Organisation>)>(&snapshot_bytes)
+                .is_ok();
+        let chain_ok = verify_operator_audit_chain(&guard.audit);
+        let storage_ok = self.persist_data(&guard).is_ok();
 
-        let audit = self.audit_snapshot(&guard)?;
         let mut verified_tables: u32 = 0;
         for non_empty in [
-            !guard.packs.is_empty(),
-            !guard.devices.is_empty(),
-            !guard.attempts.is_empty(),
-            !guard.receipts.is_empty(),
-            !audit.is_empty(),
-            guard.surfaces.operator.is_some(),
+            !guard.governance.revisions.is_empty(),
+            !guard.governance.targets.is_empty(),
+            !guard.governance.drills.is_empty(),
+            !guard.audit.is_empty(),
+            !orgs.is_empty(),
         ] {
             if non_empty {
                 verified_tables = verified_tables.saturating_add(1);
             }
         }
         let rec_count = guard
-            .devices
+            .governance
+            .revisions
             .len()
-            .saturating_add(guard.packs.len())
-            .saturating_add(guard.receipts.len())
-            .saturating_add(audit.len());
+            .saturating_add(guard.governance.targets.len())
+            .saturating_add(guard.governance.drills.len())
+            .saturating_add(guard.audit.len())
+            .saturating_add(orgs.len());
         let record_count = u32::try_from(rec_count).unwrap_or(u32::MAX);
-        let status = if roundtrip_ok && storage_ok {
+        let status = if roundtrip_ok && chain_ok && storage_ok {
             DrillLifecycle::Passed
         } else {
             DrillLifecycle::Failed
@@ -242,7 +222,7 @@ impl AppState {
         let clean_note = sanitize_inert_text(
             note.map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Canonical SHA-256 snapshot and schema roundtrip verified"),
+                .unwrap_or("Canonical SHA-256 BIOS & directory roundtrip verified"),
         );
 
         let rec = BackupDrillStateRecord {
@@ -257,121 +237,41 @@ impl AppState {
             actor: actor_label.clone(),
             note: clean_note,
         };
-        if let Some(ref mut op) = guard.surfaces.operator {
-            op.drills.insert(0, rec.clone());
-        }
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                organisation: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: format!("operator.drill.{kind_norm}"),
-                actor: actor_label,
-                summary: format!(
-                    "Completed {kind_norm} drill {} ({record_count} records, status={:?})",
-                    rec.drill_id, rec.status
-                ),
-                target: rec.drill_id.clone(),
-            },
+        guard.governance.drills.insert(0, rec.clone());
+        let drill_id = rec.drill_id.clone();
+        append_operator_audit(
+            &mut guard.audit,
+            &format!("operator.drill.{kind_norm}"),
+            &actor_label,
+            &drill_id,
+            format!(
+                "Completed {kind_norm} drill {drill_id} ({record_count} BIOS records, status={:?})",
+                rec.status
+            ),
+            now,
         );
-        self.persist_store(&mut guard)?;
+        self.persist_data(&guard)?;
         Ok(drill_to_proto(&rec))
     }
 }
 
-pub(crate) fn ensure_operator_seeded(data: &mut StoreData, now: Timestamp) {
-    if data.surfaces.operator.is_some() {
-        return;
+fn probe_infrastructure_blob_target(op: &OperatorPlaneState) -> Result<(), String> {
+    if let Some(object_dir) = op.infrastructure_blob_dir() {
+        fs::create_dir_all(object_dir)
+            .and_then(|()| fs::metadata(object_dir).map(|_| ()))
+            .map_err(|e| format!("Object store infrastructure probe failed: {e}"))?;
+        return Ok(());
     }
-    let baseline = OperatorConfigSnapshot {
-        revision_id: "cfg-rev-1".to_owned(),
-        version: 1,
-        capture_level: "metadata-only".to_owned(),
-        privacy_profile: if data.privacy.identity_mode == IdentityMode::Pseudonymous {
-            "works-council".to_owned()
-        } else {
-            "standard".to_owned()
-        },
-        retention_preset: "default".to_owned(),
-        hot_days: 30,
-        activity_days: 184,
-        decision_days: 396,
-        audit_days: 396,
-        otlp_enabled: data.otlp_config.enabled,
-        release_channel: "stable".to_owned(),
-        summary: "Initial applied operator runtime profile".to_owned(),
-    };
-
-    data.surfaces.operator = Some(OperatorGovernanceState {
-        current: baseline.clone(),
-        revisions: vec![OperatorRevisionRecord {
-            revision_id: "cfg-rev-1".to_owned(),
-            version: 1,
-            state: ConfigRevLifecycle::Applied,
-            author: "system".to_owned(),
-            summary: baseline.summary.clone(),
-            created_at: now.to_string(),
-            applied_at: Some(now.to_string()),
-            diff_lines: Vec::new(),
-            config: baseline,
-        }],
-        target_upgrade_version: "0.2.0".to_owned(),
-        targets: vec![
-            TargetHealthRecord {
-                id: "target-relational".to_owned(),
-                name: "Primary relational store".to_owned(),
-                tier: 0,
-                kind: "Tier 0 core".to_owned(),
-                status: TargetHealthLifecycle::Healthy,
-                circuit_state: "closed".to_owned(),
-                failure_count: 0,
-                latency_ms: 4,
-                detail: "SQLite / PostgreSQL lease active with write fencing".to_owned(),
-                last_checked_at: now.to_string(),
-            },
-            TargetHealthRecord {
-                id: "target-lake-blob".to_owned(),
-                name: "Encrypted archive & blob lake".to_owned(),
-                tier: 1,
-                kind: "Tier 1 storage".to_owned(),
-                status: TargetHealthLifecycle::Healthy,
-                circuit_state: "closed".to_owned(),
-                failure_count: 0,
-                latency_ms: 11,
-                detail: "Parquet segments verified with SHA-256 chain".to_owned(),
-                last_checked_at: now.to_string(),
-            },
-            TargetHealthRecord {
-                id: "target-otlp-fanout".to_owned(),
-                name: "OTLP telemetry fan-out".to_owned(),
-                tier: 2,
-                kind: "Tier 2 exporter".to_owned(),
-                status: TargetHealthLifecycle::Degraded,
-                circuit_state: "half_open".to_owned(),
-                failure_count: 2,
-                latency_ms: 84,
-                detail: "Collector endpoint unconfigured or awaiting downstream target".to_owned(),
-                last_checked_at: now.to_string(),
-            },
-        ],
-        drills: vec![BackupDrillStateRecord {
-            drill_id: "drill-seed-01".to_owned(),
-            kind: "backup".to_owned(),
-            status: DrillLifecycle::Passed,
-            snapshot_digest: sha256_hex(b"grdr-seed-backup-drill"),
-            record_count: 24,
-            verified_tables: 6,
-            duration_ms: 12,
-            executed_at: now.to_string(),
-            actor: "system".to_owned(),
-            note: "Initial baseline snapshot verification".to_owned(),
-        }],
-    });
+    if let Some(state_dir) = op.state_dir() {
+        let blobs_root = state_dir.join("blobs");
+        fs::create_dir_all(&blobs_root)
+            .and_then(|()| fs::metadata(&blobs_root).map(|_| ()))
+            .map_err(|e| format!("Blob store root probe failed: {e}"))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn compute_compat_matrix(
-    data: &StoreData,
     target_version: &str,
 ) -> Result<(Vec<CompatCheckEntry>, bool), CodedError> {
     let matrix = CompatMatrix::default_v1();
@@ -384,41 +284,21 @@ pub(crate) fn compute_compat_matrix(
     })?;
     let mut entries = Vec::new();
     let mut all_ok = true;
-
-    let any_signed = !data.receipts.is_empty();
-    let any_pinned_mcp = data
-        .devices
-        .iter()
-        .flat_map(|d| d.mcp_servers.iter())
-        .any(|m| m.pinned);
+    let current_ver = env!("CARGO_PKG_VERSION").to_owned();
 
     for spec in &matrix.entries {
-        let current_ver = if spec.component == "grdr-daemon" {
-            data.devices
-                .first()
-                .map(|d| d.daemon_version.clone())
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
-        } else {
-            env!("CARGO_PKG_VERSION").to_owned()
+        let advertised = match spec.component.as_str() {
+            "grdr-daemon" => vec![
+                ProtocolCapability::SignedReceipts,
+                ProtocolCapability::SessionLabels,
+                ProtocolCapability::FastpathFloor,
+            ],
+            "grdr-mcp" => vec![
+                ProtocolCapability::McpToolPinning,
+                ProtocolCapability::StepUpApproval,
+            ],
+            _ => vec![ProtocolCapability::StepUpApproval],
         };
-
-        let mut advertised = Vec::new();
-        if spec.component == "grdr-daemon" {
-            if any_signed {
-                advertised.push(ProtocolCapability::SignedReceipts);
-            }
-            advertised.push(ProtocolCapability::SessionLabels);
-            if data.devices.iter().any(|d| d.hook_effective) {
-                advertised.push(ProtocolCapability::FastpathFloor);
-            }
-        } else if spec.component == "grdr-mcp" {
-            if any_pinned_mcp {
-                advertised.push(ProtocolCapability::McpToolPinning);
-            }
-            advertised.push(ProtocolCapability::StepUpApproval);
-        } else {
-            advertised.push(ProtocolCapability::StepUpApproval);
-        }
 
         let req = NegotiationRequest {
             component: spec.component.clone(),
@@ -469,7 +349,7 @@ pub(crate) fn compute_compat_matrix(
 
         entries.push(CompatCheckEntry {
             component: spec.component.clone(),
-            current_version: current_ver,
+            current_version: current_ver.clone(),
             target_version: parsed_target.to_string(),
             supported_range: format!("[{}, {max_lbl})", spec.range.min_inclusive),
             status: status as i32,

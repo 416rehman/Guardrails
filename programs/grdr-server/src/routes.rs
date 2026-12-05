@@ -73,7 +73,6 @@ pub fn build_console_router_with_federation(
     fed_state: crate::federation::FederationState,
 ) -> Router {
     let cors = auth::build_cors_layer(&security);
-    let tenant_state = state.clone();
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let public_routes = Router::new().route(
@@ -402,10 +401,6 @@ pub fn build_console_router_with_federation(
     } else {
         api
     };
-    let api = api.layer(middleware::from_fn_with_state(
-        tenant_state,
-        auth::admit_console_route,
-    ));
     attach_static_dir(api, web_dir)
 }
 
@@ -416,7 +411,8 @@ pub fn build_operator_router_with_security(
 ) -> Router {
     security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
-    let auth_state = AuthLayerState::new(security.clone(), state.clone());
+    let op_state = (*state.operator_plane).clone();
+    let op_auth_state = AuthLayerState::for_operator(security.clone(), op_state.clone());
 
     let organisation_routes = Router::new()
         .route(
@@ -440,10 +436,9 @@ pub fn build_operator_router_with_security(
             post(rpc::operator_organisation::delete),
         )
         .layer(middleware::from_fn_with_state(
-            auth_state.clone(),
+            op_auth_state.clone(),
             auth::require_organisation_operator_auth,
-        ))
-        .with_state(state.clone());
+        ));
 
     let operator_routes = Router::new()
         .route(
@@ -483,25 +478,27 @@ pub fn build_operator_router_with_security(
             post(rpc::operator::run_backup_drill),
         )
         .layer(middleware::from_fn_with_state(
-            auth_state.clone(),
+            op_auth_state.clone(),
             require_dedicated_operator_auth,
         ))
-        .merge(organisation_routes);
+        .merge(organisation_routes)
+        .with_state(op_state.clone());
 
-    let op_gitops = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
+    let op_gitops = gitops::GitopsStore::new(state.kv.clone(), op_state.limits.clone());
     let op_idempotency =
-        rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
+        rest::idempotency::IdempotencyCache::new(op_state.kv.clone(), op_state.limits.clone());
     let op_limiter = rest::rate_limit::TenantRateLimiter::new(
-        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
+        rest::rate_limit::RateLimitConfig::from_limits(&op_state.limits),
     );
-
-    let api = Router::new()
-        .merge(operator_routes)
-        .merge(rest::operator_v1_router(auth_state))
+    let gitops_op_routes = rest::operator_v1_router(op_auth_state)
         .with_state(state)
         .layer(Extension(op_idempotency))
         .layer(Extension(op_limiter))
-        .layer(Extension(op_gitops))
+        .layer(Extension(op_gitops));
+
+    let api = Router::new()
+        .merge(operator_routes)
+        .merge(gitops_op_routes)
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
         .layer(cors);
 

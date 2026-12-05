@@ -1965,7 +1965,9 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
         Some(2),
     );
     state.inner.write().await.grants = vec![session_grant];
-    state.persist_store_snapshot(&*state.inner.read().await).unwrap();
+    state
+        .persist_store_snapshot(&*state.inner.read().await)
+        .unwrap();
 
     let mut r_grant = receipt(&a.id, Some("grant-session-2uses"));
     r_grant.decided_at = now;

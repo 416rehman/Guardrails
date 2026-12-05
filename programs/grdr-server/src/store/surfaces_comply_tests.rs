@@ -1016,19 +1016,21 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         assert!(pending.notice_rule.contains("14d"));
     }
 
-    // Reset back to Standard cleanly to test B4 operator guards from Standard -> WorksCouncil -> Standard.
-    {
+    // Reset back to WorksCouncil with co-approver quorum to verify Compliance quorum + Operator BIOS isolation (D-70).
+    let (audit_before_operator, otlp_before_operator) = {
         let mut g = state.inner.write().await;
         g.privacy.identity_mode = IdentityMode::Named;
         let comp = g.surfaces.compliance.as_mut().unwrap();
         comp.privacy_profile = PrivacyCeilingProfile::Standard;
         comp.pending_capture_change = None;
         comp.co_approver_group = vec!["council-rep@acme.example".into()];
-    }
+        (g.audit.len(), g.otlp_config.enabled)
+    };
 
-    // 3. B4: stage_config_revision rejects requires_recorded_basis preset without recorded Compliance basis.
+    // 3. D-70 isolation: Operator BIOS refuses tenant-basis regulated presets and isolates BIOS state from StoreData.
     assert!(
         state
+            .operator_plane
             .stage_config_revision(
                 StageConfigRevisionRequest {
                     capture_level: "metadata-only".into(),
@@ -1044,6 +1046,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             .is_err()
     );
     let std_rev = state
+        .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
@@ -1058,36 +1061,43 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .await
         .unwrap();
     state
+        .operator_plane
         .apply_config_revision(&std_rev.revision_id, &dpo_a)
         .await
         .unwrap();
     let wc_rev = state
+        .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
                 privacy_profile: "works-council".into(),
                 retention_preset: "default".into(),
-                otlp_enabled: false,
+                otlp_enabled: !otlp_before_operator,
                 release_channel: "stable".into(),
-                summary: "Enable works council".into(),
+                summary: "Enable BIOS works council".into(),
             },
             &dpo_a,
         )
         .await
         .unwrap();
     state
+        .operator_plane
         .apply_config_revision(&wc_rev.revision_id, &dpo_a)
         .await
         .unwrap();
     {
+        // BIOS works-council and otlp_enabled must NOT read or mutate tenant StoreData or tenant audit.
         let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Pseudonymous);
+        assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
         assert_eq!(
             g.surfaces.compliance.as_ref().unwrap().privacy_profile,
-            PrivacyCeilingProfile::WorksCouncil
+            PrivacyCeilingProfile::Standard
         );
+        assert_eq!(g.audit.len(), audit_before_operator);
+        assert_eq!(g.otlp_config.enabled, otlp_before_operator);
     }
     let std_rev2 = state
+        .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
@@ -1103,12 +1113,14 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .unwrap();
     assert!(
         state
+            .operator_plane
             .apply_config_revision(&std_rev2.revision_id, &dpo_a)
             .await
             .is_err()
     );
     assert!(
         state
+            .operator_plane
             .rollback_config_revision(
                 Some(&std_rev.revision_id),
                 "Attempt rollback weaken",
@@ -1117,12 +1129,20 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             .await
             .is_err()
     );
-    {
-        let g = state.inner.read().await;
-        assert_eq!(g.privacy.identity_mode, IdentityMode::Pseudonymous);
-    }
 
-    // Complete Compliance co-approver quorum downgrade, then operator apply succeeds and stays synchronized.
+    // Tenant Compliance enforces dual-approver co_approver_group quorum independently of Operator BIOS.
+    state
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "works-council".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: None,
+                capture_level: None,
+            },
+            &dpo_a,
+        )
+        .await
+        .unwrap();
     state
         .update_compliance_policy(
             UpdateCompliancePolicyRequest {
@@ -1147,10 +1167,6 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         )
         .await
         .unwrap();
-    state
-        .apply_config_revision(&std_rev2.revision_id, &dpo_a)
-        .await
-        .unwrap();
     {
         let g = state.inner.read().await;
         assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
@@ -1159,6 +1175,12 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             PrivacyCeilingProfile::Standard
         );
     }
+    assert!(
+        crate::store::operator_state::verify_operator_audit_chain(
+            &state.operator_plane.audit_snapshot().unwrap()
+        ),
+        "operator audit hash chain must stay valid across BIOS actions"
+    );
 
     // 4. H4: OSCAL exports validate against strict structural validator.
     let comp_export = state

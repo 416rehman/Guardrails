@@ -240,7 +240,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_suffix, StatusCode::NOT_FOUND);
+    assert_eq!(st_suffix, StatusCode::FORBIDDEN);
 
     let (st, decided): (_, DecideReviewClusterResponse) = post_json(
         &console_app,
@@ -687,6 +687,38 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         assert_eq!(st, StatusCode::OK);
         assert!(!baseline_restored.runtime_config.expect("cfg").otlp_enabled);
     }
+
+    let (st, reenable_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: true,
+            release_channel: "stable".into(),
+            summary: "Enable OTLP before closed breaker probe".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let reenable_id = reenable_staged
+        .revision
+        .expect("reenable staged")
+        .revision_id;
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: reenable_id,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 
     let (st, preflight): (_, RunUpgradePreflightResponse) = post_json(
         &operator_app,

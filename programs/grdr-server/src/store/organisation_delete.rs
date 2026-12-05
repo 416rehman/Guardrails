@@ -13,10 +13,11 @@ use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 use rusqlite::{Connection, params};
 
+use super::StorageBackend;
+use super::operator_state::OperatorPlaneState;
 use super::organisation::{Organisation, OrganisationState};
 use super::profile::organisation_state_dir;
 use super::surfaces_respond_store;
-use super::{AppState, StorageBackend, StoreData};
 use crate::connect_error::ApiError;
 
 const PER_ORG_STATE_FILES: &[&str] = &["signing.key", "federation.snapshot", "deployment-id"];
@@ -38,7 +39,7 @@ const EMBEDDED_OUTBOX_TABLES: &[&str] = &[
     "outbox_local_organisation",
 ];
 
-impl AppState {
+impl OperatorPlaneState {
     /// Suspends if active, shreds the organisation key, purges rows and blobs, and writes a tombstone.
     pub(crate) async fn delete_organisation(
         &self,
@@ -46,6 +47,8 @@ impl AppState {
         actor: &str,
     ) -> Result<Organisation, ApiError> {
         let org = OrgId::new(raw_org_id.to_owned())?;
+        let lock = self.delete_lock_for(&org);
+        let _guard = lock.lock().await;
         let record = self.organisation_directory.get(&org)?.ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
@@ -62,21 +65,22 @@ impl AppState {
         }
         self.organisation_directory
             .transition(&org, OrganisationState::Deleting, actor)?;
+        let _ = self.org_lifecycle_tx.send(org.clone());
 
-        self.release_active_handles(&org).await;
+        self.require_purge_control(&org, true).await;
         self.purge_organisation_data(&org).await?;
-
-        if &org == self.org_id() {
-            *self.inner.write().await = StoreData::default();
-            if let Ok(mut tickets) = self.live_tickets.lock() {
-                tickets.clear();
-            }
-            self.kv.clear_process_memory();
-        }
+        self.require_purge_control(&org, false).await;
+        self.remove_deployment_keys(&org)?;
 
         let tombstone =
             self.organisation_directory
                 .transition(&org, OrganisationState::Deleted, actor)?;
+        self.record_org_audit(
+            "operator.organisation.deleted",
+            actor,
+            &org,
+            format!("Deleted organisation {} and destroyed key material", org),
+        )?;
         tracing::info!(
             code = "GRDR-OPR-ORG-DELETED",
             operator = %actor,
@@ -84,22 +88,6 @@ impl AppState {
             "Organisation cryptographic key destroyed and tenant data purged"
         );
         Ok(tombstone)
-    }
-
-    async fn release_active_handles(&self, org: &OrgId) {
-        let evicted = self.tenant_routers.lock().await.remove(org);
-        drop(evicted);
-        if org == self.org_id()
-            && let Some(store) = &self.storage
-        {
-            store.release_key_lease();
-        }
-        if let Ok(mut guard) = self.active_storages.lock()
-            && let Some(weak) = guard.remove(org)
-            && let Some(store) = weak.upgrade()
-        {
-            store.release_key_lease();
-        }
     }
 
     async fn purge_organisation_data(&self, org: &OrgId) -> Result<(), CodedError> {

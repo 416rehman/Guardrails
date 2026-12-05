@@ -16,10 +16,10 @@ use grdr_proto::api::operator_organisation::{
 
 use crate::connect_error::ApiError;
 use crate::rpc::run_rpc_ctx;
-use crate::store::AppState;
+use crate::store::OperatorPlaneState;
 use crate::store::organisation::{Organisation, OrganisationState, OwnerOfRecord};
 
-pub async fn create(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         CREATE,
         state,
@@ -39,8 +39,14 @@ pub async fn create(State(state): State<AppState>, request: Request<Body>) -> Re
                 }
                 OwnerOfRecord::Provider(provider.to_string())
             };
-            let org = Organisation::new(&req.name, owner, auth.principal_id)?;
+            let org = Organisation::new(&req.name, owner, auth.principal_id.clone())?;
             state.organisation_directory.create(&org)?;
+            state.record_org_audit(
+                "operator.organisation.created",
+                &auth.principal_id,
+                &org.id,
+                format!("Created organisation {} ({})", org.id, org.name),
+            )?;
             Ok((
                 CreateOrganisationResponse {
                     organisation: Some(project(org)),
@@ -52,7 +58,7 @@ pub async fn create(State(state): State<AppState>, request: Request<Body>) -> Re
     .await
 }
 
-pub async fn get(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn get(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         GET,
         state,
@@ -77,7 +83,7 @@ pub async fn get(State(state): State<AppState>, request: Request<Body>) -> Respo
     .await
 }
 
-pub async fn list(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn list(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         LIST,
         state,
@@ -95,7 +101,7 @@ pub async fn list(State(state): State<AppState>, request: Request<Body>) -> Resp
     .await
 }
 
-pub async fn suspend(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn suspend(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         SUSPEND,
         state,
@@ -106,6 +112,12 @@ pub async fn suspend(State(state): State<AppState>, request: Request<Body>) -> R
                 &org,
                 OrganisationState::Suspended,
                 &auth.principal_id,
+            )?;
+            state.record_org_audit(
+                "operator.organisation.suspended",
+                &auth.principal_id,
+                &org,
+                format!("Suspended organisation {}", org),
             )?;
             Ok((
                 SuspendOrganisationResponse {
@@ -118,7 +130,7 @@ pub async fn suspend(State(state): State<AppState>, request: Request<Body>) -> R
     .await
 }
 
-pub async fn delete(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn delete(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         DELETE,
         state,

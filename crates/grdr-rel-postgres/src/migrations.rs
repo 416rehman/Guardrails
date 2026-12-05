@@ -45,6 +45,10 @@ CREATE POLICY delegation_snapshot_read_scope ON delegation_snapshot FOR SELECT U
     snapshot_id = NULLIF(current_setting('grdr.orgset', true), '')
     AND organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
 );
+DROP POLICY IF EXISTS delegation_snapshot_delete_scope ON delegation_snapshot;
+CREATE POLICY delegation_snapshot_delete_scope ON delegation_snapshot FOR DELETE USING (
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
+);
 
 CREATE TABLE IF NOT EXISTS device (
     organisation_id TEXT NOT NULL,

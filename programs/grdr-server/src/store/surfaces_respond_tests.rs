@@ -38,7 +38,9 @@ use crate::store::surfaces_respond_playbooks::{
 use crate::store::surfaces_respond_soar_sup::{
     ApproveSuppressionRequest, PromotePlaybookRequest, RunPlaybookRequest,
 };
-use crate::store::surfaces_respond_store::{load_persisted_respond, save_persisted_respond};
+use crate::store::surfaces_respond_store::{
+    load_persisted_respond_for_org, save_persisted_respond_for_org,
+};
 use crate::store::surfaces_respond_triage::SuppressionStatus;
 use crate::store::surfaces_respond_webauthn::{
     ApproverAttestationStatus, ApproverRole, ApproverRosterEntry, ApproverRosterState,
@@ -584,22 +586,27 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         state_dir: shared_dir.path().join("node-b"),
     };
     let cluster_kp = SigningKeypair::generate().unwrap();
+    let ha_org = app.org_id().clone();
     {
         let guard = app.inner.read().await;
-        save_persisted_respond(&ha_a, &cluster_kp, &guard.respond)
+        save_persisted_respond_for_org(&ha_a, &ha_org, &cluster_kp, &guard.respond)
             .expect("save to shared HA store");
     }
-    let loaded_b = load_persisted_respond(&ha_b, &cluster_kp)
+    let loaded_b = load_persisted_respond_for_org(&ha_b, &ha_org, &cluster_kp)
         .expect("node B reads shared HA object store")
         .expect("present");
     assert_eq!(loaded_b.response_actions.len(), 5);
     std::fs::write(
-        shared_dir.path().join("respond-ops.json"),
+        shared_dir
+            .path()
+            .join("respond-ops")
+            .join(format!("org={}", ha_org.as_str()))
+            .join("respond-ops.json"),
         b"tampered-bytes",
     )
     .unwrap();
     assert!(
-        load_persisted_respond(&ha_b, &cluster_kp).is_err(),
+        load_persisted_respond_for_org(&ha_b, &ha_org, &cluster_kp).is_err(),
         "tampered respond-ops.json must fail closed"
     );
 

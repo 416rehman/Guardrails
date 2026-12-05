@@ -7,17 +7,18 @@ mod connect;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
-mod init;
 mod deployment_credentials;
 mod device_audit;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]
 mod ingest_hardening_tests;
+mod init;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod operator_state;
 pub(crate) mod organisation;
 mod organisation_delete;
 #[cfg(test)]
@@ -113,6 +114,7 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod users;
 
+pub(crate) use operator_state::OperatorPlaneState;
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;
@@ -164,6 +166,7 @@ pub(crate) struct TenantLiveEvent {
 pub struct AppState {
     pub(crate) organisation: Arc<Organisation>,
     pub(crate) organisation_directory: Arc<OrganisationDirectory>,
+    pub(crate) operator_plane: Arc<OperatorPlaneState>,
     pub inner: Arc<RwLock<StoreData>>,
     pub live_tx: broadcast::Sender<TenantLiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,

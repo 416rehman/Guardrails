@@ -1313,7 +1313,7 @@ mod security_audit_e2e {
             scopes: vec!["operator:read".into(), "operator:write".into()],
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
-        let challenge = issue_challenge(&app.kv, 60, &cli_auth).unwrap();
+        let challenge = issue_challenge(&app.operator_plane.kv, 60, &cli_auth).unwrap();
         let mut principals = BTreeMap::new();
         principals.insert(
             "cli-op-token".into(),

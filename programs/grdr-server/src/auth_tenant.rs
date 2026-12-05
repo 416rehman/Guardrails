@@ -1,50 +1,58 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use axum::extract::{OriginalUri, Request, State};
+use axum::extract::{OriginalUri, Request};
 use axum::http::Method;
-use axum::middleware::Next;
-use axum::response::Response;
 
-use crate::connect_codec::extract_request_id;
-use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::connect_error::ApiError;
 use crate::store::AppState;
 use crate::store::organisation::OrganisationState;
 
 use super::{DEVICE_INGEST, LIVE_EVENTS};
 
-pub(crate) async fn admit_console_route(
-    State(app): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
+pub(crate) fn check_console_admission(app: &AppState, request: &Request) -> Result<(), ApiError> {
     let path = request.uri().path();
     if path == "/grdr.api.overview.v1alpha1.OverviewService/GetHealth"
         || request.method() == Method::OPTIONS
     {
-        return next.run(request).await;
+        return Ok(());
     }
-    let result = match app.organisation_directory.get(app.org_id()) {
-        Ok(Some(org)) if org.state == OrganisationState::Active => return next.run(request).await,
-        Ok(Some(org))
-            if matches!(
-                org.state,
-                OrganisationState::Suspended | OrganisationState::Deleting
-            ) && suspended_route(&request) =>
-        {
-            return next.run(request).await;
+    match app.organisation_directory.get(app.org_id()) {
+        Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
+        Ok(Some(org)) if org.state == OrganisationState::Suspended && suspended_route(request) => {
+            Ok(())
         }
-        Ok(_) => crate::rpc::permission_denied_err(
+        Ok(_) => Err(crate::rpc::permission_denied_err(
             "This operation is unavailable for the organisation's current state.",
             "Check the organisation's lifecycle state.",
-        ),
-        Err(error) => ApiError::from_coded(error),
-    };
-    encode_connect_error(
-        WireEncoding::Json,
-        &extract_request_id(request.headers()),
-        &result,
-    )
+        )),
+        Err(error) => Err(ApiError::from_coded(error)),
+    }
+}
+
+pub(crate) fn check_device_admission(
+    app: &AppState,
+    path: &str,
+    has_enrol_token: bool,
+) -> Result<(), ApiError> {
+    match app.organisation_directory.get(app.org_id()) {
+        Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
+        Ok(Some(org))
+            if org.state == OrganisationState::Suspended
+                && !has_enrol_token
+                && matches!(
+                    path,
+                    super::DEVICE_CHECKIN | super::DEVICE_INGEST | "/v1/ingest"
+                ) =>
+        {
+            Ok(())
+        }
+        Ok(_) => Err(crate::rpc::permission_denied_err(
+            "This operation is unavailable for the organisation's current state.",
+            "Check the organisation's lifecycle state.",
+        )),
+        Err(error) => Err(ApiError::from_coded(error)),
+    }
 }
 
 fn suspended_route(request: &Request) -> bool {

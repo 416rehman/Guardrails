@@ -137,7 +137,8 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
                         actor: req.actor,
                     },
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -157,7 +158,10 @@ pub async fn delete_rule(State(state): State<AppState>, request: Request<Body>) 
         state,
         request,
         |state, _auth, req: DeleteRuleRequest| async move {
-            state.delete_rule(&req.id).await?;
+            state
+                .delete_rule(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((DeleteRuleResponse {}, None))
@@ -189,7 +193,8 @@ pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Bo
                         replay_confirmed: req.replay_confirmed,
                     },
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -217,7 +222,10 @@ pub async fn replay_rule(State(state): State<AppState>, request: Request<Body>) 
                     "Supply Off, Watch, Ask, or Block.",
                 )
             })?;
-            let summary = state.replay_rule(&req.id, candidate_mode).await?;
+            let summary = state
+                .replay_rule(&req.id, candidate_mode)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             Ok((
                 ReplayRuleResponse {
                     summary: Some(replay_to_proto(&summary)),
@@ -281,7 +289,8 @@ pub async fn update_browser_policy(
                         managed_extension_only: req.managed_extension_only,
                     },
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::BrowserPolicies);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((

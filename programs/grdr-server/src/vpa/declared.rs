@@ -157,27 +157,57 @@ impl VpaInstanceSpec {
     }
 }
 
-pub fn declared_instances(org: &grdr_ports::OrgId) -> Result<Vec<VpaInstanceSpec>, CodedError> {
+pub fn declared_instances_scoped(
+    org: &grdr_ports::OrgId,
+    filter_shared: bool,
+) -> Result<Vec<VpaInstanceSpec>, CodedError> {
     let Some(path) = std::env::var_os(INSTANCES_FILE_ENV) else {
         return Ok(Vec::new());
     };
     let limits = &tuning()?.integrations;
     let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-    parse_instances(&text, limits, org)
+    parse_instances_scoped(&text, limits, org, filter_shared)
 }
 
-pub(crate) fn parse_instances(
-    text: &str,
-    limits: &ServerIntegrationsLimits,
-    org: &grdr_ports::OrgId,
-) -> Result<Vec<VpaInstanceSpec>, CodedError> {
-    let instances: Vec<VpaInstanceSpec> = serde_json::from_str(text).map_err(|e| {
+pub fn declared_instance_orgs()
+-> Result<std::collections::BTreeMap<String, grdr_ports::OrgId>, CodedError> {
+    let Some(path) = std::env::var_os(INSTANCES_FILE_ENV) else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    let limits = &tuning()?.integrations;
+    let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
+    let instances: Vec<VpaInstanceSpec> = serde_json::from_str(&text).map_err(|e| {
         CodedError::new(
             CODE_INVALID_INPUT,
             format!("The VPA instances file is not valid: {e}"),
             "Fix the VPA instances file.",
         )
     })?;
+    let mut map = std::collections::BTreeMap::new();
+    for spec in instances {
+        if let Ok(org) = grdr_ports::OrgId::new(spec.organisation_id) {
+            map.insert(spec.instance_id, org);
+        }
+    }
+    Ok(map)
+}
+
+pub(crate) fn parse_instances_scoped(
+    text: &str,
+    limits: &ServerIntegrationsLimits,
+    org: &grdr_ports::OrgId,
+    filter_shared: bool,
+) -> Result<Vec<VpaInstanceSpec>, CodedError> {
+    let mut instances: Vec<VpaInstanceSpec> = serde_json::from_str(text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("The VPA instances file is not valid: {e}"),
+            "Fix the VPA instances file.",
+        )
+    })?;
+    if filter_shared {
+        instances.retain(|spec| spec.organisation_id == org.as_str());
+    }
     let mut seen = BTreeSet::new();
     for instance in &instances {
         instance.validate(limits, org)?;

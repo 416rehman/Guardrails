@@ -94,7 +94,7 @@ impl Bff {
             }
         }
         let body = std::mem::replace(request.body_mut(), Body::empty());
-        let bytes = to_bytes(body, self.app.limits.server.rest.max_body_bytes)
+        let bytes = to_bytes(body, self.limits.server.rest.max_body_bytes)
             .await
             .map_err(|_| Error::Forbidden)?;
         if sha256_hex(&bytes) != action.body_sha256 {

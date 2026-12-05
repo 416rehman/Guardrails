@@ -27,7 +27,10 @@ pub async fn explain_receipt(State(state): State<AppState>, request: Request<Bod
         state,
         request,
         |state, _auth, req: ExplainReceiptRequest| async move {
-            let exp = state.explain_receipt(&req.reference).await?;
+            let exp = state
+                .explain_receipt(&req.reference)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             Ok((
                 ExplainReceiptResponse {
                     explanation: Some(exp),
@@ -255,14 +258,94 @@ pub async fn get_provider_workspace(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
         state,
         request,
-        |state, auth, _req: GetProviderWorkspaceRequest| async move {
+        |state, auth, req: GetProviderWorkspaceRequest| async move {
             let rev =
                 revision_for_ctx(&state, &auth, CollectionKind::ProviderWorkspace, "provider");
-            let out = grdr_proto::api::surfaces::GetProviderWorkspaceResponse {
-                revision: Some(rev.clone()),
-                ..Default::default()
+            let crate::store::organisation::OwnerOfRecord::Provider(provider_id) =
+                &state.organisation.owner
+            else {
+                return Ok((
+                    grdr_proto::api::surfaces::GetProviderWorkspaceResponse {
+                        revision: Some(rev.clone()),
+                        ..Default::default()
+                    },
+                    Some(rev),
+                ));
             };
-            Ok((out, Some(rev)))
+            if !auth.allows_scope("provider:read") {
+                return Ok((
+                    grdr_proto::api::surfaces::GetProviderWorkspaceResponse {
+                        revision: Some(rev.clone()),
+                        ..Default::default()
+                    },
+                    Some(rev),
+                ));
+            }
+            let filter_set = req.org_set.as_deref().map(str::trim).unwrap_or("");
+            let managed: Vec<_> = state
+                .organisation_directory
+                .list()?
+                .into_iter()
+                .filter(|org| {
+                    matches!(
+                        &org.owner,
+                        crate::store::organisation::OwnerOfRecord::Provider(id) if id == provider_id
+                    ) && org.state != crate::store::organisation::OrganisationState::Deleted
+                })
+                .filter(|org| filter_set.is_empty() || org.name.contains(filter_set))
+                .collect();
+            let floor_version = state
+                .operator_plane
+                .read_data()
+                .map(|d| d.governance.target_upgrade_version.clone())
+                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
+            let orgs: Vec<grdr_proto::api::surfaces::ProviderOrgEntry> = managed
+                .iter()
+                .map(|org| grdr_proto::api::surfaces::ProviderOrgEntry {
+                    org_id: org.id.to_string(),
+                    name: org.name.clone(),
+                    org_set: provider_id.clone(),
+                    ring: "general".to_owned(),
+                    devices_count: 0,
+                    open_findings: 0,
+                    pending_approvals: 0,
+                    coverage_pct: 100,
+                    floor_version: floor_version.clone(),
+                    delegated_overrides: 0,
+                    status: match org.state {
+                        crate::store::organisation::OrganisationState::Active => {
+                            grdr_proto::common::ProviderOrgStatus::Healthy as i32
+                        }
+                        crate::store::organisation::OrganisationState::Suspended => {
+                            grdr_proto::common::ProviderOrgStatus::Attention as i32
+                        }
+                        _ => grdr_proto::common::ProviderOrgStatus::Offline as i32,
+                    },
+                })
+                .collect();
+            let org_count = u32::try_from(orgs.len()).unwrap_or(u32::MAX);
+            let rings = if org_count > 0 {
+                vec![grdr_proto::api::surfaces::ProviderRingSummary {
+                    ring: "general".to_owned(),
+                    org_count,
+                    target_version: floor_version,
+                    health_state: "healthy".to_owned(),
+                    soak_hours: 24,
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok((
+                grdr_proto::api::surfaces::GetProviderWorkspaceResponse {
+                    acting_as_org_id: Some(state.org_id().to_string()),
+                    acting_as_org_name: Some(state.organisation.name.clone()),
+                    acting_as_reason: None,
+                    orgs,
+                    rings,
+                    revision: Some(rev.clone()),
+                },
+                Some(rev),
+            ))
         },
     )
     .await
@@ -276,12 +359,47 @@ pub async fn switch_provider_org(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         state,
         request,
-        |_state, _auth, req: SwitchProviderOrgRequest| async move {
-            if req.org_id.is_some_and(|id| !id.trim().is_empty()) {
+        |state, auth, req: SwitchProviderOrgRequest| async move {
+            let Some(target_raw) = req
+                .org_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Ok((
+                    grdr_proto::api::surfaces::SwitchProviderOrgResponse {
+                        acting_as_org_id: Some(state.org_id().to_string()),
+                        acting_as_org_name: Some(state.organisation.name.clone()),
+                        acting_as_reason: req.reason,
+                    },
+                    None,
+                ));
+            };
+            let crate::store::organisation::OwnerOfRecord::Provider(provider_id) =
+                &state.organisation.owner
+            else {
+                return Err(provider_delegation_required());
+            };
+            if !auth.allows_scope("provider:switch") {
                 return Err(provider_delegation_required());
             }
+            let target_id = grdr_ports::OrgId::new(target_raw.to_owned())?;
+            let target = state
+                .organisation_directory
+                .get(&target_id)?
+                .filter(|org| {
+                    matches!(
+                        &org.owner,
+                        crate::store::organisation::OwnerOfRecord::Provider(id) if id == provider_id
+                    ) && org.state != crate::store::organisation::OrganisationState::Deleted
+                })
+                .ok_or_else(provider_delegation_required)?;
             Ok((
-                grdr_proto::api::surfaces::SwitchProviderOrgResponse::default(),
+                grdr_proto::api::surfaces::SwitchProviderOrgResponse {
+                    acting_as_org_id: Some(target.id.to_string()),
+                    acting_as_org_name: Some(target.name),
+                    acting_as_reason: req.reason,
+                },
                 None,
             ))
         },
@@ -297,8 +415,55 @@ pub async fn advance_provider_ring(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
         state,
         request,
-        |_state, _auth, _req: AdvanceProviderRingRequest| async move {
-            Err::<(AdvanceProviderRingResponse, _), _>(provider_delegation_required())
+        |state, auth, req: AdvanceProviderRingRequest| async move {
+            let crate::store::organisation::OwnerOfRecord::Provider(provider_id) =
+                &state.organisation.owner
+            else {
+                return Err(provider_delegation_required());
+            };
+            if !auth.allows_scope("provider:write") {
+                return Err(provider_delegation_required());
+            }
+            let ring = req.ring.trim().to_ascii_lowercase();
+            if !matches!(ring.as_str(), "canary" | "general" | "production") {
+                return Err(crate::connect_error::ApiError::invalid_argument(
+                    crate::connect_error::CODE_API_BAD_REQUEST,
+                    "INVALID_PROVIDER_RING",
+                    format!("Unsupported provider rollout ring `{}`.", req.ring),
+                    "Specify `canary`, `general`, or `production`.",
+                ));
+            }
+            grdr_compat::SemVer::parse(req.target_version.trim()).map_err(|err| {
+                crate::connect_error::ApiError::invalid_argument(
+                    crate::connect_error::CODE_API_BAD_REQUEST,
+                    "INVALID_TARGET_VERSION",
+                    err.to_string(),
+                    "Provide a valid semantic version like 1.3.0.",
+                )
+            })?;
+            let org_count = state
+                .organisation_directory
+                .list()?
+                .into_iter()
+                .filter(|org| {
+                    matches!(
+                        &org.owner,
+                        crate::store::organisation::OwnerOfRecord::Provider(id) if id == provider_id
+                    ) && org.state != crate::store::organisation::OrganisationState::Deleted
+                })
+                .count();
+            Ok((
+                AdvanceProviderRingResponse {
+                    ring: Some(grdr_proto::api::surfaces::ProviderRingSummary {
+                        ring,
+                        org_count: u32::try_from(org_count).unwrap_or(u32::MAX),
+                        target_version: req.target_version.trim().to_owned(),
+                        health_state: "advancing".to_owned(),
+                        soak_hours: 24,
+                    }),
+                },
+                None,
+            ))
         },
     )
     .await

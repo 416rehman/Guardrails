@@ -73,12 +73,14 @@ pub struct StatusListQuery {
 pub async fn get_oidc_discovery(
     State(st): State<FederationState>,
 ) -> Result<Json<OidcDiscoveryMetadata>, FedError> {
+    st.ensure_org_non_deleted()?;
     st.ensure_healthy()?;
     let rt = st.runtime.read().await;
     Ok(Json(discovery_metadata(&rt.issuer_url)))
 }
 
 pub async fn get_jwks(State(st): State<FederationState>) -> Result<Json<JwkSetDocument>, FedError> {
+    st.ensure_org_non_deleted()?;
     st.ensure_healthy()?;
     let rt = st.runtime.read().await;
     Ok(Json(rt.key_ring.jwk_set()))
@@ -156,6 +158,7 @@ pub async fn post_device_authorization(
     if req.client_id.trim().is_empty() {
         return Err(api_bad_request("client_id is required"));
     }
+    st.ensure_org_active()?;
     let now_sec = Timestamp::now().as_second();
     let device_code = random_token_hex("dvc_", 24)?;
     let user_code = random_user_code()?;

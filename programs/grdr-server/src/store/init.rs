@@ -18,6 +18,7 @@ use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
 
+use super::operator_state::OperatorPlaneState;
 use super::organisation::{Organisation, OrganisationDirectory};
 use super::persistence::EmbeddedStorage;
 use super::{
@@ -37,6 +38,7 @@ impl AppState {
         )
     }
 
+    #[cfg(test)]
     pub fn init_with_profile(
         profile: ProfileKind,
         backend: StorageBackend,
@@ -95,14 +97,32 @@ impl AppState {
                 }
             };
         let organisation = directory.bootstrap(organisation_name)?;
-        Self::open_organisation_with_boot_trust(
+        let directory = Arc::new(directory);
+        let limits = Arc::new(grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?);
+        let operator_plane = Arc::new(OperatorPlaneState::open(
+            &backend,
+            directory.clone(),
+            organisation.id.clone(),
+            limits,
+            ca_pem,
+        )?);
+        let app = Self::open_organisation_with_operator(
             backend,
             organisation,
-            Arc::new(directory),
+            directory,
+            operator_plane.clone(),
             demo_seed,
             ca_pem,
             bus_credentials,
-        )
+        )?;
+        operator_plane.attach_purge_control(&app);
+        Ok(app)
     }
 
     #[cfg_attr(
@@ -132,6 +152,42 @@ impl AppState {
         backend: StorageBackend,
         organisation: Organisation,
         organisation_directory: Arc<OrganisationDirectory>,
+        demo_seed: bool,
+        ca_pem: Option<&str>,
+        bus_credentials: Option<&str>,
+    ) -> Result<Self, CodedError> {
+        let limits = Arc::new(grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?);
+        let operator_plane = Arc::new(OperatorPlaneState::open(
+            &backend,
+            organisation_directory.clone(),
+            organisation.id.clone(),
+            limits,
+            ca_pem,
+        )?);
+        let app = Self::open_organisation_with_operator(
+            backend,
+            organisation,
+            organisation_directory,
+            operator_plane.clone(),
+            demo_seed,
+            ca_pem,
+            bus_credentials,
+        )?;
+        operator_plane.attach_purge_control(&app);
+        Ok(app)
+    }
+
+    pub(crate) fn open_organisation_with_operator(
+        backend: StorageBackend,
+        organisation: Organisation,
+        organisation_directory: Arc<OrganisationDirectory>,
+        operator_plane: Arc<OperatorPlaneState>,
         demo_seed: bool,
         ca_pem: Option<&str>,
         bus_credentials: Option<&str>,
@@ -242,13 +298,7 @@ impl AppState {
         data.bind_organisation(org)?;
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
-        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Embedded operational limits failed to load: {e}"),
-                "Restore contracts/limits.toml.",
-            )
-        })?;
+        let limits = operator_plane.limits.clone();
         let kv = kv::DurableKv::new(storage.clone())?;
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
@@ -272,10 +322,15 @@ impl AppState {
         {
             guard.insert(organisation.id.clone(), Arc::downgrade(store));
         }
+        operator_plane.register_deployment_keys(
+            &organisation.id,
+            vec![signing_key.public_info_for(&KeyPurpose::fleet_delegable())],
+        )?;
         Ok(Self {
             organisation: Arc::new(organisation),
             organisation_directory,
-            limits: Arc::new(limits),
+            operator_plane,
+            limits,
             kv,
             inner: Arc::new(RwLock::new(data)),
             live_tx,

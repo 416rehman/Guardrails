@@ -15,7 +15,8 @@ use tower_http::cors::CorsLayer;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::store::AppState;
+use crate::store::kv::DurableKv;
+use crate::store::{AppState, OperatorPlaneState};
 
 use crate::auth_principals::{
     resolve_console_principal, resolve_operator_principal, with_step_up_proof,
@@ -23,13 +24,14 @@ use crate::auth_principals::{
 
 #[path = "auth_tenant.rs"]
 mod tenant;
-pub(crate) use tenant::admit_console_route;
+pub(crate) use tenant::check_device_admission;
 
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
 pub(crate) use grdr_wire::device_request::{
-    CHECKIN_PATH as DEVICE_CHECKIN, ENROL_TOKEN_HEADER as ENROLL_HEADER, INGEST_PATH as DEVICE_INGEST,
+    CHECKIN_PATH as DEVICE_CHECKIN, ENROL_TOKEN_HEADER as ENROLL_HEADER,
+    INGEST_PATH as DEVICE_INGEST,
 };
 pub(crate) const LIVE_EVENTS: &str = "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents";
 
@@ -87,7 +89,9 @@ pub struct ServerSecurityConfig {
 #[derive(Clone)]
 pub struct AuthLayerState {
     pub security: ServerSecurityConfig,
-    pub app: AppState,
+    pub(crate) app: Option<AppState>,
+    pub(crate) kv: DurableKv,
+    pub(crate) limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub(crate) device_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_ip_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
@@ -145,8 +149,22 @@ impl Default for ServerSecurityConfig {
 
 impl AuthLayerState {
     pub(crate) fn new(security: ServerSecurityConfig, app: AppState) -> Self {
-        let rest_limit_cfg =
-            crate::routes::rest::rate_limit::RateLimitConfig::from_limits(&app.limits);
+        let kv = app.kv.clone();
+        let limits = app.limits.clone();
+        Self::build(security, Some(app), kv, limits)
+    }
+
+    pub(crate) fn for_operator(security: ServerSecurityConfig, op: OperatorPlaneState) -> Self {
+        Self::build(security, None, op.kv.clone(), op.limits.clone())
+    }
+
+    fn build(
+        security: ServerSecurityConfig,
+        app: Option<AppState>,
+        kv: DurableKv,
+        limits: Arc<grdr_schema::limits::LimitsConfig>,
+    ) -> Self {
+        let rest_limit_cfg = crate::routes::rest::rate_limit::RateLimitConfig::from_limits(&limits);
         let device_limiter =
             crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
         let device_unauth_limiter =
@@ -154,8 +172,8 @@ impl AuthLayerState {
         let device_ip_limiter = crate::routes::rest::rate_limit::TenantRateLimiter::new(
             crate::routes::rest::rate_limit::RateLimitConfig {
                 window_seconds: 3600,
-                default_limit: app.limits.server.enrolment.default_rate_per_hour.max(1),
-                max_buckets: app.limits.server.rest.rate_limit_buckets,
+                default_limit: limits.server.enrolment.default_rate_per_hour.max(1),
+                max_buckets: limits.server.rest.rate_limit_buckets,
                 bulk_shed_percent: 100,
                 standard_shed_percent: 100,
             },
@@ -167,11 +185,21 @@ impl AuthLayerState {
         Self {
             security,
             app,
+            kv,
+            limits,
             device_limiter,
             device_unauth_limiter,
             device_ip_limiter,
             trusted_proxies,
         }
+    }
+
+    pub(crate) fn kv(&self) -> &DurableKv {
+        &self.kv
+    }
+
+    pub(crate) fn console_app(&self) -> Option<&AppState> {
+        self.app.as_ref()
     }
 }
 
@@ -233,6 +261,14 @@ pub async fn require_console_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let Some(app) = auth_state.console_app().cloned() else {
+        let req_id = extract_request_id(request.headers());
+        return unauthorized_response(
+            &req_id,
+            "Console plane application state unavailable.",
+            "Target the Console listener rather than the Operator Plane.",
+        );
+    };
     if let Some(bff) = auth_state.security.bff.as_deref() {
         match bff.auth(&mut request, AuthPlane::Console).await {
             Ok(Some(ctx)) => {
@@ -244,7 +280,7 @@ pub async fn require_console_auth(
                     return crate::bff::Error::Forbidden.into_response();
                 }
                 return crate::bff::private_response(
-                    run_console_request(&auth_state.app, ctx, request, next).await,
+                    run_console_request(&app, ctx, request, next).await,
                 );
             }
             Ok(None) => {}
@@ -253,10 +289,10 @@ pub async fn require_console_auth(
     }
     let security = &auth_state.security;
     if let Some(ticket) = live_ticket(&request)
-        && let Some(ctx) = auth_state.app.consume_live_ticket(&ticket)
+        && let Some(ctx) = app.consume_live_ticket(&ticket)
         && ctx.plane == AuthPlane::Console
     {
-        return run_console_request(&auth_state.app, ctx, request, next).await;
+        return run_console_request(&app, ctx, request, next).await;
     }
 
     let Some(token) = bearer_token(request.headers()) else {
@@ -277,14 +313,12 @@ pub async fn require_console_auth(
         );
     }
 
-    if let Some(ctx) =
-        resolve_console_principal(security, token, request.headers(), auth_state.app.org_id())
-    {
+    if let Some(ctx) = resolve_console_principal(security, token, request.headers(), app.org_id()) {
         let (ctx, request) = match with_step_up_proof(&auth_state, ctx, request).await {
             Ok(proved) => proved,
             Err(refusal) => return *refusal,
         };
-        return run_console_request(&auth_state.app, ctx, request, next).await;
+        return run_console_request(&app, ctx, request, next).await;
     }
 
     let req_id = extract_request_id(request.headers());
@@ -447,6 +481,13 @@ async fn run_console_request(
                 "This credential cannot perform the requested organisation operation.",
                 "Use an authorised credential from the organisation.",
             ),
+        );
+    }
+    if let Err(err) = tenant::check_console_admission(app, &request) {
+        return encode_connect_error(
+            WireEncoding::Json,
+            &extract_request_id(request.headers()),
+            &err,
         );
     }
     request

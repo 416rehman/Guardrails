@@ -54,6 +54,14 @@ impl AppState {
 
         let receipt = {
             let mut guard = self.inner.write().await;
+            let organisation = self.organisation_directory.get(self.org_id())?;
+            if !organisation.is_some_and(|org| org.state == OrganisationState::Active) {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_POLICY_DENIED,
+                    "This organisation cannot evaluate new mutations in its current state.",
+                    "Check the organisation's lifecycle state.",
+                ));
+            }
             let mut sess_state = session::replay_session_states(&guard.attempts, &guard.receipts)
                 .remove(&attempt.session_id)
                 .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));

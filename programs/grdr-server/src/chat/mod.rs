@@ -70,9 +70,70 @@ impl AppState {
         };
         let limits = &tuning()?.integrations;
         let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-        self.chat
-            .load(parse_callbacks(&text, self.org_id().as_str())?)
+        let multi_org = self.outbox_mode() == crate::store::OutboxMode::Shared;
+        let specs = if multi_org {
+            parse_callbacks_for_org(&text, self.org_id().as_str())?
+        } else {
+            parse_callbacks(&text, self.org_id().as_str())?
+        };
+        self.chat.load(specs)
     }
+
+    pub(crate) fn chat_instance_ids(&self) -> Vec<String> {
+        self.chat
+            .instances
+            .get()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+pub(crate) fn declared_chat_instance_orgs()
+-> Result<std::collections::BTreeMap<String, grdr_ports::OrgId>, CodedError> {
+    let Some(path) = std::env::var_os(CALLBACKS_FILE_ENV) else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    let limits = &tuning()?.integrations;
+    let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
+    let specs: Vec<ChatCallbackSpec> = serde_json::from_str(&text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("The chat callbacks file is not valid: {e}"),
+            "Fix the chat callbacks file.",
+        )
+    })?;
+    let mut map = std::collections::BTreeMap::new();
+    for spec in specs {
+        if let Ok(org) = grdr_ports::OrgId::new(spec.organisation_id) {
+            map.insert(spec.instance_id, org);
+        }
+    }
+    Ok(map)
+}
+
+pub(crate) fn parse_callbacks_for_org(
+    text: &str,
+    expected_org: &str,
+) -> Result<Vec<ChatCallbackSpec>, CodedError> {
+    let mut specs: Vec<ChatCallbackSpec> = serde_json::from_str(text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("The chat callbacks file is not valid: {e}"),
+            "Fix the chat callbacks file.",
+        )
+    })?;
+    specs.retain(|spec| spec.organisation_id == expected_org);
+    let mut seen = BTreeSet::new();
+    for spec in &specs {
+        if spec.instance_id.is_empty() || !seen.insert(spec.instance_id.clone()) {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Chat callback `{}` is not valid.", spec.instance_id),
+                "Use the console tenant and a unique non-empty instance id.",
+            ));
+        }
+    }
+    Ok(specs)
 }
 
 pub(crate) fn parse_callbacks(

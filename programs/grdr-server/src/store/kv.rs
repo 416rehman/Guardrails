@@ -5,20 +5,26 @@
 //! `StoreData`: SQLite embedded, Postgres in the HA and Distributed profiles).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::persistence::EmbeddedStorage;
 
-type ProcessMap = BTreeMap<(String, String), String>;
+pub(crate) type ProcessMap = BTreeMap<(String, String), String>;
 
 #[derive(Clone)]
 enum KvBackend {
     Relational(Arc<EmbeddedStorage>),
+    StandaloneSqlite {
+        conn: Arc<Mutex<Connection>>,
+        jobs: Arc<grdr_jobs::SqliteJobJournal>,
+    },
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
@@ -73,10 +79,50 @@ impl DurableKv {
         })
     }
 
+    pub(crate) fn new_sqlite_file(path: &Path) -> Result<Self, CodedError> {
+        let conn = Connection::open(path).map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Opening isolated operator store {}: {e}", path.display()),
+                "Check filesystem permissions for the server state directory.",
+            )
+        })?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS operator_kv (
+                 namespace TEXT NOT NULL,
+                 key TEXT NOT NULL,
+                 raw TEXT NOT NULL,
+                 PRIMARY KEY (namespace, key)
+             );",
+        )
+        .map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!(
+                    "Initializing isolated operator store {}: {e}",
+                    path.display()
+                ),
+                "Inspect disk space and SQLite permissions.",
+            )
+        })?;
+        let jobs_path = path.with_file_name("operator-jobs.sqlite3");
+        let jobs = Arc::new(grdr_jobs::SqliteJobJournal::open(&jobs_path)?);
+        Ok(Self {
+            backend: KvBackend::StandaloneSqlite {
+                conn: Arc::new(Mutex::new(conn)),
+                jobs,
+            },
+            gate: Arc::new(tokio::sync::Mutex::new(())),
+        })
+    }
+
     pub(crate) fn jobs_journal(&self) -> &grdr_jobs::SqliteJobJournal {
         match &self.backend {
             KvBackend::Relational(store) => store.jobs(),
-            KvBackend::Process { jobs, .. } => jobs,
+            KvBackend::StandaloneSqlite { jobs, .. } | KvBackend::Process { jobs, .. } => jobs,
         }
     }
 
@@ -84,11 +130,10 @@ impl DurableKv {
         self.gate.lock().await
     }
 
-    pub(crate) fn clear_process_memory(&self) {
-        if let KvBackend::Process { map, .. } = &self.backend
-            && let Ok(mut guard) = map.lock()
-        {
-            guard.clear();
+    pub(crate) fn process_map_weak(&self) -> Option<std::sync::Weak<Mutex<ProcessMap>>> {
+        match &self.backend {
+            KvBackend::Process { map, .. } => Some(Arc::downgrade(map)),
+            _ => None,
         }
     }
 
@@ -109,6 +154,7 @@ impl DurableKv {
     ) -> Result<Vec<(String, Versioned<T>)>, KvError> {
         let rows = match &self.backend {
             KvBackend::Relational(store) => store.kv_list(namespace).map_err(KvError::Storage)?,
+            KvBackend::StandaloneSqlite { conn, .. } => sqlite_list(conn, namespace)?,
             KvBackend::Process { map, .. } => {
                 let guard = lock_process(map)?;
                 guard
@@ -191,6 +237,7 @@ impl DurableKv {
             KvBackend::Relational(store) => {
                 store.kv_delete(namespace, key).map_err(KvError::Storage)
             }
+            KvBackend::StandaloneSqlite { conn, .. } => sqlite_delete(conn, namespace, key),
             KvBackend::Process { map, .. } => {
                 lock_process(map)?.remove(&(namespace.to_owned(), key.to_owned()));
                 Ok(())
@@ -222,6 +269,7 @@ impl DurableKv {
     fn get_raw(&self, namespace: &str, key: &str) -> Result<Option<String>, KvError> {
         match &self.backend {
             KvBackend::Relational(store) => store.kv_get(namespace, key).map_err(KvError::Storage),
+            KvBackend::StandaloneSqlite { conn, .. } => sqlite_get(conn, namespace, key),
             KvBackend::Process { map, .. } => Ok(lock_process(map)?
                 .get(&(namespace.to_owned(), key.to_owned()))
                 .cloned()),
@@ -239,6 +287,9 @@ impl DurableKv {
             KvBackend::Relational(store) => store
                 .kv_put_if_unchanged(namespace, key, expected, raw)
                 .map_err(KvError::Storage),
+            KvBackend::StandaloneSqlite { conn, .. } => {
+                sqlite_put_if(conn, namespace, key, expected, raw)
+            }
             KvBackend::Process { map, .. } => {
                 let mut guard = lock_process(map)?;
                 let slot = (namespace.to_owned(), key.to_owned());
@@ -315,6 +366,92 @@ fn decode_version(namespace: &str, key: &str, raw: &str) -> Result<u64, KvError>
                 "Inspect relational database state.",
             ))
         })
+}
+
+fn sqlite_err(op: &str, err: impl std::fmt::Display) -> KvError {
+    io_err(format!("operator sqlite {op}: {err}"))
+}
+
+fn sqlite_get(
+    conn: &Mutex<Connection>,
+    namespace: &str,
+    key: &str,
+) -> Result<Option<String>, KvError> {
+    let guard = conn
+        .lock()
+        .map_err(|_| io_err("operator sqlite mutex poisoned".into()))?;
+    guard
+        .query_row(
+            "SELECT raw FROM operator_kv WHERE namespace = ?1 AND key = ?2",
+            params![namespace, key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| sqlite_err("get", e))
+}
+
+fn sqlite_list(
+    conn: &Mutex<Connection>,
+    namespace: &str,
+) -> Result<Vec<(String, String)>, KvError> {
+    let guard = conn
+        .lock()
+        .map_err(|_| io_err("operator sqlite mutex poisoned".into()))?;
+    let mut stmt = guard
+        .prepare("SELECT key, raw FROM operator_kv WHERE namespace = ?1 ORDER BY key ASC")
+        .map_err(|e| sqlite_err("prepare list", e))?;
+    let rows = stmt
+        .query_map(params![namespace], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| sqlite_err("list", e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| sqlite_err("collect list", e))
+}
+
+fn sqlite_delete(conn: &Mutex<Connection>, namespace: &str, key: &str) -> Result<(), KvError> {
+    let guard = conn
+        .lock()
+        .map_err(|_| io_err("operator sqlite mutex poisoned".into()))?;
+    guard
+        .execute(
+            "DELETE FROM operator_kv WHERE namespace = ?1 AND key = ?2",
+            params![namespace, key],
+        )
+        .map_err(|e| sqlite_err("delete", e))?;
+    Ok(())
+}
+
+fn sqlite_put_if(
+    conn: &Mutex<Connection>,
+    namespace: &str,
+    key: &str,
+    expected: Option<&str>,
+    raw: &str,
+) -> Result<bool, KvError> {
+    let mut guard = conn
+        .lock()
+        .map_err(|_| io_err("operator sqlite mutex poisoned".into()))?;
+    let tx = guard
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| sqlite_err("begin put", e))?;
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT raw FROM operator_kv WHERE namespace = ?1 AND key = ?2",
+            params![namespace, key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| sqlite_err("read put", e))?;
+    if current.as_deref() != expected {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO operator_kv (namespace, key, raw) VALUES (?1, ?2, ?3)
+         ON CONFLICT(namespace, key) DO UPDATE SET raw = excluded.raw",
+        params![namespace, key, raw],
+    )
+    .map_err(|e| sqlite_err("write put", e))?;
+    tx.commit().map_err(|e| sqlite_err("commit put", e))?;
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -18,11 +18,11 @@ use grdr_proto::api::operator::{
 use grdr_proto::common::CollectionKind;
 
 use crate::bff::OperatorBrowser;
-use crate::rpc::{revision_for_ctx, run_rpc_ctx};
-use crate::store::{AppState, OperatorView};
+use crate::rpc::run_rpc_ctx;
+use crate::store::{OperatorPlaneState, OperatorView};
 
 pub async fn get_deployment_health(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -32,7 +32,7 @@ pub async fn get_deployment_health(
         |state, _auth, _req: GetDeploymentHealthRequest| async move {
             Ok((
                 GetDeploymentHealthResponse {
-                    health: Some(super::overview::deployment_health(&state)),
+                    health: Some(state.deployment_health()),
                 },
                 None,
             ))
@@ -42,7 +42,7 @@ pub async fn get_deployment_health(
 }
 
 pub async fn list_deployment_keys(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -50,8 +50,12 @@ pub async fn list_deployment_keys(
         state,
         request,
         |state, auth, _req: ListDeploymentKeysRequest| async move {
-            let rev = revision_for_ctx(&state, &auth, CollectionKind::Keys, "keys");
-            let keys = state.trusted_keys().iter().map(key_to_proto).collect();
+            let rev = state.revision_for(&auth, CollectionKind::Keys, "keys");
+            let keys = state
+                .list_deployment_keys()?
+                .iter()
+                .map(key_to_proto)
+                .collect();
             Ok((
                 ListDeploymentKeysResponse {
                     keys,
@@ -64,7 +68,10 @@ pub async fn list_deployment_keys(
     .await
 }
 
-pub async fn get_operator_state(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn get_operator_state(
+    State(state): State<OperatorPlaneState>,
+    request: Request<Body>,
+) -> Response {
     let view = if request.extensions().get::<OperatorBrowser>().is_some() {
         OperatorView::Configuration
     } else {
@@ -75,7 +82,7 @@ pub async fn get_operator_state(State(state): State<AppState>, request: Request<
         state,
         request,
         move |state, auth, _req: GetOperatorStateRequest| async move {
-            let rev = revision_for_ctx(&state, &auth, CollectionKind::OperatorState, "operator");
+            let rev = state.revision_for(&auth, CollectionKind::OperatorState, "operator");
             let mut out = state.get_operator_state(view).await?;
             out.revision = Some(rev.clone());
             Ok((out, Some(rev)))
@@ -85,7 +92,7 @@ pub async fn get_operator_state(State(state): State<AppState>, request: Request<
 }
 
 pub async fn stage_config_revision(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -95,7 +102,6 @@ pub async fn stage_config_revision(
         |state, auth, req: StageConfigRevisionRequest| async move {
             let revision = state.stage_config_revision(req, &auth).await?;
             state.bump_revision(CollectionKind::OperatorState);
-            state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 StageConfigRevisionResponse {
                     revision: Some(revision),
@@ -108,7 +114,7 @@ pub async fn stage_config_revision(
 }
 
 pub async fn apply_config_revision(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -118,9 +124,6 @@ pub async fn apply_config_revision(
         |state, auth, req: ApplyConfigRevisionRequest| async move {
             let (cfg, rev) = state.apply_config_revision(&req.revision_id, &auth).await?;
             state.bump_revision(CollectionKind::OperatorState);
-            state.bump_revision(CollectionKind::ComplianceWorkspace);
-            state.bump_revision(CollectionKind::PrivacyConfig);
-            state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 ApplyConfigRevisionResponse {
                     runtime_config: Some(cfg),
@@ -134,7 +137,7 @@ pub async fn apply_config_revision(
 }
 
 pub async fn rollback_config_revision(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -146,9 +149,6 @@ pub async fn rollback_config_revision(
                 .rollback_config_revision(req.target_revision_id.as_deref(), &req.reason, &auth)
                 .await?;
             state.bump_revision(CollectionKind::OperatorState);
-            state.bump_revision(CollectionKind::ComplianceWorkspace);
-            state.bump_revision(CollectionKind::PrivacyConfig);
-            state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 RollbackConfigRevisionResponse {
                     runtime_config: Some(cfg),
@@ -162,7 +162,7 @@ pub async fn rollback_config_revision(
 }
 
 pub async fn run_upgrade_preflight(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -174,7 +174,6 @@ pub async fn run_upgrade_preflight(
                 .run_upgrade_preflight(&req.target_version, &auth)
                 .await?;
             state.bump_revision(CollectionKind::OperatorState);
-            state.bump_revision(CollectionKind::AuditEvents);
             Ok((out, None))
         },
     )
@@ -182,7 +181,7 @@ pub async fn run_upgrade_preflight(
 }
 
 pub async fn reset_target_breaker(
-    State(state): State<AppState>,
+    State(state): State<OperatorPlaneState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
@@ -192,7 +191,6 @@ pub async fn reset_target_breaker(
         |state, auth, req: ResetTargetBreakerRequest| async move {
             let target = state.reset_target_breaker(&req.target_id, &auth).await?;
             state.bump_revision(CollectionKind::OperatorState);
-            state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 ResetTargetBreakerResponse {
                     target: Some(target),
@@ -204,7 +202,10 @@ pub async fn reset_target_breaker(
     .await
 }
 
-pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn run_backup_drill(
+    State(state): State<OperatorPlaneState>,
+    request: Request<Body>,
+) -> Response {
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
         state,
@@ -214,7 +215,6 @@ pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Bo
                 .run_backup_drill(&req.kind, req.note.as_deref(), &auth)
                 .await?;
             state.bump_revision(CollectionKind::OperatorState);
-            state.bump_revision(CollectionKind::AuditEvents);
             Ok((RunBackupDrillResponse { drill: Some(drill) }, None))
         },
     )

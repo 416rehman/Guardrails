@@ -278,7 +278,6 @@ pub struct SurfacesGovernanceState {
     pub review_overrides: BTreeMap<String, ReviewDecisionOverride>,
     pub first_run: FirstRunPersistedState,
     pub compliance: Option<ComplianceGovernanceState>,
-    pub operator: Option<OperatorGovernanceState>,
 }
 
 impl Default for FirstRunPersistedState {

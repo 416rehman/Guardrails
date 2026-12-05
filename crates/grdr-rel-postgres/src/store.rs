@@ -80,7 +80,7 @@ impl PostgresRelationalStore {
     /// Deletes all tenant rows for `ctx` under the database session RLS guard.
     pub fn purge_organisation(&self, ctx: &SingleCtx) -> Result<(), CodedError> {
         const WIRE_PURGE_SQL: &[&str] = &[
-            "DELETE FROM outbox_job_step WHERE organisation_id = $1",
+            "DELETE FROM grdr_job_step WHERE organisation_id = $1",
             "DELETE FROM outbox_job_record WHERE organisation_id = $1",
             "DELETE FROM outbox_job_stream WHERE organisation_id = $1",
             "DELETE FROM grdr_job WHERE organisation_id = $1",
@@ -94,6 +94,7 @@ impl PostgresRelationalStore {
             "DELETE FROM outbox_record_revision WHERE organisation_id = $1",
             "DELETE FROM outbox_stream_ack WHERE organisation_id = $1",
             "DELETE FROM outbox_schedule WHERE organisation_id = $1",
+            "DELETE FROM delegation_snapshot WHERE organisation_id = $1",
             "DELETE FROM entity_search_index WHERE organisation_id = $1",
             "DELETE FROM device WHERE organisation_id = $1",
             "DELETE FROM session_summary WHERE organisation_id = $1",
@@ -122,7 +123,28 @@ impl PostgresRelationalStore {
                     params: vec![Some(org.clone())],
                 })
                 .collect();
-            let _ = self.execute_wire_statements(&rls, &statements)?;
+            self.execute_wire_statements(&rls, &statements)?;
+            let bus_exists = self.execute_wire_statements(
+                &[],
+                &[WireStatement {
+                    sql: "SELECT to_regclass('bus_message')::text",
+                    params: vec![],
+                }],
+            )?;
+            let has_bus_table = bus_exists
+                .first()
+                .and_then(|rows| rows.first())
+                .and_then(|cols| cols.first())
+                .is_some_and(Option::is_some);
+            if has_bus_table {
+                self.execute_wire_statements(
+                    &rls,
+                    &[WireStatement {
+                        sql: "DELETE FROM bus_message WHERE organisation_id = $1",
+                        params: vec![Some(org)],
+                    }],
+                )?;
+            }
             return Ok(());
         }
 

@@ -143,6 +143,45 @@ impl FederationState {
         Ok(())
     }
 
+    pub fn ensure_org_non_deleted(&self) -> Result<(), FedError> {
+        let state = self
+            .app
+            .organisation_directory
+            .get(self.app.org_id())
+            .map_err(|e| FedError(ApiError::from_coded(e)))?;
+        if matches!(
+            state.as_ref().map(|o| o.state),
+            Some(
+                crate::store::organisation::OrganisationState::Active
+                    | crate::store::organisation::OrganisationState::Suspended
+            )
+        ) {
+            return Ok(());
+        }
+        Err(FedError(crate::rpc::permission_denied_err(
+            "This organisation is unavailable.",
+            "Check the organisation's lifecycle state.",
+        )))
+    }
+
+    pub fn ensure_org_active(&self) -> Result<(), FedError> {
+        let state = self
+            .app
+            .organisation_directory
+            .get(self.app.org_id())
+            .map_err(|e| FedError(ApiError::from_coded(e)))?;
+        if matches!(
+            state.as_ref().map(|o| o.state),
+            Some(crate::store::organisation::OrganisationState::Active)
+        ) {
+            return Ok(());
+        }
+        Err(FedError(crate::rpc::permission_denied_err(
+            "This organisation cannot issue new federation tokens in its current state.",
+            "Check the organisation's lifecycle state.",
+        )))
+    }
+
     pub fn persist_runtime(&self, rt: &FederationRuntime) -> Result<(), FedError> {
         self.ensure_healthy()?;
         let Some(dir) = &self.state_dir else {

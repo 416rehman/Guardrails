@@ -139,6 +139,7 @@ mod tests {
             labels: Vec::new(),
         };
         let finding = Finding {
+            organisation: None,
             id: "fnd-wal-1".into(),
             session_id: "sess-wal-1".into(),
             device_id: "dev-wal-1".into(),
@@ -206,6 +207,52 @@ mod tests {
                 .is_empty()
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_organisation_blocks_when_entity_fts_holds_foreign_organisation() {
+        let dir = std::env::temp_dir().join(format!("grdr-rel-sqlite-fts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("relational.sqlite3");
+
+        let store = SqliteRelationalStore::open(&db_path).unwrap();
+        let org_a = OrgId::new("org_fts_a").unwrap();
+        let org_b = OrgId::new("org_fts_b").unwrap();
+        store
+            .upsert_finding(
+                &SingleCtx::new(org_a.clone()),
+                &Finding {
+                    organisation: None,
+                    id: "fnd-fts".into(),
+                    session_id: "sess-fts".into(),
+                    device_id: "dev-fts".into(),
+                    device_name: "host".into(),
+                    agent_name: "agent".into(),
+                    class: FindingClass::PolicyViolation,
+                    finding_class_other: None,
+                    severity: FindingSeverity::High,
+                    lifecycle: FindingLifecycle::Open,
+                    rule_id: None,
+                    title: "Foreign FTS".into(),
+                    summary: "sum".into(),
+                    target: "target".into(),
+                    detected_at: Timestamp::from_second(1_700_000_000).unwrap(),
+                },
+            )
+            .unwrap();
+        // Delete main row via raw sqlite leaving orphan entity_fts row, then bind to org_b.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "DELETE FROM finding WHERE organisation_id = ?1",
+                [org_a.as_str()],
+            )
+            .unwrap();
+        }
+        let reopened = SqliteRelationalStore::open(&db_path).unwrap();
+        let err = reopened.bind_organisation(&org_b).unwrap_err();
+        assert_eq!(err.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

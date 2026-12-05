@@ -173,6 +173,7 @@ fn bind_organisation(conn: &Connection, org: &OrgId) -> Result<(), CodedError> {
              UNION ALL SELECT 1 FROM policy_pack WHERE organisation_id <> ?1
              UNION ALL SELECT 1 FROM user_profile WHERE organisation_id <> ?1
              UNION ALL SELECT 1 FROM tenant_kv WHERE organisation_id <> ?1
+             UNION ALL SELECT 1 FROM entity_fts WHERE organisation_id <> ?1
          ) ON CONFLICT (slot) DO NOTHING",
         [org.as_str()],
     )

@@ -69,7 +69,7 @@ const fn unix_o_nofollow_flag() -> Option<i32> {
 
 use grdr_ports::OrgId;
 
-fn respond_state_dir(backend: &StorageBackend, org: Option<&OrgId>) -> Option<PathBuf> {
+fn respond_state_dir(backend: &StorageBackend, org: &OrgId) -> Option<PathBuf> {
     match backend {
         StorageBackend::Memory => None,
         StorageBackend::Disk(dir) => Some(dir.clone()),
@@ -78,14 +78,11 @@ fn respond_state_dir(backend: &StorageBackend, org: Option<&OrgId>) -> Option<Pa
         }
         | StorageBackend::Distributed {
             object_store_dir, ..
-        } => match org {
-            Some(org) => Some(
-                object_store_dir
-                    .join("respond-ops")
-                    .join(format!("org={}", org.as_str())),
-            ),
-            None => Some(object_store_dir.clone()),
-        },
+        } => Some(
+            object_store_dir
+                .join("respond-ops")
+                .join(format!("org={}", org.as_str())),
+        ),
     }
 }
 
@@ -193,19 +190,12 @@ fn open_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, CodedError> {
     Ok(Some(raw))
 }
 
-pub(crate) fn load_persisted_respond(
-    backend: &StorageBackend,
-    signing_key: &SigningKeypair,
-) -> Result<Option<RespondOperationsState>, CodedError> {
-    load_respond_impl(respond_state_dir(backend, None), signing_key)
-}
-
 pub(crate) fn load_persisted_respond_for_org(
     backend: &StorageBackend,
     org: &OrgId,
     signing_key: &SigningKeypair,
 ) -> Result<Option<RespondOperationsState>, CodedError> {
-    load_respond_impl(respond_state_dir(backend, Some(org)), signing_key)
+    load_respond_impl(respond_state_dir(backend, org), signing_key)
 }
 
 fn load_respond_impl(
@@ -261,21 +251,13 @@ fn load_respond_impl(
     Ok(Some(parsed))
 }
 
-pub(crate) fn save_persisted_respond(
-    backend: &StorageBackend,
-    signing_key: &SigningKeypair,
-    respond: &RespondOperationsState,
-) -> Result<(), CodedError> {
-    save_respond_impl(respond_state_dir(backend, None), signing_key, respond)
-}
-
 pub(crate) fn save_persisted_respond_for_org(
     backend: &StorageBackend,
     org: &OrgId,
     signing_key: &SigningKeypair,
     respond: &RespondOperationsState,
 ) -> Result<(), CodedError> {
-    save_respond_impl(respond_state_dir(backend, Some(org)), signing_key, respond)
+    save_respond_impl(respond_state_dir(backend, org), signing_key, respond)
 }
 
 fn io_err(message: impl std::fmt::Display, fix: &str) -> CodedError {
@@ -286,7 +268,7 @@ pub(crate) fn purge_persisted_respond_for_org(
     backend: &StorageBackend,
     org: &OrgId,
 ) -> Result<(), CodedError> {
-    let Some(dir) = respond_state_dir(backend, Some(org)) else {
+    let Some(dir) = respond_state_dir(backend, org) else {
         return Ok(());
     };
     ensure_safe_directory(&dir)?;

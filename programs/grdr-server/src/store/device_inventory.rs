@@ -65,6 +65,18 @@ impl AppState {
             ));
         }
         let mut guard = self.inner.write().await;
+        let organisation = self.organisation_directory.get(self.org_id())?;
+        if !organisation.is_some_and(|org| match org.state {
+            crate::store::organisation::OrganisationState::Active => true,
+            crate::store::organisation::OrganisationState::Suspended => {
+                endpoint.enrol_token.is_none()
+            }
+            _ => false,
+        }) {
+            return Err(forbidden(
+                "This organisation cannot accept device enrolment or check-in in its current state.",
+            ));
+        }
         let previous = match &self.storage {
             Some(storage) => storage.inventory_device(&device_id)?,
             None => guard

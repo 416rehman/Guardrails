@@ -11,12 +11,19 @@ use crate::wire::WireStatement;
 const ROLE_SCOPE: &str = "
     WITH reachable_roles AS (
         SELECT oid, rolsuper, rolbypassrls FROM pg_catalog.pg_roles
-        WHERE pg_has_role(oid, 'SET')
+        WHERE pg_has_role(oid, 'MEMBER')
     ),
     tenant_tables AS (
         SELECT relation.* FROM pg_catalog.pg_class AS relation
         WHERE relation.relkind IN ('r', 'p')
-        AND relation.oid <> 'organisation'::regclass
+        AND (relation.relnamespace = to_regnamespace(current_schema()) OR pg_table_is_visible(relation.oid))
+        AND relation.relnamespace IS DISTINCT FROM to_regnamespace('pg_catalog')
+        AND relation.relnamespace IS DISTINCT FROM to_regnamespace('information_schema')
+        AND NOT (
+            relation.relname = 'organisation'
+            AND relation.relnamespace = to_regnamespace(current_schema())
+            AND pg_table_is_visible(relation.oid)
+        )
         AND EXISTS (
             SELECT FROM pg_catalog.pg_attribute AS column_info
             WHERE column_info.attrelid = relation.oid
@@ -30,20 +37,33 @@ const ROLE_SCOPE: &str = "
 
 const OPERATOR_SCOPE: &str = "EXISTS (
     SELECT FROM tenant_tables AS relation CROSS JOIN reachable_roles AS role
-    WHERE pg_has_role(role.oid, relation.relowner, 'USAGE')
+    WHERE pg_has_role(role.oid, relation.relowner, 'MEMBER')
        OR has_any_column_privilege(role.oid, relation.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
        OR has_table_privilege(role.oid, relation.oid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
 )";
 
 const TENANT_SCOPE: &str = "EXISTS (
     SELECT FROM tenant_tables AS relation CROSS JOIN reachable_roles AS role
-    WHERE pg_has_role(role.oid, relation.relowner, 'USAGE')
+    WHERE pg_has_role(role.oid, relation.relowner, 'MEMBER')
        OR has_table_privilege(role.oid, relation.oid, 'TRUNCATE')
-       OR NOT relation.relrowsecurity OR NOT relation.relforcerowsecurity
+       OR (
+           NOT (
+               relation.relname = 'outbox_schedule'
+               AND relation.relnamespace = to_regnamespace(current_schema())
+               AND relation.relkind = 'r'
+               AND pg_table_is_visible(relation.oid)
+           )
+           AND (NOT relation.relrowsecurity OR NOT relation.relforcerowsecurity OR NOT pg_table_is_visible(relation.oid))
+       )
 ) OR EXISTS (
-    SELECT FROM reachable_roles AS role
-    WHERE has_any_column_privilege(role.oid, 'organisation', 'SELECT,INSERT,UPDATE,REFERENCES')
-       OR has_table_privilege(role.oid, 'organisation', 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
+    SELECT FROM pg_catalog.pg_class AS dir CROSS JOIN reachable_roles AS role
+    WHERE (dir.relnamespace = to_regnamespace(current_schema()) OR pg_table_is_visible(dir.oid))
+      AND dir.relkind = 'r'
+      AND dir.relname = 'organisation'
+      AND (
+          has_any_column_privilege(role.oid, dir.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+          OR has_table_privilege(role.oid, dir.oid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
+      )
 )";
 
 /// Organisation metadata through the operator's separate database role.
@@ -134,6 +154,15 @@ impl PostgresRelationalStore {
             ));
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn role_scope_sql_for_test(operator: bool) -> String {
+        if operator {
+            format!("{ROLE_SCOPE}{OPERATOR_SCOPE}")
+        } else {
+            format!("{ROLE_SCOPE}{TENANT_SCOPE}")
+        }
     }
 
     fn role_scope_blocked(&self, scope: &str) -> Result<bool, CodedError> {
@@ -257,5 +286,30 @@ mod tests {
                 .execute_wire_statements(&binding, &[set_write])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn role_scope_and_migrations_enforce_member_outbox_schedule_and_delete_rls() {
+        let tenant_sql = PostgresRelationalStore::role_scope_sql_for_test(false);
+        let operator_sql = PostgresRelationalStore::role_scope_sql_for_test(true);
+        for sql in [&tenant_sql, &operator_sql] {
+            assert!(sql.contains("pg_has_role(oid, 'MEMBER')"));
+            assert!(sql.contains("pg_has_role(role.oid, relation.relowner, 'MEMBER')"));
+            assert!(sql.contains("to_regnamespace(current_schema())"));
+            assert!(sql.contains("pg_table_is_visible(relation.oid)"));
+            assert!(!sql.contains("'SET'"));
+            assert!(!sql.contains("'organisation'::regclass"));
+        }
+        assert!(tenant_sql.contains("relation.relname = 'outbox_schedule'"));
+        assert!(!operator_sql.contains("outbox_schedule"));
+
+        let core_sql = crate::POSTGRES_MIGRATIONS[0].sql;
+        assert!(
+            core_sql.contains("delegation_snapshot_delete_scope ON delegation_snapshot FOR DELETE")
+        );
+
+        let outbox_sql = crate::POSTGRES_MIGRATIONS[3].sql;
+        assert!(outbox_sql.contains("CREATE TABLE IF NOT EXISTS outbox_schedule"));
+        assert!(outbox_sql.contains("'grdr_job_step'"));
     }
 }

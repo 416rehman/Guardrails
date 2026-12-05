@@ -292,6 +292,23 @@ impl OrganisationDirectory {
         }
         Ok(record)
     }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_organisation(&self, org: &Organisation) -> Result<(), CodedError> {
+        let record = serde_json::to_string(org).map_err(storage_error)?;
+        match self {
+            Self::Embedded(conn) => {
+                lock(conn)?
+                    .execute(
+                        "INSERT INTO organisation (organisation_id, initial, record) VALUES (?1, NULL, ?2)",
+                        params![org.id.as_str(), record],
+                    )
+                    .map_err(storage_error)?;
+                Ok(())
+            }
+            Self::Postgres(store) => store.insert(&org.id, &record),
+        }
+    }
 }
 
 fn lock(conn: &Mutex<Connection>) -> Result<MutexGuard<'_, Connection>, CodedError> {

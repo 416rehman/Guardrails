@@ -89,7 +89,10 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
         request,
         |state, auth, req: RevokeDeviceRequest| async move {
             require_device_administrator(&state, &auth)?;
-            state.revoke_endpoint(&req.device_id).await?;
+            state
+                .revoke_endpoint(&req.device_id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state
                 .audit_endpoint(
                     "device.revoked",
@@ -118,7 +121,8 @@ pub async fn allow_device_reenrolment(
             let replacement = parse_device_key(raw_key)?;
             state
                 .allow_endpoint_reenrolment(&req.device_id, &replacement)
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state
                 .audit_endpoint(
                     "device.reenrolment_allowed",

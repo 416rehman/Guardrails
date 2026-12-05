@@ -162,9 +162,9 @@ impl Rp {
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| Error::Unavailable)?;
-        let jwks_cache_secs = i64::from(bff.app.limits.server.federation.jwks_cache_secs);
-        let clock_skew_secs = i64::try_from(bff.app.limits.server.preflight.clock_skew_http_fail_s)
-            .unwrap_or(i64::MAX);
+        let jwks_cache_secs = i64::from(bff.limits.server.federation.jwks_cache_secs);
+        let clock_skew_secs =
+            i64::try_from(bff.limits.server.preflight.clock_skew_http_fail_s).unwrap_or(i64::MAX);
         Ok(Self {
             config,
             http,
