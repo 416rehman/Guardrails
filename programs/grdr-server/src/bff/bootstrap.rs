@@ -129,7 +129,30 @@ fn locate(
     Ok(delivery.locate(digest, expiry, holder))
 }
 
+/// Issues a new token against `expect`. A write lost to a lease renewal that landed after the
+/// token expired leaves that expired token in place, so it is replaced once more against the
+/// version just read.
 fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Issued, Error> {
+    if let Some(issued) = write_token(bff, delivery, expect)? {
+        return Ok(issued);
+    }
+    let found = read(bff)?;
+    if let Some(Versioned {
+        version,
+        value: Bootstrap::Available { expires_at, .. },
+    }) = &found
+        && expired(*expires_at)
+    {
+        if let Some(issued) = write_token(bff, delivery, Expect::Version(*version))? {
+            return Ok(issued);
+        }
+        return issued_elsewhere(delivery, read(bff)?);
+    }
+    issued_elsewhere(delivery, found)
+}
+
+/// Writes and delivers a new token, or `None` when another write moved the record first.
+fn write_token(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Issued>, Error> {
     let token = Zeroizing::new(random()?);
     let digest = sha256_hex(token.as_bytes());
     let issued_at = Timestamp::now().as_second();
@@ -142,14 +165,14 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Issued, Error
     };
     let version = match bff.kv.put(bff.realm, SLOT, expect, &record) {
         Ok(version) => version,
-        Err(KvError::Mismatch { .. }) => return issued_elsewhere(bff, delivery),
+        Err(KvError::Mismatch { .. }) => return Ok(None),
         Err(KvError::Storage(_)) => return Err(Error::Unavailable),
     };
     match delivery.deliver(token, expiry) {
-        Ok(notice) => Ok(Issued {
+        Ok(notice) => Ok(Some(Issued {
             live: Some(Live { digest, expires_at }),
             notice: Some(notice),
-        }),
+        })),
         Err(error) => {
             let undelivered = Bootstrap::Available {
                 digest,
@@ -165,7 +188,10 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Issued, Error
 }
 
 /// Another replica issued a token first: name where it is instead of replacing it.
-fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Issued, Error> {
+fn issued_elsewhere(
+    delivery: &Delivery,
+    found: Option<Versioned<Bootstrap>>,
+) -> Result<Issued, Error> {
     let Some(Versioned {
         value:
             Bootstrap::Available {
@@ -174,7 +200,7 @@ fn issued_elsewhere(bff: &Bff, delivery: &Delivery) -> Result<Issued, Error> {
                 holder,
             },
         ..
-    }) = read(bff)?
+    }) = found
     else {
         return Ok(Issued {
             live: None,

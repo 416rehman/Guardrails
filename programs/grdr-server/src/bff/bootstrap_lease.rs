@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
+/// Seconds before a pass that found the token already expired runs again.
+const EXPIRED_RETRY_S: u64 = 1;
+
 /// What one pass over the bootstrap record leaves for the server to do.
 pub(super) enum Tended {
     /// The token is still open: check again after the next interval.
@@ -40,14 +43,14 @@ impl Watch {
     }
 
     /// How long to wait before the next pass: one renewal interval, or less when the token
-    /// expires sooner, so an expired token is replaced as soon as it lapses.
+    /// expires sooner, so an expired token is replaced as soon as it lapses. A token already
+    /// expired after this pass is retried after a second rather than a whole interval.
     pub(super) fn next_pass(&self, interval: Duration) -> Duration {
         let now = Timestamp::now().as_second();
-        self.live
-            .as_ref()
-            .and_then(|live| u64::try_from(live.expires_at.saturating_sub(now)).ok())
-            .filter(|left| *left > 0)
-            .map_or(interval, |left| interval.min(Duration::from_secs(left)))
+        self.live.as_ref().map_or(interval, |live| {
+            let left = u64::try_from(live.expires_at.saturating_sub(now)).unwrap_or(0);
+            interval.min(Duration::from_secs(left.max(EXPIRED_RETRY_S)))
+        })
     }
 }
 
@@ -160,7 +163,7 @@ pub(super) fn reissue(
     Ok(Tended::Open(issued.notice.filter(|_| !unchanged)))
 }
 
-fn renew(
+pub(super) fn renew(
     bff: &Bff,
     delivery: &Delivery,
     version: u64,
@@ -170,6 +173,9 @@ fn renew(
     let Some(holder) = delivery.holder() else {
         return Ok(());
     };
+    if expired(expires_at) {
+        return Ok(());
+    }
     let renewed = Bootstrap::Available {
         digest,
         expires_at,

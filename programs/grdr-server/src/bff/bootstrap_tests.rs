@@ -810,7 +810,49 @@ fn the_next_pass_runs_no_later_than_the_token_expiry() {
     assert_eq!(lease::Watch::default().next_pass(interval), interval);
     assert_eq!(watching(now + 5_000).next_pass(interval), interval);
     assert!(watching(now + 5).next_pass(interval) <= Duration::from_secs(5));
-    assert_eq!(watching(now - 1).next_pass(interval), interval);
+    assert_eq!(
+        watching(now - 1).next_pass(interval),
+        Duration::from_secs(1)
+    );
+}
+
+#[test]
+fn a_takeover_lost_to_a_renewal_after_expiry_still_replaces_the_token() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(shows_file(&pod_a));
+    expire(&pod_a);
+    let expired = digest(&pod_a);
+    let stale = version(&pod_a);
+    // The holder's renewal lands after expiry: the version moves, the expired token stays.
+    expire(&pod_a);
+
+    let mut seen_b = lease::Watch::default();
+    let delivery = pod_b.bootstrap.as_ref().unwrap();
+    assert!(matches!(
+        lease::reissue(&pod_b, delivery, Expect::Version(stale), &mut seen_b).unwrap(),
+        lease::Tended::Open(Some(Notice::File { .. }))
+    ));
+    assert_ne!(digest(&pod_b), expired);
+    assert_eq!(
+        sha256_hex(file_token(&dir_b.token_file()).as_bytes()),
+        digest(&pod_b)
+    );
+    assert_eq!(availability(&pod_b).unwrap(), (true, false));
+}
+
+#[test]
+fn the_holder_does_not_renew_an_expired_token() {
+    let dir = TempDir::new();
+    let (_app, pod_a) = operator(replica_file(&dir, "pod-a"));
+    assert!(shows_file(&pod_a));
+    expire(&pod_a);
+    let before = version(&pod_a);
+    let delivery = pod_a.bootstrap.as_ref().unwrap();
+    let expires_at = Timestamp::now().as_second();
+    lease::renew(&pod_a, delivery, before, digest(&pod_a), expires_at).unwrap();
+    assert_eq!(version(&pod_a), before);
 }
 
 #[tokio::test]
