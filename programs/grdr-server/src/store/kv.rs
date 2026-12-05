@@ -17,6 +17,8 @@ use serde::de::DeserializeOwned;
 use super::persistence::EmbeddedStorage;
 
 pub(crate) type ProcessMap = BTreeMap<(String, String), String>;
+/// The records that decode, and how many did not.
+pub type Decodable<T> = (Vec<(String, Versioned<T>)>, usize);
 
 #[derive(Clone)]
 enum KvBackend {
@@ -119,10 +121,12 @@ impl DurableKv {
         })
     }
 
-    pub(crate) fn jobs_journal(&self) -> &grdr_jobs::SqliteJobJournal {
+    pub(crate) fn jobs_journal(&self) -> &(dyn grdr_ports::JobPort + Send + Sync) {
         match &self.backend {
             KvBackend::Relational(store) => store.jobs(),
-            KvBackend::StandaloneSqlite { jobs, .. } | KvBackend::Process { jobs, .. } => jobs,
+            KvBackend::StandaloneSqlite { jobs, .. } | KvBackend::Process { jobs, .. } => {
+                jobs.as_ref()
+            }
         }
     }
 
@@ -152,6 +156,33 @@ impl DurableKv {
         namespace: &str,
         key_prefix: &str,
     ) -> Result<Vec<(String, Versioned<T>)>, KvError> {
+        self.list_raw(namespace, key_prefix)?
+            .into_iter()
+            .map(|(key, raw)| decode(namespace, &key, &raw).map(|v| (key, v)))
+            .collect()
+    }
+
+    /// Like `list`, but skips records that no longer decode and returns how many it skipped.
+    pub fn list_decodable<T: DeserializeOwned>(
+        &self,
+        namespace: &str,
+        key_prefix: &str,
+    ) -> Result<Decodable<T>, KvError> {
+        let rows = self.list_raw(namespace, key_prefix)?;
+        let total = rows.len();
+        let decoded: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(key, raw)| decode(namespace, &key, &raw).ok().map(|v| (key, v)))
+            .collect();
+        let skipped = total.saturating_sub(decoded.len());
+        Ok((decoded, skipped))
+    }
+
+    fn list_raw(
+        &self,
+        namespace: &str,
+        key_prefix: &str,
+    ) -> Result<Vec<(String, String)>, KvError> {
         let rows = match &self.backend {
             KvBackend::Relational(store) => store.kv_list(namespace).map_err(KvError::Storage)?,
             KvBackend::StandaloneSqlite { conn, .. } => sqlite_list(conn, namespace)?,
@@ -164,10 +195,10 @@ impl DurableKv {
                     .collect()
             }
         };
-        rows.into_iter()
+        Ok(rows
+            .into_iter()
             .filter(|(key, _)| key.starts_with(key_prefix))
-            .map(|(key, raw)| decode(namespace, &key, &raw).map(|v| (key, v)))
-            .collect()
+            .collect())
     }
 
     /// Writes `value` when `expect` still holds. The write itself is conditional in the store, so

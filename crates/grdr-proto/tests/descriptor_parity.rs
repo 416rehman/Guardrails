@@ -979,6 +979,30 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             "grdr.operator.v1alpha1.RunBackupDrillResponse",
             operator_rpc::RunBackupDrillResponse::KNOWN_TAGS,
         ),
+        (
+            "grdr.operator.v1alpha1.ServerCertificateRotation",
+            operator_rpc::ServerCertificateRotation::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.UnconfirmedDevice",
+            operator_rpc::UnconfirmedDevice::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetServerCertificateRotationRequest",
+            operator_rpc::GetServerCertificateRotationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetServerCertificateRotationResponse",
+            operator_rpc::GetServerCertificateRotationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveServerCertificateSwitchRequest",
+            operator_rpc::ApproveServerCertificateSwitchRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse",
+            operator_rpc::ApproveServerCertificateSwitchResponse::KNOWN_TAGS,
+        ),
     ];
 
     let mut checked = BTreeSet::new();

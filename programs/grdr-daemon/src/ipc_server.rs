@@ -52,6 +52,10 @@ pub fn start_listeners(
 
     let mut listeners = Vec::with_capacity(endpoints.len());
     for mut bound in endpoints {
+        #[cfg(unix)]
+        if let Some(gap) = bound.adoption_gap.take() {
+            state.report_endpoint_gap(gap);
+        }
         let state = state.clone();
         let listener_stop = Arc::clone(stop);
         let name = format!("ipc-{:?}", bound.auth.service);

@@ -1741,6 +1741,8 @@ dependencies = [
  "grdr-egress",
  "grdr-integrations",
  "grdr-ipc-os",
+ "grdr-jobs",
+ "grdr-lake",
  "grdr-llm-proto",
  "grdr-model",
  "grdr-os-clock",

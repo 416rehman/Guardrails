@@ -126,6 +126,7 @@ impl AppState {
         };
 
         let trusted_keys = self.trusted_keys();
+        let server_tls = req.server_tls;
         if let Some(storage) = &self.storage
             && let Err(err) = storage.persist_inventory_device(&device)
         {
@@ -213,6 +214,9 @@ impl AppState {
         };
 
         drop(guard);
+        if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
+            tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
+        }
         self.emit_live(
             self.org_id().as_str(),
             "inventory:read",
@@ -232,6 +236,7 @@ impl AppState {
             kill_switch,
             server_time: now,
             trusted_keys,
+            tls_pins: self.tls_rotation.published_pins(),
         })
     }
 }

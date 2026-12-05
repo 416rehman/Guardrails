@@ -183,6 +183,11 @@ schema_health_interval_ms = 5000
 # `grdr server migrate`: bytes per streamed file read and bus messages per replay batch.
 migration_copy_chunk_bytes = 1048576
 migration_bus_batch = 1024
+# The event-store writer lease (design 20 section 2): its expiry on the lease store's clock
+# and how often the holding process renews it. A process that crashes frees the lease after
+# one expiry; one that stops cleanly releases it at once.
+writer_lease_ttl_ms = 15000
+writer_lease_renew_ms = 5000
 
 [server.tenancy]
 confirm_interval_s = 300
@@ -247,6 +252,14 @@ reload_interval_ms = 2000
 handshake_timeout_ms = 10000
 max_pending_handshakes = 128
 max_pending_handshakes_per_ip = 16
+# Share of the active devices that pin the server certificate (or have not reported yet) that must
+# confirm a staged certificate's key before the server starts serving it; an Operator can switch earlier.
+rotation_min_ack_percent = 100
+# How often each replica recounts confirmations while a key waits; progress reads reuse the count.
+rotation_check_interval_ms = 30000
+# A device's report of the keys it accepts is rewritten at most this often when it has not changed,
+# so the rotation progress shows when each waiting device last reported.
+rotation_report_refresh_ms = 3600000
 
 [server.keys]
 # KEK cache lifetimes: operator_* for the operator's Keys back end, customer_* for a customer-managed key.
@@ -309,6 +322,8 @@ idempotency_in_flight_secs = 120
 edit_anyway_ttl_secs = 900
 step_up_challenge_secs = 120
 console_launch_secs = 120
+# How long a stopping server lets open requests finish before it exits anyway.
+shutdown_drain_ms = 10000
 console_session_secs = 43200
 console_session_idle_secs = 3600
 idempotency_entries_per_tenant = 10000
@@ -441,6 +456,17 @@ odr_timeout_ms = 5000
 odr_dollar_accounts_max = 4096
 process_snapshot_max = 65536
 
+[endpoint.local_identity]
+# Agent sessions with a remembered owning account, in total and per account. When an account
+# reaches its quota its oldest claim without an active fleet Grant makes room; when the table is
+# full, new claims are refused and health reports it.
+session_owners_max = 4096
+session_owners_per_principal_max = 256
+admin_sids_retry_s = 30
+# A Microsoft signing chain whose revocation list is not cached: "deny" refuses the binary,
+# "allow_signature_only" trusts the signature alone and reports each downgrade in health.
+tcb_revocation_offline = "deny"
+
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64
@@ -543,3 +569,4 @@ rule_match_items = 512
 attempt_secondary_actions = 256
 artifact_risk_flags = 64
 key_purposes = 32
+server_tls_pins = 4

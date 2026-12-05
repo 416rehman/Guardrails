@@ -66,7 +66,7 @@ pub fn s31_mirror_convergence_and_yank(root: &Path) -> Result<S31ScenarioReport,
             },
         );
     }
-    write_mirror_tuf_meta(&origin, &k, exp, 1, map.clone())?;
+    write_mirror_tuf_meta(&origin, &[&k], exp, 1, map.clone())?;
 
     if run_mirror_sync(&MirrorSyncArgs {
         from: origin.display().to_string(),
@@ -177,7 +177,7 @@ pub fn s31_mirror_convergence_and_yank(root: &Path) -> Result<S31ScenarioReport,
             length: u64::try_from(delta_payload.len()).unwrap_or(0),
         },
     );
-    write_mirror_tuf_meta(&origin, &k, exp, 2, map)?;
+    write_mirror_tuf_meta(&origin, &[&k], exp, 2, map)?;
     run_mirror_sync(&MirrorSyncArgs {
         from: origin.display().to_string(),
         http_timeout_secs: None,
@@ -217,19 +217,19 @@ pub fn s31_mirror_convergence_and_yank(root: &Path) -> Result<S31ScenarioReport,
 
 pub(crate) fn write_mirror_tuf_meta(
     origin: &Path,
-    k: &SigningKeypair,
+    signers: &[&SigningKeypair],
     expires: Timestamp,
     version: u64,
     map: BTreeMap<String, TargetDescriptor>,
 ) -> Result<(), AirgapCliError> {
-    write_mirror_tuf_meta_with_rollout(origin, k, expires, version, map, None, &[])
+    write_mirror_tuf_meta_with_rollout(origin, signers, expires, version, map, None, &[])
 }
 
 /// Writes the chain and, when given, a `rollout.json` that the snapshot lists. Each role in
 /// `unserved` is listed in the snapshot with no file behind it, as a hostile origin would.
 pub(crate) fn write_mirror_tuf_meta_with_rollout(
     origin: &Path,
-    k: &SigningKeypair,
+    signers: &[&SigningKeypair],
     expires: Timestamp,
     version: u64,
     map: BTreeMap<String, TargetDescriptor>,
@@ -254,7 +254,7 @@ pub(crate) fn write_mirror_tuf_meta_with_rollout(
             expires,
             targets: map,
         },
-        &[k],
+        signers,
     )?;
     let tgt_raw =
         serde_json::to_vec(&targets.signed).map_err(|e| s31_ext_err("S31-04", &e.to_string()))?;
@@ -276,7 +276,7 @@ pub(crate) fn write_mirror_tuf_meta_with_rollout(
                 length,
             },
         );
-        let signed = sign_metadata(plan.clone(), &[k])?;
+        let signed = sign_metadata(plan.clone(), signers)?;
         write_s31_file(
             &origin.join("tuf/rollout.json"),
             &serde_json::to_vec(&signed).map_err(|e| s31_ext_err("S31-04", &e.to_string()))?,
@@ -288,7 +288,7 @@ pub(crate) fn write_mirror_tuf_meta_with_rollout(
             expires,
             meta: snapshot_meta,
         },
-        &[k],
+        signers,
     )?;
     let snap_raw =
         serde_json::to_vec(&snap.signed).map_err(|e| s31_ext_err("S31-04", &e.to_string()))?;
@@ -302,7 +302,7 @@ pub(crate) fn write_mirror_tuf_meta_with_rollout(
                 length: u64::try_from(snap_raw.len()).unwrap_or(0),
             },
         },
-        &[k],
+        signers,
     )?;
     write_s31_file(
         &origin.join("tuf/targets.json"),
@@ -324,7 +324,8 @@ pub struct SignedOrigin {
     pub mirror: std::path::PathBuf,
     pub root_path: std::path::PathBuf,
     pub root_fingerprint: String,
-    pub key: SigningKeypair,
+    /// Every key that signs the origin's metadata; each role keeps the signatures of its own keys.
+    pub keys: Vec<SigningKeypair>,
     expires: Timestamp,
     descriptors: BTreeMap<String, TargetDescriptor>,
 }
@@ -347,9 +348,10 @@ impl SignedOrigin {
         rollout: Option<&SignedRolloutPlan>,
         unserved: &[TufRole],
     ) -> Result<(), AirgapCliError> {
+        let signers: Vec<&SigningKeypair> = self.keys.iter().collect();
         write_mirror_tuf_meta_with_rollout(
             &self.origin,
-            &self.key,
+            &signers,
             self.expires,
             version,
             self.descriptors.clone(),
@@ -366,16 +368,16 @@ pub fn signed_origin(work: &Path, files: usize) -> Result<SignedOrigin, AirgapCl
     let expires = Timestamp::from_second(Timestamp::now().as_second().saturating_add(86_400))
         .map_err(|e| s31_ext_err("S31-04", &e.to_string()))?;
     let root_meta = mk_s31_root(TufRootKind::Project, &key, expires)?;
-    signed_origin_with(work, files, root_meta, key, expires)
+    signed_origin_with(work, files, root_meta, vec![key], expires)
 }
 
-/// The same origin under a given root, for example the ceremony root and its `release-ops` key.
+/// The same origin under a given root, for example the ceremony root and its online keys.
 #[cfg(test)]
 pub fn signed_origin_with(
     work: &Path,
     files: usize,
     root_meta: grdr_update::SignedMetadata<grdr_update::RootMetadata>,
-    key: SigningKeypair,
+    keys: Vec<SigningKeypair>,
     expires: Timestamp,
 ) -> Result<SignedOrigin, AirgapCliError> {
     let origin = work.join("origin");
@@ -414,7 +416,7 @@ pub fn signed_origin_with(
         origin,
         root_path,
         root_fingerprint: crate::airgap::airgap_bundle_tuf::root_fingerprint(&root_meta.signed)?,
-        key,
+        keys,
         expires,
         descriptors,
     };

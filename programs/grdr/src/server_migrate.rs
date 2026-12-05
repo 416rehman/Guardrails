@@ -5,6 +5,8 @@
 mod bus;
 #[path = "server_migrate_copy.rs"]
 mod copy;
+#[path = "server_migrate_jobs.rs"]
+mod jobs;
 #[path = "server_migrate_organisations.rs"]
 mod organisations;
 #[path = "server_migrate_schema.rs"]
@@ -30,7 +32,6 @@ use grdr_server_config::state_layout::{
     BUS_FILE, ClusterDirs, ClusterHome, Migration, ORGANISATION_FILE, RELATIONAL_FILE,
     dirs_overlap, resolve_cluster_dirs,
 };
-use jiff::Timestamp;
 use serde::Serialize;
 
 use source::SourceInventory;
@@ -143,7 +144,7 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     })?;
     let profile = target::parse_target_profile(to)?;
     target::required_targets(profile, opts)?;
-    let inventory = source::inspect_source(opts.from_data_dir, Timestamp::now().as_millisecond())?;
+    let inventory = source::inspect_source(opts.from_data_dir)?;
     let dirs = resolve_cluster_dirs(
         opts.target_data_dir.map(Path::to_path_buf),
         opts.target_object_store_dir.map(Path::to_path_buf),
@@ -247,7 +248,12 @@ fn write_targets(
         fingerprint,
     )
     .map_err(incomplete)?;
-    let verification = match copy_everything(plan, orgs, Some(t), Some(&staged)) {
+    let copied = copy_everything(plan, orgs, Some(t), Some(&staged)).and_then(|v| {
+        t.leases
+            .raise_fence_floor(jobs::fence_floor(&plan.inventory)?)
+            .map(|()| v)
+    });
+    let verification = match copied {
         Ok(v) => v,
         Err(err) => {
             staged.discard();
@@ -291,6 +297,7 @@ fn admit(
     orgs: &[SingleCtx],
 ) -> Result<(), CodedError> {
     organisations::ensure_target_free(t.organisations.as_ref(), &plan.directory)?;
+    target::refuse_running_cluster(t.leases.as_ref(), orgs)?;
     let rel_path = plan.source(RELATIONAL_FILE)?;
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
@@ -343,12 +350,19 @@ fn copy_everything(
                 verification.push(replay_bus(plan, path, targets)?);
                 continue;
             }
-            // The outbox was checked to hold no operator state, and host-bound secrets cannot
-            // be opened on another machine.
+            (Migration::Jobs, _) => {
+                let leases = targets.map(|t| t.leases.as_ref() as &dyn grdr_ports::JobPort);
+                verification.push(jobs::copy_jobs(path, leases)?);
+                continue;
+            }
+            // The outbox was checked to hold no operator state, host-bound secrets cannot be
+            // opened on another machine, the lock file belongs to a running server, and the
+            // organisation directory was copied with the rows.
             (
                 Migration::Rows
                 | Migration::Outbox
                 | Migration::HostBound
+                | Migration::Runtime
                 | Migration::Organisations,
                 _,
             ) => continue,

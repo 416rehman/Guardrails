@@ -510,6 +510,24 @@ pub fn build_operator_router_with_security(
         .merge(organisation_routes)
         .with_state(op_state.clone());
 
+    // The serving certificate is server-wide, but its switch counts confirmations from the
+    // devices enrolled in the bootstrap organisation's shared store.
+    let certificate_routes = Router::new()
+        .route(
+            "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
+            get(rpc::operator::get_server_certificate_rotation)
+                .post(rpc::operator::get_server_certificate_rotation),
+        )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
+            post(rpc::operator::approve_server_certificate_switch),
+        )
+        .layer(middleware::from_fn_with_state(
+            op_auth_state.clone(),
+            require_dedicated_operator_auth,
+        ))
+        .with_state(state.clone());
+
     let op_gitops = gitops::GitopsStore::new(state.kv.clone(), op_state.limits.clone());
     let op_idempotency =
         rest::idempotency::IdempotencyCache::new(op_state.kv.clone(), op_state.limits.clone());
@@ -524,6 +542,7 @@ pub fn build_operator_router_with_security(
 
     let api = Router::new()
         .merge(operator_routes)
+        .merge(certificate_routes)
         .merge(gitops_op_routes)
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
         .layer(cors);

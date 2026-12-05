@@ -43,14 +43,14 @@ impl Drop for StateDir {
 }
 
 #[tokio::test]
-async fn endpoint_audit_survives_another_writer_persisting_an_older_snapshot() {
+async fn endpoint_audit_survives_a_writer_persisting_an_older_snapshot() {
     let dir = StateDir::new();
     let writer = dir.open();
     writer
         .audit_endpoint("device.revoked", "admin", "dev-a", "Credential revoked")
         .await
         .unwrap();
-    let other = dir.open();
+    let stale = writer.inner.read().await.clone();
     writer
         .audit_endpoint(
             "device.checkin_denied",
@@ -60,9 +60,8 @@ async fn endpoint_audit_survives_another_writer_persisting_an_older_snapshot() {
         )
         .await
         .unwrap();
-    let stale = other.inner.read().await;
-    other.persist_store_snapshot(&stale).unwrap();
-    let audit = other.audit_snapshot(&stale).unwrap();
+    writer.persist_store_snapshot(&stale).unwrap();
+    let audit = writer.audit_snapshot(&stale).unwrap();
     assert_eq!(audit.len(), 2);
     assert!(audit.iter().any(|event| event.kind == "device.revoked"));
     assert!(
@@ -70,6 +69,18 @@ async fn endpoint_audit_survives_another_writer_persisting_an_older_snapshot() {
             .iter()
             .any(|event| event.kind == "device.checkin_denied")
     );
+}
+
+#[tokio::test]
+async fn a_second_server_on_one_data_directory_is_refused() {
+    let dir = StateDir::new();
+    let running = dir.open();
+    let err = AppState::init(StorageBackend::Disk(dir.0.clone()), false)
+        .err()
+        .unwrap();
+    assert_eq!(err.code, grdr_server_config::dir_lock::CODE_DIR_IN_USE);
+    drop(running);
+    dir.open();
 }
 
 async fn checkin(app: &Router, endpoint: &TestEndpoint) -> DeviceCheckinResponse {

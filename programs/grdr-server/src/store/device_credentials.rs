@@ -405,7 +405,11 @@ impl AppState {
             let device = credentials.devices.get_mut(id).ok_or_else(not_enrolled)?;
             device.status = CredentialStatus::Revoked;
             Ok(())
-        })
+        })?;
+        if let Err(err) = self.forget_device_tls_pins(id) {
+            tracing::warn!(code = %err.code, message = %err.message, "Could not drop a revoked device's server certificate report");
+        }
+        Ok(())
     }
 
     pub(crate) async fn allow_endpoint_reenrolment(

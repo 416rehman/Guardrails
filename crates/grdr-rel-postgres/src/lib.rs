@@ -10,6 +10,7 @@ pub mod config;
 pub mod dialect;
 mod jobs;
 mod jobs_lease;
+mod jobs_transfer;
 pub mod migrations;
 mod organisations;
 mod outbox;

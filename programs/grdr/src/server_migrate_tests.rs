@@ -8,16 +8,21 @@ use std::sync::{Arc, Mutex};
 use grdr_blob::FilesystemBlobStore;
 use grdr_bus_log::SqliteLogBus;
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
+use grdr_crypto::AeadKey;
+use grdr_jobs::SqliteJobJournal;
+use grdr_lake::LakeStore;
 use grdr_model::{CodedError, Device, InstallProfile};
 use grdr_ports::{
-    BlobPort, BusAppendMessage, BusPort, DeviceRepo, FencingToken, KvSnapshotRepo, LeaseState,
-    OrgId, SingleCtx, TenantCtx, TenantPath,
+    BlobPort, BusAppendMessage, BusPort, CODE_BUS_STALE_FENCE, CODE_LAKE_STALE_FENCE, DeviceRepo,
+    EventsPort, FencingToken, JobEnqueueRequest, JobPort, KvSnapshotRepo, LeaseAcquireOutcome,
+    LeaseState, OrgId, SingleCtx, TenantCtx, TenantPath,
 };
 use grdr_ports_testkit::MemoryJobJournal;
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_server_config::dir_lock::DirLock;
 use grdr_server_config::state_layout::{
-    CODE_IMPORT_UNFINISHED, IMPORT_LEASE, refuse_unfinished_import,
+    CODE_IMPORT_UNFINISHED, IMPORT_LEASE, event_store_lease, refuse_unfinished_import,
 };
 use jiff::Timestamp;
 
@@ -68,6 +73,11 @@ impl organisations::DirectoryTarget for MemoryDirectory {
     }
 }
 const DELEGATION: &str = "dlg-7";
+/// The highest fence the seeded embedded install's bus consumer accepted.
+const SOURCE_FENCE: u64 = 70;
+/// The lake catalogue's fence, below the bus consumer's.
+const LAKE_FENCE: i64 = 55;
+const EMBEDDED_HOLDER: &str = "grdr-server/local";
 
 struct Fixture {
     base: PathBuf,
@@ -205,12 +215,7 @@ fn seed_source(src: &Path) {
             [ORG, ORG_RECORD],
         )
         .unwrap();
-    for db in [
-        "lake-catalogue.sqlite3",
-        "jobs.sqlite3",
-        "operator.sqlite3",
-        "operator-jobs.sqlite3",
-    ] {
+    for db in ["operator.sqlite3", "operator-jobs.sqlite3"] {
         let conn = rusqlite::Connection::open(src.join(db)).unwrap();
         conn.execute_batch(
             "CREATE TABLE rows (id TEXT PRIMARY KEY, v BLOB);
@@ -218,6 +223,130 @@ fn seed_source(src: &Path) {
         )
         .unwrap();
     }
+    bus.subscribe(
+        "store",
+        "events",
+        0,
+        EMBEDDED_HOLDER,
+        FencingToken::new(SOURCE_FENCE),
+        i64::MAX,
+    )
+    .unwrap();
+    seed_jobs(&src.join("jobs.sqlite3"));
+    let lake = LakeStore::open(
+        &src.join("lake-catalogue.sqlite3"),
+        FilesystemBlobStore::open(&src.join("blobs")).unwrap(),
+        AeadKey::generate().unwrap(),
+    )
+    .unwrap();
+    drop(lake);
+    let catalogue = rusqlite::Connection::open(src.join("lake-catalogue.sqlite3")).unwrap();
+    catalogue
+        .execute(
+            "INSERT INTO lake_fencing VALUES (?1, ?2, 0, 0)",
+            rusqlite::params![ORG, LAKE_FENCE],
+        )
+        .unwrap();
+}
+
+/// Two jobs, one finished with a recorded step, issued under fences the cluster must pass.
+fn seed_jobs(path: &Path) {
+    let journal = SqliteJobJournal::open(path).unwrap();
+    let ctx = ctx();
+    let now = Timestamp::now().as_millisecond();
+    for key in ["sim:a", "sim:b"] {
+        journal
+            .enqueue(
+                &ctx,
+                &JobEnqueueRequest {
+                    kind: "policy_change.simulate".into(),
+                    idempotency_key: key.into(),
+                    payload_json: "{\"summary\":1}".into(),
+                    not_before_ms: now,
+                },
+            )
+            .unwrap();
+    }
+    let claimed = journal
+        .claim(
+            &ctx,
+            &["policy_change.simulate"],
+            "grdr-server",
+            now,
+            60_000,
+        )
+        .unwrap()
+        .unwrap();
+    let grdr_ports::JobState::Running { fence, .. } = claimed.state else {
+        panic!("a claimed job runs");
+    };
+    journal
+        .record_step(
+            &ctx,
+            &claimed.id,
+            0,
+            "simulate",
+            fence,
+            "{\"ok\":true}",
+            now,
+        )
+        .unwrap();
+    journal.complete(&ctx, &claimed.id, fence, now).unwrap();
+    for _ in 0..30 {
+        journal
+            .acquire_lease(&event_store_lease(ORG), EMBEDDED_HOLDER, now, 1)
+            .unwrap();
+    }
+}
+
+/// What a cluster server does when it opens the migrated state: take the event-store lease
+/// from the cluster database and write the copied bus consumer and lake catalogue with it.
+fn assert_cluster_writes(fx: &Fixture, leases: &dyn JobPort, profile: ProfileKind) {
+    let now = Timestamp::now().as_millisecond();
+    let holder = "grdr-server/cluster-0/1";
+    let LeaseAcquireOutcome::Acquired(record) = leases
+        .acquire_lease(&event_store_lease(ORG), holder, now, 15_000)
+        .unwrap()
+    else {
+        panic!("a migrated cluster must grant the event-store lease");
+    };
+    let LeaseState::Held {
+        fence, expiry_ms, ..
+    } = record.state
+    else {
+        panic!("an acquired lease is held");
+    };
+    assert!(fence.value() > SOURCE_FENCE, "fence {fence:?} restarted");
+
+    // `ha` keeps the copied bus file; `distributed` replays the bus onto a fresh stream.
+    if profile == ProfileKind::Ha {
+        let bus = SqliteLogBus::open(&fx.state().join("bus.sqlite3")).unwrap();
+        let stale = bus
+            .subscribe(
+                "store",
+                "events",
+                0,
+                holder,
+                FencingToken::new(1),
+                expiry_ms,
+            )
+            .unwrap_err();
+        assert_eq!(stale.code, CODE_BUS_STALE_FENCE);
+        bus.subscribe("store", "events", 0, holder, fence, expiry_ms)
+            .unwrap();
+    }
+
+    let lake = LakeStore::open(
+        &fx.state().join("lake-catalogue.sqlite3"),
+        FilesystemBlobStore::open(&fx.bucket).unwrap(),
+        AeadKey::generate().unwrap(),
+    )
+    .unwrap();
+    let stale = lake
+        .flush(&ctx(), FencingToken::new(1), now, now)
+        .unwrap_err();
+    assert_eq!(stale.code, CODE_LAKE_STALE_FENCE);
+    lake.flush(&ctx(), fence, now, now).unwrap();
 }
 
 fn offline_with(bus: Option<NatsJetStreamBus>) -> Targets {
@@ -306,21 +435,10 @@ fn migrate_refuses_unknown_entries_a_running_server_and_outbox_state() {
     assert!(err.message.contains("notes.txt"), "{err:?}");
     std::fs::remove_file(fx.src.join("notes.txt")).unwrap();
 
-    let jobs = rusqlite::Connection::open(fx.src.join("jobs.sqlite3")).unwrap();
-    jobs.execute_batch(
-        "CREATE TABLE lease (name TEXT PRIMARY KEY, holder TEXT, fence INTEGER NOT NULL,
-             expiry_ms INTEGER NOT NULL, state_json TEXT NOT NULL);",
-    )
-    .unwrap();
-    jobs.execute(
-        "INSERT INTO lease VALUES ('embedded-store', 'grdr-server:42', 1, ?1, '{}')",
-        [Timestamp::now().as_millisecond() + 60_000],
-    )
-    .unwrap();
+    let running = DirLock::acquire(&fx.src).unwrap();
     let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_RUNNING, "{err:?}");
-    jobs.execute("UPDATE lease SET expiry_ms = 1", []).unwrap();
-    drop(jobs);
+    drop(running);
 
     let outbox = rusqlite::Connection::open(fx.src.join("outbox-jobs.sqlite3")).unwrap();
     outbox
@@ -365,19 +483,34 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
         assert_eq!(std::fs::read(state.join(name)).unwrap(), *bytes, "{name}");
     }
     assert!(state.join("lake-catalogue.sqlite3").is_file());
-    assert!(state.join("jobs.sqlite3").is_file());
+    assert!(!state.join("jobs.sqlite3").exists());
     assert!(state.join("operator-jobs.sqlite3").is_file());
     assert!(!state.join("organisation.sqlite3").exists());
     assert_eq!(
         targets.organisations.initial().unwrap().as_deref(),
         Some(ORG_RECORD)
     );
+    let read = TenantCtx::Single(ctx());
+    let jobs = SqliteJobJournal::open_read_only(&fx.src.join("jobs.sqlite3"))
+        .unwrap()
+        .export_jobs()
+        .unwrap();
+    for export in &jobs {
+        assert_eq!(
+            targets
+                .leases
+                .get_job(&read, &export.job.id)
+                .unwrap()
+                .as_ref(),
+            Some(&export.job)
+        );
+    }
+    assert!(jobs.iter().any(|e| !e.steps.is_empty()));
     assert!(fx.bucket.join("respond-ops.json").is_file());
     assert!(!fx.bucket.join(".grdr-migrate.json").exists());
     assert!(!state.join(".grdr-migrate.json").exists());
     assert_eq!(fx.leftovers(), 0);
     let migrated_bus = SqliteLogBus::open(&state.join("bus.sqlite3")).unwrap();
-    let read = TenantCtx::Single(ctx());
     assert_eq!(
         migrated_bus
             .fetch(&read, "events", 0, None, 2_000)
@@ -415,6 +548,33 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
 }
 
 #[test]
+fn a_migrated_cluster_writes_past_every_fence_the_embedded_install_issued() {
+    let fx = Fixture::new("fences");
+    let targets = offline();
+    migrate_with_targets(&fx.opts("ha"), &targets).unwrap();
+    assert_cluster_writes(&fx, targets.leases.as_ref(), ProfileKind::Ha);
+}
+
+#[test]
+fn migrate_refuses_a_database_a_cluster_server_is_writing() {
+    let fx = Fixture::new("running-cluster");
+    let targets = offline();
+    targets
+        .leases
+        .acquire_lease(
+            &event_store_lease(ORG),
+            "grdr-server/cluster-0/1",
+            Timestamp::now().as_millisecond(),
+            60_000,
+        )
+        .unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_TARGET_UNREADY, "{err:?}");
+    assert!(!fx.bucket.exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
 fn migrate_writes_state_into_the_configured_data_dir() {
     let fx = Fixture::new("data-dir");
     let data_dir = fx.base.join("cluster-data");
@@ -436,7 +596,7 @@ fn migrated_key_material_is_private_whatever_the_source_mode() {
             .unwrap();
     }
     migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
-    for name in ["signing.key", "lake.kek", "jobs.sqlite3"] {
+    for name in ["signing.key", "lake.kek", "lake-catalogue.sqlite3"] {
         let mode = std::fs::metadata(fx.state().join(name))
             .unwrap()
             .permissions()
@@ -577,8 +737,8 @@ fn subscribe_and_commit(src: &Path) {
             "store",
             "events",
             0,
-            "grdr-server",
-            FencingToken::new(1),
+            EMBEDDED_HOLDER,
+            FencingToken::new(SOURCE_FENCE),
             i64::MAX,
         )
         .unwrap();
@@ -609,6 +769,7 @@ fn migrate_to_distributed_replays_only_the_unconsumed_bus_tail() {
     assert_eq!(tail.target_count, 30 + 3 + 5 + 2);
     assert!(!fx.state().join("bus.sqlite3").exists());
     assert!(fx.state().join("signing.key").is_file());
+    assert_cluster_writes(&fx, targets.leases.as_ref(), ProfileKind::Distributed);
 
     let bus = targets.bus.as_ref().unwrap();
     let decisions = bus
@@ -678,6 +839,7 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
     unfinished(&targets).unwrap();
     let read = TenantCtx::Single(ctx());
     assert_eq!(targets.relational.list_devices(&read).unwrap().len(), 2);
+    assert_cluster_writes(&fx, targets.leases.as_ref(), ProfileKind::Ha);
 }
 
 #[test]

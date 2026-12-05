@@ -55,11 +55,14 @@ jobs:
       # A refused path fails this job, and every job that needs it is skipped.
       - name: Check the paths of the commit's tree
         run: python3 -I -B .github/actions/tree-paths/check_tree.py --rev HEAD
-      - name: Check release config, advisories, and support.toml CI matrix drift
+      - name: Check release config, root ceremony, advisories, and support.toml CI matrix drift
         run: |
           python3 -I -B deploy/release/release_tools.py check-config
           python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
           python3 -I -B deploy/release/test_release_tools.py -v
+          python3 -I -B deploy/release/test_ceremony_tools.py -v
+          python3 -I -B deploy/release/ceremony_tools.py check-committed
+          python3 -I -B deploy/release/ceremony_tools.py check-workflows
           python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
           python3 -I -B security/advisories/test_advisories.py -v
       - id: plan

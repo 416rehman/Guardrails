@@ -66,6 +66,7 @@ impl AmsiPipeServer {
             &PipeSecurityProfile::ProtectedService {
                 service_sid: LOCAL_SYSTEM_SID.to_string(),
                 mandatory_label: PipeMandatoryLabel::Low,
+                app_container_clients: grdr_os_service::pipe_dacl::AppContainerClients::Refused,
             },
             &[
                 NamedPipeAccessRight::FileReadData,

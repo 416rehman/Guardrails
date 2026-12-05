@@ -34,7 +34,7 @@
         "properties": {
           "upgrade": {
             "properties": {
-              "strategy": { "const": "RollingUpdate" }
+              "strategy": { "enum": ["", "RollingUpdate"] }
             }
           }
         }
@@ -113,7 +113,7 @@
       "additionalProperties": false,
       "required": ["strategy", "maxSurge", "maxUnavailable"],
       "properties": {
-        "strategy": { "type": "string", "enum": ["RollingUpdate", "Recreate"] },
+        "strategy": { "type": "string", "enum": ["", "RollingUpdate", "Recreate"] },
         "maxSurge": { "type": ["integer", "string"] },
         "maxUnavailable": { "type": ["integer", "string"] }
       }

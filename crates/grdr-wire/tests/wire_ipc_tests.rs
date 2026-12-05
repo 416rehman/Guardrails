@@ -241,6 +241,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         has_pidfd: true,
         peer_started_at_ticks: Some(50),
         local_peertoken_verified: true,
+        logon_session: None,
     });
     let client_claims = OsPeerClaims::Unix(UnixPeerClaims {
         uid: 1000,
@@ -249,6 +250,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         has_pidfd: true,
         peer_started_at_ticks: Some(80),
         local_peertoken_verified: false,
+        logon_session: None,
     });
 
     let hello = HelloFrame {
@@ -340,6 +342,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         has_pidfd: false,
         peer_started_at_ticks: Some(80),
         local_peertoken_verified: false,
+        logon_session: None,
     });
     if !matches!(
         accept(
@@ -362,6 +365,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-21-1001".into(),
         integrity_rid: 0x2000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: true,
         peer_started_at_100ns: Some(50),
         server_pid_from_pipe: None,
@@ -467,6 +471,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-21-attacker".into(),
         integrity_rid: 0x4000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: false,
         peer_started_at_100ns: Some(50),
         server_pid_from_pipe: Some(88),
@@ -492,6 +497,7 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-18".into(),
         integrity_rid: 0x4000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: false,
         peer_started_at_100ns: Some(50),
         server_pid_from_pipe: Some(88),
@@ -645,6 +651,7 @@ fn run_sensor_ingest_handshake_and_credit_checks() -> Result<(), Box<dyn Error>>
         peer_started_at_ticks: Some(10),
         has_pidfd: true,
         local_peertoken_verified: false,
+        logon_session: None,
     });
     let srv_policy = ServerIdentityPolicy {
         profile: Profile::User,
@@ -1173,6 +1180,7 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
         peer_sid: "S-1-5-80-1234".into(),
         integrity_rid: 0x4000,
         is_app_container: false,
+        logon_session: None,
         thread_token_open_as_self: false,
         pipe_owner_sid: Some("S-1-5-80-1234".into()),
         scm_expected_sid: None,
@@ -1228,6 +1236,7 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
         pid: Some(100),
         has_pidfd: false,
         local_peertoken_verified: true,
+        logon_session: None,
         peer_started_at_ticks: None,
     };
     verify_server_peer(&OsPeerClaims::Unix(mac_root_claims), 500, &prot_mac_policy)?;
@@ -1277,6 +1286,7 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
             pid: Some(55),
             has_pidfd: true,
             local_peertoken_verified: false,
+            logon_session: None,
             peer_started_at_ticks: Some(10),
         }),
         20,

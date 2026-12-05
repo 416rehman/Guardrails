@@ -339,6 +339,7 @@ impl AppState {
             operator_plane,
             limits,
             kv,
+            tls_rotation: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

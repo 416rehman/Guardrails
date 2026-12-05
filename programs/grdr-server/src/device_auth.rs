@@ -493,6 +493,8 @@ pub(crate) async fn audit_denial<T>(
 ) -> Result<T, ApiError> {
     match result {
         Ok(value) => Ok(value),
+        // A standby process is unavailable, not denying the device, and may not write audit.
+        Err(error) if error.code == crate::store::CODE_STORE_WRITER_STANDBY => Err(error.into()),
         Err(error) => {
             state
                 .audit_endpoint(kind, "device", &endpoint.proof.device_id, &error.code)

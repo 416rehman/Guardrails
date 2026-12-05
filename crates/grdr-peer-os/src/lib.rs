@@ -9,6 +9,8 @@ pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
 #[cfg(target_os = "macos")]
+mod macos_proc;
+#[cfg(target_os = "macos")]
 mod macos_tcp_peer;
 mod parent_chain;
 pub mod path_check;
@@ -20,6 +22,8 @@ mod unix_adopt;
 pub mod unix_path;
 pub mod unix_peer;
 mod unix_peer_hold;
+#[cfg(windows)]
+pub mod win_account_domain;
 #[cfg(windows)]
 mod win_acl;
 #[cfg(windows)]
@@ -33,6 +37,8 @@ pub mod win_peer;
 mod win_proc;
 #[cfg(windows)]
 mod win_tcb;
+#[cfg(windows)]
+mod win_tcb_revocation;
 #[cfg(windows)]
 mod win_tcb_signer;
 #[cfg(windows)]
@@ -67,6 +73,8 @@ pub use unix_adopt::adopt_unix_listener_fd;
 #[cfg(windows)]
 pub use win_peer::windows_handle_is_elevated_admin;
 pub use win_peer::windows_pid_is_elevated_admin;
+#[cfg(windows)]
+pub use win_tcb_revocation::tcb_revocation_downgrades;
 
 pub const CODE_PEER_PATH_FOREIGN: &str = "GRDR-PEER-0001";
 pub const CODE_PEER_PATH_UNSAFE: &str = "GRDR-PEER-0002";

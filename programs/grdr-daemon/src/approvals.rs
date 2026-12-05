@@ -28,9 +28,9 @@ use crate::approval_streaks::{
     streak_active, valid_queue_identity,
 };
 use crate::decision::ApprovalRequirement;
-use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::{insert_queued_grant, policy_rules};
 use crate::local_dispatch::{local_err, local_ok};
+use crate::p8_scrub::scrub_p8_text;
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, DecisionOrigin};
 
@@ -39,12 +39,8 @@ const APPROVAL_STORE_ERROR: &str = "GRDR-DAEM-0002";
 const APPROVAL_TEXT_MAX_BYTES: usize = 256;
 const APPROVAL_IDENTITY_MAX_BYTES: usize = 256;
 
-fn identified(caller: &CallerPrincipal) -> bool {
-    caller.uid.is_some() || caller.windows_sid.is_some()
-}
-
 pub(crate) fn same_owner(entry: &StoredLocalApproval, caller: &CallerPrincipal) -> bool {
-    identified(caller) && entry.uid == caller.uid && entry.windows_sid == caller.windows_sid
+    caller.is_account(entry.uid, entry.windows_sid.as_deref())
 }
 
 fn grant_note(entry: &StoredLocalApproval) -> Option<String> {
@@ -61,7 +57,7 @@ pub(crate) fn grant_visible(data: &DaemonData, id: &str, caller: &CallerPrincipa
     }
     data.local_grant_owners
         .get(id)
-        .is_none_or(|owner| identified(caller) && owner == caller)
+        .is_none_or(|owner| caller.same_account(owner))
 }
 
 pub(crate) fn matches_grant(
@@ -118,7 +114,7 @@ pub(crate) fn queue(
         .and_then(WireActionClass::to_model)
         .ok_or_else(|| format!("{APPROVAL_ERROR}: invalid approval action class"))?;
     let target = decision_target(action_class, &req.target, &req.command_line, &req.summary);
-    if !identified(caller) {
+    if !caller.identified() {
         return Err(format!(
             "{APPROVAL_ERROR}: approval requires a local principal"
         ));
@@ -593,6 +589,7 @@ mod tests {
         let owner = CallerPrincipal {
             uid: Some(101),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let req = DecideRequestFrame {
             session_id: "review-files".into(),
@@ -659,10 +656,12 @@ mod tests {
         let principal = CallerPrincipal {
             uid: Some(101),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let other = CallerPrincipal {
             uid: Some(102),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = now_wall_checked().unwrap();
         let mut req = DecideRequestFrame {
@@ -1072,10 +1071,12 @@ mod tests {
         let owner = CallerPrincipal {
             uid: Some(10),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let other = CallerPrincipal {
             uid: Some(11),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = now_wall_checked().unwrap();
         let req = DecideRequestFrame {
@@ -1205,10 +1206,12 @@ mod tests {
         let owner = CallerPrincipal {
             uid: Some(10),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let other = CallerPrincipal {
             uid: Some(11),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = now_wall_checked().unwrap();
         let old = now
@@ -1273,6 +1276,7 @@ mod tests {
         let owner = CallerPrincipal {
             uid: Some(201),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = now_wall_checked().unwrap();
         let mut req_a = DecideRequestFrame {
@@ -1528,10 +1532,12 @@ mod tests {
         let noisy = CallerPrincipal {
             uid: Some(301),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let victim = CallerPrincipal {
             uid: Some(302),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = now_wall_checked().unwrap();
         let limits = embedded_limits().unwrap();
@@ -1768,10 +1774,12 @@ mod tests {
         let owner = CallerPrincipal {
             uid: Some(401),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let other = CallerPrincipal {
             uid: Some(402),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = now_wall_checked().unwrap();
 

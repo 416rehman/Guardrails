@@ -23,7 +23,10 @@ pub(crate) enum ServerBus {
 }
 
 impl ServerRelational {
-    pub(crate) fn connect_postgres(dsn: &str, ca_pem: Option<&str>) -> Result<Self, CodedError> {
+    pub(crate) fn connect_postgres_store(
+        dsn: &str,
+        ca_pem: Option<&str>,
+    ) -> Result<std::sync::Arc<PostgresRelationalStore>, CodedError> {
         let config = PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem);
         let store = PostgresRelationalStore::connect(config)?;
         store.check_runtime_schema()?;
@@ -31,7 +34,7 @@ impl ServerRelational {
             &store,
             jiff::Timestamp::now().as_millisecond(),
         )?;
-        Ok(Self::Postgres(std::sync::Arc::new(store)))
+        Ok(std::sync::Arc::new(store))
     }
 
     pub(crate) fn schema_status(&self) -> Result<SchemaStatus, CodedError> {

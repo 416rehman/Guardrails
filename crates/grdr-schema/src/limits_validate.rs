@@ -327,9 +327,27 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             1,
             4_194_304,
         ),
+        (
+            "server.relational.writer_lease_ttl_ms",
+            s.relational.writer_lease_ttl_ms,
+            1_000,
+            300_000,
+        ),
+        (
+            "server.relational.writer_lease_renew_ms",
+            s.relational.writer_lease_renew_ms,
+            100,
+            100_000,
+        ),
     ] {
         ensure_range(k, v, min, max)?;
     }
+    // Renewing at most every third of the expiry leaves two attempts before the lease lapses.
+    ensure_le(
+        "server.relational.writer_lease_renew_ms",
+        s.relational.writer_lease_renew_ms.saturating_mul(3),
+        s.relational.writer_lease_ttl_ms,
+    )?;
     ensure_le(
         "server.preflight.restore_drill_warn_days",
         u64::from(s.preflight.restore_drill_warn_days),
