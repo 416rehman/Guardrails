@@ -124,8 +124,9 @@ pub fn apply_checkin_reply(
     match outcome {
         Ok(()) => {
             store_published_server_pins(state);
-            crate::engine_snapshot::sync_engine_trust_keys(state)?;
-            state.push_bundle_to_engine_slot()
+            let keys = crate::engine_snapshot::sync_engine_trust_keys(state);
+            let pushed = state.push_bundle_to_engine_slot();
+            keys.and(pushed)
         }
         Err(reason) => Err(reason),
     }

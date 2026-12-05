@@ -40,6 +40,14 @@ pub enum SupervisorError {
     LinkFailed { role: &'static str, reason: String },
     #[error("GRDR-DAEM-0016: helper request limits are unavailable: {0}")]
     LimitsUnavailable(String),
+    #[error(
+        "GRDR-DAEM-0017: {role} holds policy epoch {held}; the request for epoch {requested} was not sent"
+    )]
+    EpochMismatch {
+        role: &'static str,
+        requested: u64,
+        held: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +87,9 @@ pub struct SupervisedChild {
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
     awaiting_heartbeat: bool,
+    /// Heartbeat replies in a row in which the child reported an older policy epoch than the
+    /// daemon's.
+    lagging_acks: u32,
     crash_epochs_s: Vec<i64>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
     pub(crate) transport_lease: Arc<Mutex<TransportLease>>,
@@ -248,6 +259,7 @@ impl SupervisedChild {
             unhealthy_reason: None,
             sandbox_partial_reason: None,
             awaiting_heartbeat: false,
+            lagging_acks: 0,
             crash_epochs_s,
             uplink_origin: spec.uplink_origin.clone(),
             transport_lease: Arc::new(Mutex::new(TransportLease::default())),
@@ -285,7 +297,12 @@ impl SupervisedChild {
         };
         let reported_rss = acked.as_ref().map(|hb| hb.rss_bytes);
         let alive = match acked {
-            Some(_) => {
+            Some(hb) => {
+                self.lagging_acks = if hb.epoch < epoch {
+                    self.lagging_acks.saturating_add(1)
+                } else {
+                    0
+                };
                 self.awaiting_heartbeat = false;
                 self.monitor.record_heartbeat(now);
                 let _ = self.ladder.tick_stability(now);
@@ -314,6 +331,14 @@ impl SupervisedChild {
             self.awaiting_heartbeat = true;
         }
         true
+    }
+
+    /// Whether the child kept reporting an older policy epoch than the daemon's. One such reply
+    /// is expected, since a heartbeat is sent ahead of a waiting bundle; two in a row mean the
+    /// child missed a bundle.
+    #[must_use]
+    pub(crate) const fn policy_lagging(&self) -> bool {
+        self.lagging_acks >= 2
     }
 
     pub fn kill_and_wait(&mut self) {

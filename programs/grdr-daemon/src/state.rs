@@ -356,6 +356,7 @@ impl DaemonState {
             .map_or_else(|_| String::new(), |g| g.device_id.clone())
     }
 
+    /// Sends the saved policy to the engine; a failed delivery is logged, as the change stays.
     pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
         let _in_order = self
             .bundle_push
@@ -379,18 +380,22 @@ impl DaemonState {
                 data.lifecycle.is_recovery(),
             )
         };
-        child.send_bundle(bundle).map_err(|e| e.to_string())?;
-        if in_recovery {
-            return Ok(());
+        let sent = child.send_bundle(bundle).map_err(|e| e.to_string());
+        let delivered = sent.is_ok();
+        crate::engine_snapshot::log_undelivered_policy(sent);
+        if delivered && !in_recovery {
+            crate::engine_snapshot::log_unsaved_snapshot(
+                crate::engine_snapshot::export_and_persist_child_snapshot(
+                    &child,
+                    &data_dir,
+                    &state_dir,
+                    &signing_key,
+                    &device_id,
+                    epoch,
+                ),
+            );
         }
-        crate::engine_snapshot::export_and_persist_child_snapshot(
-            &child,
-            &data_dir,
-            &state_dir,
-            &signing_key,
-            &device_id,
-            epoch,
-        )
+        Ok(())
     }
 
     pub fn prepare_engine_bundle_from_data(&self, guard: &mut DaemonData) -> Result<(), String> {

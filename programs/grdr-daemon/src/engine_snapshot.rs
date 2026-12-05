@@ -27,6 +27,12 @@ use crate::intel_packs::sync_org_intel_packs;
 use crate::state::DaemonState;
 use crate::supervisor::child_link::ChildLink;
 
+mod policy_log;
+
+pub(crate) use self::policy_log::{
+    ENGINE_POLICY_PENDING, log_undelivered_policy, log_unsaved_snapshot,
+};
+
 const ENGINE_STATE_SUBDIR: &str = "engine-state";
 const SNAPSHOT_FILE_NAME: &str = "engine.snapshot";
 const SNAPSHOT_HWM_FILE_NAME: &str = "engine-snapshot-hwm.sig";
@@ -305,13 +311,14 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
         enforce_signatures: true,
     })
     .map_err(|e| format!("encode trust_keys_sync: {e}"))?;
-    match crate::child_loop::live_link(&state.engine) {
-        Some(link) => link
-            .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-        None => Ok(()),
+    if let Some(link) = crate::child_loop::live_link(&state.engine)
+        && let Err(err) = link.send_policy_control(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
+    {
+        // Restarting the engine sends it the keys, its snapshot and the bundle again.
+        log_undelivered_policy(Err(err.to_string()));
+        link.close();
     }
+    Ok(())
 }
 
 pub(crate) fn persist_auxiliary_authored_record(
