@@ -323,6 +323,22 @@ fn a_request_dated_ahead_of_the_clock_is_removed_and_changes_nothing() {
     assert!(!has_backup_dir(&dirs));
 }
 
+#[test]
+fn a_last_reset_made_under_a_clock_ahead_does_not_block_later_resets() {
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let limits = grdr_wire::limits::embedded_limits().unwrap();
+    let now_s = unix_now_s();
+    let skewed =
+        made_request_id(now_s.saturating_add(limits.state_reset_request_max_future_s + 600));
+    assert!(is_replay(&skewed, &skewed, now_s, &limits));
+    seal_planted_trust_after_reset(&dirs, &device_key, skewed);
+
+    let backup_dir = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert!(backup_dir.join(RESET_DONE_FILE).is_file());
+}
+
 #[cfg(windows)]
 #[test]
 fn a_replay_is_kept_while_the_saved_state_cannot_be_read() {

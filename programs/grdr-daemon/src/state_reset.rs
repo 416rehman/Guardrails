@@ -17,8 +17,8 @@ use grdr_store_local::checkpoint::{
     CheckpointError, MAX_CHECKPOINT_BYTES, load_and_verify_checkpoint_checked,
 };
 use grdr_store_local::fs_hardening::{
-    atomic_write_private_in_verified_dir, ensure_private_dir_all, redact_path_label,
-    sync_parent_dir,
+    atomic_write_private_in_verified_dir, ensure_private_dir_all, is_symlink_or_reparse,
+    redact_path_label, sync_parent_dir,
 };
 use grdr_store_local::snapshot_seal::{max_hwm_bytes, max_snapshot_bytes};
 use grdr_wire::limits::EmbeddedLimits;
@@ -155,14 +155,13 @@ fn apply_requested_state_reset(
     let last = last_reset_id(data_dir, signing_key, key_scope).map_err(|detail| {
         format!("could not read the last reset, kept the request for the next start: {detail}")
     })?;
-    if let Some(last) = last.filter(|last| request_id <= *last) {
+    if let Some(last) = last.filter(|last| is_replay(&request_id, last, unix_now_s(), &limits)) {
         remove_request(&request_path)?;
-        tracing::warn!(
-            request_made_unix_s = ?request_made_s(&request_id),
-            last_reset_unix_s = ?request_made_s(&last),
-            "ignored and removed a reset request no newer than the last reset carried out"
-        );
-        return Ok(None);
+        return Err(format!(
+            "ignored and removed a reset request no newer than the last reset carried out (request made at unix {:?}, last reset at unix {:?})",
+            request_made_s(&request_id),
+            request_made_s(&last)
+        ));
     }
     let marked_done = reset_daemon_state(
         data_dir,
@@ -202,7 +201,9 @@ fn last_reset_id(
     for (path, max_bytes) in files {
         let max_bytes = max_bytes.map_err(|e| e.to_string())?;
         let never_opens = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
-            !meta.is_file() || u64::try_from(max_bytes).is_ok_and(|max| meta.len() > max)
+            is_symlink_or_reparse(&meta)
+                || !meta.is_file()
+                || u64::try_from(max_bytes).is_ok_and(|max| meta.len() > max)
         });
         if never_opens {
             return Ok(None);
@@ -218,6 +219,20 @@ fn last_reset_id(
         Ok(snapshot) => Ok(snapshot.and_then(|snapshot| snapshot.last_state_reset_id)),
         Err(err @ StoreError::Io { .. }) => Err(err.to_string()),
         Err(_) => Ok(None),
+    }
+}
+
+/// Whether `request_id` is the last reset or older. A last reset dated ahead of the clock was
+/// carried out under a skewed clock, so only that exact request is refused and the age limit covers
+/// the rest; otherwise every request after the clock is corrected would be refused.
+fn is_replay(request_id: &str, last: &str, now_s: u64, limits: &EmbeddedLimits) -> bool {
+    let skewed = request_made_s(last).is_some_and(|made_s| {
+        made_s > now_s.saturating_add(limits.state_reset_request_max_future_s)
+    });
+    if skewed {
+        request_id == last
+    } else {
+        request_id <= last
     }
 }
 
@@ -361,7 +376,7 @@ fn plan_checkpoint(
 ) -> Result<(u64, bool), String> {
     if let Ok(meta) = std::fs::symlink_metadata(checkpoint_path) {
         let too_big = u64::try_from(MAX_CHECKPOINT_BYTES).is_ok_and(|max| meta.len() > max);
-        if !meta.is_file() || too_big {
+        if is_symlink_or_reparse(&meta) || !meta.is_file() || too_big {
             return Ok((0, true));
         }
     }
