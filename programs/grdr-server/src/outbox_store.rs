@@ -64,7 +64,7 @@ impl OutboxStore {
             ),
             StorageBackend::Disk(dir) => {
                 fs::create_dir_all(dir).map_err(sql_err)?;
-                let path = dir.join("outbox-jobs.sqlite3");
+                let path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
                 let conn = Connection::open(&path).map_err(sql_err)?;
                 conn.execute_batch(&format!(
                     "PRAGMA journal_mode = WAL;

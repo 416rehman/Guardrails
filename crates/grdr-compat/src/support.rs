@@ -70,6 +70,18 @@ pub struct PlatformBaseline {
     pub kubernetes_supported: Vec<String>,
     pub helm_min_v3: SemVer,
     pub helm_min_v4: SemVer,
+    /// The NATS server release the `distributed` profile is tested against.
+    pub nats_server_version: SemVer,
+    /// NATS listeners Guardrails never uses (leafnode, MQTT) that must be closed.
+    pub nats_unused_listener_ports: Vec<u16>,
+    /// Tested object stores, each with the `Server` response header text that names it.
+    pub object_store_server_headers: Vec<TestedObjectStore>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestedObjectStore {
+    pub product: String,
+    pub server_header: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +138,27 @@ impl SupportContract {
             entries: self.compatibility_matrix.components.clone(),
             contract_error: None,
         }
+    }
+}
+
+/// `nats-jetstream-2.15.2` names the tested NATS server release after its last dash.
+fn nats_server_version(raw: &str) -> Result<SemVer, CompatError> {
+    let version = raw.rsplit('-').next().unwrap_or_default();
+    SemVer::parse(version)
+}
+
+/// `aws-s3=AmazonS3` pairs a tested product with its `Server` header text.
+fn tested_object_store(raw: &str) -> Result<TestedObjectStore, CompatError> {
+    match raw.split_once('=') {
+        Some((product, header)) if !product.is_empty() && !header.is_empty() => {
+            Ok(TestedObjectStore {
+                product: product.to_string(),
+                server_header: header.to_string(),
+            })
+        }
+        _ => Err(CompatError::InvalidSupportContract(format!(
+            "platform.object_stores.tier1_server_headers holds `{raw}`, not `product=Server header`"
+        ))),
     }
 }
 
@@ -198,6 +231,30 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
             b.helm_min_v4,
             "platform.kubernetes.helm_min_v4",
         )?)?,
+        nats_server_version: nats_server_version(&req_field(
+            b.nats_distributed,
+            "platform.bus.distributed",
+        )?)?,
+        nats_unused_listener_ports: req_field(
+            b.nats_unused_listener_ports,
+            "platform.nats.unused_listener_ports",
+        )?
+        .iter()
+        .map(|port| {
+            port.parse::<u16>().map_err(|_| {
+                CompatError::InvalidSupportContract(format!(
+                    "platform.nats.unused_listener_ports holds `{port}`, not a port"
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?,
+        object_store_server_headers: req_field(
+            b.object_store_server_headers,
+            "platform.object_stores.tier1_server_headers",
+        )?
+        .iter()
+        .map(|pair| tested_object_store(pair))
+        .collect::<Result<_, _>>()?,
     };
 
     let protocol_version = SemVer::parse(&req_field(

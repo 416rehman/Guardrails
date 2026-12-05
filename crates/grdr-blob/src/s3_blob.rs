@@ -29,7 +29,7 @@ pub struct S3ConformanceReport {
 
 #[derive(Debug)]
 pub struct S3BlobStore {
-    http: S3HttpClient,
+    pub(crate) http: S3HttpClient,
 }
 
 impl S3BlobStore {
@@ -501,7 +501,7 @@ fn invalid_range_err(msg: &str) -> CodedError {
     )
 }
 
-fn s3_status_error(op: &str, resp: &S3HttpResponse) -> CodedError {
+pub(crate) fn s3_status_error(op: &str, resp: &S3HttpResponse) -> CodedError {
     let body_text = String::from_utf8_lossy(&resp.body);
     let code = resp.status.code();
     let detail = match parse_s3_error(&body_text) {
