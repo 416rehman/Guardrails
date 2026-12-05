@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_ui_model::{AgentStatusVm, Intent, ModeLevel, OsKind, Screen, ThemeChoice};
+use grdr_ui_model::{
+    AgentStatusVm, Intent, ModeLevel, OsKind, Screen, ThemeChoice, detect_locale, mode_label,
+};
 use rune::{Color, Cursor, El, TextStyle, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Divider, IconButton, IconButtonVariant};
 
 pub use crate::app_state::DesktopApp;
-use grdr_strings::BRAND_NAME;
+use grdr_strings::{BRAND_NAME, MessageKey};
 
 use crate::icons;
-use crate::theme::{StudioTheme, space};
+use crate::theme::{StudioTheme, control, icon_size, radius, space};
+use crate::words::{tr, tr_with};
 
 pub use crate::kit_widgets::{
     ledger_header, locked_button, metric_strip, mode_segmented, quoted_box, quoted_chip,
@@ -24,21 +27,41 @@ pub enum ChipSurface {
 
 #[must_use]
 pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
-    let nav_items: &[(Screen, &str, &str, &rune::Icon)] = &[
-        (Screen::Home, "nav-home", "Home", &icons::HOME),
+    let nav_items: Vec<(Screen, &str, String, &rune::Icon)> = vec![
+        (
+            Screen::Home,
+            "nav-home",
+            tr(MessageKey::NavHome),
+            &icons::HOME,
+        ),
         (
             Screen::MyActivity,
             "nav-activity",
-            "My activity",
+            tr(MessageKey::NavActivity),
             &icons::ACTIVITY,
         ),
-        (Screen::Rules, "nav-rules", "Rules", &icons::SHIELD),
-        (Screen::FirstRun, "nav-first-run", "Setup", &icons::LIST),
-        (Screen::Privacy, "nav-privacy", "Privacy", &icons::EYE),
+        (
+            Screen::Rules,
+            "nav-rules",
+            tr(MessageKey::NavRules),
+            &icons::SHIELD,
+        ),
+        (
+            Screen::FirstRun,
+            "nav-first-run",
+            tr(MessageKey::DesktopKitNavSetup),
+            &icons::LIST,
+        ),
+        (
+            Screen::Privacy,
+            "nav-privacy",
+            tr(MessageKey::NavPrivacy),
+            &icons::EYE,
+        ),
         (
             Screen::Settings,
             "nav-settings",
-            "Settings",
+            tr(MessageKey::NavSettings),
             &icons::SLIDERS,
         ),
     ];
@@ -49,16 +72,16 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
     } else {
         &icons::PANEL_CLOSE
     };
-    let collapse_label = if collapsed {
-        "Expand navigation"
+    let collapse_label = tr(if collapsed {
+        MessageKey::DesktopKitNavExpand
     } else {
-        "Collapse navigation"
-    };
+        MessageKey::DesktopKitNavCollapse
+    });
     let collapse_btn = IconButton::new(collapse_icon)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
-        .label(collapse_label)
-        .help(collapse_label)
+        .label(collapse_label.as_str())
+        .help(collapse_label.as_str())
         .on_press(|s: &mut DesktopApp| {
             s.sidebar_collapsed = !s.sidebar_collapsed;
         })
@@ -95,14 +118,18 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
                 col()
                     .gap(space::xs())
                     .child(text(BRAND_NAME).font(t.body_strong).color(t.c.ink_primary))
-                    .child(text("Desktop console").font(t.caption).color(t.c.ink_muted)),
+                    .child(
+                        text(tr(MessageKey::DesktopKitBrandSubtitle))
+                            .font(t.caption)
+                            .color(t.c.ink_muted),
+                    ),
             )
             .child(spacer())
             .child(collapse_btn)
     };
 
     let mut nav = col().key("nav-list").gap(space::xs()).w_full();
-    for &(screen, key, label, glyph) in nav_items {
+    for (screen, key, label, glyph) in nav_items {
         let active = app.vm.screen == screen;
         let ink = if active {
             t.c.accent
@@ -115,12 +142,12 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
         let mut item = row()
             .key(key)
             .role("button")
-            .label(label)
+            .label(label.clone())
             .focusable(true)
             .cursor(Cursor::Pointer)
             .continuous_corners()
-            .h(38.0)
-            .radius(8.0)
+            .h(control::nav_row())
+            .radius(radius::md())
             .hover_group()
             .hover(t.c.hover)
             .press_scale(0.98)
@@ -139,9 +166,9 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
 
         if collapsed {
             item = item
-                .size(40.0, 38.0)
+                .size(control::nav_row(), control::nav_row())
                 .center()
-                .child(icon(glyph, 16.0).color(icon_color));
+                .child(icon(glyph, icon_size::lg()).color(icon_color));
         } else {
             item = item
                 .w_full()
@@ -149,7 +176,7 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
                 .center_y()
                 .gap(space::sm())
                 .child(
-                    icon(glyph, 15.0)
+                    icon(glyph, icon_size::lg())
                         .color(icon_color)
                         .group_color(t.c.ink_primary),
                 )
@@ -169,8 +196,8 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
     }
 
     let (toggle_label, toggle_icon) = match app.vm.preferences.theme {
-        ThemeChoice::Light => ("Dark mode", &icons::MOON),
-        ThemeChoice::Dark => ("Light mode", &icons::SUN),
+        ThemeChoice::Light => (tr(MessageKey::DesktopKitThemeToDark), &icons::MOON),
+        ThemeChoice::Dark => (tr(MessageKey::DesktopKitThemeToLight), &icons::SUN),
     };
 
     let rail_w = if collapsed { 68.0 } else { 244.0 };
@@ -207,12 +234,16 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
             | grdr_ui_model::ViewState::Error
     );
     let (status_glyph, status_color, status_text) = if app.vm.agent_caller {
-        (&icons::EYE, t.c.ask, "Read-only agent view".to_owned())
+        (
+            &icons::EYE,
+            t.c.ask,
+            tr(MessageKey::DesktopKitStatusReadOnly),
+        )
     } else if is_offline {
         (
             &icons::SHIELD_ALERT,
             t.c.block,
-            "Service offline".to_owned(),
+            tr(MessageKey::DesktopKitStatusOffline),
         )
     } else if matches!(
         app.vm.home.view_state,
@@ -232,7 +263,11 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
             app.vm.surface_state().label(app.vm.preferences.locale),
         )
     } else {
-        (&icons::LAYERS, t.c.ask, "Setup in progress".to_owned())
+        (
+            &icons::LAYERS,
+            t.c.ask,
+            tr(MessageKey::DesktopKitStatusSetup),
+        )
     };
 
     if collapsed {
@@ -240,8 +275,8 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
             IconButton::new(toggle_icon)
                 .variant(IconButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .label(toggle_label)
-                .help(toggle_label)
+                .label(toggle_label.as_str())
+                .help(toggle_label.as_str())
                 .on_press(|s: &mut DesktopApp| s.dispatch(Intent::ToggleTheme))
                 .build(&t.kit)
                 .key("toggle-theme"),
@@ -254,11 +289,11 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
                     row()
                         .gap(space::sm())
                         .center_y()
-                        .child(icon(status_glyph, 14.0).color(status_color))
+                        .child(icon(status_glyph, icon_size::md()).color(status_color))
                         .child(text(status_text).font(t.caption).color(t.c.ink_secondary)),
                 )
                 .child(
-                    Button::new(toggle_label)
+                    Button::new(toggle_label.as_str())
                         .icon(toggle_icon)
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
@@ -285,9 +320,9 @@ pub fn primary_button(
         .focusable(true)
         .cursor(Cursor::Pointer)
         .continuous_corners()
-        .h(34.0)
+        .h(control::button())
         .px(space::md())
-        .radius(8.0)
+        .radius(radius::md())
         .fill(t.c.action_bg)
         .press_scale(0.97)
         .focus_ring(2.0, 2.0, t.c.accent)
@@ -295,28 +330,31 @@ pub fn primary_button(
         .center()
         .gap(space::sm())
         .child(text(label).font(t.body_strong).color(t.c.action_ink))
-        .child(icon(&icons::ARROW_RIGHT, 13.0).color(t.c.action_ink))
+        .child(icon(&icons::ARROW_RIGHT, icon_size::md()).color(t.c.action_ink))
         .on_press(on_press)
 }
 
 #[must_use]
 pub fn attention_count_pill(count: usize, t: &StudioTheme) -> El {
     let font = TextStyle {
-        size: 12.0,
+        size: t.caption.size,
         weight: 700.0,
         line_height: 14.0,
         ..t.kit.ty.small_medium
     };
     let pill = row()
         .role("status")
-        .label(format!("{count} pending"))
-        .h(20.0)
-        .radius(10.0)
+        .label(tr_with(
+            MessageKey::DesktopKitPendingCount,
+            &[("count", &count.to_string())],
+        ))
+        .h(control::badge())
+        .radius(radius::pill())
         .fill(t.c.attention_bg)
         .center()
         .child(text(count.to_string()).font(font).color(t.c.attention_ink));
     if count < 10 {
-        pill.w(20.0)
+        pill.w(control::badge())
     } else {
         pill.px(space::sm())
     }
@@ -336,7 +374,7 @@ pub fn status_pill_with_icon(
     t: &StudioTheme,
 ) -> El {
     let font = TextStyle {
-        size: 12.0,
+        size: t.caption.size,
         weight: 500.0,
         line_height: 14.0,
         ..t.kit.ty.small_medium
@@ -344,15 +382,15 @@ pub fn status_pill_with_icon(
     let mut r = row()
         .role("status")
         .label(label)
-        .h(22.0)
+        .h(control::chip())
         .px(space::sm())
-        .radius(6.0)
+        .radius(radius::md())
         .fill(bg)
         .border(1.0, fg.alpha(0.22))
         .center()
         .gap(space::xs());
     if let Some(g) = glyph {
-        r = r.child(icon(g, 12.0).color(fg));
+        r = r.child(icon(g, icon_size::sm()).color(fg));
     }
     r.child(text(label).font(font).color(fg))
 }
@@ -365,7 +403,7 @@ pub fn status_inline(
     t: &StudioTheme,
 ) -> El {
     let font = TextStyle {
-        size: 12.0,
+        size: t.caption.size,
         weight: 500.0,
         line_height: 16.0,
         ..t.caption
@@ -376,7 +414,7 @@ pub fn status_inline(
         .center_y()
         .gap(space::xs());
     if let Some(g) = glyph {
-        r = r.child(icon(g, 13.0).color(fg));
+        r = r.child(icon(g, icon_size::md()).color(fg));
     }
     r.child(text(label).font(font).color(fg))
 }
@@ -384,7 +422,7 @@ pub fn status_inline(
 #[must_use]
 pub fn legend_dot(label: &str, dot_color: Color, t: &StudioTheme) -> El {
     let font = TextStyle {
-        size: 12.0,
+        size: t.caption.size,
         weight: 500.0,
         line_height: 16.0,
         ..t.caption
@@ -392,26 +430,30 @@ pub fn legend_dot(label: &str, dot_color: Color, t: &StudioTheme) -> El {
     row()
         .center_y()
         .gap(space::sm())
-        .child(el().size(6.0, 6.0).radius(3.0).fill(dot_color))
+        .child(
+            el().size(space::sm(), space::sm())
+                .radius(radius::pill())
+                .fill(dot_color),
+        )
         .child(text(label).font(font).color(t.c.ink_secondary))
 }
 
 #[must_use]
 pub fn assurance_pill(level: &str, boundary: bool, t: &StudioTheme) -> El {
     let label = match level {
-        "AL0" => "Observed",
-        "AL1" => "App hook",
-        "AL2" => "Tool proxy",
-        "AL3" => "Sandboxed",
-        "AL4" => "Enforced",
-        other => other,
+        "AL0" => tr(MessageKey::DesktopKitAssuranceAl0),
+        "AL1" => tr(MessageKey::DesktopKitAssuranceAl1),
+        "AL2" => tr(MessageKey::DesktopKitAssuranceAl2),
+        "AL3" => tr(MessageKey::DesktopKitAssuranceAl3),
+        "AL4" => tr(MessageKey::DesktopKitAssuranceAl4),
+        other => other.to_owned(),
     };
     let fg = if boundary {
         t.c.allow
     } else {
         t.c.ink_secondary
     };
-    status_inline(label, Some(icons::for_assurance(level)), fg, t)
+    status_inline(&label, Some(icons::for_assurance(level)), fg, t)
 }
 
 #[must_use]
@@ -422,7 +464,13 @@ pub fn mode_pill(mode: ModeLevel, t: &StudioTheme) -> El {
         ModeLevel::Ask => (t.c.ask_bg, t.c.ask),
         ModeLevel::Block => (t.c.block_bg, t.c.block),
     };
-    status_pill_with_icon(mode.as_str(), Some(icons::for_mode(mode)), bg, fg, t)
+    status_pill_with_icon(
+        &mode_label(detect_locale(), mode),
+        Some(icons::for_mode(mode)),
+        bg,
+        fg,
+        t,
+    )
 }
 
 #[must_use]
@@ -470,7 +518,7 @@ fn meaning_glyph_or(key: &str, fallback: &'static rune::Icon) -> &'static rune::
 #[must_use]
 pub fn os_glyph(os: OsKind) -> &'static rune::Icon {
     match os {
-        OsKind::Windows => &icons::HARD_DRIVE,
+        OsKind::Windows => &icons::LAYOUT_GRID,
         OsKind::MacOs => &icons::CPU,
         OsKind::Linux => &icons::TERMINAL,
         OsKind::Unknown => &icons::BOX,
@@ -494,7 +542,7 @@ pub fn entity_link(
     on_press: impl Fn(&mut DesktopApp) + 'static,
 ) -> El {
     let link_style = TextStyle {
-        size: 12.0,
+        size: t.caption.size,
         weight: 500.0,
         line_height: 17.0,
         ..t.body
@@ -508,7 +556,7 @@ pub fn entity_link(
         .pl(0.0)
         .pr(space::xs())
         .py(space::xs())
-        .radius(4.0)
+        .radius(radius::sm())
         .fill(Color::TRANSPARENT)
         .hover_group()
         .hover(t.c.hover)
@@ -518,7 +566,7 @@ pub fn entity_link(
         .center_y()
         .gap(space::xs())
         .child(
-            icon(glyph, 12.0)
+            icon(glyph, icon_size::sm())
                 .color(t.c.ink_muted)
                 .group_color(t.c.accent),
         )
@@ -530,4 +578,19 @@ pub fn entity_link(
                 .group_color(t.c.accent),
         )
         .on_press(on_press)
+}
+
+/// "Device (OS)", the way an activity row or approval card names the machine.
+#[must_use]
+pub fn device_label(device: &str, os: OsKind) -> String {
+    tr_with(
+        MessageKey::DesktopKitDeviceWithOs,
+        &[("device", device), ("os", &os.label(detect_locale()))],
+    )
+}
+
+/// A header meta line such as "3 open": the token's text with the count filled in.
+#[must_use]
+pub fn count_text(key: MessageKey, count: usize) -> String {
+    tr_with(key, &[("count", &count.to_string())])
 }
