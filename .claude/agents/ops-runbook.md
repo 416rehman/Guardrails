@@ -3,7 +3,7 @@ name: ops-runbook
 description: "Submits agent and approved agent-approved runbook steps to the operations runner and runs restore drills into scratch cells. Never submits a human or two-humans step."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-handoff

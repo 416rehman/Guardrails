@@ -275,13 +275,11 @@ pub(crate) fn handle_local_reload(
         Ok(bytes) => bytes,
         Err(err) => return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
     };
-    let reply = {
-        let Ok(mut guard) = state.uplink_child.lock() else {
-            return local_err(req, "GRDR-DAEM-0002", "uplink slot lock poisoned");
-        };
-        guard.child.as_mut().map(|uplink| {
-            crate::uplink_transport::refresh_transport(uplink, state)?;
-            uplink.send_uplink_command(UplinkCommandFrame {
+    let link = crate::uplink_transport::UplinkSession::from_slot(&state.uplink_child)
+        .map(|session| session.ready_link(state));
+    let reply = link.map(|link| {
+        link.and_then(|link| {
+            link.send_uplink_command(UplinkCommandFrame {
                 command_id: req.request_id.clone(),
                 action: "check_in".to_string(),
                 lane: "decision".to_string(),
@@ -289,7 +287,7 @@ pub(crate) fn handle_local_reload(
                 payload,
             })
         })
-    };
+    });
     let Some(reply_res) = reply else {
         return local_err(
             req,

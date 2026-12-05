@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (579 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (586 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -172,6 +172,10 @@ Generated automatically from `contracts/codes/registry.toml` (579 registered cod
 | `GRDR-DAEM-0010` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
 | `GRDR-DAEM-0011` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
 | `GRDR-DAEM-0012` | `grdr-daemon` | `programs/grdr-daemon/src/snapshot_custody.rs` |
+| `GRDR-DAEM-0013` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0014` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
+| `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DEC-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -539,6 +543,9 @@ Generated automatically from `contracts/codes/registry.toml` (579 registered cod
 | `GRDR-UPDATER-0011` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0012` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0013` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0014` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0015` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0016` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPLINK-0001` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0002` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0003` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |

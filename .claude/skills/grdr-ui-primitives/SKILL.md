@@ -1,5 +1,10 @@
 ---
 name: grdr-ui-primitives
+paths:
+  - "web/**"
+  - "desktop/**"
+  - "crates/grdr-ui-model/**"
+  - "contracts/interface/**"
 description: Enforce single canonical UI components (Astryx, UI-SDK, rune-kit), plain customer-facing terminology, collapsible navigation, exponential spacing, and accessible keyboard support across Web and Desktop UI.
 ---
 

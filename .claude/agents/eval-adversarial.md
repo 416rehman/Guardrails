@@ -3,7 +3,7 @@ name: eval-adversarial
 description: "Red-teams a build in the lab. Use for trust-core, policy, control-point and release-candidate changes."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Write, Skill, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Write, Skill, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

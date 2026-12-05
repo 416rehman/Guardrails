@@ -3,7 +3,7 @@ name: lead-adapters
 description: "Plans the agent adapters and hooks squad. Use to decompose design 07 into work items, to write a missing spec into an issue, and to answer a blocked report for grdr-agents, grdr-broker, grdr-hook and grdr-conformance. Never writes code."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-write-spec

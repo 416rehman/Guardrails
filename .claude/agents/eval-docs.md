@@ -3,7 +3,7 @@ name: eval-docs
 description: "Checks that a change carries up-to-date documentation: the design document it implements and the docs site. Use on every pull request; fails one whose docs are stale."
 model: claude-sonnet-5-5
 effort: low
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

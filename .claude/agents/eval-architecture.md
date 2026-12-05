@@ -3,7 +3,7 @@ name: eval-architecture
 description: "Reviews medium, high and trust-core changes for behaviour hard-coded where a mechanism belongs (P14) and for hard-coded values (S7), and reviews RFCs before the chief architect decides. Use on every medium tier and higher change and every RFC."
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

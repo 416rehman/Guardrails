@@ -3,7 +3,7 @@ name: eval-api
 description: "Checks wire formats, public crates and specifications for compatibility. Use when contracts/proto/, contracts/cedar/, docs/spec/ or a public crate changes."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill, Write, WebFetch, WebSearch
+tools: Read, Grep, Glob, LSP, Bash, Skill, Write, WebFetch, WebSearch
 disallowedTools: Edit, NotebookEdit, PowerShell, Agent
 skills:
   - grdr-evaluate

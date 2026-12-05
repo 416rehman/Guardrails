@@ -3,7 +3,7 @@ name: garden-architecture
 description: "Audit gardener: runs team/04's scheduled sets of power prompts through grdr-audit and files upheld results as issues, every A01 result as a repair closed only by a type. Use when the owner or a session asks for an audit run."
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, LSP, Bash, Skill
 disallowedTools: Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch, PowerShell
 skills:
   - grdr-audit

@@ -79,6 +79,38 @@ tree needs `--mirror-dir`, and a first import needs `--root` with `--expected-fi
 `<bundle_id>@<bundle_version>` refuses the bundle, including after a metadata export carried the halt
 across the gap.
 
+## Which root a site trusts
+
+A site anchors to one project root: the `project_root_fingerprint` in the enrolment file it joined with,
+or, on a site that is not enrolled, the `--expected-fingerprint` you confirmed from the ceremony transcript
+on the first import. A conflicting `--expected-fingerprint` is refused. This holds for bundles and for
+mirror exports alike: `grdr update import <mirror export>` bootstraps the mirror from the enrolled root
+too. A root carried inside a bundle is never the starting anchor, though it can extend a chain that is
+already pinned.
+
+Once anchored, the current root is stored in the state directory as `project-root.json` and every later
+bundle must chain to it, so bundles built from the same ceremony report the same fingerprint and need no
+re-pin. The pin moves to a newer root only when the current root's threshold signed it, whether you pass
+that root with `--root 2.root.json` or the bundle carries it. A root signed by any other key, by fewer
+custodians than the threshold, or edited after signing is refused and the pin stays where it was; an older
+root can no longer replace it. The state directory also records which root it was first anchored to, so a
+later enrolment that names another root, or a re-bootstrap under another root, is refused rather than
+silently re-anchoring the site.
+
+Imports only move forward. The state directory keeps a record, per bundle id, of the newest accepted
+bundle version and its security floor (`airgap-watermarks.json`, owner-only). A bundle older than the
+newest accepted one, or below the floor, is refused, and the record survives restarts. The record is
+signed with a key kept in the same directory (`airgap-journal.key`), so the signature detects corruption
+and partial edits, not a local administrator: anyone who can write the state directory can remove the
+record, its key and `project-root.json` together and start again. Protect the state directory with the
+host's own access controls. An import writes the record before `project-root.json`, so an import
+interrupted between the two is finished by running it again with the same `--root`.
+
+The two custodian keys must live apart: `contribute` and `sign-manifest` refuse a key directory that
+already holds another custodian's `.key` file (`GRDR-AIRGAP-0003`). Custody is by separate key
+directories on separate machines; hardware-backed custody through PKCS#11 or a cloud KMS is not supported
+yet.
+
 ## Creating a root with two custodians
 
 No machine holds more than its own key. Each custodian runs `contribute` and `sign` on its own
