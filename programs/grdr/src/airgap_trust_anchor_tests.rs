@@ -78,11 +78,13 @@ fn a_bundle_carrying_a_threshold_signed_root_moves_the_pin_without_root_flag() {
     v2_meta.version = 2;
     let custodians = [
         crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(
-            &authority.release_signer_key,
+            authority.key("release-signer-root").unwrap(),
         )
         .unwrap(),
-        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&authority.rebuilder_key)
-            .unwrap(),
+        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(
+            authority.key("rebuilder-root").unwrap(),
+        )
+        .unwrap(),
     ];
     let v2 = sign_metadata(v2_meta, &[&custodians[0], &custodians[1]]).unwrap();
     let v2_path = base.join("2.root.json");

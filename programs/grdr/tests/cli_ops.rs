@@ -145,12 +145,32 @@ fn verify_egress_cli_flow() -> Result<(), Box<dyn Error>> {
 
 const BUILD_TIME: &str = "2026-11-01T00:00:00Z";
 
+/// The files one project ceremony run leaves behind, under the request in
+/// `deploy/release/ceremony/ceremony.toml`.
 struct CeremonyFiles {
+    work: PathBuf,
+    draft: PathBuf,
     root: PathBuf,
+    transcript: PathBuf,
     fingerprint: String,
-    release_signer_key: PathBuf,
-    rebuilder_key: PathBuf,
-    ops_key: PathBuf,
+    ceremony_id: String,
+    expires_days: String,
+    /// `(role, environment)` of every custodian key, in request order.
+    custodians: Vec<(String, String)>,
+    /// The custodians that hold a root key of the draft and signed it.
+    signers: Vec<(String, String)>,
+}
+
+impl CeremonyFiles {
+    /// `role`'s private key file, inside its own environment's directory.
+    fn key(&self, role: &str) -> Result<PathBuf, Box<dyn Error>> {
+        let (_, env) = self
+            .custodians
+            .iter()
+            .find(|(r, _)| r == role)
+            .ok_or_else(|| format!("the ceremony request has no `{role}` custodian"))?;
+        Ok(self.work.join(format!("envs/{env}/{role}/{role}.key")))
+    }
 }
 
 fn ceremony_step(dir: &Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
@@ -161,16 +181,56 @@ fn ceremony_step(dir: &Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
     Ok(out)
 }
 
-/// Runs the project ceremony through the CLI with one key directory per custodian environment.
+/// Runs the committed ceremony request through the CLI exactly as the root ceremony workflow
+/// does: each custodian key in its own directory under its environment, the draft from the
+/// public contributions, a signature from every root-key custodian, then combine.
 fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
+    let request: toml::Value = toml::from_str(&fs::read_to_string(
+        repo_root().join("deploy/release/ceremony/ceremony.toml"),
+    )?)?;
+    let field = |name: &str| {
+        request
+            .get(name)
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            .ok_or_else(|| format!("ceremony.toml has no `{name}`"))
+    };
     let work = dir.join("ceremony");
-    let roles = [
-        ("release-signer", "env-release-signer"),
-        ("rebuilder", "env-rebuilder"),
-        ("release-ops", "env-release-ops"),
+    let mut files = CeremonyFiles {
+        draft: work.join("root.draft.json"),
+        root: work.join("out/1.root.json"),
+        transcript: work.join("out/ceremony-transcript.json"),
+        work: work.clone(),
+        fingerprint: String::new(),
+        ceremony_id: field("ceremony_id")?,
+        expires_days: field("expires_days")?,
+        custodians: Vec::new(),
+        signers: Vec::new(),
+    };
+    for custodian in request
+        .get("custodians")
+        .and_then(|c| c.as_array())
+        .ok_or("ceremony.toml lists no custodians")?
+    {
+        let text = |name: &str| {
+            custodian
+                .get(name)
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("custodian without `{name}`"))
+        };
+        files.custodians.push((text("role")?, text("environment")?));
+    }
+    let mut draft_args = vec![
+        "--phase".to_owned(),
+        "draft".into(),
+        "--kind".into(),
+        "project".into(),
+        "--ceremony-id".into(),
+        files.ceremony_id.clone(),
+        "--expires-days".into(),
+        files.expires_days.clone(),
     ];
-    for (role, env) in roles {
-        let keys = work.join(format!("envs/{env}/keys"));
+    for (role, env) in &files.custodians {
         let out = work.join(format!("contributions/{role}.json"));
         ceremony_step(
             dir,
@@ -180,80 +240,123 @@ fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
                 "--kind",
                 "project",
                 "--ceremony-id",
-                "cli-e2e",
+                &files.ceremony_id,
                 "--role",
                 role,
                 "--environment",
                 env,
                 "--key-dir",
-                p_str(&keys)?,
+                p_str(&work.join(format!("envs/{env}/{role}")))?,
                 "--out",
                 p_str(&out)?,
             ],
         )?;
+        draft_args.extend(["--contribution".to_owned(), p_str(&out)?.to_owned()]);
     }
-    let draft = work.join("root.draft.json");
-    let mut draft_args = vec![
-        "--phase",
-        "draft",
-        "--kind",
-        "project",
-        "--ceremony-id",
-        "cli-e2e",
-    ];
-    let contributions: Vec<PathBuf> = roles
-        .iter()
-        .map(|(role, _)| work.join(format!("contributions/{role}.json")))
-        .collect();
-    for c in &contributions {
-        draft_args.push("--contribution");
-        draft_args.push(p_str(c)?);
-    }
-    draft_args.extend(["--out", p_str(&draft)?]);
-    ceremony_step(dir, &draft_args)?;
+    draft_args.extend(["--out".to_owned(), p_str(&files.draft)?.to_owned()]);
+    ceremony_step(
+        dir,
+        &draft_args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
 
-    let mut signatures = Vec::new();
-    for (role, env) in &roles[..2] {
-        let keys = work.join(format!("envs/{env}/keys"));
-        let out = work.join(format!("signatures/{role}.json"));
-        ceremony_step(
-            dir,
-            &[
-                "--phase",
-                "sign",
-                "--role",
-                role,
-                "--key-dir",
-                p_str(&keys)?,
-                "--draft",
-                p_str(&draft)?,
-                "--out",
-                p_str(&out)?,
-            ],
-        )?;
-        signatures.push(out);
+    let draft: serde_json::Value = serde_json::from_slice(&fs::read(&files.draft)?)?;
+    let root_kids = draft
+        .pointer("/root/roles/root/key_ids")
+        .and_then(|v| v.as_array())
+        .ok_or("the draft has no root role")?;
+    for contribution in draft
+        .get("contributions")
+        .and_then(|v| v.as_array())
+        .ok_or("the draft lists no contributions")?
+    {
+        let text = |name: &str| contribution.get(name).and_then(|v| v.as_str());
+        if let (Some(role), Some(env), Some(kid)) = (
+            text("role"),
+            text("environment"),
+            contribution.get("key_id"),
+        ) && root_kids.contains(kid)
+        {
+            files.signers.push((role.to_owned(), env.to_owned()));
+        }
     }
-    let out_dir = work.join("out");
-    let mut combine = vec!["--phase", "combine", "--draft", p_str(&draft)?];
-    for sig in &signatures {
-        combine.push("--signature");
-        combine.push(p_str(sig)?);
+    let mut combine = vec![
+        "--phase".to_owned(),
+        "combine".into(),
+        "--draft".into(),
+        p_str(&files.draft)?.to_owned(),
+    ];
+    for (role, env) in &files.signers {
+        let out = sign_as(dir, &files, role, env)?;
+        check(out.status.success(), &String::from_utf8_lossy(&out.stderr))?;
+        combine.extend([
+            "--signature".to_owned(),
+            p_str(&signature_path(&files, role))?.to_owned(),
+        ]);
     }
-    combine.extend(["--out-dir", p_str(&out_dir)?, "--json"]);
-    let out = ceremony_step(dir, &combine)?;
+    combine.extend([
+        "--out-dir".to_owned(),
+        p_str(&work.join("out"))?.to_owned(),
+        "--json".into(),
+    ]);
+    let out = ceremony_step(dir, &combine.iter().map(String::as_str).collect::<Vec<_>>())?;
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    let fingerprint = doc
+    files.fingerprint = doc
         .get("root_fingerprint")
         .and_then(|v| v.as_str())
         .ok_or("ceremony printed no fingerprint")?
         .to_owned();
-    Ok(CeremonyFiles {
-        root: out_dir.join("1.root.json"),
-        fingerprint,
-        release_signer_key: work.join("envs/env-release-signer/keys/release-signer.key"),
-        rebuilder_key: work.join("envs/env-rebuilder/keys/rebuilder.key"),
-        ops_key: work.join("envs/env-release-ops/keys/release-ops.key"),
-    })
+    Ok(files)
+}
+
+fn signature_path(files: &CeremonyFiles, role: &str) -> PathBuf {
+    files.work.join(format!("signatures/{role}.json"))
+}
+
+/// Runs the sign round as `role` in `env` over the ceremony's draft.
+fn sign_as(
+    dir: &Path,
+    files: &CeremonyFiles,
+    role: &str,
+    env: &str,
+) -> Result<Output, Box<dyn Error>> {
+    sign_draft_as(dir, files, &files.draft, &files.expires_days, role, env)
+}
+
+fn sign_draft_as(
+    dir: &Path,
+    files: &CeremonyFiles,
+    draft: &Path,
+    expires_days: &str,
+    role: &str,
+    env: &str,
+) -> Result<Output, Box<dyn Error>> {
+    let key_dir = files.key(role)?;
+    let key_dir = key_dir.parent().ok_or("key file without a directory")?;
+    run_cli(
+        &[
+            "server",
+            "keys",
+            "init",
+            "--ceremony",
+            "--phase",
+            "sign",
+            "--ceremony-id",
+            &files.ceremony_id,
+            "--expires-days",
+            expires_days,
+            "--role",
+            role,
+            "--environment",
+            env,
+            "--key-dir",
+            p_str(key_dir)?,
+            "--draft",
+            p_str(draft)?,
+            "--out",
+            p_str(&signature_path(files, role))?,
+        ],
+        dir,
+    )
 }
 
 fn private_test_base_dir() -> PathBuf {
@@ -329,34 +432,49 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         "staging must write the manifest and no bundle",
     )?;
 
-    // Each custodian signs the staged manifest with its own key.
+    let tar_targets = format!("{}.targets.json", p_str(&tar_path)?);
+    // Each custodian signs the staged manifest with its binaries key and the staged targets with
+    // its targets key, each in its own environment.
     let mut signatures = Vec::new();
-    for (name, key) in [
-        ("release-signer", &ceremony.release_signer_key),
-        ("rebuilder", &ceremony.rebuilder_key),
-    ] {
-        let out = dir.join(format!("{name}.manifest-signature.json"));
-        let sign = run_cli(
-            &[
-                "airgap",
-                "sign-manifest",
+    let mut targets_signatures = Vec::new();
+    for custodian in ["release-signer", "rebuilder"] {
+        for (command, staged, role, signed) in [
+            ("sign-manifest", None, "binaries", &mut signatures),
+            (
+                "sign-targets",
+                Some(&tar_targets),
+                "targets",
+                &mut targets_signatures,
+            ),
+        ] {
+            let out = dir.join(format!("{custodian}.{role}-signature.json"));
+            let key = ceremony.key(&format!("{custodian}-{role}"))?;
+            let mut args = vec!["airgap", command];
+            if let Some(targets) = staged {
+                args.extend(["--targets", targets.as_str()]);
+            }
+            args.extend([
                 "--manifest",
                 &tar_manifest,
                 "--expected-manifest-sha256",
                 &staged_sha,
                 "--key",
-                p_str(key)?,
+                p_str(&key)?,
                 "--out",
                 p_str(&out)?,
-            ],
-            &dir,
-        )?;
-        check(
-            sign.status.success(),
-            &String::from_utf8_lossy(&sign.stderr),
-        )?;
-        signatures.push(out);
+            ]);
+            let sign = run_cli(&args, &dir)?;
+            check(
+                sign.status.success(),
+                &String::from_utf8_lossy(&sign.stderr),
+            )?;
+            signed.push(out);
+        }
     }
+    let online_keys = [
+        ceremony.key("release-signer-snapshot")?,
+        ceremony.key("release-signer-timestamp")?,
+    ];
 
     let assemble_args =
         |fingerprint: &str, sigs: &[PathBuf]| -> Result<Vec<String>, Box<dyn Error>> {
@@ -373,13 +491,17 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
                 p_str(&ceremony.root)?,
                 "--expected-root-fingerprint",
                 fingerprint,
-                "--ops-key",
-                p_str(&ceremony.ops_key)?,
                 "--json",
             ]
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
+            for key in &online_keys {
+                args.extend(["--tuf-key".to_owned(), p_str(key)?.to_owned()]);
+            }
+            for sig in &targets_signatures {
+                args.extend(["--targets-signature".to_owned(), p_str(sig)?.to_owned()]);
+            }
             for sig in sigs {
                 args.push("--manifest-signature".into());
                 args.push(p_str(sig)?.to_owned());
@@ -853,6 +975,183 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Each environment's directory holds exactly the key files of its own custodians, and no other
+/// environment holds any of them, so no round brought keys of two environments onto one machine.
+fn check_environments_hold_only_their_own_keys(
+    files: &CeremonyFiles,
+) -> Result<(), Box<dyn Error>> {
+    let envs = files.work.join("envs");
+    for (role, env) in &files.custodians {
+        let env_dir = envs.join(env);
+        let mut held = Vec::new();
+        for file in walk_files(&env_dir)? {
+            held.push(
+                file.strip_prefix(&env_dir)?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+        held.sort();
+        let mut expected: Vec<String> = files
+            .custodians
+            .iter()
+            .filter(|(_, e)| e == env)
+            .map(|(r, _)| format!("{r}/{r}.key"))
+            .collect();
+        expected.sort();
+        check(
+            held == expected,
+            &format!("environment {env} must hold only {expected:?}, found {held:?}"),
+        )?;
+        let own_key = fs::read(files.key(role)?)?;
+        for (_, other_env) in files.custodians.iter().filter(|(_, e)| e != env) {
+            for file in walk_files(&envs.join(other_env))? {
+                check(
+                    !contains(&fs::read(&file)?, &own_key),
+                    &format!("environment {other_env} holds {role}'s private key"),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The contributions, draft, signatures, root and transcript are public and carry no key.
+fn check_public_outputs_hold_no_key(files: &CeremonyFiles) -> Result<(), Box<dyn Error>> {
+    let envs = files.work.join("envs");
+    for (role, _) in &files.custodians {
+        let key = fs::read(files.key(role)?)?;
+        for file in walk_files(&files.work)? {
+            if file.starts_with(&envs) {
+                continue;
+            }
+            check(
+                !contains(&fs::read(&file)?, &key),
+                &format!("{} holds {role}'s private key", file.display()),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A custodian signs only the draft its own terms produce, only as the environment it
+/// contributed from, and one environment alone never completes the root.
+fn check_sign_refusals(dir: &Path, files: &CeremonyFiles) -> Result<(), Box<dyn Error>> {
+    let (role, env) = files.signers.first().ok_or("the draft has no signers")?;
+    let (_, other_env) = files
+        .signers
+        .iter()
+        .find(|(_, e)| e != env)
+        .ok_or("the root needs signers from two environments")?;
+    let signature = fs::read(signature_path(files, role))?;
+    check(
+        !sign_as(dir, files, role, other_env)?.status.success(),
+        "a custodian must not sign as another environment",
+    )?;
+    check(
+        !sign_draft_as(dir, files, &files.draft, "1", role, env)?
+            .status
+            .success(),
+        "a custodian must not sign a draft with another expiry than its request",
+    )?;
+    let mut tampered: serde_json::Value = serde_json::from_slice(&fs::read(&files.draft)?)?;
+    *tampered
+        .pointer_mut("/root/roles/root/threshold")
+        .ok_or("the draft has no root threshold")? = 1.into();
+    let tampered_path = files.work.join("tampered.draft.json");
+    fs::write(&tampered_path, serde_json::to_vec(&tampered)?)?;
+    check(
+        !sign_draft_as(dir, files, &tampered_path, &files.expires_days, role, env)?
+            .status
+            .success(),
+        "a custodian must not sign a draft it did not agree to",
+    )?;
+    check(
+        fs::read(signature_path(files, role))? == signature,
+        "a refused sign round must leave the earlier signature untouched",
+    )?;
+    let one_signature = run_cli(
+        &[
+            "server",
+            "keys",
+            "init",
+            "--ceremony",
+            "--phase",
+            "combine",
+            "--draft",
+            p_str(&files.draft)?,
+            "--signature",
+            p_str(&signature_path(files, role))?,
+            "--out-dir",
+            p_str(&files.work.join("rejected"))?,
+        ],
+        dir,
+    )?;
+    check(
+        !one_signature.status.success(),
+        "one environment alone must not complete the 2-of-2 root",
+    )
+}
+
+/// The ceremony's root passes both committed-root gates: the Rust separation check and update
+/// trust, and `ceremony_tools.py check-root`, which runs `release_tools.validate_tuf_root_doc`
+/// and checks the transcript against the committed request.
+fn check_root_passes_release_gates(files: &CeremonyFiles) -> Result<(), Box<dyn Error>> {
+    let root: grdr_update::SignedMetadata<grdr_update::RootMetadata> =
+        serde_json::from_slice(&fs::read(&files.root)?)?;
+    grdr_update::check_project_root_separation(&root.signed)?;
+    grdr_update::UpdateTrust::new(root, jiff::Timestamp::now())?;
+    let Some(python) = python_with_tomllib() else {
+        check(
+            std::env::var_os("CI").is_none(),
+            "CI must run the ceremony root through ceremony_tools.py, but no Python 3.11+ was found",
+        )?;
+        eprintln!("skipping ceremony_tools.py check-root: no Python 3.11+ on PATH");
+        return Ok(());
+    };
+    let out = Command::new(python)
+        .current_dir(repo_root())
+        .args(["-I", "-B", "deploy/release/ceremony_tools.py", "check-root"])
+        .args(["--root", p_str(&files.root)?])
+        .args(["--transcript", p_str(&files.transcript)?])
+        .output()?;
+    check(
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout)
+                .contains(&format!("root_fingerprint={}", files.fingerprint)),
+        &format!(
+            "ceremony_tools.py check-root refused the ceremony root: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+fn python_with_tomllib() -> Option<&'static str> {
+    ["python3", "python"].into_iter().find(|bin| {
+        Command::new(bin)
+            .args(["-I", "-c", "import tomllib"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+fn walk_files(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files.extend(walk_files(&path)?);
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
 fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
     let dir = std::env::temp_dir().join(format!("grdr-cli-site-{}", uuid::Uuid::now_v7().simple()));
     fs::create_dir_all(&dir)?;
@@ -875,168 +1174,12 @@ fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
         "keys init without --ceremony must refuse and name the flag",
     )?;
 
-    let project_dir = dir.join("project-ceremony");
-    let roles = [
-        ("release-signer", "ci-release-signer"),
-        ("rebuilder", "ci-rebuilder"),
-        ("release-ops", "ops-host"),
-    ];
-    for (role, env) in roles {
-        let key_dir = project_dir.join(format!("envs/{env}/keys"));
-        let out = project_dir.join(format!("contributions/{role}.json"));
-        let contribute = run_cli(
-            &[
-                "server",
-                "keys",
-                "init",
-                "--ceremony",
-                "--phase",
-                "contribute",
-                "--kind",
-                "project",
-                "--ceremony-id",
-                "cli-project",
-                "--role",
-                role,
-                "--environment",
-                env,
-                "--key-dir",
-                p_str(&key_dir)?,
-                "--out",
-                p_str(&out)?,
-            ],
-            &dir,
-        )?;
-        check(
-            contribute.status.success(),
-            &String::from_utf8_lossy(&contribute.stderr),
-        )?;
-    }
-    check(
-        !project_dir
-            .join("envs/ci-release-signer/keys/rebuilder.key")
-            .exists()
-            && !project_dir
-                .join("envs/ci-rebuilder/keys/release-signer.key")
-                .exists(),
-        "each environment must hold only its own private key",
-    )?;
-
-    let draft = project_dir.join("root.draft.json");
-    let draft_run = run_cli(
-        &[
-            "server",
-            "keys",
-            "init",
-            "--ceremony",
-            "--phase",
-            "draft",
-            "--kind",
-            "project",
-            "--ceremony-id",
-            "cli-project",
-            "--contribution",
-            p_str(&project_dir.join("contributions/release-signer.json"))?,
-            "--contribution",
-            p_str(&project_dir.join("contributions/rebuilder.json"))?,
-            "--contribution",
-            p_str(&project_dir.join("contributions/release-ops.json"))?,
-            "--out",
-            p_str(&draft)?,
-        ],
-        &dir,
-    )?;
-    check(
-        draft_run.status.success(),
-        &String::from_utf8_lossy(&draft_run.stderr),
-    )?;
-
-    for (role, env) in &roles[..2] {
-        let key_dir = project_dir.join(format!("envs/{env}/keys"));
-        let out = project_dir.join(format!("signatures/{role}.json"));
-        let sign = run_cli(
-            &[
-                "server",
-                "keys",
-                "init",
-                "--ceremony",
-                "--phase",
-                "sign",
-                "--role",
-                role,
-                "--key-dir",
-                p_str(&key_dir)?,
-                "--draft",
-                p_str(&draft)?,
-                "--out",
-                p_str(&out)?,
-            ],
-            &dir,
-        )?;
-        check(
-            sign.status.success(),
-            &String::from_utf8_lossy(&sign.stderr),
-        )?;
-    }
-
-    let one_signature = run_cli(
-        &[
-            "server",
-            "keys",
-            "init",
-            "--ceremony",
-            "--phase",
-            "combine",
-            "--draft",
-            p_str(&draft)?,
-            "--signature",
-            p_str(&project_dir.join("signatures/release-signer.json"))?,
-            "--out-dir",
-            p_str(&project_dir.join("rejected"))?,
-        ],
-        &dir,
-    )?;
-    check(
-        !one_signature.status.success(),
-        "one environment alone must not complete the 2-of-2 root",
-    )?;
-
-    let combine = run_cli(
-        &[
-            "server",
-            "keys",
-            "init",
-            "--ceremony",
-            "--phase",
-            "combine",
-            "--draft",
-            p_str(&draft)?,
-            "--signature",
-            p_str(&project_dir.join("signatures/release-signer.json"))?,
-            "--signature",
-            p_str(&project_dir.join("signatures/rebuilder.json"))?,
-            "--out-dir",
-            p_str(&project_dir.join("out"))?,
-            "--json",
-        ],
-        &dir,
-    )?;
-    check(
-        combine.status.success(),
-        &String::from_utf8_lossy(&combine.stderr),
-    )?;
-    let doc: serde_json::Value = serde_json::from_slice(&combine.stdout)?;
-    check(
-        doc.get("root_fingerprint")
-            .and_then(|v| v.as_str())
-            .is_some_and(|fp| fp.starts_with("fp_")),
-        "combine must print the root fingerprint",
-    )?;
-    check(
-        project_dir.join("out/1.root.json").is_file()
-            && project_dir.join("out/ceremony-transcript.json").is_file(),
-        "combine must write the root and the transcript",
-    )?;
+    let ceremony = run_project_ceremony(&dir)?;
+    check_environments_hold_only_their_own_keys(&ceremony)?;
+    check_sign_refusals(&dir, &ceremony)?;
+    check_environments_hold_only_their_own_keys(&ceremony)?;
+    check_public_outputs_hold_no_key(&ceremony)?;
+    check_root_passes_release_gates(&ceremony)?;
 
     let missing_origin = run_cli(
         &[
@@ -1048,11 +1191,9 @@ fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
             "--mirror-dir",
             p_str(&dir.join("mirror"))?,
             "--root",
-            p_str(&project_dir.join("out/1.root.json"))?,
+            p_str(&ceremony.root)?,
             "--expected-root-fingerprint",
-            doc.get("root_fingerprint")
-                .and_then(|v| v.as_str())
-                .ok_or("missing fingerprint")?,
+            &ceremony.fingerprint,
         ],
         &dir,
     )?;
@@ -1066,7 +1207,7 @@ fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
             "--mirror-dir",
             p_str(&dir.join("mirror-unpinned"))?,
             "--root",
-            p_str(&project_dir.join("out/1.root.json"))?,
+            p_str(&ceremony.root)?,
         ],
         &dir,
     )?;
