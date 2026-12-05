@@ -164,6 +164,16 @@ impl DaemonState {
                 now,
             )
             .or(pre_kill_reason);
+            if let Ok(result) = &engine_outcome
+                && result.epoch != epoch
+            {
+                tracing::warn!(
+                    engine_epoch = result.epoch,
+                    decision_epoch = epoch,
+                    daemon_epoch = guard.epoch,
+                    "engine answered a decision at another policy epoch"
+                );
+            }
             if guard.epoch != epoch
                 || engine_outcome
                     .as_ref()

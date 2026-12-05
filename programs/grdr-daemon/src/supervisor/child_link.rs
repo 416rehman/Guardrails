@@ -9,7 +9,7 @@
 //! reply.
 
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -60,6 +60,8 @@ pub(crate) enum LinkFault {
     Unresponsive,
     /// The child process ended on its own.
     Exited(ExitStatus),
+    /// Supervision stopped the child for crossing the named memory rung.
+    MemoryLimit(&'static str),
     /// Supervision closed the link to stop or replace the child.
     Closed,
 }
@@ -140,6 +142,8 @@ struct LinkShared {
     heartbeat: Mutex<HeartbeatSlot>,
     pending: AtomicU32,
     wake_queued: AtomicBool,
+    /// The epoch of the newest bundle written to the child.
+    bundle_epoch: AtomicU64,
 }
 
 impl LinkFault {
@@ -148,6 +152,7 @@ impl LinkFault {
         let what = match self {
             Self::Unresponsive => return CHILD_UNRESPONSIVE.to_string(),
             Self::Exited(status) => return format!("{}-exited:{status}", role.label()),
+            Self::MemoryLimit(rung) => return rung.to_string(),
             Self::SendFailed => "pipe-send-failed",
             Self::ReplyFailed => "reply-timeout-or-eof",
             Self::StreamDesync => "stream-desync",
@@ -273,6 +278,7 @@ impl ChildLink {
             heartbeat: Mutex::new(HeartbeatSlot::Empty),
             pending: AtomicU32::new(0),
             wake_queued: AtomicBool::new(false),
+            bundle_epoch: AtomicU64::new(0),
         });
         let worker_shared = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -398,9 +404,17 @@ impl ChildLink {
     }
 
     pub(crate) fn send_bundle(&self, bundle: BundleLoadFrame) -> Result<(), SupervisorError> {
+        let epoch = bundle.epoch;
         let frame = WireFrame::with_payload(1, 0, WirePayload::BundleLoad(bundle));
-        self.submit(frame, ReplyExpectation::NoReply, Delivery::Required)
-            .map(|_| ())
+        self.submit(frame, ReplyExpectation::NoReply, Delivery::Required)?;
+        self.shared.bundle_epoch.fetch_max(epoch, Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// The epoch of the newest bundle written to the child.
+    #[must_use]
+    pub(crate) fn delivered_bundle_epoch(&self) -> u64 {
+        self.shared.bundle_epoch.load(Ordering::Acquire)
     }
 
     /// Sends an uplink command; an empty command id is replaced so the reply can be matched.

@@ -32,6 +32,13 @@ enum EngineBehaviour {
     StallOnForward,
     /// Answers nothing, like a suspended process, until `release` fires.
     Frozen,
+    /// Answers heartbeats and decisions with its own policy epoch: `initial`, then each bundle's
+    /// epoch when `applies_bundles`. With `hold_first` the first decision waits for `release`.
+    AtEpoch {
+        initial: u64,
+        applies_bundles: bool,
+        hold_first: bool,
+    },
 }
 
 struct FakeEngine {
@@ -127,19 +134,43 @@ fn run_fake_engine(
             std::thread::sleep(delay);
             true
         }
+        EngineBehaviour::AtEpoch { .. } => true,
         EngineBehaviour::StallOnForward | EngineBehaviour::Frozen => {
             let _ = release.recv_timeout(Duration::from_secs(20));
             false
         }
     };
+    let mut own_epoch = match behaviour {
+        EngineBehaviour::AtEpoch { initial, .. } => Some(initial),
+        _ => None,
+    };
+    let mut hold_next = matches!(
+        behaviour,
+        EngineBehaviour::AtEpoch {
+            hold_first: true,
+            ..
+        }
+    );
     while let Ok(frame) = chan.recv_frame() {
         if matches!(behaviour, EngineBehaviour::Frozen) {
             let _ = release.recv_timeout(Duration::from_secs(20));
             return;
         }
         let reply = match frame.payload {
-            Some(WirePayload::Heartbeat(hb)) => WirePayload::Heartbeat(hb),
+            Some(WirePayload::Heartbeat(hb)) => WirePayload::Heartbeat(HeartbeatFrame {
+                epoch: own_epoch.unwrap_or(hb.epoch),
+                ..hb
+            }),
             Some(WirePayload::BundleLoad(bundle)) => {
+                if matches!(
+                    behaviour,
+                    EngineBehaviour::AtEpoch {
+                        applies_bundles: true,
+                        ..
+                    }
+                ) {
+                    own_epoch = Some(bundle.epoch);
+                }
                 let _ = bundles.send(bundle.epoch);
                 continue;
             }
@@ -147,10 +178,13 @@ fn run_fake_engine(
                 if !answers_request() {
                     return;
                 }
+                if std::mem::take(&mut hold_next) {
+                    let _ = release.recv_timeout(Duration::from_secs(20));
+                }
                 WirePayload::EngineResult(EngineResultFrame {
                     request_id: fwd.request_id,
                     attempt_id: fwd.attempt_id,
-                    epoch: fwd.epoch,
+                    epoch: own_epoch.unwrap_or(fwd.epoch),
                     ..EngineResultFrame::default()
                 })
             }
@@ -900,5 +934,165 @@ fn an_uplink_transport_refresh_never_holds_up_supervision() {
     state.uplink_child.lock().expect("slot").child = None;
     let _ = uplink.release.try_send(());
     uplink.thread.join().expect("uplink thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn decide_request(n: u64) -> grdr_wire::messages::DecideRequestFrame {
+    grdr_wire::messages::DecideRequestFrame {
+        request_id: format!("epoch-{n}"),
+        agent: "claude-code".into(),
+        control_point: grdr_wire::messages::WireControlPoint::Hook as i32,
+        action_class: grdr_wire::messages::WireActionClass::Exec as i32,
+        session_id: "epoch-session".into(),
+        target: "ls".into(),
+        command_line: "ls".into(),
+        ..Default::default()
+    }
+}
+
+/// Installs a fake engine that answers at its own policy epoch and returns it with its link.
+fn install_engine_at_epoch(
+    state: &DaemonState,
+    base: &std::path::Path,
+    behaviour: EngineBehaviour,
+    budget: LinkBudget,
+) -> (FakeEngine, ChildLink, u32) {
+    let (channel, engine) = connect_fake_engine(behaviour, budget.frame_io);
+    let child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Engine, base),
+        idle_child_process(),
+        channel,
+        budget,
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    let pid = child.child.id();
+    state.engine.lock().expect("slot").child = Some(child);
+    (engine, link, pid)
+}
+
+fn engine_pid(state: &DaemonState) -> Option<u32> {
+    let slot = state.engine.lock().expect("slot");
+    slot.child
+        .as_ref()
+        .filter(|child| child.is_healthy())
+        .map(|child| child.child.id())
+}
+
+fn engine_link_pending(state: &DaemonState) -> u32 {
+    crate::child_loop::live_link(&state.engine).map_or(0, |link| link.pending())
+}
+
+#[test]
+fn a_decision_answered_at_an_older_epoch_fails_closed_without_side_effects() {
+    let (base, state) = test_state("stale-answer");
+    let older = state.inner.lock().expect("state").epoch;
+    let (engine, _link, pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: false,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+
+    if let Err(err) = state.recompile_floor(None) {
+        assert!(!err.contains("GRDR-DAEM-0014"), "{err}");
+    }
+    let current = state.inner.lock().expect("state").epoch;
+    assert!(current > older);
+    assert_eq!(
+        engine
+            .bundle_epochs
+            .recv_timeout(Duration::from_secs(5))
+            .ok(),
+        Some(current)
+    );
+    let (grants, receipts) = {
+        let data = state.inner.lock().expect("state");
+        (data.grants.clone(), data.receipts_total)
+    };
+
+    let err = state
+        .decide_request(&decide_request(1), None)
+        .expect_err("a stale answer must not decide");
+    assert_eq!(
+        err,
+        "GRDR-DAEM-0004: current policy unavailable for the action"
+    );
+    assert_eq!(
+        engine_pid(&state),
+        Some(pid),
+        "the engine must keep running"
+    );
+    {
+        let data = state.inner.lock().expect("state");
+        assert_eq!(data.grants, grants, "no grant may be spent");
+        assert_eq!(data.receipts_total, receipts, "no receipt may be committed");
+    }
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
+    let (base, state) = test_state("epoch-drift");
+    let older = state.inner.lock().expect("state").epoch;
+    let budget = LinkBudget {
+        pending_max: 1,
+        ..budget(Duration::from_secs(5))
+    };
+    let (engine, link, pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: true,
+        },
+        budget,
+    );
+
+    let held = std::thread::spawn(move || link.forward_to_engine(forward(older)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while engine_link_pending(&state) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let refused = state.recompile_floor(None).expect_err("busy engine");
+    assert!(refused.starts_with("GRDR-DAEM-0013"), "{refused}");
+    let _ = engine.release.try_send(());
+    assert_eq!(held.join().expect("held").expect("answered").epoch, older);
+    let current = state.inner.lock().expect("state").epoch;
+    assert!(current > older);
+
+    let stale = state
+        .decide_request(&decide_request(1), None)
+        .expect_err("the engine still runs the older policy");
+    assert!(stale.starts_with("GRDR-DAEM-0004"), "{stale}");
+
+    let clock = SystemClock::new();
+    supervise_children(&state, &clock, 1);
+    std::thread::sleep(Duration::from_millis(200));
+    supervise_children(&state, &clock, 2);
+    assert_eq!(
+        engine
+            .bundle_epochs
+            .recv_timeout(Duration::from_secs(5))
+            .ok(),
+        Some(current),
+        "the missed bundle must be sent again"
+    );
+    if let Err(err) = state.decide_request(&decide_request(2), None) {
+        assert!(!err.starts_with("GRDR-DAEM-0004"), "{err}");
+    }
+    assert_eq!(engine_pid(&state), Some(pid), "the engine must not restart");
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);
 }

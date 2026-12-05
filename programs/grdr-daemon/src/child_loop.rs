@@ -152,8 +152,11 @@ fn supervise_engine_slot(
         return;
     };
     let mut respawn_needed = false;
+    let mut missed_epoch = None;
     if let Some(child) = slot.child.as_mut() {
-        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
+        if child.heartbeat_tick(hb_seq, mono, epoch, now) {
+            missed_epoch = child.missed_policy_epoch(epoch);
+        } else {
             let reason = child
                 .unhealthy_reason
                 .clone()
@@ -182,6 +185,18 @@ fn supervise_engine_slot(
         respawn_needed = true;
     }
 
+    if let Some(engine_epoch) = missed_epoch {
+        drop(slot);
+        tracing::warn!(
+            engine_epoch,
+            daemon_epoch = epoch,
+            "engine missed a policy change; sending the bundle again"
+        );
+        if let Err(err) = state.push_bundle_to_engine_slot() {
+            tracing::warn!(error = %err, "engine bundle resend failed; retrying next tick");
+        }
+        return;
+    }
     if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
         return;
     }

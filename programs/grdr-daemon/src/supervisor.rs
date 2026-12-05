@@ -79,6 +79,8 @@ pub struct SupervisedChild {
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
     awaiting_heartbeat: bool,
+    /// The policy epoch in the child's newest heartbeat reply, until supervision reads it.
+    acked_epoch: Option<u64>,
     crash_epochs_s: Vec<i64>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
     pub(crate) transport_lease: Arc<Mutex<TransportLease>>,
@@ -248,6 +250,7 @@ impl SupervisedChild {
             unhealthy_reason: None,
             sandbox_partial_reason: None,
             awaiting_heartbeat: false,
+            acked_epoch: None,
             crash_epochs_s,
             uplink_origin: spec.uplink_origin.clone(),
             transport_lease: Arc::new(Mutex::new(TransportLease::default())),
@@ -285,6 +288,9 @@ impl SupervisedChild {
             LinkHealth::Live { acked } => acked,
         };
         let reported_rss = acked.as_ref().map(|hb| hb.rss_bytes);
+        if let Some(hb) = &acked {
+            self.acked_epoch = Some(hb.epoch);
+        }
         let alive = match acked {
             Some(_) => {
                 self.awaiting_heartbeat = false;
@@ -315,6 +321,13 @@ impl SupervisedChild {
             self.awaiting_heartbeat = true;
         }
         true
+    }
+
+    /// The epoch the engine last reported when it runs a policy older than `epoch` and no bundle
+    /// for `epoch` reached it, so the push was refused and must be sent again.
+    pub(crate) fn missed_policy_epoch(&mut self, epoch: u64) -> Option<u64> {
+        let acked = self.acked_epoch.take()?;
+        (acked < epoch && self.link.delivered_bundle_epoch() < epoch).then_some(acked)
     }
 
     pub fn kill_and_wait(&mut self) {
@@ -369,13 +382,17 @@ impl SupervisedChild {
         let hard_bytes = self.memory_rungs.hard_bytes();
         let restart_bytes = self.memory_rungs.restart_bytes();
         let soft_bytes = self.memory_rungs.soft_bytes();
-        if self.last_rss_bytes > hard_bytes {
-            self.unhealthy_reason = Some("rss-hard-limit".to_string());
-            self.kill_and_wait();
-            return false;
-        }
-        if self.role == ChildRole::Engine && self.last_rss_bytes > restart_bytes {
-            self.unhealthy_reason = Some("rss-soft-restart-1.3x".to_string());
+        let rung = if self.last_rss_bytes > hard_bytes {
+            Some("rss-hard-limit")
+        } else if self.role == ChildRole::Engine && self.last_rss_bytes > restart_bytes {
+            Some("rss-soft-restart-1.3x")
+        } else {
+            None
+        };
+        if let Some(rung) = rung {
+            let fault = LinkFault::MemoryLimit(rung);
+            self.unhealthy_reason = Some(fault.reason(self.role));
+            self.link.close(fault);
             self.kill_and_wait();
             return false;
         }
