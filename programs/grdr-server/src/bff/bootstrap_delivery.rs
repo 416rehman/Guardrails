@@ -10,12 +10,13 @@ use grdr_crypto::{
 };
 use grdr_model::error::CODE_STORE_IO;
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::auth::constant_time_eq;
 use crate::store::StorageBackend;
 
-use super::Error;
+use super::{Error, random};
 
 pub(super) const TOKEN_FILE: &str = "operator-bootstrap-token";
 pub(super) const CODE_BOOTSTRAP_HOST_UNKNOWN: &str = "GRDR-AUTH-0005";
@@ -26,10 +27,19 @@ const LINUX_HOST_FILE: &str = "/proc/sys/kernel/hostname";
 pub(super) enum Delivery {
     /// A private file beside a store that only this server uses.
     LocalFile(PathBuf),
-    /// A private file on the replica `host`, one of several sharing the store.
-    ReplicaFile { path: PathBuf, host: String },
+    /// A private file on one of several replicas sharing the store.
+    ReplicaFile { path: PathBuf, holder: Holder },
     /// The server's terminal: only a loopback listener without a state directory.
     Terminal,
+}
+
+/// The replica that holds the token file. Replicas can share a host name, so they tell each
+/// other apart by `instance`, drawn once per process; `host` only tells the operator where to
+/// read the file.
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct Holder {
+    pub(super) instance: String,
+    pub(super) host: String,
 }
 
 pub(crate) enum Notice {
@@ -74,10 +84,7 @@ impl Delivery {
                     );
                     return Err(Error::Invalid);
                 };
-                Ok(Self::ReplicaFile {
-                    path: state_dir.join(TOKEN_FILE),
-                    host,
-                })
+                Self::replica(state_dir.join(TOKEN_FILE), host)
             }
             StorageBackend::Memory if listen.ip().is_loopback() => Ok(Self::Terminal),
             StorageBackend::Memory => {
@@ -90,32 +97,21 @@ impl Delivery {
         }
     }
 
-    /// This replica's name, recorded with the token it holds so the others can name it.
-    pub(super) fn host(&self) -> Option<&str> {
-        match self {
-            Self::ReplicaFile { host, .. } => Some(host),
-            Self::LocalFile(_) | Self::Terminal => None,
-        }
+    pub(super) fn replica(path: PathBuf, host: String) -> Result<Self, Error> {
+        Ok(Self::ReplicaFile {
+            path,
+            holder: Holder {
+                instance: random()?,
+                host,
+            },
+        })
     }
 
-    /// Where to read a token that the replica `holder` now holds.
-    pub(super) fn elsewhere(&self, holder: String, expires_at: Timestamp) -> Option<Notice> {
+    /// This replica, recorded with the token it holds so the others can name it.
+    pub(super) fn holder(&self) -> Option<&Holder> {
         match self {
-            Self::ReplicaFile { path, .. } => Some(Notice::Replica {
-                host: holder,
-                path: path.clone(),
-                expires_at,
-            }),
+            Self::ReplicaFile { holder, .. } => Some(holder),
             Self::LocalFile(_) | Self::Terminal => None,
-        }
-    }
-
-    /// Removes this server's token file unless it holds the live token `digest`.
-    pub(super) fn discard_stale(&self, digest: &str) {
-        if let Self::LocalFile(path) | Self::ReplicaFile { path, .. } = self
-            && !holds(path, digest)
-        {
-            self.discard();
         }
     }
 
@@ -146,16 +142,16 @@ impl Delivery {
         }
     }
 
+    /// `holder` is the replica the record names, left out once its lease has lapsed.
     pub(super) fn locate(
         &self,
         digest: &str,
         expires_at: Timestamp,
-        holder: Option<&str>,
+        holder: Option<&Holder>,
     ) -> Located {
-        let (path, host) = match self {
+        let path = match self {
             Self::Terminal => return Located::Shown,
-            Self::LocalFile(path) => (path, None),
-            Self::ReplicaFile { path, host } => (path, Some(host.as_str())),
+            Self::LocalFile(path) | Self::ReplicaFile { path, .. } => path,
         };
         if holds(path, digest) {
             return Located::Readable(Notice::File {
@@ -163,11 +159,12 @@ impl Delivery {
                 expires_at,
             });
         }
-        match (holder, host) {
-            (Some(holder), Some(host)) if !holder.eq_ignore_ascii_case(host) => {
+        let mine = self.holder().map(|mine| mine.instance.as_str());
+        match holder {
+            Some(holder) if mine != Some(holder.instance.as_str()) => {
                 self.discard();
                 Located::Readable(Notice::Replica {
-                    host: holder.to_owned(),
+                    host: holder.host.clone(),
                     path: path.clone(),
                     expires_at,
                 })

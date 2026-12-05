@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -14,6 +14,32 @@ pub(super) enum Tended {
     Enrolled,
 }
 
+/// What this replica last saw of the shared record. A holder renews its lease by rewriting the
+/// record, so the lease lapses once the version stays unchanged for a whole lease on this
+/// replica's own monotonic clock, as Kubernetes leader election times it. Wall clocks are
+/// never compared across replicas.
+#[derive(Default)]
+pub(super) struct Watch {
+    /// The token seen on the previous pass, so a token another replica took over is announced
+    /// once without repeating the startup notice.
+    pub(super) digest: Option<String>,
+    /// The record version and when this replica first saw it.
+    pub(super) observed: Option<(u64, Instant)>,
+}
+
+impl Watch {
+    /// Whether `version` has stayed unchanged for at least `lease`.
+    fn lapsed(&mut self, version: u64, lease: Duration) -> bool {
+        match self.observed {
+            Some((seen, since)) if seen == version => since.elapsed() >= lease,
+            _ => {
+                self.observed = Some((version, Instant::now()));
+                false
+            }
+        }
+    }
+}
+
 impl Bff {
     /// Keeps the open bootstrap token reachable while the server runs: the holder renews its
     /// lease, an expired or lost token is reissued, and every replica removes its file once
@@ -23,20 +49,25 @@ impl Bff {
             return;
         }
         let realm = Arc::downgrade(self);
-        let lease = self.app.limits.server.operator.bootstrap_holder_lease_s;
-        let interval = Duration::from_secs((lease / 3).max(1));
+        let interval = Duration::from_secs((lease(self).as_secs() / 3).max(1));
         tokio::spawn(async move {
-            let mut seen = None;
+            let mut watch = Watch::default();
             while let Some(bff) = realm.upgrade() {
                 let pass = tokio::task::spawn_blocking(move || {
-                    let tended = tend(&bff, &mut seen);
-                    (tended, seen)
+                    let tended = tend(&bff, &mut watch);
+                    (tended, watch)
                 })
                 .await;
-                let Ok((tended, last)) = pass else {
-                    return;
+                let tended = match pass {
+                    Ok((tended, last)) => {
+                        watch = last;
+                        tended
+                    }
+                    Err(_) => {
+                        watch = Watch::default();
+                        Err(Error::Unavailable)
+                    }
                 };
-                seen = last;
                 match tended {
                     Ok(Tended::Enrolled) => return,
                     Ok(Tended::Open(notice)) => {
@@ -55,14 +86,17 @@ impl Bff {
     }
 }
 
-/// One pass of the worker. `seen` is the token digest from the previous pass, so a replica
-/// announces a token another replica took over without repeating its startup notice.
-pub(super) fn tend(bff: &Bff, seen: &mut Option<String>) -> Result<Tended, Error> {
+fn lease(bff: &Bff) -> Duration {
+    Duration::from_secs(bff.app.limits.server.operator.bootstrap_holder_lease_s)
+}
+
+/// One pass of the worker.
+pub(super) fn tend(bff: &Bff, watch: &mut Watch) -> Result<Tended, Error> {
     let Some(delivery) = bff.bootstrap.as_ref() else {
         return Ok(Tended::Enrolled);
     };
     let Some(Versioned { version, value }) = read(bff)? else {
-        return Ok(Tended::Open(None));
+        return issue(bff, delivery, Expect::Absent).map(Tended::Open);
     };
     let (digest, expires_at, holder) = match value {
         Bootstrap::Enrolled(_) => {
@@ -75,28 +109,15 @@ pub(super) fn tend(bff: &Bff, seen: &mut Option<String>) -> Result<Tended, Error
             holder,
         } => (digest, expires_at, holder),
     };
-    let previous = seen.replace(digest.clone());
-    if expired(expires_at) {
-        return issue(bff, delivery, Expect::Version(version)).map(Tended::Open);
-    }
-    let other = holder.filter(|holder| {
-        delivery
-            .host()
-            .is_none_or(|host| !holder.host.eq_ignore_ascii_case(host))
-    });
-    if let Some(other) = other {
-        if expired(other.lease_until) {
-            return issue(bff, delivery, Expect::Version(version)).map(Tended::Open);
-        }
-        delivery.discard_stale(&digest);
-        if previous.is_none_or(|previous| previous == digest) {
-            return Ok(Tended::Open(None));
-        }
-        let expiry = Timestamp::from_second(expires_at).map_err(|_| Error::Unavailable)?;
-        return Ok(Tended::Open(delivery.elsewhere(other.host, expiry)));
-    }
-    match locate(delivery, &digest, expires_at, None)? {
+    let previous = watch.digest.replace(digest.clone());
+    let lapsed = watch.lapsed(version, lease(bff));
+    let live = holder.filter(|_| !lapsed);
+    match locate(delivery, &digest, expires_at, live.as_ref())? {
         Located::Lost => issue(bff, delivery, Expect::Version(version)).map(Tended::Open),
+        Located::Readable(notice @ Notice::Replica { .. }) => {
+            let moved = previous.is_some_and(|previous| previous != digest);
+            Ok(Tended::Open(moved.then_some(notice)))
+        }
         Located::Readable(_) | Located::Shown => {
             renew(bff, delivery, version, digest, expires_at)?;
             Ok(Tended::Open(None))
@@ -111,13 +132,13 @@ fn renew(
     digest: String,
     expires_at: i64,
 ) -> Result<(), Error> {
-    let Some(holder) = holder(bff, delivery) else {
+    let Some(holder) = delivery.holder() else {
         return Ok(());
     };
     let renewed = Bootstrap::Available {
         digest,
         expires_at,
-        holder: Some(holder),
+        holder: Some(holder.clone()),
     };
     match bff
         .kv

@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, StatusCode};
@@ -61,10 +62,7 @@ fn replica(app: &AppState, delivery: Delivery) -> Arc<Bff> {
 }
 
 fn replica_file(dir: &TempDir, host: &str) -> Delivery {
-    Delivery::ReplicaFile {
-        path: dir.token_file(),
-        host: host.into(),
-    }
+    Delivery::replica(dir.token_file(), host.into()).unwrap()
 }
 
 fn operator_router(app: AppState, bff: &Arc<Bff>) -> Router {
@@ -392,8 +390,8 @@ fn only_a_loopback_listener_without_a_state_directory_prints_the_token() {
         ));
         assert!(matches!(
             Delivery::for_listener(&shared, listen, host()),
-            Ok(Delivery::ReplicaFile { path, host })
-                if path == state.join(TOKEN_FILE) && host == "grdr-server-0"
+            Ok(Delivery::ReplicaFile { path, holder })
+                if path == state.join(TOKEN_FILE) && holder.host == "grdr-server-0"
         ));
         assert!(matches!(
             Delivery::for_listener(&shared, listen, None),
@@ -402,30 +400,15 @@ fn only_a_loopback_listener_without_a_state_directory_prints_the_token() {
     }
 }
 
-fn lapse_lease(bff: &Bff) {
-    let record = bff.kv.get::<Bootstrap>(bff.realm, SLOT).unwrap().unwrap();
-    let Bootstrap::Available {
-        digest,
-        expires_at,
-        holder: Some(holder),
-    } = record.value
-    else {
-        panic!("a replica holds the open token");
-    };
-    let lapsed = Bootstrap::Available {
-        digest,
-        expires_at,
-        holder: Some(Holder {
-            lease_until: Timestamp::now().as_second(),
-            ..holder
-        }),
-    };
+fn version(bff: &Bff) -> u64 {
     bff.kv
-        .put(bff.realm, SLOT, Expect::Version(record.version), &lapsed)
-        .unwrap();
+        .get::<Bootstrap>(bff.realm, SLOT)
+        .unwrap()
+        .unwrap()
+        .version
 }
 
-fn lease_until(bff: &Bff) -> i64 {
+fn digest(bff: &Bff) -> String {
     match bff
         .kv
         .get::<Bootstrap>(bff.realm, SLOT)
@@ -433,27 +416,34 @@ fn lease_until(bff: &Bff) -> i64 {
         .unwrap()
         .value
     {
-        Bootstrap::Available {
-            holder: Some(holder),
-            ..
-        } => holder.lease_until,
-        _ => panic!("a replica holds the open token"),
+        Bootstrap::Available { digest, .. } => digest,
+        Bootstrap::Enrolled(_) => panic!("the bootstrap slot is still open"),
     }
 }
 
-fn tended(bff: &Bff, seen: &mut Option<String>) -> Option<Notice> {
-    match lease::tend(bff, seen).unwrap() {
+/// As if `watch` first saw the current record a whole lease ago.
+fn lapse(bff: &Bff, watch: &mut lease::Watch) {
+    let lease = Duration::from_secs(bff.app.limits.server.operator.bootstrap_holder_lease_s);
+    watch.observed = Some((version(bff), Instant::now().checked_sub(lease).unwrap()));
+}
+
+fn tended(bff: &Bff, watch: &mut lease::Watch) -> Option<Notice> {
+    match lease::tend(bff, watch).unwrap() {
         lease::Tended::Open(notice) => notice,
         lease::Tended::Enrolled => panic!("the token is still open"),
     }
 }
 
-async fn register(router: &Router, token: &str) -> Response {
+async fn begin(router: &Router, token: &str) -> (String, Value) {
     let response = start(router, token).await;
     assert_eq!(response.status(), StatusCode::OK);
     let cookie = flow_cookie(&response);
     let challenge: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+    (cookie, challenge)
+}
+
+async fn finish(router: &Router, cookie: &str, challenge: &Value) -> Response {
     let credential = SoftPasskey::generate().registration_json(
         challenge["options"]["publicKey"]["challenge"]
             .as_str()
@@ -464,10 +454,33 @@ async fn register(router: &Router, token: &str) -> Response {
     post(
         router,
         "/auth/operator/bootstrap/finish",
-        &cookie,
+        cookie,
         json!({ "id": challenge["id"], "credential": credential }),
     )
     .await
+}
+
+async fn register(router: &Router, token: &str) -> Response {
+    let (cookie, challenge) = begin(router, token).await;
+    finish(router, &cookie, &challenge).await
+}
+
+async fn enrolled_passkey() -> Passkey {
+    let (app, bff) = operator(Delivery::Terminal);
+    let token = terminal_token(&bff);
+    let response = register(&operator_router(app, &bff), token.as_str()).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    passkey(&bff).unwrap().value
+}
+
+async fn eventually(check: impl Fn() -> bool) -> bool {
+    for _ in 0..50 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    check()
 }
 
 #[test]
@@ -477,12 +490,12 @@ fn the_holder_renews_its_lease_and_other_replicas_leave_the_token_alone() {
     let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
     assert!(shows_file(&pod_a));
     let token = file_token(&dir_a.token_file());
-    lapse_lease(&pod_a);
-    let lapsed = lease_until(&pod_a);
+    let issued = version(&pod_a);
 
-    let (mut seen_a, mut seen_b) = (None, None);
+    let (mut seen_a, mut seen_b) = (Default::default(), Default::default());
+    assert!(tended(&pod_b, &mut seen_b).is_none());
     assert!(tended(&pod_a, &mut seen_a).is_none());
-    assert!(lease_until(&pod_a) > lapsed);
+    assert!(version(&pod_a) > issued);
     assert!(tended(&pod_b, &mut seen_b).is_none());
     assert!(!dir_b.token_file().exists());
     assert_eq!(file_token(&dir_a.token_file()), token);
@@ -495,11 +508,11 @@ fn a_running_replica_takes_over_a_token_whose_holder_is_gone() {
     let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
     assert!(shows_file(&pod_a));
     let first = file_token(&dir_a.token_file());
-    let (mut seen_a, mut seen_b) = (None, None);
+    let (mut seen_a, mut seen_b) = (Default::default(), Default::default());
     assert!(tended(&pod_a, &mut seen_a).is_none());
     assert!(tended(&pod_b, &mut seen_b).is_none());
 
-    lapse_lease(&pod_a);
+    lapse(&pod_b, &mut seen_b);
     assert!(matches!(
         tended(&pod_b, &mut seen_b),
         Some(Notice::File { path, .. }) if path == dir_b.token_file()
@@ -517,15 +530,21 @@ fn a_running_replica_takes_over_a_token_whose_holder_is_gone() {
 }
 
 #[test]
-fn a_replica_started_after_the_holder_lease_lapsed_reissues_the_token() {
+fn a_replica_started_after_the_holder_left_reissues_after_one_lease() {
     let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
     let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
     assert!(shows_file(&pod_a));
     let first = file_token(&dir_a.token_file());
-    lapse_lease(&pod_a);
 
     let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
-    assert!(shows_file(&pod_b));
+    assert_eq!(names_replica(&pod_b), "pod-a");
+    let mut seen_b = Default::default();
+    assert!(tended(&pod_b, &mut seen_b).is_none());
+    lapse(&pod_b, &mut seen_b);
+    assert!(matches!(
+        tended(&pod_b, &mut seen_b),
+        Some(Notice::File { .. })
+    ));
     assert_ne!(file_token(&dir_b.token_file()), first);
     assert_eq!(names_replica(&pod_a), "pod-b");
     assert!(!dir_a.token_file().exists());
@@ -538,7 +557,7 @@ fn a_running_server_reissues_an_expired_or_deleted_token() {
     let (_app, bff) = operator(Delivery::LocalFile(path.clone()));
     assert!(shows_file(&bff));
     let first = file_token(&path);
-    let mut seen = None;
+    let mut seen = Default::default();
     assert!(tended(&bff, &mut seen).is_none());
     assert_eq!(file_token(&path), first);
 
@@ -567,7 +586,7 @@ async fn the_holder_removes_its_token_file_after_another_replica_registers() {
     let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
     let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
     assert!(shows_file(&pod_a));
-    let mut seen_a = None;
+    let mut seen_a = Default::default();
     assert!(tended(&pod_a, &mut seen_a).is_none());
 
     let router = operator_router(app, &pod_b);
@@ -581,4 +600,138 @@ async fn the_holder_removes_its_token_file_after_another_replica_registers() {
     ));
     assert!(!dir_a.token_file().exists());
     assert_eq!(availability(&pod_a).unwrap(), (false, true));
+}
+
+#[test]
+fn replicas_sharing_a_host_name_keep_one_token() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, vm_a) = operator(replica_file(&dir_a, "vm-1"));
+    let vm_b = replica(&app, replica_file(&dir_b, "vm-1"));
+    assert!(shows_file(&vm_a));
+    let token = file_token(&dir_a.token_file());
+    assert_eq!(names_replica(&vm_b), "vm-1");
+
+    let (mut seen_a, mut seen_b) = (Default::default(), Default::default());
+    for _ in 0..3 {
+        assert!(tended(&vm_a, &mut seen_a).is_none());
+        assert!(tended(&vm_b, &mut seen_b).is_none());
+    }
+    assert_eq!(file_token(&dir_a.token_file()), token);
+    assert!(!dir_b.token_file().exists());
+
+    std::fs::remove_file(dir_a.token_file()).unwrap();
+    assert!(matches!(
+        tended(&vm_a, &mut seen_a),
+        Some(Notice::File { .. })
+    ));
+    assert_ne!(file_token(&dir_a.token_file()), token);
+}
+
+#[test]
+fn a_holder_that_keeps_renewing_is_never_taken_over() {
+    let (dir_a, dir_b) = (TempDir::new(), TempDir::new());
+    let (app, pod_a) = operator(replica_file(&dir_a, "pod-a"));
+    let pod_b = replica(&app, replica_file(&dir_b, "pod-b"));
+    assert!(shows_file(&pod_a));
+    let token = file_token(&dir_a.token_file());
+
+    let (mut seen_a, mut seen_b) = (Default::default(), Default::default());
+    assert!(tended(&pod_b, &mut seen_b).is_none());
+    lapse(&pod_b, &mut seen_b);
+    assert!(tended(&pod_a, &mut seen_a).is_none());
+    assert!(tended(&pod_b, &mut seen_b).is_none());
+    assert!(!dir_b.token_file().exists());
+    assert_eq!(file_token(&dir_a.token_file()), token);
+}
+
+#[test]
+fn a_running_server_reissues_a_token_whose_record_was_removed() {
+    let dir = TempDir::new();
+    let path = dir.token_file();
+    let (_app, bff) = operator(Delivery::LocalFile(path.clone()));
+    assert!(shows_file(&bff));
+    let first = file_token(&path);
+
+    bff.kv.delete(bff.realm, SLOT).unwrap();
+    assert!(matches!(
+        tended(&bff, &mut Default::default()),
+        Some(Notice::File { .. })
+    ));
+    let second = file_token(&path);
+    assert_ne!(second, first);
+    assert_eq!(digest(&bff), sha256_hex(second.as_bytes()));
+}
+
+#[tokio::test]
+async fn a_lease_renewal_during_enrolment_keeps_the_registration() {
+    let dir = TempDir::new();
+    let (app, bff) = operator(replica_file(&dir, "pod-a"));
+    assert!(shows_file(&bff));
+    let router = operator_router(app, &bff);
+    let (cookie, challenge) = begin(&router, &file_token(&dir.token_file())).await;
+    let issued = version(&bff);
+    assert!(tended(&bff, &mut Default::default()).is_none());
+    assert_ne!(version(&bff), issued);
+
+    let response = finish(&router, &cookie, &challenge).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(availability(&bff).unwrap(), (false, true));
+}
+
+#[tokio::test]
+async fn a_renewal_between_the_token_check_and_the_write_keeps_the_registration() {
+    let passkey = enrolled_passkey().await;
+    let dir = TempDir::new();
+    let (_app, bff) = operator(replica_file(&dir, "pod-a"));
+    assert!(shows_file(&bff));
+    let (read, token) = (version(&bff), digest(&bff));
+    assert!(tended(&bff, &mut Default::default()).is_none());
+    assert_ne!(version(&bff), read);
+
+    enroll(&bff, read, &token, passkey).unwrap();
+    assert_eq!(availability(&bff).unwrap(), (false, true));
+}
+
+#[tokio::test]
+async fn a_reissue_between_the_token_check_and_the_write_refuses_the_registration() {
+    let passkey = enrolled_passkey().await;
+    let dir = TempDir::new();
+    let (_app, bff) = operator(replica_file(&dir, "pod-a"));
+    assert!(shows_file(&bff));
+    let (read, token) = (version(&bff), digest(&bff));
+    expire(&bff);
+    assert!(matches!(
+        tended(&bff, &mut Default::default()),
+        Some(Notice::File { .. })
+    ));
+
+    assert_eq!(
+        enroll(&bff, read, &token, passkey).err(),
+        Some(Error::Invalid)
+    );
+    assert_ne!(digest(&bff), token);
+    assert_eq!(availability(&bff).unwrap(), (true, false));
+}
+
+#[tokio::test]
+async fn the_worker_reissues_a_lost_token_and_stops_after_registration() {
+    let dir = TempDir::new();
+    let path = dir.token_file();
+    let mut app = AppState::init(StorageBackend::Memory, false).unwrap();
+    let mut limits = (*app.limits).clone();
+    limits.server.operator.bootstrap_holder_lease_s = 3;
+    app.limits = Arc::new(limits);
+    let bff = replica(&app, Delivery::LocalFile(path.clone()));
+    assert!(shows_file(&bff));
+    let first = file_token(&path);
+    std::fs::remove_file(&path).unwrap();
+
+    bff.start_bootstrap_worker();
+    assert!(eventually(|| path.exists()).await);
+    let second = file_token(&path);
+    assert_ne!(second, first);
+
+    let response = register(&operator_router(app, &bff), &second).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(eventually(|| Arc::weak_count(&bff) == 0).await);
 }

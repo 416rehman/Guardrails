@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 use crate::auth::constant_time_eq;
 use crate::store::kv::{Expect, KvError, Versioned};
 
-use super::bootstrap_delivery::Located;
 pub(super) use super::bootstrap_delivery::{Delivery, Notice};
+use super::bootstrap_delivery::{Holder, Located};
 use super::passkeys::{Challenge, Finish, PendingAssertion, json, write_error};
 use super::pending::{begin_flow, flow_key, redirect, valid_id};
 use super::session::add_duration;
@@ -37,17 +37,11 @@ enum Bootstrap {
     Available {
         digest: String,
         expires_at: i64,
-        /// The replica holding the token file, when several share the store.
+        /// The replica holding the token file, when several share the store. It renews its
+        /// lease by rewriting the record; see `lease::Watch` for how the others time it.
         holder: Option<Holder>,
     },
     Enrolled(Box<Passkey>),
-}
-
-/// A replica that stops renewing its lease is treated as gone, so another one reissues.
-#[derive(Deserialize, Serialize)]
-struct Holder {
-    host: String,
-    lease_until: i64,
 }
 
 #[derive(Deserialize)]
@@ -119,20 +113,7 @@ fn locate(
         return Ok(Located::Lost);
     }
     let expiry = Timestamp::from_second(expires_at).map_err(|_| Error::Unavailable)?;
-    let live_holder = holder
-        .filter(|holder| !expired(holder.lease_until))
-        .map(|holder| holder.host.as_str());
-    Ok(delivery.locate(digest, expiry, live_holder))
-}
-
-fn holder(bff: &Bff, delivery: &Delivery) -> Option<Holder> {
-    delivery.host().map(|host| Holder {
-        host: host.to_owned(),
-        lease_until: add_duration(
-            Timestamp::now().as_second(),
-            bff.app.limits.server.operator.bootstrap_holder_lease_s,
-        ),
-    })
+    Ok(delivery.locate(digest, expiry, holder))
 }
 
 fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice>, Error> {
@@ -144,7 +125,7 @@ fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Notice
     let record = Bootstrap::Available {
         digest: digest.clone(),
         expires_at,
-        holder: holder(bff, delivery),
+        holder: delivery.holder().cloned(),
     };
     let version = match bff.kv.put(bff.realm, SLOT, expect, &record) {
         Ok(version) => version,
@@ -205,6 +186,23 @@ fn open_version(bff: &Bff, digest: &str) -> Result<u64, Error> {
         return Err(Error::BootstrapExpired);
     }
     Ok(record.version)
+}
+
+/// Spends the open token `digest`, read at `version`, on the first passkey. The holder's lease
+/// renewal moves the version without changing the token, so a moved version is read once more.
+fn enroll(bff: &Bff, version: u64, digest: &str, passkey: Passkey) -> Result<(), Error> {
+    let enrolled = Bootstrap::Enrolled(Box::new(passkey));
+    let version = match bff
+        .kv
+        .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
+    {
+        Err(KvError::Mismatch { .. }) => open_version(bff, digest)?,
+        result => return result.map(|_| ()).map_err(write_error),
+    };
+    bff.kv
+        .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
+        .map(|_| ())
+        .map_err(write_error)
 }
 
 fn expired(expires_at: i64) -> bool {
@@ -324,22 +322,7 @@ async fn enroll_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result<
         .webauthn()?
         .finish_passkey_registration(&finish.credential, &registration.state)
         .map_err(|_| Error::Invalid)?;
-    let enrolled = Bootstrap::Enrolled(Box::new(passkey));
-    match bff
-        .kv
-        .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
-    {
-        Err(KvError::Mismatch { .. }) => {
-            // The holder's lease renewal moves the version without changing the token.
-            let version = open_version(&bff, &registration.digest)?;
-            bff.kv
-                .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
-                .map_err(write_error)?;
-        }
-        result => {
-            result.map_err(write_error)?;
-        }
-    }
+    enroll(&bff, version, &registration.digest, passkey)?;
     if let Some(delivery) = &bff.bootstrap {
         delivery.discard();
     }
