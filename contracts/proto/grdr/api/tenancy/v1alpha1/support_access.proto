@@ -38,6 +38,10 @@ message SupportGrant {
   string ended_at = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Hours of access from approval.
   uint32 duration_hours = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Metadata reads made under the grant.
+  uint32 read_count = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the latest read, empty before the first.
+  string last_read_at = 16 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -50,6 +54,16 @@ message ListSupportAccessResponse {
   repeated SupportGrant grants = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Whether operator staff may open break-glass access to this organisation.
   bool break_glass_allowed = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for the support access open on the calling organisation now.
+message ListActiveSupportAccessRequest {}
+
+// Support and break-glass grants that give operator staff access now, for the console banner.
+message ListActiveSupportAccessResponse {
+  // Active grants; the ticket reference and reason are left out.
+  repeated SupportGrant grants = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -115,6 +129,16 @@ service SupportAccessService {
   rpc ListSupportAccess(ListSupportAccessRequest) returns (ListSupportAccessResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (grdr.common.v1alpha1.scope) = "support:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Lists the support access open now, so every console session can show the banner.
+  rpc ListActiveSupportAccess(ListActiveSupportAccessRequest) returns (ListActiveSupportAccessResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "overview:read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;

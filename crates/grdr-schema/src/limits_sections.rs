@@ -388,6 +388,11 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "break_glass_hours",
             "support_text_max_chars",
             "support_grant_records",
+            "support_pending_hours",
+            "support_pending_per_requester",
+            "operator_audit_retention_days",
+            "support_record_retention_days",
+            "operator_audit_prune_batch",
         ],
     ),
     (

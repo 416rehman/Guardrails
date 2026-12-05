@@ -21,6 +21,8 @@ const grant = {
   approvedAt: "2026-12-05T10:05:00Z",
   expiresAt: "2026-12-05T14:05:00Z",
   durationHours: 4,
+  readCount: 3,
+  lastReadAt: "2026-12-05T11:00:00Z",
 };
 
 describe("support access client", () => {
@@ -39,13 +41,58 @@ describe("support access client", () => {
       state: "active",
       approved_by: "opr_bob",
       duration_hours: 4,
+      read_count: 3,
+      last_read_at: "2026-12-05T11:00:00Z",
     });
   });
 
-  it("treats an unknown state as pending rather than active", async () => {
+  it("keeps a state it does not know as unknown, never as pending or active", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp({ grants: [{ ...grant, state: "granted" }] }));
     const access = await api.listSupportAccess();
-    expect(access.grants[0]?.state).toBe("pending");
+    expect(access.grants[0]?.state).toBe("unknown");
+  });
+
+  it("reads lapsed requests", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp({ grants: [{ ...grant, state: "lapsed" }] }));
+    const access = await api.listSupportAccess();
+    expect(access.grants[0]?.state).toBe("lapsed");
+  });
+
+  it("reads the active grants every console user sees in the banner", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp({ grants: [grant] }));
+    const active = await api.listActiveSupportAccess();
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ requested_by: "opr_alice", state: "active" });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(CONNECT_PATHS.listActiveSupportAccess);
+  });
+
+  it("reads the operator list with the server's served organisation and duration limits", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResp({ grants: [grant], activity: [], servedOrgId: "org-default", defaultHours: 24, maxHours: 72, breakGlassHours: 4, callerId: "opr_alice" }),
+    );
+    const list = await api.listSupportGrants();
+    expect(list).toMatchObject({ served_org_id: "org-default", default_hours: 24, max_hours: 72, break_glass_hours: 4, caller_id: "opr_alice" });
+  });
+
+  it("ends break-glass through its own method", async () => {
+    setApiToken("operator-token");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp({ grant: { ...grant, state: "revoked" } }));
+    const ended = await api.revokeBreakGlass("sgr_1");
+    expect(ended.state).toBe("revoked");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(CONNECT_PATHS.revokeBreakGlass);
+  });
+
+  it("reads an organisation's audit log page by page under a grant", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResp({
+        entries: [{ id: "aud_1", timestamp: "2026-12-05T10:00:00Z", kind: "policy.updated", actor: "usr_1", summary: "s", target: "t" }],
+        pageInfo: { nextPageToken: "p2", hasMore: true },
+      }),
+    );
+    const page = await api.listOrganisationAuditEvents("sgr_1", "p1");
+    expect(page.items).toHaveLength(1);
+    expect(page.page_info).toMatchObject({ next_page_token: "p2", has_more: true });
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ grantId: "sgr_1", pageToken: "p1" });
   });
 
   it("sends a support request with a confirmation header", async () => {

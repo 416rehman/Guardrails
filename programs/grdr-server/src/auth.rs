@@ -405,6 +405,15 @@ pub async fn require_dedicated_operator_auth(
         );
     }
 
+    if crate::auth_principals::shared_operator_token_retired(security, token) {
+        let req_id = extract_request_id(request.headers());
+        return unauthorized_response(
+            &req_id,
+            "The shared operator token stopped working when the first operator account was enrolled (design/21 section 17).",
+            "Sign in to the Operator Plane with your own account, or use your own token from the principals file.",
+        );
+    }
+
     if let Some(ctx) = resolve_operator_principal(security, token, request.headers()) {
         let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
             Ok(proved) => proved,

@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 mod bootstrap;
+#[cfg(test)]
+mod break_glass_tests;
 pub(crate) mod config;
 mod oidc;
 pub(crate) mod operator_policy;
@@ -20,7 +22,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-pub(crate) use bootstrap::BOOTSTRAP_PRINCIPAL_ID;
+pub(crate) use bootstrap::{BOOTSTRAP_PRINCIPAL_ID, first_operator_enrolled};
 use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -59,6 +61,12 @@ pub(crate) enum SignIn {
 
 #[derive(Clone, Copy)]
 pub(crate) struct OperatorBrowser;
+
+/// The age in seconds of the passkey proof this browser request spent.
+#[derive(Clone, Copy)]
+pub(crate) struct PasskeyProof {
+    pub(crate) age_s: i64,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BrowserPlane {
@@ -232,6 +240,9 @@ impl Bff {
         }
         let session = self.authenticate(request, token, true)?;
         let proof_age = self.spend_passkey_proof(request, &session.value).await?;
+        if let Some(age_s) = proof_age {
+            request.extensions_mut().insert(PasskeyProof { age_s });
+        }
         let confirmation = if proof_age.is_some() {
             ConfirmAssertion::StepUpVerified
         } else {

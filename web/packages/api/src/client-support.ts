@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPasskeyPost } from "./connect";
-import { num, rec, recArr, str, type RawRecord } from "./normalize";
-import { normAudit } from "./normalize-ops";
-import type { AuditEntry } from "./types";
+import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPasskeyPost, connectPost } from "./connect";
+import { num, normPageInfo, rec, recArr, str, type RawRecord } from "./normalize";
+import { normAudit, normOverview } from "./normalize-ops";
+import type { AuditEntry, OverviewResponse, PagedResult } from "./types";
 
 export type SupportGrantKind = "support" | "break_glass";
-export type SupportGrantState = "pending" | "active" | "expired" | "denied" | "withdrawn" | "revoked";
+/** `unknown` is a state this client does not know yet: it is shown neutrally and offers no actions. */
+export type SupportGrantState =
+  | "pending"
+  | "active"
+  | "expired"
+  | "lapsed"
+  | "denied"
+  | "withdrawn"
+  | "revoked"
+  | "unknown";
 
 export interface SupportGrant {
   grant_id: string;
@@ -24,6 +33,8 @@ export interface SupportGrant {
   ended_by: string;
   ended_at: string;
   duration_hours: number;
+  read_count: number;
+  last_read_at: string;
 }
 
 export interface SupportAccess {
@@ -34,9 +45,24 @@ export interface SupportAccess {
 export interface OperatorSupportGrants {
   grants: SupportGrant[];
   activity: AuditEntry[];
+  /** The organisation this server serves, the one support access can reach. */
+  served_org_id: string;
+  default_hours: number;
+  max_hours: number;
+  break_glass_hours: number;
+  /** The operator this list was read as. */
+  caller_id: string;
 }
 
-const STATES: readonly SupportGrantState[] = ["pending", "active", "expired", "denied", "withdrawn", "revoked"];
+const STATES: readonly SupportGrantState[] = [
+  "pending",
+  "active",
+  "expired",
+  "lapsed",
+  "denied",
+  "withdrawn",
+  "revoked",
+];
 
 function normGrant(raw: RawRecord): SupportGrant {
   const state = str(raw.state);
@@ -44,7 +70,7 @@ function normGrant(raw: RawRecord): SupportGrant {
     grant_id: str(raw.grantId ?? raw.grant_id),
     org_id: str(raw.orgId ?? raw.org_id),
     kind: str(raw.kind) === "break_glass" ? "break_glass" : "support",
-    state: STATES.find((known) => known === state) ?? "pending",
+    state: STATES.find((known) => known === state) ?? "unknown",
     ticket_ref: str(raw.ticketRef ?? raw.ticket_ref),
     reason: str(raw.reason),
     requested_by: str(raw.requestedBy ?? raw.requested_by),
@@ -55,6 +81,8 @@ function normGrant(raw: RawRecord): SupportGrant {
     ended_by: str(raw.endedBy ?? raw.ended_by),
     ended_at: str(raw.endedAt ?? raw.ended_at),
     duration_hours: num(raw.durationHours ?? raw.duration_hours),
+    read_count: num(raw.readCount ?? raw.read_count),
+    last_read_at: str(raw.lastReadAt ?? raw.last_read_at),
   };
 }
 
@@ -69,6 +97,11 @@ export const supportApi = {
       grants: recArr(res.grants).map(normGrant),
       break_glass_allowed: Boolean(res.breakGlassAllowed ?? res.break_glass_allowed),
     };
+  },
+
+  listActiveSupportAccess: async (): Promise<SupportGrant[]> => {
+    const res = await connectGet<RawRecord>(CONNECT_PATHS.listActiveSupportAccess);
+    return recArr(res.grants).map(normGrant);
   },
 
   approveSupportAccess: async (grantId: string, passkey: boolean): Promise<SupportGrant> => {
@@ -113,13 +146,26 @@ export const supportApi = {
       }),
     ),
 
-  approveBreakGlass: async (grantId: string, passkey: boolean): Promise<SupportGrant> => {
-    const path = CONNECT_PATHS.approveBreakGlass;
-    const body = { grantId };
-    const res = passkey
-      ? await connectPasskeyPost<RawRecord>(path, body)
-      : await connectConfirmedPost<RawRecord>(path, body, "step-up");
-    return grantOf(res);
+  /** Break-glass opens only for a person who confirms with their passkey. */
+  approveBreakGlass: async (grantId: string): Promise<SupportGrant> =>
+    grantOf(await connectPasskeyPost<RawRecord>(CONNECT_PATHS.approveBreakGlass, { grantId })),
+
+  revokeBreakGlass: async (grantId: string): Promise<SupportGrant> =>
+    grantOf(await connectConfirmedPost<RawRecord>(CONNECT_PATHS.revokeBreakGlass, { grantId })),
+
+  getOrganisationOverview: async (grantId: string): Promise<OverviewResponse> =>
+    normOverview(await connectPost<RawRecord>(CONNECT_PATHS.getOrganisationOverview, { grantId })),
+
+  listOrganisationAuditEvents: async (grantId: string, pageToken = ""): Promise<PagedResult<AuditEntry>> => {
+    const res = await connectPost<RawRecord>(CONNECT_PATHS.listOrganisationAuditEvents, {
+      grantId,
+      pageSize: 50,
+      pageToken,
+    });
+    return {
+      items: recArr(res.entries).map(normAudit),
+      page_info: normPageInfo(res.pageInfo ?? res.page_info),
+    };
   },
 
   endSupportAccess: async (grantId: string): Promise<SupportGrant> =>
@@ -130,6 +176,11 @@ export const supportApi = {
     return {
       grants: recArr(res.grants).map(normGrant),
       activity: recArr(res.activity).map(normAudit),
+      served_org_id: str(res.servedOrgId ?? res.served_org_id),
+      default_hours: num(res.defaultHours ?? res.default_hours),
+      max_hours: num(res.maxHours ?? res.max_hours),
+      break_glass_hours: num(res.breakGlassHours ?? res.break_glass_hours),
+      caller_id: str(res.callerId ?? res.caller_id),
     };
   },
 };

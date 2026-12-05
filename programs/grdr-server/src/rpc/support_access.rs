@@ -17,26 +17,70 @@ use grdr_proto::api::operator_support::{
     ApproveBreakGlassRequest, ApproveBreakGlassResponse, EndSupportAccessRequest,
     EndSupportAccessResponse, GetOrganisationOverviewRequest, ListOrganisationAuditEventsRequest,
     ListOrganisationAuditEventsResponse, ListSupportGrantsRequest, RequestSupportAccessRequest,
-    RequestSupportAccessResponse,
+    RequestSupportAccessResponse, RevokeBreakGlassRequest, RevokeBreakGlassResponse,
 };
 use grdr_proto::api::support_access::{
     ApproveSupportAccessRequest, ApproveSupportAccessResponse, DenySupportAccessRequest,
-    DenySupportAccessResponse, ListSupportAccessRequest, RevokeSupportAccessRequest,
-    RevokeSupportAccessResponse, SupportGrant, UpdateSupportAccessSettingsRequest,
-    UpdateSupportAccessSettingsResponse,
+    DenySupportAccessResponse, ListActiveSupportAccessRequest, ListActiveSupportAccessResponse,
+    ListSupportAccessRequest, RevokeSupportAccessRequest, RevokeSupportAccessResponse,
+    SupportGrant, UpdateSupportAccessSettingsRequest, UpdateSupportAccessSettingsResponse,
 };
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections_ops::{AUDIT_DEFAULT_ORDER, AUDIT_FILTERS, AUDIT_SORT};
 use crate::auth::AuthContext;
+use crate::bff::{OperatorBrowser, PasskeyProof};
 use crate::connect_error::ApiError;
 use crate::device_auth::require_tenant_console;
 use crate::rpc::{CollectionPageSpec, PageParams, page_collection_ctx, run_rpc_ctx};
 use crate::store::AppState;
-use crate::store::support_access_ops::OwnerDecision;
+use crate::store::support_access_ops::OperatorCall;
+use crate::store::support_access_owner::OwnerDecision;
+use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
 
 const SUPPORT_SVC: &str = "/grdr.api.tenancy.v1alpha1.SupportAccessService/";
 const OPERATOR_SVC: &str = "/grdr.operator.v1alpha1.OperatorService/";
+
+/// How the caller of an operator request proved who they are: a browser session is a person and
+/// may carry a passkey proof; a bearer token is a service account and may carry an approval-key
+/// signature.
+fn caller_of(request: &Request<Body>) -> Caller {
+    let extensions = request.extensions();
+    let browser = extensions.get::<OperatorBrowser>().is_some();
+    let passkey = extensions.get::<PasskeyProof>().map(|proof| proof.age_s);
+    let signed = extensions
+        .get::<AuthContext>()
+        .is_some_and(|auth| auth.confirmation.is_step_up());
+    Caller {
+        kind: if browser {
+            CallerKind::Person
+        } else {
+            CallerKind::Service
+        },
+        factor: match (browser, passkey) {
+            (true, Some(age_s)) => SecondFactor::Passkey { age_s },
+            (false, _) if signed => SecondFactor::ApprovalKey,
+            _ => SecondFactor::None,
+        },
+    }
+}
+
+pub async fn list_active_support_access(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess",
+        state,
+        request,
+        |state, auth, _req: ListActiveSupportAccessRequest| async move {
+            require_tenant_console(&auth)?;
+            let grants = state.list_active_support_access(&auth).await?;
+            Ok((ListActiveSupportAccessResponse { grants }, None))
+        },
+    )
+    .await
+}
 
 pub async fn list_support_access(
     State(state): State<AppState>,
@@ -48,7 +92,7 @@ pub async fn list_support_access(
         request,
         |state, auth, _req: ListSupportAccessRequest| async move {
             require_tenant_console(&auth)?;
-            Ok((state.list_support_access(&auth).await, None))
+            Ok((state.list_support_access(&auth).await?, None))
         },
     )
     .await
@@ -140,12 +184,17 @@ pub async fn request_support_access(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
         state,
         request,
         |state, auth, req: RequestSupportAccessRequest| async move {
-            let grant = state.request_support_access(&auth, &req).await?;
+            let call = OperatorCall {
+                auth: &auth,
+                caller,
+            };
+            let grant = state.request_support_access(call, &req).await?;
             Ok((RequestSupportAccessResponse { grant: Some(grant) }, None))
         },
     )
@@ -156,12 +205,17 @@ pub async fn approve_break_glass(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
         state,
         request,
         |state, auth, req: ApproveBreakGlassRequest| async move {
-            let grant = state.approve_break_glass(&auth, &req.grant_id).await?;
+            let call = OperatorCall {
+                auth: &auth,
+                caller,
+            };
+            let grant = state.approve_break_glass(call, &req.grant_id).await?;
             Ok((ApproveBreakGlassResponse { grant: Some(grant) }, None))
         },
     )
@@ -169,13 +223,36 @@ pub async fn approve_break_glass(
 }
 
 pub async fn end_support_access(State(state): State<AppState>, request: Request<Body>) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/EndSupportAccess",
         state,
         request,
         |state, auth, req: EndSupportAccessRequest| async move {
-            let grant = state.end_support_access(&auth, &req.grant_id).await?;
+            let call = OperatorCall {
+                auth: &auth,
+                caller,
+            };
+            let grant = state.end_support_access(call, &req.grant_id).await?;
             Ok((EndSupportAccessResponse { grant: Some(grant) }, None))
+        },
+    )
+    .await
+}
+
+pub async fn revoke_break_glass(State(state): State<AppState>, request: Request<Body>) -> Response {
+    let caller = caller_of(&request);
+    run_rpc_ctx(
+        "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
+        state,
+        request,
+        |state, auth, req: RevokeBreakGlassRequest| async move {
+            let call = OperatorCall {
+                auth: &auth,
+                caller,
+            };
+            let grant = state.revoke_break_glass(call, &req.grant_id).await?;
+            Ok((RevokeBreakGlassResponse { grant: Some(grant) }, None))
         },
     )
     .await
@@ -189,8 +266,8 @@ pub async fn list_support_grants(
         "/grdr.operator.v1alpha1.OperatorService/ListSupportGrants",
         state,
         request,
-        |state, _auth, _req: ListSupportGrantsRequest| async move {
-            Ok((state.list_support_grants().await, None))
+        |state, auth, _req: ListSupportGrantsRequest| async move {
+            Ok((state.list_support_grants(&auth).await?, None))
         },
     )
     .await
@@ -200,13 +277,18 @@ pub async fn get_organisation_overview(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview",
         state,
         request,
         |state, auth, req: GetOrganisationOverviewRequest| async move {
+            let call = OperatorCall {
+                auth: &auth,
+                caller,
+            };
             let org = state
-                .use_support_grant(&auth, &req.grant_id, "the organisation overview")
+                .use_support_grant(call, &req.grant_id, "overview")
                 .await?;
             let rev = state
                 .revisions
@@ -222,13 +304,18 @@ pub async fn list_organisation_audit_events(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents",
         state,
         request,
         |state, auth, req: ListOrganisationAuditEventsRequest| async move {
+            let call = OperatorCall {
+                auth: &auth,
+                caller,
+            };
             let org = state
-                .use_support_grant(&auth, &req.grant_id, "the organisation audit log")
+                .use_support_grant(call, &req.grant_id, "audit_log")
                 .await?;
             let entries = {
                 let data = state.inner.read().await;
@@ -276,6 +363,10 @@ pub(crate) fn console_routes() -> Router<AppState> {
             get(list_support_access).post(list_support_access),
         )
         .route(
+            &format!("{SUPPORT_SVC}ListActiveSupportAccess"),
+            get(list_active_support_access).post(list_active_support_access),
+        )
+        .route(
             &format!("{SUPPORT_SVC}ApproveSupportAccess"),
             post(approve_support_access),
         )
@@ -307,6 +398,10 @@ pub(crate) fn operator_routes() -> Router<AppState> {
         .route(
             &format!("{OPERATOR_SVC}EndSupportAccess"),
             post(end_support_access),
+        )
+        .route(
+            &format!("{OPERATOR_SVC}RevokeBreakGlass"),
+            post(revoke_break_glass),
         )
         .route(
             &format!("{OPERATOR_SVC}ListSupportGrants"),

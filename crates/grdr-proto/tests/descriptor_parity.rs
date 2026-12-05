@@ -938,6 +938,14 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             operator_support::EndSupportAccessResponse::KNOWN_TAGS,
         ),
         (
+            "grdr.operator.v1alpha1.RevokeBreakGlassRequest",
+            operator_support::RevokeBreakGlassRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.RevokeBreakGlassResponse",
+            operator_support::RevokeBreakGlassResponse::KNOWN_TAGS,
+        ),
+        (
             "grdr.operator.v1alpha1.ListSupportGrantsRequest",
             operator_support::ListSupportGrantsRequest::KNOWN_TAGS,
         ),

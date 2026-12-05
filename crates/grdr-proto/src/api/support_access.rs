@@ -47,6 +47,12 @@ pub struct SupportGrant {
     #[prost(uint32, tag = "14")]
     #[serde(alias = "duration_hours")]
     pub duration_hours: u32,
+    #[prost(uint32, tag = "15")]
+    #[serde(alias = "read_count")]
+    pub read_count: u32,
+    #[prost(string, tag = "16")]
+    #[serde(alias = "last_read_at")]
+    pub last_read_at: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -60,6 +66,16 @@ pub struct ListSupportAccessResponse {
     #[prost(bool, tag = "2")]
     #[serde(alias = "break_glass_allowed")]
     pub break_glass_allowed: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+pub struct ListActiveSupportAccessRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListActiveSupportAccessResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub grants: Vec<SupportGrant>,
 }
 
 macro_rules! grant_messages {

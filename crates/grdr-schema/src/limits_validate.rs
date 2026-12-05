@@ -371,6 +371,31 @@ fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> 
             o.support_grant_records,
             100_000,
         ),
+        (
+            "server.operator.support_pending_hours",
+            o.support_pending_hours,
+            720,
+        ),
+        (
+            "server.operator.support_pending_per_requester",
+            o.support_pending_per_requester,
+            100,
+        ),
+        (
+            "server.operator.operator_audit_retention_days",
+            o.operator_audit_retention_days,
+            2_557,
+        ),
+        (
+            "server.operator.support_record_retention_days",
+            o.support_record_retention_days,
+            2_557,
+        ),
+        (
+            "server.operator.operator_audit_prune_batch",
+            o.operator_audit_prune_batch,
+            10_000,
+        ),
     ] {
         ensure_range(key, u64::from(value), 1, max)?;
     }

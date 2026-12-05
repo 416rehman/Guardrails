@@ -59,6 +59,7 @@ macro_rules! grant_messages {
 grant_messages!(
     ApproveBreakGlassRequest => ApproveBreakGlassResponse,
     EndSupportAccessRequest => EndSupportAccessResponse,
+    RevokeBreakGlassRequest => RevokeBreakGlassResponse,
 );
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -72,12 +73,22 @@ pub struct RequestSupportAccessResponse {
 pub struct ListSupportGrantsRequest {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ListSupportGrantsResponse {
     #[prost(message, repeated, tag = "1")]
     pub grants: Vec<SupportGrant>,
     #[prost(message, repeated, tag = "2")]
     pub activity: Vec<AuditEntry>,
+    #[prost(string, tag = "3")]
+    pub served_org_id: String,
+    #[prost(uint32, tag = "4")]
+    pub default_hours: u32,
+    #[prost(uint32, tag = "5")]
+    pub max_hours: u32,
+    #[prost(uint32, tag = "6")]
+    pub break_glass_hours: u32,
+    #[prost(string, tag = "7")]
+    pub caller_id: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -125,7 +136,7 @@ impl KnownFieldTags for ListSupportGrantsRequest {
 }
 
 impl KnownFieldTags for ListSupportGrantsResponse {
-    const KNOWN_TAGS: &'static [u32] = &[1, 2];
+    const KNOWN_TAGS: &'static [u32] = &[1, 2, 3, 4, 5, 6, 7];
 }
 
 impl KnownFieldTags for GetOrganisationOverviewRequest {

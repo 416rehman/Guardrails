@@ -47,7 +47,7 @@ message ApproveBreakGlassResponse {
   reserved 900 to 999;
 }
 
-// Withdraws a pending request or ends active access early.
+// Withdraws the caller's pending request or ends the caller's access early.
 message EndSupportAccessRequest {
   // Grant identifier.
   string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
@@ -56,6 +56,20 @@ message EndSupportAccessRequest {
 
 // The grant after it ended.
 message EndSupportAccessResponse {
+  // Ended grant.
+  grdr.api.tenancy.v1alpha1.SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Ends an open break-glass grant: its approver or a security on-call operator.
+message RevokeBreakGlassRequest {
+  // Break-glass grant identifier.
+  string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The break-glass grant after it ended.
+message RevokeBreakGlassResponse {
   // Ended grant.
   grdr.api.tenancy.v1alpha1.SupportGrant grant = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
@@ -70,6 +84,16 @@ message ListSupportGrantsResponse {
   repeated grdr.api.tenancy.v1alpha1.SupportGrant grants = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Operator-realm audit entries for support access, newest first.
   repeated grdr.common.v1alpha1.AuditEntry activity = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Organisation this server serves, the one support access can reach.
+  string served_org_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Hours a support grant lasts when the request names no duration.
+  uint32 default_hours = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Longest support grant this server allows, in hours.
+  uint32 max_hours = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Fixed length of break-glass access, in hours.
+  uint32 break_glass_hours = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator the caller signed in as, so a client can tell which grants are theirs.
+  string caller_id = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

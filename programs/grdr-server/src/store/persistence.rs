@@ -131,10 +131,7 @@ impl EmbeddedStorage {
             .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
     }
 
-    pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
-        self.relational.delete_kv(&self.org_ctx, namespace, key)
-    }
-
+    #[cfg(test)]
     pub(crate) fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
         let ctx = TenantCtx::Single(self.org_ctx.clone());
         self.relational.list_kv(&ctx, namespace)

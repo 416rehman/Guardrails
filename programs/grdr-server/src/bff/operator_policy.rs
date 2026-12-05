@@ -20,13 +20,8 @@ permit(principal is Grdr::Operator::OperatorUser,
        action == Grdr::Operator::Action::"setting.write",
        resource is Grdr::Operator::DeploymentSetting);
 
-permit(principal is Grdr::Operator::OperatorUser,
-       action == Grdr::Operator::Action::"support.break_glass.approve",
-       resource is Grdr::Operator::Organisation);
-
 forbid(principal,
-       action in [Grdr::Operator::Action::"setting.write",
-                  Grdr::Operator::Action::"support.break_glass.approve"],
+       action == Grdr::Operator::Action::"setting.write",
        resource)
 unless { context.person_proof_age_s >= 0 && context.person_proof_age_s <= 300 };
 "#;
@@ -54,12 +49,6 @@ const PASSKEY_ACTIONS: &[PasskeyAction] = &[
         resource_type: "DeploymentSetting",
         resource_id: "revision",
     },
-    PasskeyAction {
-        method: "ApproveBreakGlass",
-        action: "support.break_glass.approve",
-        resource_type: "Organisation",
-        resource_id: "break-glass",
-    },
 ];
 
 const BROWSER_METHODS: &[&str] = &[
@@ -68,7 +57,9 @@ const BROWSER_METHODS: &[&str] = &[
     "GetOperatorState",
     "StageConfigRevision",
     "RequestSupportAccess",
+    "ApproveBreakGlass",
     "EndSupportAccess",
+    "RevokeBreakGlass",
     "ListSupportGrants",
     "GetOrganisationOverview",
     "ListOrganisationAuditEvents",
@@ -91,7 +82,8 @@ pub(super) fn allows_browser_route(path: &str) -> bool {
 }
 
 /// Applies the operator base forbids to a passkey-protected RPC: only a person who proved their
-/// passkey in the last five minutes may change a setting or open break-glass.
+/// passkey in the last five minutes may change a setting. Support access, break-glass included,
+/// is decided by the support base policy on every route (`store::support_policy`).
 pub(super) fn authorize_passkey_action(
     auth: &AuthContext,
     path: &str,
@@ -170,7 +162,7 @@ mod tests {
 
     #[test]
     fn an_operator_permit_cannot_override_the_passkey_forbid() {
-        for method in ["ApplyConfigRevision", "ApproveBreakGlass"] {
+        for method in ["ApplyConfigRevision", "RollbackConfigRevision"] {
             let entry = entry(method);
             let scopes = ["operator:*".to_owned()];
             assert!(!allowed("opr_owner", "OperatorUser", &scopes, -1, entry).unwrap());

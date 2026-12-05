@@ -39,6 +39,16 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
     ),
     support_rpc!(
         SUPPORT_SVC,
+        "ListActiveSupportAccess",
+        "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess",
+        IdempotencyLevel::NoSideEffects,
+        "overview:read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None
+    ),
+    support_rpc!(
+        SUPPORT_SVC,
         "ApproveSupportAccess",
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
         IdempotencyLevel::Unknown,
@@ -105,6 +115,16 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "operator:support",
         AuditClass::Mutation,
         RateClass::Interactive,
+        ConfirmClass::Consequence
+    ),
+    support_rpc!(
+        OPERATOR_SVC,
+        "RevokeBreakGlass",
+        "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
+        IdempotencyLevel::Unknown,
+        "operator:break_glass",
+        AuditClass::CriticalMutation,
+        RateClass::Critical,
         ConfirmClass::Consequence
     ),
     support_rpc!(

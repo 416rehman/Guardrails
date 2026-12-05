@@ -45,10 +45,12 @@ AllowDeviceReenrolment
 RequestSupportAccess
 ApproveBreakGlass
 EndSupportAccess
+RevokeBreakGlass
 ListSupportGrants
 GetOrganisationOverview
 ListOrganisationAuditEvents
 ListSupportAccess
+ListActiveSupportAccess
 ApproveSupportAccess
 DenySupportAccess
 RevokeSupportAccess

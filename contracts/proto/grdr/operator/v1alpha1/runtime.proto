@@ -402,6 +402,14 @@ service OperatorService {
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
+  // Ends a break-glass grant now: its approver or a security on-call operator.
+  rpc RevokeBreakGlass(RevokeBreakGlassRequest) returns (RevokeBreakGlassResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:break_glass";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
   // Lists support grants and the operator log of support access.
   rpc ListSupportGrants(ListSupportGrantsRequest) returns (ListSupportGrantsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;

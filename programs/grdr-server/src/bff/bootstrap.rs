@@ -78,6 +78,20 @@ pub(super) fn is_bootstrap_account(account: &Account) -> bool {
         && account.id.eq_ignore_ascii_case(BOOTSTRAP_PRINCIPAL_ID)
 }
 
+/// Whether the first operator account has been enrolled through the bootstrap token. A store
+/// that cannot be read counts as enrolled, so the shared operator token is refused, not trusted.
+pub(crate) fn first_operator_enrolled(bff: &Bff) -> bool {
+    bff.plane == BrowserPlane::Operator
+        && !matches!(
+            bff.kv.get::<Bootstrap>(bff.realm, SLOT),
+            Ok(None
+                | Some(Versioned {
+                    value: Bootstrap::Available { .. },
+                    ..
+                }))
+        )
+}
+
 pub(super) fn availability(bff: &Bff) -> Result<(bool, bool), Error> {
     if !bff.bootstrap_enabled || bff.plane != BrowserPlane::Operator {
         return Ok((false, false));

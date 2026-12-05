@@ -27,18 +27,22 @@ const STATE_LABEL: Record<SupportGrantState, string> = {
   pending: "Waiting for you",
   active: "Active",
   expired: "Ended",
+  lapsed: "Not answered",
   denied: "Declined",
   withdrawn: "Withdrawn",
   revoked: "Revoked",
+  unknown: "Unknown state",
 };
 
 const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral"> = {
   pending: "ask",
   active: "block",
   expired: "neutral",
+  lapsed: "neutral",
   denied: "neutral",
   withdrawn: "neutral",
   revoked: "neutral",
+  unknown: "neutral",
 };
 
 function kindLabel(grant: SupportGrant): string {
@@ -57,10 +61,22 @@ export function useSupportAccess() {
   });
 }
 
-/** Shown on every Console page while an operator can see this organisation's account information. */
+/** Active grants only, readable by everyone who can open the Console. */
+export function useActiveSupportAccess() {
+  return useQuery<SupportGrant[]>({
+    queryKey: consoleQueryKeys.activeSupportAccess(),
+    queryFn: () => api.listActiveSupportAccess(),
+    retry: false,
+  });
+}
+
+/**
+ * Shown on every Console page while an operator can see this organisation's account information.
+ * Everyone sees active access. People who can decide also see waiting requests.
+ */
 export function SupportAccessBanner({ onReview }: { onReview: () => void }) {
+  const { data: active = [] } = useActiveSupportAccess();
   const { data } = useSupportAccess();
-  const active = data?.grants.filter((grant) => grant.state === "active") ?? [];
   const pending = data?.grants.filter((grant) => grant.state === "pending" && grant.kind === "support") ?? [];
   const first = active[0];
   if (first) {
@@ -70,7 +86,7 @@ export function SupportAccessBanner({ onReview }: { onReview: () => void }) {
         role="status"
         collapsible={false}
         title={`${kindLabel(first)} is on: ${first.requested_by} can see this organisation's account information until ${formatTimestamp(first.expires_at)}.`}
-        description="Operator staff see settings, counts and the audit log, never session content."
+        description="Operator staff see counts and the audit log, never session content."
         endContent={<Button size="sm" label="Review" onClick={onReview} />}
       />
     );
@@ -161,7 +177,7 @@ export function SupportAccessSection() {
         <VStack gap={0}>
           <Heading level={2}>Support access</Heading>
           <Text size="sm" color="secondary">
-            The people who run this server ask here before they look at this organisation's account information. Access ends on its own and every look is in your audit log.
+            The people who run this server ask here before they look at this organisation's account information. Access ends on its own, and your audit log records what they read.
           </Text>
         </VStack>
 
@@ -203,6 +219,11 @@ export function SupportAccessSection() {
                         <Quoted text={grant.reason} />
                         {grant.approved_by && (
                           <Text size="sm" color="secondary">{`Approved by ${grant.approved_by}`}</Text>
+                        )}
+                        {grant.read_count > 0 && (
+                          <Text size="sm" color="secondary">
+                            {`Read ${grant.read_count === 1 ? "once" : `${grant.read_count} times`}, last ${formatTimestamp(grant.last_read_at)}`}
+                          </Text>
                         )}
                       </VStack>
                     </td>

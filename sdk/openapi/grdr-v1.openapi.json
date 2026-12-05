@@ -3534,6 +3534,13 @@
     },
     {
       "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
+      "method": "ListActiveSupportAccess",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.SupportAccessService",
       "method": "ApproveSupportAccess",
       "connectPath": "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
       "idempotency": "Unknown",

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_ports::{OrgId, SingleCtx, TenantCtx};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -18,7 +19,10 @@ type ProcessMap = BTreeMap<(String, String), String>;
 
 #[derive(Clone)]
 enum KvBackend {
-    Relational(Arc<EmbeddedStorage>),
+    Relational {
+        store: Arc<EmbeddedStorage>,
+        ctx: SingleCtx,
+    },
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
@@ -55,13 +59,19 @@ struct VersionOnly {
 pub struct DurableKv {
     backend: KvBackend,
     gate: Arc<tokio::sync::Mutex<()>>,
+    /// Makes writes in a namespace fail, to test what callers do when the store refuses a write.
+    #[cfg(test)]
+    failing: Arc<Mutex<Option<String>>>,
 }
 
 impl DurableKv {
     /// The memory storage backend keeps records in this process only, by design.
     pub(crate) fn new(storage: Option<Arc<EmbeddedStorage>>) -> Result<Self, CodedError> {
         let backend = match storage {
-            Some(store) => KvBackend::Relational(store),
+            Some(store) => KvBackend::Relational {
+                ctx: store.org_ctx.clone(),
+                store,
+            },
             None => KvBackend::Process {
                 map: Arc::new(Mutex::new(BTreeMap::new())),
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
@@ -70,12 +80,34 @@ impl DurableKv {
         Ok(Self {
             backend,
             gate: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            failing: Arc::new(Mutex::new(None)),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_writes_in(&self, namespace: Option<&str>) {
+        if let Ok(mut failing) = self.failing.lock() {
+            *failing = namespace.map(str::to_owned);
+        }
+    }
+
+    /// Records of the operator realm (D-70): rows keyed by the realm, never by an organisation,
+    /// so an organisation's export, restore or shred never carries them.
+    pub(crate) fn operator_realm(
+        storage: Option<Arc<EmbeddedStorage>>,
+    ) -> Result<Self, CodedError> {
+        let realm = OrgId::new(crate::bff::OPERATOR_TENANT)?;
+        let mut kv = Self::new(storage)?;
+        if let KvBackend::Relational { ctx, .. } = &mut kv.backend {
+            *ctx = SingleCtx::new(realm);
+        }
+        Ok(kv)
     }
 
     pub(crate) fn jobs_journal(&self) -> &grdr_jobs::SqliteJobJournal {
         match &self.backend {
-            KvBackend::Relational(store) => store.jobs(),
+            KvBackend::Relational { store, .. } => store.jobs(),
             KvBackend::Process { jobs, .. } => jobs,
         }
     }
@@ -100,7 +132,10 @@ impl DurableKv {
         key_prefix: &str,
     ) -> Result<Vec<(String, Versioned<T>)>, KvError> {
         let rows = match &self.backend {
-            KvBackend::Relational(store) => store.kv_list(namespace).map_err(KvError::Storage)?,
+            KvBackend::Relational { store, ctx } => store
+                .relational
+                .list_kv(&TenantCtx::Single(ctx.clone()), namespace)
+                .map_err(KvError::Storage)?,
             KvBackend::Process { map, .. } => {
                 let guard = lock_process(map)?;
                 guard
@@ -180,9 +215,10 @@ impl DurableKv {
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => {
-                store.kv_delete(namespace, key).map_err(KvError::Storage)
-            }
+            KvBackend::Relational { store, ctx } => store
+                .relational
+                .delete_kv(ctx, namespace, key)
+                .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => {
                 lock_process(map)?.remove(&(namespace.to_owned(), key.to_owned()));
                 Ok(())
@@ -213,7 +249,10 @@ impl DurableKv {
 
     fn get_raw(&self, namespace: &str, key: &str) -> Result<Option<String>, KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => store.kv_get(namespace, key).map_err(KvError::Storage),
+            KvBackend::Relational { store, ctx } => store
+                .relational
+                .get_kv(&TenantCtx::Single(ctx.clone()), namespace, key)
+                .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => Ok(lock_process(map)?
                 .get(&(namespace.to_owned(), key.to_owned()))
                 .cloned()),
@@ -227,9 +266,20 @@ impl DurableKv {
         expected: Option<&str>,
         raw: &str,
     ) -> Result<bool, KvError> {
+        #[cfg(test)]
+        if self
+            .failing
+            .lock()
+            .is_ok_and(|failing| failing.as_deref() == Some(namespace))
+        {
+            return Err(io_err(format!(
+                "test store refuses writes to `{namespace}`"
+            )));
+        }
         match &self.backend {
-            KvBackend::Relational(store) => store
-                .kv_put_if_unchanged(namespace, key, expected, raw)
+            KvBackend::Relational { store, ctx } => store
+                .relational
+                .put_kv_if_unchanged(ctx, namespace, key, expected, raw)
                 .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => {
                 let mut guard = lock_process(map)?;

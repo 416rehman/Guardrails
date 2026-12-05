@@ -641,7 +641,7 @@ async fn the_operator_bootstrap_credential_can_only_begin_first_passkey_enrollme
 }
 
 #[cfg(test)]
-mod security_audit_e2e {
+pub(super) mod security_audit_e2e {
     use std::collections::BTreeMap;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
@@ -732,14 +732,14 @@ mod security_audit_e2e {
             .to_owned()
     }
 
-    struct SoftPasskey {
+    pub(crate) struct SoftPasskey {
         cred_id: Vec<u8>,
         key: TestApproverKey,
         sign_count: u32,
     }
 
     impl SoftPasskey {
-        fn generate() -> Self {
+        pub(crate) fn generate() -> Self {
             let mut cred_id = vec![0_u8; 16];
             grdr_crypto::fill_random(&mut cred_id).unwrap();
             Self {
@@ -753,7 +753,12 @@ mod security_audit_e2e {
             B64_URL.encode(&self.cred_id)
         }
 
-        fn registration_json(&self, challenge_b64: &str, rp_id: &str, origin: &str) -> Value {
+        pub(crate) fn registration_json(
+            &self,
+            challenge_b64: &str,
+            rp_id: &str,
+            origin: &str,
+        ) -> Value {
             let pk = self.key.public_key();
             assert_eq!(pk.len(), 65);
             let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
@@ -799,7 +804,12 @@ mod security_audit_e2e {
             })
         }
 
-        fn assertion_json(&mut self, challenge_b64: &str, rp_id: &str, origin: &str) -> Value {
+        pub(crate) fn assertion_json(
+            &mut self,
+            challenge_b64: &str,
+            rp_id: &str,
+            origin: &str,
+        ) -> Value {
             self.sign_count = self.sign_count.saturating_add(1);
             let mut auth_data = Vec::new();
             auth_data.extend_from_slice(&sha256_digest(rp_id.as_bytes()));

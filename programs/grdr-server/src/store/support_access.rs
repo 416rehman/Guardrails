@@ -3,30 +3,22 @@
 
 //! Support access records (design/21 section 8): operator staff reach one organisation's
 //! metadata only through a time-limited grant that the organisation approved, or, when nobody in
-//! the organisation can answer, that a second operator opened as break-glass.
+//! the organisation can answer, that a second operator opened as break-glass. Grants belong to
+//! the operator realm and are stored there, keyed by organisation (D-70).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
+use grdr_model::CodedError;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
-use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::api::support_access::SupportGrant;
 use grdr_schema::limits::ServerOperatorLimits;
 use grdr_strings::sanitize_untrusted_text;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, OPERATOR_ADMIN_ID};
 use crate::connect_error::ApiError;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct SupportAccessState {
-    pub grants: Vec<SupportGrantRecord>,
-    /// Organisations that turned operator break-glass off; break-glass is allowed by default.
-    pub break_glass_off: BTreeSet<String>,
-    /// The operator realm's record of support access, newest first.
-    pub operator_log: Vec<AuditEntry>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,11 +43,26 @@ pub struct Approval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantLifecycle {
-    Pending,
+    /// Waiting for a decision until `until`; after that the request has lapsed.
+    Pending {
+        until: Timestamp,
+    },
     Active(Approval),
     Denied(Decision),
     Withdrawn(Decision),
-    Revoked { approval: Approval, ended: Decision },
+    Revoked {
+        approval: Approval,
+        ended: Decision,
+    },
+}
+
+/// Reads of one kind under a grant. Only the first is written to the audit logs; later ones
+/// raise the count, so reading cannot push other records out of a log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadTally {
+    pub count: u32,
+    pub first_at: Timestamp,
+    pub last_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +76,8 @@ pub struct SupportGrantRecord {
     pub requested_at: Timestamp,
     pub duration_hours: u32,
     pub lifecycle: GrantLifecycle,
+    #[serde(default)]
+    pub reads: BTreeMap<String, ReadTally>,
 }
 
 /// What a caller asked for, after validation.
@@ -92,7 +101,7 @@ impl GrantKind {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Support => "support",
             Self::BreakGlass => "break_glass",
@@ -116,13 +125,28 @@ impl SupportGrantRecord {
         }
     }
 
-    pub(crate) fn is_pending(&self) -> bool {
-        matches!(self.lifecycle, GrantLifecycle::Pending)
+    /// Whether the request still waits for a decision at `now`.
+    pub(crate) fn is_pending(&self, now: Timestamp) -> bool {
+        matches!(self.lifecycle, GrantLifecycle::Pending { until } if until > now)
+    }
+
+    pub(crate) fn approver(&self) -> Option<&str> {
+        match &self.lifecycle {
+            GrantLifecycle::Active(approval) | GrantLifecycle::Revoked { approval, .. } => {
+                Some(&approval.by)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_finished(&self, now: Timestamp) -> bool {
+        !self.is_pending(now) && self.live_approval(now).is_none()
     }
 
     fn state(&self, now: Timestamp) -> &'static str {
         match &self.lifecycle {
-            GrantLifecycle::Pending => "pending",
+            GrantLifecycle::Pending { until } if *until > now => "pending",
+            GrantLifecycle::Pending { .. } => "lapsed",
             GrantLifecycle::Active(approval) if approval.expires_at > now => "active",
             GrantLifecycle::Active(_) => "expired",
             GrantLifecycle::Denied(_) => "denied",
@@ -133,11 +157,16 @@ impl SupportGrantRecord {
 
     pub(crate) fn to_proto(&self, now: Timestamp) -> SupportGrant {
         let (approval, ended) = match &self.lifecycle {
-            GrantLifecycle::Pending => (None, None),
+            GrantLifecycle::Pending { .. } => (None, None),
             GrantLifecycle::Active(approval) => (Some(approval), None),
             GrantLifecycle::Denied(ended) | GrantLifecycle::Withdrawn(ended) => (None, Some(ended)),
             GrantLifecycle::Revoked { approval, ended } => (Some(approval), Some(ended)),
         };
+        let read_count = self
+            .reads
+            .values()
+            .fold(0u32, |sum, tally| sum.saturating_add(tally.count));
+        let last_read_at = self.reads.values().map(|tally| tally.last_at).max();
         SupportGrant {
             grant_id: self.id.clone(),
             org_id: self.org_id.clone(),
@@ -155,37 +184,16 @@ impl SupportGrantRecord {
             ended_by: ended.map(|e| e.by.clone()).unwrap_or_default(),
             ended_at: ended.map(|e| e.at.to_string()).unwrap_or_default(),
             duration_hours: self.duration_hours,
+            read_count,
+            last_read_at: last_read_at.map(|at| at.to_string()).unwrap_or_default(),
         }
-    }
-}
-
-impl SupportAccessState {
-    pub(crate) fn grant_mut(&mut self, id: &str) -> Result<&mut SupportGrantRecord, ApiError> {
-        self.grants
-            .iter_mut()
-            .find(|grant| grant.id == id)
-            .ok_or_else(not_found)
-    }
-
-    /// Keeps at most `limit` records, dropping the oldest grants that no longer give access.
-    pub(crate) fn bound(&mut self, limit: u32, now: Timestamp) {
-        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let mut excess = self.grants.len().saturating_sub(limit);
-        self.grants.retain(|grant| {
-            let finished = !grant.is_pending() && grant.live_approval(now).is_none();
-            if excess > 0 && finished {
-                excess = excess.saturating_sub(1);
-                return false;
-            }
-            true
-        });
-        self.operator_log.truncate(limit);
     }
 }
 
 /// Validates an operator's request against the deployment's support access limits.
 pub(crate) fn validate_request(
     limits: &ServerOperatorLimits,
+    served_org: &str,
     org_id: &str,
     kind: &str,
     ticket_ref: &str,
@@ -194,7 +202,7 @@ pub(crate) fn validate_request(
 ) -> Result<NewGrant, ApiError> {
     let kind = GrantKind::parse(kind)?;
     let org_id = org_id.trim();
-    if !crate::store::support_access_ops::organisation_exists(org_id) {
+    if org_id != served_org {
         return Err(ApiError::from_coded(CodedError::new(
             CODE_NOT_FOUND,
             "No organisation with that id is served here.",
@@ -268,15 +276,14 @@ pub(crate) fn require_named_operator(auth: &AuthContext) -> Result<(), ApiError>
     Ok(())
 }
 
-pub(crate) fn audit_entry(kind: &str, actor: &str, target: &str, summary: String) -> AuditEntry {
-    AuditEntry {
-        id: format!("aud_{}", Uuid::now_v7().simple()),
-        timestamp: Timestamp::now(),
-        kind: kind.to_owned(),
-        actor: actor.to_owned(),
-        summary,
-        target: target.to_owned(),
-    }
+pub(crate) fn add_hours(at: Timestamp, hours: u32) -> Result<Timestamp, ApiError> {
+    at.checked_add(SignedDuration::from_hours(i64::from(hours)))
+        .map_err(|_| {
+            conflict(
+                "The grant end time is out of range.",
+                "Ask for a shorter duration.",
+            )
+        })
 }
 
 pub(crate) fn new_grant_id() -> String {

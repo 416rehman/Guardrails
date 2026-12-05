@@ -77,6 +77,19 @@ pub(crate) fn resolve_console_principal(
         })
 }
 
+/// The shared `--operator-token` names no staff member, so it only bridges the time before the
+/// first operator account exists: once the bootstrap passkey is enrolled it is refused.
+pub(crate) fn shared_operator_token_retired(security: &ServerSecurityConfig, token: &str) -> bool {
+    security
+        .operator_token
+        .as_deref()
+        .is_some_and(|shared| constant_time_eq(token, shared))
+        && security
+            .bff
+            .as_deref()
+            .is_some_and(crate::bff::first_operator_enrolled)
+}
+
 pub(crate) fn resolve_operator_principal(
     security: &ServerSecurityConfig,
     token: &str,
