@@ -2,17 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Activity reads over the daemon's flight recorder, for the local console. One device's
-//! receipts answer the same reads as the server, with the same rows and Coverage; reads that
-//! need the fleet return `unavailable`.
+//! Activity reads over the daemon's flight recorder, for the local console. The daemon serves
+//! them through its local API (D-42), each over the receipts of the calling account only, with
+//! the same rows and Coverage as the server; reads that need the fleet return `unavailable`.
 
-use grdr_model::DecisionReceipt;
+use std::sync::OnceLock;
+
 use grdr_model::activity::{
-    ActivityError, ActivityRow, ActivitySource, Capability, EventDetail, RollupRow, ScanRequest,
-    TimeWindow, keep_in_sample, row_from_receipt,
+    ActivityContext, ActivityError, ActivityRow, ActivitySource, Capability, EventDetail,
+    ReadAudience, ReadPrivacy, RollupRow, ScanRequest, TimeWindow, keep_in_sample, read_encoded,
+    row_from_receipt,
 };
 use grdr_model::proto_conv::receipt_to_proto;
+use grdr_model::{DecisionReceipt, IdentityMode};
 use grdr_proto::common::{CouldNotLookReason, CoverageGap, RollupGrain, SessionSummary};
+use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
 use jiff::Timestamp;
 
 use crate::recorder::{FlightRecorderDb, RecordedEntry, RecorderError};
@@ -21,23 +25,61 @@ use crate::recorder::{FlightRecorderDb, RecordedEntry, RecorderError};
 pub const RECEIPT_KIND: &str = "receipt";
 const PAGE: usize = 2_000;
 const MS_PER_SEC: i64 = 1_000;
+/// The recorder indexes the second a record was written, which can trail the decision time it
+/// holds; reads widen the indexed range by this much and then filter on the decision time.
+const WRITE_SKEW_SECS: i64 = 2;
 
-/// An [`ActivitySource`] over one device's `recorder.db`.
+static LIMITS: OnceLock<Result<LimitsConfig, String>> = OnceLock::new();
+
+/// Runs one `ActivityService` read (`method` is its short name, `request` the encoded request)
+/// over the receipts the local account `owner` owns, and returns the encoded response. The
+/// person reads their own activity, so nothing is suppressed and their name is not hidden.
+pub fn read_for_account(
+    db: &FlightRecorderDb,
+    owner: &str,
+    method: &str,
+    request: &[u8],
+    now_ms: i64,
+) -> Result<Vec<u8>, ActivityError> {
+    let limits = LIMITS
+        .get_or_init(|| load_embedded_limits().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| ActivityError::source(format!("The read limits could not be loaded: {e}")))?;
+    let source = LocalActivitySource::for_account(db, owner)?;
+    let ctx = ActivityContext {
+        source: &source,
+        limits: &limits.activity,
+        filter_limits: &limits.filter,
+        privacy: ReadPrivacy {
+            identity_mode: IdentityMode::Named,
+            audience: ReadAudience::Owner,
+        },
+        now_ms,
+    };
+    read_encoded(&ctx, method, request)
+}
+
+/// An [`ActivitySource`] over the receipts one local account owns in `recorder.db`.
 pub struct LocalActivitySource<'a> {
     db: &'a FlightRecorderDb,
+    owner: &'a str,
 }
 
 fn recorder_error(err: RecorderError) -> ActivityError {
     ActivityError::source(format!("The local event store could not be read: {err}"))
 }
 
-/// Whole seconds covering a millisecond window, as the recorder indexes time.
+/// Indexed seconds covering a millisecond window, widened by the write skew.
 fn seconds(window: &TimeWindow) -> (i64, i64) {
-    let since = window.start_ms.div_euclid(MS_PER_SEC);
+    let since = window
+        .start_ms
+        .div_euclid(MS_PER_SEC)
+        .saturating_sub(WRITE_SKEW_SECS);
     let until = window
         .end_ms
         .saturating_sub(1)
         .div_euclid(MS_PER_SEC)
+        .saturating_add(WRITE_SKEW_SECS)
         .max(since);
     (since, until)
 }
@@ -49,32 +91,37 @@ fn time(unix_s: i64) -> String {
 }
 
 impl<'a> LocalActivitySource<'a> {
-    pub fn new(db: &'a FlightRecorderDb) -> Self {
-        Self { db }
+    /// The receipts `owner` (an account key the daemon derives from the caller's OS identity)
+    /// owns; an empty key owns nothing, so it is refused.
+    pub fn for_account(db: &'a FlightRecorderDb, owner: &'a str) -> Result<Self, ActivityError> {
+        if owner.is_empty() {
+            return Err(ActivityError::source(
+                "The local event store is read only for an identified account.",
+            ));
+        }
+        Ok(Self { db, owner })
     }
 
-    /// Calls `visit` with every receipt row in the window, oldest first, until it returns false.
-    fn each_row(
+    /// Calls `visit` with every receipt the owner holds, in pages of `(ts, id)` order, from the
+    /// indexed second range `(since, until)`, until it returns false.
+    fn each_receipt(
         &self,
-        window: &TimeWindow,
-        mut visit: impl FnMut(ActivityRow) -> bool,
+        (since, until): (i64, i64),
+        mut visit: impl FnMut(DecisionReceipt) -> bool,
     ) -> Result<(), ActivityError> {
-        let (since, until) = seconds(window);
         let mut after = (i64::MIN, i64::MIN);
         loop {
             let page = self
                 .db
-                .query_kind_after(RECEIPT_KIND, since, until, after, PAGE)
+                .query_owned_after(RECEIPT_KIND, self.owner, since, until, after, PAGE)
                 .map_err(recorder_error)?;
             let Some(last) = page.last() else {
                 return Ok(());
             };
             after = (last.ts_unix_s, last.id);
             let full = page.len() == PAGE;
-            for entry in &page {
-                if let Some(row) = decode(entry).filter(|r| window.contains(r.observed_ms))
-                    && !visit(row)
-                {
+            for receipt in page.iter().filter_map(decode_receipt) {
+                if !visit(receipt) {
                     return Ok(());
                 }
             }
@@ -89,18 +136,22 @@ fn decode_receipt(entry: &RecordedEntry) -> Option<DecisionReceipt> {
     serde_json::from_slice(&entry.payload).ok()
 }
 
-fn decode(entry: &RecordedEntry) -> Option<ActivityRow> {
-    decode_receipt(entry).map(|r| row_from_receipt(&r, None, false))
+/// The recorder holds signed receipts only, so a local row carries no turn, person or Finding
+/// link, and its template comes from the receipt's target (see the parity test).
+fn row(receipt: &DecisionReceipt) -> ActivityRow {
+    row_from_receipt(receipt, None, false)
 }
 
 impl ActivitySource for LocalActivitySource<'_> {
     fn scan(&self, req: &ScanRequest) -> Result<Vec<ActivityRow>, ActivityError> {
         let mut rows = Vec::new();
-        self.each_row(&req.window, |row| {
-            let scoped = req
-                .device_id
-                .as_deref()
-                .is_none_or(|d| row.event.device_id == d)
+        self.each_receipt(seconds(&req.window), |receipt| {
+            let row = row(&receipt);
+            let scoped = req.window.contains(row.observed_ms)
+                && req
+                    .device_id
+                    .as_deref()
+                    .is_none_or(|d| row.event.device_id == d)
                 && req
                     .session_id
                     .as_deref()
@@ -119,39 +170,24 @@ impl ActivitySource for LocalActivitySource<'_> {
     fn estimate(&self, req: &ScanRequest) -> Result<u64, ActivityError> {
         let (since, until) = seconds(&req.window);
         self.db
-            .count_kind(RECEIPT_KIND, since, until)
+            .count_owned(RECEIPT_KIND, self.owner, since, until)
             .map_err(recorder_error)
     }
 
     fn event(&self, event_id: &str) -> Result<Option<EventDetail>, ActivityError> {
-        let all = TimeWindow {
-            start_ms: 0,
-            end_ms: i64::MAX,
-        };
-        let (since, until) = seconds(&all);
-        let mut after = (i64::MIN, i64::MIN);
-        loop {
-            let page = self
-                .db
-                .query_kind_after(RECEIPT_KIND, since, until, after, PAGE)
-                .map_err(recorder_error)?;
-            let Some(last) = page.last() else {
-                return Ok(None);
-            };
-            after = (last.ts_unix_s, last.id);
-            for receipt in page.iter().filter_map(decode_receipt) {
-                let row = row_from_receipt(&receipt, None, false);
-                if row.event.event_id == event_id {
-                    return Ok(Some(EventDetail {
-                        row,
-                        receipt: Some(receipt_to_proto(&receipt)),
-                    }));
-                }
+        let mut found = None;
+        self.each_receipt((i64::MIN, i64::MAX), |receipt| {
+            let row = row(&receipt);
+            if row.event.event_id != event_id {
+                return true;
             }
-            if page.len() < PAGE {
-                return Ok(None);
-            }
-        }
+            found = Some(EventDetail {
+                row,
+                receipt: Some(receipt_to_proto(&receipt)),
+            });
+            false
+        })?;
+        Ok(found)
     }
 
     fn rollup_grains(&self) -> &[RollupGrain] {
@@ -164,7 +200,8 @@ impl ActivitySource for LocalActivitySource<'_> {
 
     /// Stretches the recorder dropped (a full cache or a missed write) inside the window.
     fn gaps(&self, window: &TimeWindow) -> Result<Vec<CoverageGap>, ActivityError> {
-        let (since, until) = seconds(window);
+        let since = window.start_ms.div_euclid(MS_PER_SEC);
+        let until = window.end_ms.saturating_sub(1).div_euclid(MS_PER_SEC);
         Ok(self
             .db
             .list_gaps()

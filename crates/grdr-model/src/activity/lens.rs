@@ -2,13 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_proto::api::activity::{ActivityScopeKind, Lens, LensWindow};
+use grdr_proto::common::Grouping;
 use jiff::Timestamp;
 
 use super::error::{
     ActivityError, CODE_ACTIVITY_CONTENT_REFUSED, CODE_ACTIVITY_INVALID_FILTER,
-    CODE_ACTIVITY_INVALID_LENS,
+    CODE_ACTIVITY_INVALID_LENS, CODE_ACTIVITY_PERSON_REFUSED,
 };
-use super::registry::{filter_specs, registry};
+use super::registry::{Registry, filter_specs, registry};
 use super::row::ActivityRow;
 use super::source::{ActivityContext, ScanRequest};
 use crate::aip_filter::{FilterError, FilterExpr, eval_filter, parse_filter};
@@ -40,6 +41,9 @@ pub struct ResolvedLens {
     pub filter: Option<FilterExpr>,
     /// Start of retained data; the part of the window before it could not be read.
     pub retention_floor_ms: i64,
+    /// True when the Lens narrows to one device, session or person, so every count it yields
+    /// is person-linked and small ones are suppressed.
+    pub pins_person: bool,
 }
 
 impl ResolvedLens {
@@ -74,12 +78,26 @@ impl ResolvedLens {
     }
 }
 
-fn mentions(expr: &FilterExpr, field: &str) -> bool {
+fn mentions_any(expr: &FilterExpr, pick: &dyn Fn(&str) -> bool) -> bool {
     match expr {
-        FilterExpr::And(a, b) | FilterExpr::Or(a, b) => mentions(a, field) || mentions(b, field),
-        FilterExpr::Not(inner) => mentions(inner, field),
-        FilterExpr::Compare { field: f, .. } => f == field,
+        FilterExpr::And(a, b) | FilterExpr::Or(a, b) => {
+            mentions_any(a, pick) || mentions_any(b, pick)
+        }
+        FilterExpr::Not(inner) => mentions_any(inner, pick),
+        FilterExpr::Compare { field, .. } => pick(field),
     }
+}
+
+fn mentions(expr: &FilterExpr, field: &str) -> bool {
+    mentions_any(expr, &|f| f == field)
+}
+
+/// True when the filter names a person field or a person-linked key.
+fn pins_person(reg: &Registry, expr: &FilterExpr) -> bool {
+    mentions_any(expr, &|f| {
+        reg.field(f)
+            .is_some_and(|spec| spec.person || spec.grouping == Grouping::PersonLinked)
+    })
 }
 
 fn drop_field_terms(expr: FilterExpr, field: &str) -> Option<FilterExpr> {
@@ -181,12 +199,26 @@ fn filter_error(err: FilterError) -> ActivityError {
     )
 }
 
-/// Parses a Lens filter over the registry's filterable fields.
+/// Parses a Lens filter over the registry's filterable fields, within the filter bounds. Where
+/// the organisation shows people as pseudonyms, a filter on a person field is refused here,
+/// before any data is read.
 pub(super) fn parse_lens_filter(
-    reg: &'static super::registry::Registry,
+    ctx: &ActivityContext<'_>,
     raw: &str,
 ) -> Result<Option<FilterExpr>, ActivityError> {
-    parse_filter(raw, &filter_specs(reg)).map_err(filter_error)
+    let reg = registry()?;
+    let filter = parse_filter(raw, &filter_specs(reg), ctx.filter_limits).map_err(filter_error)?;
+    if ctx.pseudonymous()
+        && let Some(expr) = &filter
+        && mentions_any(expr, &|f| reg.field(f).is_some_and(|spec| spec.person))
+    {
+        return Err(ActivityError::invalid(
+            CODE_ACTIVITY_PERSON_REFUSED,
+            "This organisation shows people as pseudonyms, so a filter cannot name a person.",
+            "Filter by device, session or agent instead.",
+        ));
+    }
+    Ok(filter)
 }
 
 /// Checks a Lens and fixes its window against the read time and retention.
@@ -210,14 +242,14 @@ pub fn resolve_lens(
         Some(ActivityScopeKind::Device(d)) => Some(d.device_id.clone()),
         Some(ActivityScopeKind::Organisation(_)) | None => None,
     };
-    let filter = parse_lens_filter(reg, lens.map_or("", |l| l.filter.as_str()))?;
+    let filter = parse_lens_filter(ctx, lens.map_or("", |l| l.filter.as_str()))?;
+    let pins_person = device_id.is_some() || filter.as_ref().is_some_and(|f| pins_person(reg, f));
     Ok(ResolvedLens {
         window,
         device_id,
         filter,
-        retention_floor_ms: ctx
-            .now_ms
-            .saturating_sub(secs_to_ms(ctx.limits.retention_secs)),
+        retention_floor_ms: ctx.retention_floor_ms(),
+        pins_person,
     })
 }
 

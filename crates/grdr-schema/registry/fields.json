@@ -2169,9 +2169,9 @@
       "message": "SavedView",
       "field": "search",
       "number": 4,
-      "data_class": "structural",
+      "data_class": "derived",
       "content_kind": null,
-      "commitment_class": "structural",
+      "commitment_class": "derived",
       "policy_readable": false,
       "sealable": false
     },

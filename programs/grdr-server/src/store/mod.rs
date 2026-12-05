@@ -8,6 +8,8 @@ mod connect;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
+#[cfg(test)]
+pub(crate) use decision_state::record_attempt_and_receipt;
 mod deployment_credentials;
 mod device_audit;
 pub(crate) mod device_credentials;
@@ -182,6 +184,7 @@ pub struct AppState {
     pub kv: kv::DurableKv,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
+    pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
 }
 
 impl AppState {
@@ -334,6 +337,7 @@ impl AppState {
             kv,
             tls_rotation: Arc::default(),
             activity_reads: Arc::default(),
+            tail_polls: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

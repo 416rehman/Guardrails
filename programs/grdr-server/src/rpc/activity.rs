@@ -8,6 +8,8 @@ use axum::response::Response;
 
 use std::collections::BTreeMap;
 
+use prost::Message;
+
 use grdr_model::QueryRequest;
 use grdr_model::activity::session_match_counts;
 use grdr_model::proto_conv::{
@@ -27,7 +29,8 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::rpc::activity_reads::read_activity;
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+    CollectionPageSpec, PageBinding, PageParams, page_collection_bound, revision_for_ctx, run_rpc,
+    run_rpc_ctx,
 };
 use crate::store::AppState;
 
@@ -46,7 +49,24 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                 }
                 None => None,
             };
-            let (paged, rev) = page_collection_ctx(
+            // A Lens with a relative window answers differently as time passes with no new
+            // session, so the ETag follows the answer, and page tokens stay with their Lens.
+            let lens_digest = req
+                .lens
+                .as_ref()
+                .map(|l| grdr_crypto::sha256_hex(&l.encode_to_vec()))
+                .unwrap_or_default();
+            let answer_digest = lens
+                .as_ref()
+                .map(|(counts, coverage)| {
+                    let mut material = coverage.encode_to_vec();
+                    for (id, count) in counts {
+                        material.extend_from_slice(format!("{id}\0{count}\0").as_bytes());
+                    }
+                    grdr_crypto::sha256_hex(&material)
+                })
+                .unwrap_or_default();
+            let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
                 sessions,
@@ -62,6 +82,10 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                     allowed_filters: SESSION_FILTERS,
                     allowed_sort: SESSION_SORT,
                     default_order: SESSION_DEFAULT_ORDER,
+                },
+                PageBinding {
+                    token: &lens_digest,
+                    etag: &answer_digest,
                 },
             )?;
             Ok((
@@ -97,10 +121,8 @@ async fn session_matches(
     auth: &AuthContext,
     lens: &Lens,
 ) -> Result<(BTreeMap<String, u64>, Coverage), ApiError> {
-    read_activity(state, &auth.tenant_id, |ctx| {
-        session_match_counts(ctx, lens)
-    })
-    .await
+    let lens = lens.clone();
+    read_activity(state, auth, move |ctx| session_match_counts(ctx, &lens)).await
 }
 
 pub async fn get_session(State(state): State<AppState>, request: Request<Body>) -> Response {

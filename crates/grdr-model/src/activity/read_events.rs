@@ -15,7 +15,9 @@ use super::error::{
     ActivityError, ActivityErrorKind, CODE_ACTIVITY_CONTENT_GRANT, CODE_ACTIVITY_INVALID_FIELD,
 };
 use super::lens::{TimeWindow, cursor_time, resolve_lens};
-use super::plan::{FieldUse, bounded, check_field_use, coverage, revision, sample_rate};
+use super::plan::{
+    FieldUse, bounded, check_field_use, check_size, coverage, revision, sample_rate,
+};
 use super::row::{ActivityRow, wire_value};
 use super::source::{ActivityContext, ScanRequest, sample_weight};
 
@@ -72,6 +74,7 @@ pub fn search_events(
         ctx.limits.page_size_default,
         ctx.limits.page_size_max,
     );
+    check_size(ctx, ctx.source.estimate(&lens.scan(1))?)?;
     let mut rows: Vec<ActivityRow> = ctx
         .source
         .scan(&lens.scan(1))?
@@ -115,7 +118,7 @@ pub fn search_events(
     let page: Vec<&ActivityRow> = rows.iter().skip(start).take(page_size).collect();
     let more = rows.len() > start.saturating_add(page.len());
     Ok(SearchEventsResponse {
-        events: page.iter().map(|r| r.public_event()).collect(),
+        events: page.iter().map(|r| ctx.present(r)).collect(),
         next: more.then(|| page.last().map(|r| cursor(r))).flatten(),
         total_size_estimate: total,
         coverage: Some(coverage(ctx, &lens, 1, CoverageSource::Raw)?),
@@ -128,14 +131,9 @@ pub(super) fn session_rows(
     ctx: &ActivityContext<'_>,
     session_id: &str,
 ) -> Result<Vec<ActivityRow>, ActivityError> {
-    let floor = ctx.now_ms.saturating_sub(
-        i64::try_from(ctx.limits.retention_secs)
-            .unwrap_or(i64::MAX)
-            .saturating_mul(1_000),
-    );
     let mut rows = ctx.source.scan(&ScanRequest {
         window: TimeWindow {
-            start_ms: floor,
+            start_ms: ctx.retention_floor_ms(),
             end_ms: i64::MAX,
         },
         device_id: None,
@@ -164,6 +162,7 @@ pub fn get_event(
     let detail = ctx
         .source
         .event(&req.id)?
+        .filter(|d| d.row.observed_ms >= ctx.retention_floor_ms())
         .ok_or_else(|| ActivityError::not_found("event"))?;
     let siblings = session_rows(ctx, &detail.row.event.session_id)?;
     let at = siblings
@@ -175,7 +174,7 @@ pub fn get_event(
             .unwrap_or_default()
     };
     let (event, receipt) = if req.include_content {
-        (detail.row.event.clone(), detail.receipt)
+        (ctx.present_with_content(&detail.row, true), detail.receipt)
     } else {
         // The receipt names the target and the reason too; without a grant both stay sealed.
         let receipt = detail.receipt.map(|r| PbReceipt {
@@ -183,7 +182,7 @@ pub fn get_event(
             reason: String::new(),
             ..r
         });
-        (detail.row.public_event(), receipt)
+        (ctx.present(&detail.row), receipt)
     };
     Ok(GetEventResponse {
         event: Some(event),
@@ -200,6 +199,7 @@ pub fn tail_events(
     req: &TailEventsRequest,
 ) -> Result<TailEventsResponse, ActivityError> {
     let lens = resolve_lens(req.lens.as_ref(), ctx)?;
+    check_size(ctx, ctx.source.estimate(&lens.scan(1))?)?;
     let rows: Vec<ActivityRow> = ctx
         .source
         .scan(&lens.scan(1))?

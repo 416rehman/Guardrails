@@ -4,6 +4,7 @@
 use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
+use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
@@ -487,6 +488,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     ("cli", &["lineage_query_timeout_ms"]),
     (ACTIVITY_SECTION, ACTIVITY_KEYS),
+    (FILTER_SECTION, FILTER_KEYS),
     ("broker", &["max_worker_threads"]),
     (
         "broker.circuit_breaker",

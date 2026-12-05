@@ -65,7 +65,11 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
     }
     if guard.receipts.len() > MAX_RETAINED_EVENTS {
         let drop_count = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        guard.receipts.drain(..drop_count);
+        let horizon = &mut guard.retained;
+        for dropped in guard.receipts.drain(..drop_count) {
+            horizon.dropped_receipts = horizon.dropped_receipts.saturating_add(1);
+            horizon.dropped_through = horizon.dropped_through.max(Some(dropped.decided_at));
+        }
     }
     if guard.audit.len() > MAX_RETAINED_EVENTS {
         guard.audit.truncate(MAX_RETAINED_EVENTS);

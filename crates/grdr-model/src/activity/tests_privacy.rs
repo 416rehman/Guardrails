@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Privacy, retention and Coverage invariants of the engine: pseudonymous organisations, small
+//! groups, the store's own horizon and hostile filters.
+
+#![allow(clippy::arithmetic_side_effects, clippy::get_unwrap)]
+
+use grdr_proto::api::activity::{
+    AggregateEventsRequest, GetEventRequest, GetFacetCountsRequest, GetSessionSummaryRequest, Lens,
+    LensWindow, ListSessionEventsRequest, SearchEventsRequest, TailEventsRequest, TimeRange,
+};
+use grdr_proto::common::{CouldNotLookReason, CoverageState};
+use jiff::Timestamp;
+
+use super::tests::{MemSource, NOW_MS, hour_lens, limits, org_ctx, receipt, seeded};
+use super::*;
+use crate::{IdentityMode, Verdict};
+
+fn pseudonymous<'a>(
+    src: &'a MemSource,
+    lim: &'a grdr_schema::limits::ActivityLimits,
+) -> ActivityContext<'a> {
+    ActivityContext {
+        privacy: ReadPrivacy {
+            identity_mode: IdentityMode::Pseudonymous,
+            audience: ReadAudience::Organisation,
+        },
+        ..org_ctx(src, lim)
+    }
+}
+
+#[test]
+fn pseudonymous_organisations_never_see_or_filter_a_person_identifier() {
+    let src = MemSource::new(seeded(6, 2, 1, 1));
+    let lim = limits();
+    let ctx = pseudonymous(&src, &lim);
+
+    let schema = activity_schema(lim.retention_secs, IdentityMode::Pseudonymous).unwrap();
+    assert!(
+        schema
+            .fields
+            .iter()
+            .all(|f| f.name != "user_id" && f.name != "user_display"),
+        "person fields leave the published schema"
+    );
+    let named = activity_schema(lim.retention_secs, IdentityMode::Named).unwrap();
+    assert!(named.fields.iter().any(|f| f.name == "user_id"));
+
+    let filtered = SearchEventsRequest {
+        lens: Some(Lens {
+            filter: "user_id = \"usr_x\"".into(),
+            ..hour_lens()
+        }),
+        ..Default::default()
+    };
+    let err = search_events(&ctx, &filtered).unwrap_err();
+    assert_eq!(err.coded.code, CODE_ACTIVITY_PERSON_REFUSED);
+    let nested = SearchEventsRequest {
+        lens: Some(Lens {
+            filter: "verdict = deny OR NOT (user_id = \"usr_x\")".into(),
+            ..hour_lens()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        search_events(&ctx, &nested).unwrap_err().coded.code,
+        CODE_ACTIVITY_PERSON_REFUSED
+    );
+    let in_session = ListSessionEventsRequest {
+        id: "ses_1".into(),
+        lens: Some(Lens {
+            filter: "user_id = \"usr_x\"".into(),
+            ..Lens::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        list_session_events(&ctx, &in_session)
+            .unwrap_err()
+            .coded
+            .code,
+        CODE_ACTIVITY_PERSON_REFUSED
+    );
+    assert_eq!(src.scans.get(), 0, "refused before any data is read");
+
+    let page = search_events(
+        &ctx,
+        &SearchEventsRequest {
+            lens: Some(hour_lens()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!page.events.is_empty());
+    assert!(page.events.iter().all(|e| e.user_id.is_empty()));
+    let id = page.events[0].event_id.clone();
+    let event = get_event(
+        &ctx,
+        &GetEventRequest {
+            id,
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    assert!(event.event.unwrap().user_id.is_empty());
+    let session = list_session_events(
+        &ctx,
+        &ListSessionEventsRequest {
+            id: "ses_1".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(session.events.iter().all(|e| e.user_id.is_empty()));
+    let summary =
+        get_session_summary(&ctx, &GetSessionSummaryRequest { id: "ses_1".into() }).unwrap();
+    assert_eq!(summary.session.unwrap().user_id, None);
+
+    let named_ctx = org_ctx(&src, &lim);
+    let named_page = search_events(
+        &named_ctx,
+        &SearchEventsRequest {
+            lens: Some(hour_lens()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(named_page.events.iter().all(|e| !e.user_id.is_empty()));
+}
+
+/// A row on `device` that survives sampling at `rate`, so it carries a weight of `rate`.
+fn sampled_row(device: &str, rate: u32) -> ActivityRow {
+    (900_000..)
+        .map(|i| row_from_receipt(&receipt(i, Verdict::Allow, None, device), None, false))
+        .find(|r| keep_in_sample(r, rate))
+        .map(|mut r| {
+            r.observed_ms = NOW_MS - 1_000;
+            r
+        })
+        .unwrap()
+}
+
+#[test]
+fn suppression_tests_the_events_read_not_their_sampled_weight() {
+    let mut rows = seeded(20_000, 0, 0, 0);
+    let rate = 11;
+    rows.push(sampled_row("dev_rare", rate));
+    let src = MemSource::new(rows);
+    let mut lim = limits();
+    lim.interactive_scan_rows = 2_000;
+    let ctx = org_ctx(&src, &lim);
+    let resp = get_facet_counts(
+        &ctx,
+        &GetFacetCountsRequest {
+            lens: Some(hour_lens()),
+            facets: vec!["device_id".into()],
+            top_k: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        resp.coverage.unwrap().state,
+        Some(CoverageState::Sampled(s)) if s.rate == rate
+    ));
+    let rare = resp.facets[0]
+        .values
+        .iter()
+        .find(|v| v.value == "dev_rare")
+        .unwrap();
+    assert!(
+        rare.suppressed,
+        "one event weighted to {rate} is still one event"
+    );
+    assert_eq!(rare.count, 0);
+}
+
+#[test]
+fn a_suppressed_facet_value_cannot_be_recovered_by_differencing() {
+    let mut rows = seeded(40, 0, 0, 0);
+    for r in rows.iter_mut().take(2) {
+        r.event.device_id = "dev_rare".into();
+    }
+    let src = MemSource::new(rows);
+    let lim = limits();
+    let ctx = org_ctx(&src, &lim);
+    let resp = get_facet_counts(
+        &ctx,
+        &GetFacetCountsRequest {
+            lens: Some(hour_lens()),
+            facets: vec!["device_id".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let facet = &resp.facets[0];
+    let shown: u64 = facet.values.iter().map(|v| v.count).sum();
+    assert_eq!(
+        shown + facet.other_count,
+        40,
+        "other_count holds the suppressed values"
+    );
+    assert!(facet.other_count >= u64::from(lim.small_group_min));
+    let total = aggregate_events(
+        &ctx,
+        &AggregateEventsRequest {
+            lens: Some(hour_lens()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let all = total.totals[0].values[0].value;
+    assert!(all - shown >= u64::from(lim.small_group_min));
+}
+
+#[test]
+fn a_lens_pinned_to_a_session_suppresses_small_counts_except_for_their_owner() {
+    let src = MemSource::new(seeded(30, 2, 1, 0));
+    let lim = limits();
+    let req = GetFacetCountsRequest {
+        lens: Some(Lens {
+            filter: "session_id = ses_2".into(),
+            ..hour_lens()
+        }),
+        facets: vec!["verdict".into()],
+        ..Default::default()
+    };
+    let org = get_facet_counts(&org_ctx(&src, &lim), &req).unwrap();
+    assert!(org.facets[0].values.iter().any(|v| v.suppressed));
+    let owner = ActivityContext {
+        privacy: ReadPrivacy {
+            identity_mode: IdentityMode::Named,
+            audience: ReadAudience::Owner,
+        },
+        ..org_ctx(&src, &lim)
+    };
+    let own = get_facet_counts(&owner, &req).unwrap();
+    assert!(own.facets[0].values.iter().all(|v| !v.suppressed));
+}
+
+#[test]
+fn events_older_than_retention_are_not_returned_by_identifier() {
+    let mut row = seeded(1, 0, 0, 0).remove(0);
+    let lim = limits();
+    row.observed_ms = NOW_MS - i64::try_from(lim.retention_secs).unwrap() * 1_000 - 1;
+    let id = row.event.event_id.clone();
+    let src = MemSource::new(vec![row]);
+    let err = get_event(
+        &org_ctx(&src, &lim),
+        &GetEventRequest {
+            id,
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ActivityErrorKind::NotFound);
+}
+
+#[test]
+fn search_and_tail_are_refused_above_the_size_threshold() {
+    let src = MemSource::new(seeded(3_000, 0, 0, 0));
+    let mut lim = limits();
+    lim.interactive_scan_rows = 1_000;
+    lim.background_threshold_rows = 2_000;
+    let ctx = org_ctx(&src, &lim);
+    let search = search_events(
+        &ctx,
+        &SearchEventsRequest {
+            lens: Some(hour_lens()),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(search.coded.code, CODE_ACTIVITY_TOO_LARGE);
+    let tail = tail_events(
+        &ctx,
+        &TailEventsRequest {
+            lens: Some(hour_lens()),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(tail.coded.code, CODE_ACTIVITY_TOO_LARGE);
+    assert_eq!(src.scans.get(), 0);
+}
+
+#[test]
+fn hostile_lens_filters_are_refused_before_any_read() {
+    let src = MemSource::new(seeded(5, 0, 0, 0));
+    let lim = limits();
+    let ctx = org_ctx(&src, &lim);
+    for filter in [
+        format!("{}verdict = deny{}", "(".repeat(20_000), ")".repeat(20_000)),
+        format!("{}verdict = deny{}", "(".repeat(40), ")".repeat(40)),
+        format!("{}verdict = deny", "NOT ".repeat(40)),
+    ] {
+        let err = search_events(
+            &ctx,
+            &SearchEventsRequest {
+                lens: Some(Lens {
+                    filter,
+                    ..hour_lens()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.coded.code, CODE_ACTIVITY_INVALID_FILTER);
+    }
+    assert_eq!(src.scans.get(), 0);
+}
+
+fn snapshot(
+    receipts: &[crate::DecisionReceipt],
+    dropped_through: Option<Timestamp>,
+) -> SnapshotSource {
+    SnapshotSource::new(&SnapshotRecords {
+        receipts,
+        attempts: &[],
+        findings: &[],
+        sessions: &[],
+        revision: 1,
+        dropped_through,
+    })
+}
+
+#[test]
+fn a_store_that_dropped_events_never_reports_the_window_complete() {
+    let receipts: Vec<_> = (0..20)
+        .map(|i| receipt(i, Verdict::Allow, None, "dev_0"))
+        .collect();
+    let lim = limits();
+    let read = |source: &SnapshotSource, lens: Lens| {
+        search_events(
+            &org_ctx(source, &lim),
+            &SearchEventsRequest {
+                lens: Some(lens),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .coverage
+        .unwrap()
+    };
+    let whole = snapshot(&receipts, None);
+    assert!(matches!(
+        read(&whole, hour_lens()).state,
+        Some(CoverageState::Complete(_))
+    ));
+
+    let through = receipts[4].decided_at;
+    let trimmed = snapshot(&receipts[5..], Some(through));
+    let cov = read(&trimmed, hour_lens());
+    assert!(matches!(cov.state, Some(CoverageState::Partial(_))));
+    let gap = cov.gaps.first().unwrap();
+    assert_eq!(gap.reason, CouldNotLookReason::Retention as i32);
+    assert!(gap.end_time.parse::<Timestamp>().unwrap() > through);
+
+    let ts = |t: Timestamp| t.to_string();
+    let before = Lens {
+        window: Some(LensWindow::TimeRange(TimeRange {
+            start_time: ts(receipts[0].decided_at),
+            end_time: ts(through),
+        })),
+        ..Lens::default()
+    };
+    assert!(matches!(
+        read(&trimmed, before).state,
+        Some(CoverageState::CouldNotLook(_))
+    ));
+}

@@ -2,9 +2,12 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! `ActivityService`: every read runs the shared engine in `grdr_model::activity` over this
-//! server's records.
+//! server's records for the caller's organisation, on a blocking worker so a long scan never
+//! stalls the async runtime.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -17,15 +20,23 @@ use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use grdr_model::CodedError;
 use grdr_model::activity::{
     self, ActivityContext, ActivityError, ActivityErrorKind, CODE_ACTIVITY_BUSY,
+    CODE_ACTIVITY_INVALID_LENS, CODE_ACTIVITY_SOURCE, ReadAudience, ReadPrivacy,
 };
-use grdr_proto::common::ErrorClass;
+use grdr_ports::{OrgId, SingleCtx};
+use grdr_proto::common::{AuditClass, ErrorClass, find_method};
 
+use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
 use crate::store::activity_reads::ActivityReadPermit;
+
+/// Audit kind of a read that returns events, sessions or people.
+const AUDIT_ACCESS: &str = "audit.access";
+const TAIL_METHOD: &str = "/grdr.api.activity.v1alpha1.ActivityService/TailEvents";
 
 fn activity_error(err: ActivityError) -> ApiError {
     let (code, reason, class) = match err.kind {
@@ -67,10 +78,13 @@ fn activity_error(err: ActivityError) -> ApiError {
     })
 }
 
-fn admit_read(state: &AppState, tenant: &str) -> Result<ActivityReadPermit, ApiError> {
+fn admit_read(state: &AppState, tenant: &SingleCtx) -> Result<ActivityReadPermit, ApiError> {
     state
         .activity_reads
-        .admit(tenant, state.limits.activity.concurrent_reads_per_org)
+        .admit(
+            tenant.organisation_id().as_str(),
+            state.limits.activity.concurrent_reads_per_org,
+        )
         .ok_or_else(|| {
             activity_error(ActivityError::new(
                 ActivityErrorKind::ResourceExhausted,
@@ -79,6 +93,62 @@ fn admit_read(state: &AppState, tenant: &str) -> Result<ActivityReadPermit, ApiE
                 "Retry when a running read finishes.",
             ))
         })
+}
+
+/// The caller's organisation, which every Activity read is scoped to.
+fn tenant_ctx(auth: &AuthContext) -> Result<SingleCtx, ApiError> {
+    OrgId::new(auth.tenant_id.as_str())
+        .map(SingleCtx::new)
+        .map_err(|_| {
+            activity_error(ActivityError::invalid(
+                CODE_ACTIVITY_INVALID_LENS,
+                "The caller names no organisation.",
+                "Sign in to an organisation before reading Activity.",
+            ))
+        })
+}
+
+/// Refuses a tail poll that comes sooner than `[activity] tail_min_interval_ms` after the
+/// principal's previous one.
+fn admit_tail(state: &AppState, auth: &AuthContext) -> Result<(), ApiError> {
+    let interval = Duration::from_millis(u64::from(state.limits.activity.tail_min_interval_ms));
+    if state.tail_polls.admit(
+        &auth.tenant_id,
+        &auth.principal_id,
+        interval,
+        Instant::now(),
+    ) {
+        return Ok(());
+    }
+    Err(activity_error(ActivityError::new(
+        ActivityErrorKind::ResourceExhausted,
+        CODE_ACTIVITY_BUSY,
+        format!(
+            "Tail polls come at most once every {} ms.",
+            state.limits.activity.tail_min_interval_ms
+        ),
+        "Wait for the interval the last tail returned before polling again.",
+    )))
+}
+
+/// Records who read events, sessions or people, for the methods the descriptor marks as
+/// sensitive reads. The filter is not recorded: it may name a person.
+async fn audit_access(state: &AppState, auth: &AuthContext, method: &str) -> Result<(), ApiError> {
+    let Some(desc) = find_method(method) else {
+        return Ok(());
+    };
+    if desc.audit != AuditClass::SensitiveRead {
+        return Ok(());
+    }
+    state
+        .audit_endpoint(
+            AUDIT_ACCESS,
+            &auth.principal_id,
+            desc.method,
+            &format!("Read Activity with {}", desc.method),
+        )
+        .await
+        .map_err(ApiError::from_coded)
 }
 
 async fn serve<Req, Resp, F>(
@@ -90,30 +160,55 @@ async fn serve<Req, Resp, F>(
 where
     Req: Message + DeserializeOwned + Default,
     Resp: Message + Serialize,
+    Req: Send + 'static,
+    Resp: Send + 'static,
     F: Fn(&ActivityContext<'_>, &Req) -> Result<Resp, ActivityError> + Send + 'static,
 {
     run_rpc_ctx(method, state, request, |state, auth, req: Req| async move {
-        let resp = read_activity(&state, &auth.tenant_id, |ctx| read(ctx, &req)).await?;
+        if method == TAIL_METHOD {
+            admit_tail(&state, &auth)?;
+        }
+        let resp = read_activity(&state, &auth, move |ctx| read(ctx, &req)).await?;
+        audit_access(&state, &auth, method).await?;
         Ok((resp, None))
     })
     .await
 }
 
-/// Runs `read` over a snapshot of this server's records, under the organisation's
-/// concurrency limit.
-pub(crate) async fn read_activity<T>(
+/// Runs `read` over this server's records for the caller's organisation, under the
+/// organisation's concurrency limit, on a blocking worker.
+pub(crate) async fn read_activity<T: Send + 'static>(
     state: &AppState,
-    tenant: &str,
-    read: impl FnOnce(&ActivityContext<'_>) -> Result<T, ActivityError>,
+    auth: &AuthContext,
+    read: impl FnOnce(&ActivityContext<'_>) -> Result<T, ActivityError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let _permit = admit_read(state, tenant)?;
-    let source = state.activity_snapshot().await;
-    let ctx = ActivityContext {
-        source: &source,
-        limits: &state.limits.activity,
-        now_ms: Timestamp::now().as_millisecond(),
-    };
-    read(&ctx).map_err(activity_error)
+    let tenant = tenant_ctx(auth)?;
+    let _permit = admit_read(state, &tenant)?;
+    let org = state.org_activity(&tenant).await;
+    let limits = Arc::clone(&state.limits);
+    let now_ms = Timestamp::now().as_millisecond();
+    tokio::task::spawn_blocking(move || {
+        let ctx = ActivityContext {
+            source: &org.source,
+            limits: &limits.activity,
+            filter_limits: &limits.filter,
+            privacy: ReadPrivacy {
+                identity_mode: org.identity_mode,
+                audience: ReadAudience::Organisation,
+            },
+            now_ms,
+        };
+        read(&ctx)
+    })
+    .await
+    .map_err(|_| {
+        ApiError::from_coded(CodedError::new(
+            CODE_ACTIVITY_SOURCE,
+            "The Activity read stopped before it finished.",
+            "Retry the read.",
+        ))
+    })?
+    .map_err(activity_error)
 }
 
 macro_rules! activity_rpc {
@@ -151,8 +246,10 @@ pub async fn get_activity_schema(
         state,
         request,
         |state, _auth, _req: grdr_proto::api::activity::GetActivitySchemaRequest| async move {
-            let resp = activity::activity_schema(state.limits.activity.retention_secs)
-                .map_err(activity_error)?;
+            let identity_mode = state.inner.read().await.privacy.identity_mode;
+            let resp =
+                activity::activity_schema(state.limits.activity.retention_secs, identity_mode)
+                    .map_err(activity_error)?;
             Ok((resp, None))
         },
     )
@@ -224,3 +321,7 @@ pub(crate) fn routes() -> Router<AppState> {
 #[cfg(test)]
 #[path = "activity_reads_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "activity_access_tests.rs"]
+mod access_tests;

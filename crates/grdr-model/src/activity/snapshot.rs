@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_proto::common::{CoverageGap, RollupGrain, SessionSummary};
+use grdr_proto::common::{CouldNotLookReason, CoverageGap, RollupGrain, SessionSummary};
+use jiff::Timestamp;
 
 use super::error::ActivityError;
 use super::lens::TimeWindow;
@@ -20,7 +21,11 @@ pub struct SnapshotRecords<'a> {
     pub attempts: &'a [ActionAttempt],
     pub findings: &'a [Finding],
     pub sessions: &'a [crate::SessionSummary],
+    /// Monotonic count of every record the store has taken in, including dropped ones.
     pub revision: u64,
+    /// Newest decision time among receipts the store no longer holds; events at or before it
+    /// may be missing, so reads over that stretch report a gap.
+    pub dropped_through: Option<Timestamp>,
 }
 
 /// Activity rows read from records already in memory, ordered by `(time, event_id)`.
@@ -29,6 +34,13 @@ pub struct SnapshotSource {
     receipts: BTreeMap<String, DecisionReceipt>,
     sessions: BTreeMap<String, SessionSummary>,
     revision: u64,
+    dropped_through_ms: Option<i64>,
+}
+
+fn rfc3339(ms: i64) -> String {
+    Timestamp::from_millisecond(ms)
+        .map(|t| t.to_string())
+        .unwrap_or_default()
 }
 
 /// A Finding links an event of its session when it names the event's rule, or, with no
@@ -80,6 +92,7 @@ impl SnapshotSource {
                 .map(|s| (s.id.clone(), session_to_proto(s)))
                 .collect(),
             revision: records.revision,
+            dropped_through_ms: records.dropped_through.map(|t| t.as_millisecond()),
         }
     }
 
@@ -136,8 +149,20 @@ impl ActivitySource for SnapshotSource {
         Ok(Vec::new())
     }
 
-    fn gaps(&self, _: &TimeWindow) -> Result<Vec<CoverageGap>, ActivityError> {
-        Ok(Vec::new())
+    /// The stretch up to the newest dropped receipt: the store may no longer hold its events.
+    fn gaps(&self, window: &TimeWindow) -> Result<Vec<CoverageGap>, ActivityError> {
+        let Some(through) = self.dropped_through_ms else {
+            return Ok(Vec::new());
+        };
+        if window.start_ms > through {
+            return Ok(Vec::new());
+        }
+        Ok(vec![CoverageGap {
+            start_time: rfc3339(window.start_ms),
+            end_time: rfc3339(through.saturating_add(1).min(window.end_ms)),
+            reason: CouldNotLookReason::Retention as i32,
+            missing_events: 0,
+        }])
     }
 
     fn lagging_after_ms(&self) -> Option<i64> {

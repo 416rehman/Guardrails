@@ -63,7 +63,7 @@ impl ActivityRow {
     }
 
     /// The event without content fields, as every list and aggregate returns it.
-    pub fn public_event(&self) -> ActivityEvent {
+    pub(super) fn public_event(&self) -> ActivityEvent {
         ActivityEvent {
             target: String::new(),
             reason: String::new(),

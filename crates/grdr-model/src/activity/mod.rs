@@ -4,6 +4,7 @@
 //! Activity reads: one engine answers every read over an
 //! [`ActivitySource`], so the server and the local console give the same rows and Coverage.
 
+mod encoded;
 mod error;
 mod lens;
 mod plan;
@@ -17,6 +18,7 @@ mod snapshot;
 mod source;
 mod template;
 
+pub use encoded::read_encoded;
 pub use error::{
     ActivityError, ActivityErrorKind, CODE_ACTIVITY_BUSY, CODE_ACTIVITY_CONTENT_GRANT,
     CODE_ACTIVITY_CONTENT_REFUSED, CODE_ACTIVITY_INVALID_FIELD, CODE_ACTIVITY_INVALID_FILTER,
@@ -33,10 +35,12 @@ pub use registry::{RegistryField, activity_schema, registry};
 pub use row::{ActivityRow, RowValue, row_from_receipt};
 pub use snapshot::{SnapshotRecords, SnapshotSource};
 pub use source::{
-    ActivityContext, ActivitySource, Capability, EventDetail, RollupRow, ScanRequest,
-    in_exact_stratum, keep_in_sample,
+    ActivityContext, ActivitySource, Capability, EventDetail, ReadAudience, ReadPrivacy, RollupRow,
+    ScanRequest, in_exact_stratum, keep_in_sample,
 };
 pub use template::target_template;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_privacy;

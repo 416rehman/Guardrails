@@ -2,24 +2,42 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! The server's snapshot source and the local recorder source answer the same Activity reads
-//! with the same rows and Coverage, or the local one says `unavailable`.
-#![allow(clippy::expect_used)]
+//! with the same rows and Coverage, or the local one says `unavailable`; and the local source
+//! only ever reads the calling account's receipts.
+#![allow(clippy::expect_used, clippy::indexing_slicing)]
 
-use grdr_model::DecisionReceipt;
 use grdr_model::activity::{
-    self, ActivityContext, ActivityErrorKind, SnapshotRecords, SnapshotSource,
+    self, ActivityContext, ActivityErrorKind, ActivitySource, ReadAudience, ReadPrivacy,
+    SnapshotRecords, SnapshotSource,
 };
+use grdr_model::{ActionAttempt, DecisionReceipt, IdentityMode};
 use grdr_proto::api::activity::{
-    AggregateBucketing, AggregateEventsRequest, CompareEventsRequest, GetFacetCountsRequest,
-    GetSessionSummaryRequest, Lens, LensWindow, ListEventPatternsRequest, ListSessionEventsRequest,
-    SearchEventsRequest, SuggestValuesRequest, TimeRange,
+    AggregateBucketing, AggregateEventsRequest, CompareEventsRequest, GetEventRequest,
+    GetEventResponse, GetFacetCountsRequest, GetSessionSummaryRequest, Lens, LensWindow,
+    ListEventPatternsRequest, ListSessionEventsRequest, SearchEventsRequest, SearchEventsResponse,
+    SuggestValuesRequest, TimeRange,
 };
-use grdr_store_local::activity_local::{LocalActivitySource, RECEIPT_KIND};
+use grdr_schema::limits::LimitsConfig;
+use grdr_store_local::activity_local::{LocalActivitySource, RECEIPT_KIND, read_for_account};
 use grdr_store_local::recorder::FlightRecorderDb;
-use serde_json::Value;
+use prost::Message;
+use serde_json::{Value, json};
 
 const FIXTURE: &str = include_str!("fixtures/activity_parity_receipts.json");
 const NOW: &str = "2026-12-01T12:00:00Z";
+const ACCOUNT_A: &str = "uid=1000;sid=";
+const ACCOUNT_B: &str = "uid=1001;sid=";
+/// Fields only the server can fill, because the daemon's recorder keeps the signed receipt and
+/// not the attempt or the Finding: the turn, the person, the Finding link, and the template of
+/// the raw target (the local template comes from the receipt's target, which may be a
+/// fingerprint). Names are as the JSON encoding spells them.
+const SERVER_ONLY_FIELDS: &[&str] = &[
+    "turnIndex",
+    "userId",
+    "userDisplay",
+    "findingLinked",
+    "targetTemplate",
+];
 
 fn receipts() -> Vec<DecisionReceipt> {
     serde_json::from_str(FIXTURE).expect("parity fixture decodes")
@@ -33,11 +51,12 @@ fn recorder(receipts: &[DecisionReceipt]) -> (FlightRecorderDb, std::path::PathB
     ));
     let mut db = FlightRecorderDb::open(dir.join("recorder.db")).expect("open recorder");
     for r in receipts {
-        db.append_event(
+        db.append_owned_event(
             r.decided_at.as_second(),
             "decision",
             RECEIPT_KIND,
             "hashed-session",
+            ACCOUNT_A,
             &serde_json::to_vec(r).expect("encode"),
         )
         .expect("append");
@@ -65,35 +84,87 @@ fn lens(filter: &str) -> Lens {
     }
 }
 
-#[test]
-fn server_and_local_sources_give_the_same_rows_and_coverage() {
-    let receipts = receipts();
-    let snapshot = SnapshotSource::new(&SnapshotRecords {
-        receipts: &receipts,
-        attempts: &[],
+fn now_ms() -> i64 {
+    NOW.parse::<jiff::Timestamp>()
+        .expect("now")
+        .as_millisecond()
+}
+
+fn limits() -> LimitsConfig {
+    grdr_schema::limits::load_embedded_limits().expect("limits")
+}
+
+/// Both sides read as the organisation does, so suppression applies alike.
+fn ctx<'a>(source: &'a dyn ActivitySource, limits: &'a LimitsConfig) -> ActivityContext<'a> {
+    ActivityContext {
+        source,
+        limits: &limits.activity,
+        filter_limits: &limits.filter,
+        privacy: ReadPrivacy {
+            identity_mode: IdentityMode::Named,
+            audience: ReadAudience::Organisation,
+        },
+        now_ms: now_ms(),
+    }
+}
+
+fn snapshot(receipts: &[DecisionReceipt], attempts: &[ActionAttempt]) -> SnapshotSource {
+    SnapshotSource::new(&SnapshotRecords {
+        receipts,
+        attempts,
         findings: &[],
         sessions: &[],
         revision: 1,
-    });
+        dropped_through: None,
+    })
+}
+
+/// The attempt the server holds beside each receipt: a turn, a person and the raw target.
+fn attempts(receipts: &[DecisionReceipt]) -> Vec<ActionAttempt> {
+    receipts
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            serde_json::from_value(json!({
+                "id": r.attempt_id,
+                "session_id": r.session_id,
+                "device_id": r.device_id,
+                "device_name": "dev-local",
+                "agent_name": r.agent_name,
+                "action_class": r.action_class,
+                "control_point": r.control_point,
+                "target": format!("/srv/raw/{i}/{}", r.target),
+                "summary": "",
+                "timestamp": r.decided_at,
+                "user_id": "usr_parity",
+                "user_display": "Parity Person",
+                "turn_index": i % 4 + 1,
+            }))
+            .expect("attempt")
+        })
+        .collect()
+}
+
+fn without_server_only(mut resp: SearchEventsResponse) -> Value {
+    for event in &mut resp.events {
+        event.turn_index = 0;
+        event.user_id.clear();
+        event.user_display.clear();
+        event.finding_linked = false;
+        event.target_template.clear();
+    }
+    comparable(&resp)
+}
+
+#[test]
+fn server_and_local_sources_give_the_same_rows_and_coverage() {
+    let receipts = receipts();
+    let snapshot = snapshot(&receipts, &[]);
     let (db, dir) = recorder(&receipts);
-    let local = LocalActivitySource::new(&db);
-    let limits = grdr_schema::limits::load_embedded_limits()
-        .expect("limits")
-        .activity;
-    let now_ms = NOW
-        .parse::<jiff::Timestamp>()
-        .expect("now")
-        .as_millisecond();
-    let s = ActivityContext {
-        source: &snapshot,
-        limits: &limits,
-        now_ms,
-    };
-    let l = ActivityContext {
-        source: &local,
-        limits: &limits,
-        now_ms,
-    };
+    let local = LocalActivitySource::for_account(&db, ACCOUNT_A).expect("account");
+    let limits = limits();
+    let s = ctx(&snapshot, &limits);
+    let l = ctx(&local, &limits);
 
     let search = SearchEventsRequest {
         lens: Some(lens("verdict != allow OR watch_hit = true")),
@@ -185,5 +256,88 @@ fn server_and_local_sources_give_the_same_rows_and_coverage() {
     .map(|r| r.expect("json"))
     .collect::<String>();
     assert!(!body.contains("CANARY"), "captured content leaked: {body}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn server_rows_differ_from_local_rows_only_in_the_fields_the_recorder_cannot_hold() {
+    let receipts = receipts();
+    let attempts = attempts(&receipts);
+    let server = snapshot(&receipts, &attempts);
+    let (db, dir) = recorder(&receipts);
+    let local = LocalActivitySource::for_account(&db, ACCOUNT_A).expect("account");
+    let limits = limits();
+    let search = SearchEventsRequest {
+        lens: Some(lens("")),
+        page_size: 50,
+        ..Default::default()
+    };
+    let s = activity::search_events(&ctx(&server, &limits), &search).expect("server");
+    let l = activity::search_events(&ctx(&local, &limits), &search).expect("local");
+    assert_eq!(s.coverage, l.coverage);
+    assert_eq!(s.events.len(), l.events.len());
+    let differing: std::collections::BTreeSet<&str> = s
+        .events
+        .iter()
+        .zip(&l.events)
+        .flat_map(|(a, b)| {
+            let (a, b) = (
+                serde_json::to_value(a).expect("json"),
+                serde_json::to_value(b).expect("json"),
+            );
+            SERVER_ONLY_FIELDS
+                .iter()
+                .copied()
+                .filter(move |f| a.get(f) != b.get(f))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    eprintln!(
+        "{:?}
+{:?}",
+        serde_json::to_value(&s.events[0]),
+        serde_json::to_value(&l.events[0])
+    );
+    assert!(differing.contains("turnIndex") && differing.contains("userId"));
+    assert_eq!(without_server_only(s), without_server_only(l));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn one_account_never_reads_another_accounts_receipts() {
+    let receipts = receipts();
+    let (db, dir) = recorder(&receipts);
+    let limits = limits();
+    let other = LocalActivitySource::for_account(&db, ACCOUNT_B).expect("account");
+    let search = SearchEventsRequest {
+        lens: Some(lens("")),
+        ..Default::default()
+    };
+    let seen = activity::search_events(&ctx(&other, &limits), &search).expect("search");
+    assert!(
+        seen.events.is_empty(),
+        "account B sees none of account A's events"
+    );
+    assert_eq!(seen.total_size_estimate, 0);
+
+    let get = GetEventRequest {
+        id: receipts[0].attempt_id.clone(),
+        ..Default::default()
+    };
+    let own = read_for_account(&db, ACCOUNT_A, "GetEvent", &get.encode_to_vec(), now_ms())
+        .expect("owner reads its event");
+    assert!(
+        GetEventResponse::decode(own.as_slice())
+            .expect("decode")
+            .event
+            .is_some()
+    );
+    let err = read_for_account(&db, ACCOUNT_B, "GetEvent", &get.encode_to_vec(), now_ms())
+        .expect_err("another account cannot read it");
+    assert_eq!(err.kind, ActivityErrorKind::NotFound);
+    assert!(
+        read_for_account(&db, "", "SearchEvents", &search.encode_to_vec(), now_ms()).is_err(),
+        "an unidentified caller owns nothing"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

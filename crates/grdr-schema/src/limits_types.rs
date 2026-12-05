@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+pub use crate::limits_filter::FilterLimits;
 pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
@@ -33,6 +34,7 @@ pub struct LimitsConfig {
     pub egress: EgressLimits,
     pub cli: CliLimits,
     pub activity: ActivityLimits,
+    pub filter: FilterLimits,
     pub model: ModelLimits,
 }
 

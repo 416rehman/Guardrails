@@ -39,6 +39,8 @@ pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
+/// What the store dropped to stay bounded, so Activity Coverage survives a restart.
+const KV_KEY_RETAINED: &str = "retained_horizon";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
 
@@ -256,6 +258,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "surfaces")? {
             data.surfaces = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_RETAINED)? {
+            data.retained = v;
+        }
         Ok(data)
     }
 
@@ -337,6 +342,12 @@ impl EmbeddedStorage {
             .collect();
         put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            KV_KEY_RETAINED,
+            &data.retained,
+        )?;
         Ok(())
     }
 

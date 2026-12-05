@@ -12,28 +12,50 @@ use grdr_proto::api::activity::{
     SearchEventsRequest, SuggestValuesRequest, TimeRange,
 };
 use grdr_proto::common::{CoverageGap, CoverageSource, CoverageState, RollupGrain, SessionSummary};
-use grdr_schema::limits::load_embedded_limits;
+use grdr_schema::limits::{ActivityLimits, FilterLimits, load_embedded_limits};
 use jiff::Timestamp;
 
 use super::*;
 use crate::{ActionClass, ControlPoint, DecisionReceipt, Mode, Verdict};
 
-const NOW_MS: i64 = 1_796_000_400_000;
-const CANARY: &str = "CANARY-5e1f";
+pub(super) const NOW_MS: i64 = 1_796_000_400_000;
+pub(super) const CANARY: &str = "CANARY-5e1f";
+const FILTER_LIMITS: FilterLimits = FilterLimits {
+    max_chars: 2_048,
+    max_depth: 16,
+    max_terms: 16,
+};
 
-struct MemSource {
-    rows: Vec<ActivityRow>,
-    grains: Vec<RollupGrain>,
-    scans: Cell<usize>,
+pub(super) struct MemSource {
+    pub rows: Vec<ActivityRow>,
+    pub grains: Vec<RollupGrain>,
+    pub scans: Cell<usize>,
 }
 
 impl MemSource {
-    fn new(rows: Vec<ActivityRow>) -> Self {
+    pub(super) fn new(rows: Vec<ActivityRow>) -> Self {
         Self {
             rows,
             grains: Vec::new(),
             scans: Cell::new(0),
         }
+    }
+}
+
+/// A read by the organisation's analysts, under named identity.
+pub(super) fn org_ctx<'a>(
+    src: &'a dyn ActivitySource,
+    lim: &'a ActivityLimits,
+) -> ActivityContext<'a> {
+    ActivityContext {
+        source: src,
+        limits: lim,
+        filter_limits: &FILTER_LIMITS,
+        privacy: ReadPrivacy {
+            identity_mode: crate::IdentityMode::Named,
+            audience: ReadAudience::Organisation,
+        },
+        now_ms: NOW_MS,
     }
 }
 
@@ -122,7 +144,12 @@ impl ActivitySource for MemSource {
     }
 }
 
-fn receipt(i: usize, verdict: Verdict, would_be: Option<Verdict>, device: &str) -> DecisionReceipt {
+pub(super) fn receipt(
+    i: usize,
+    verdict: Verdict,
+    would_be: Option<Verdict>,
+    device: &str,
+) -> DecisionReceipt {
     DecisionReceipt {
         receipt_id: format!("rcp_{i:06}"),
         attempt_id: format!("att_{i:06}"),
@@ -161,7 +188,7 @@ fn receipt(i: usize, verdict: Verdict, would_be: Option<Verdict>, device: &str) 
     }
 }
 
-fn seeded(allow: usize, block: usize, ask: usize, watch: usize) -> Vec<ActivityRow> {
+pub(super) fn seeded(allow: usize, block: usize, ask: usize, watch: usize) -> Vec<ActivityRow> {
     let mut rows = Vec::new();
     let mut i = 0;
     for (n, v, w) in [
@@ -181,11 +208,11 @@ fn seeded(allow: usize, block: usize, ask: usize, watch: usize) -> Vec<ActivityR
     rows
 }
 
-fn limits() -> grdr_schema::limits::ActivityLimits {
+pub(super) fn limits() -> ActivityLimits {
     load_embedded_limits().unwrap().activity
 }
 
-fn hour_lens() -> Lens {
+pub(super) fn hour_lens() -> Lens {
     Lens {
         window: Some(LensWindow::RelativeWindow(RelativeWindow {
             seconds: 3_600,
@@ -207,11 +234,7 @@ fn verdict_totals(
 fn group_by_person_or_content_is_refused_before_any_read() {
     let src = MemSource::new(seeded(10, 1, 1, 1));
     let lim = limits();
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     for (field, code) in [
         ("user_id", CODE_ACTIVITY_PERSON_REFUSED),
         ("target", CODE_ACTIVITY_CONTENT_REFUSED),
@@ -279,11 +302,7 @@ fn sampled_histogram_counts_block_ask_and_watch_hits_exactly() {
     let src = MemSource::new(seeded(20_000, 37, 23, 11));
     let mut lim = limits();
     lim.interactive_scan_rows = 2_000;
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let resp = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
@@ -321,11 +340,7 @@ fn reads_above_the_background_threshold_are_refused_with_their_size() {
     let mut lim = limits();
     lim.interactive_scan_rows = 1_000;
     lim.background_threshold_rows = 2_000;
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let err = get_facet_counts(
         &ctx,
         &GetFacetCountsRequest {
@@ -343,11 +358,7 @@ fn reads_above_the_background_threshold_are_refused_with_their_size() {
 fn canary_content_never_reaches_aggregates_facets_comparisons_or_patterns() {
     let src = MemSource::new(seeded(40, 5, 3, 2));
     let lim = limits();
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let reg = registry().unwrap();
     let mut out = Vec::new();
     for f in reg
@@ -437,18 +448,14 @@ fn canary_content_never_reaches_aggregates_facets_comparisons_or_patterns() {
 }
 
 #[test]
-fn small_person_linked_groups_are_suppressed() {
+fn small_person_linked_groups_are_suppressed_with_their_complement() {
     let mut rows = seeded(40, 0, 0, 0);
     for r in rows.iter_mut().take(3) {
         r.event.device_id = "dev_rare".into();
     }
     let src = MemSource::new(rows);
     let lim = limits();
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let resp = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
@@ -461,12 +468,17 @@ fn small_person_linked_groups_are_suppressed() {
     let rare = resp.totals.iter().find(|r| r.key == ["dev_rare"]).unwrap();
     assert!(rare.suppressed);
     assert_eq!(rare.values[0].value, 0);
+    let shown: u64 = resp
+        .totals
+        .iter()
+        .filter(|r| !r.suppressed)
+        .map(|r| r.values[0].value)
+        .sum();
     assert!(
-        resp.totals
-            .iter()
-            .filter(|r| r.key != ["dev_rare"])
-            .all(|r| !r.suppressed)
+        40 - shown >= u64::from(lim.small_group_min),
+        "the hidden groups together reach the threshold, so 40 - shown recovers no group"
     );
+    assert_eq!(resp.totals.iter().filter(|r| r.suppressed).count(), 2);
 }
 
 #[test]
@@ -484,11 +496,7 @@ fn aligned_rollup_keys_route_to_hourly_rollups() {
         filter: "action_class = exec".into(),
         ..Lens::default()
     };
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let rolled = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
@@ -524,11 +532,7 @@ fn aligned_rollup_keys_route_to_hourly_rollups() {
 fn keyset_paging_visits_every_event_once() {
     let src = MemSource::new(seeded(9, 2, 1, 1));
     let lim = limits();
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let mut after: Option<EventCursor> = None;
     let mut seen = Vec::new();
     loop {
@@ -566,11 +570,7 @@ fn keyset_paging_visits_every_event_once() {
 fn facets_can_exclude_their_own_terms() {
     let src = MemSource::new(seeded(10, 3, 0, 0));
     let lim = limits();
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let req = |exclude_own| GetFacetCountsRequest {
         lens: Some(Lens {
             filter: "verdict = deny AND agent_name = codex".into(),
@@ -605,11 +605,7 @@ fn every_registry_field_but_content_has_a_row_value() {
 fn lens_rejects_ranges_beyond_retention_and_reports_old_data_as_could_not_look() {
     let src = MemSource::new(Vec::new());
     let lim = limits();
-    let ctx = ActivityContext {
-        source: &src,
-        limits: &lim,
-        now_ms: NOW_MS,
-    };
+    let ctx = org_ctx(&src, &lim);
     let too_long = SearchEventsRequest {
         lens: Some(Lens {
             window: Some(LensWindow::RelativeWindow(RelativeWindow {

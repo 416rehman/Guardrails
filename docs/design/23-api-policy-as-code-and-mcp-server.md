@@ -157,6 +157,7 @@ SCIM 2.0 (RFC 7643, 7644) with cursor pagination (RFC 9865) provisions users and
 | Scope | Covers |
 |---|---|
 | `inventory:read`, `activity:read`, `findings:read` | Metadata reads |
+| `activity:write` | The caller's own saved Activity views |
 | `findings:write` | Finding and incident state, notes, suppressions |
 | `content:read` | Content reads, still requiring a live content grant |
 | `policy:read`, `policy:propose`, `policy:approve` | Packs, layers, changes; approve also needs proof of a person |

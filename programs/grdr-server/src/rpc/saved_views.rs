@@ -28,9 +28,32 @@ use crate::store::kv::{Expect, Versioned};
 
 const NAMESPACE: &str = "activity_saved_views";
 const AUDIT_KIND: &str = "activity.saved_view";
+const ID_PREFIX: &str = "svw_";
+const ID_HEX_LEN: usize = 32;
 
+/// The organisation part of a view's key is a digest, so no organisation id can reach into
+/// another's key range, and every key under one organisation shares the prefix `key(tenant, "")`.
 fn key(tenant: &str, id: &str) -> String {
-    format!("{tenant}/{id}")
+    format!("{}/{id}", grdr_crypto::sha256_hex(tenant.as_bytes()))
+}
+
+/// A view id is the one the server assigned: `svw_` and 32 lowercase hex digits.
+fn valid_id(id: &str) -> Result<&str, ApiError> {
+    let well_formed = id.strip_prefix(ID_PREFIX).is_some_and(|hex| {
+        hex.len() == ID_HEX_LEN
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if well_formed {
+        Ok(id)
+    } else {
+        Err(invalid(
+            CODE_ACTIVITY_INVALID_FIELD,
+            "That is not a saved view id.".into(),
+            "Send the `id` that ListSavedViews returned.",
+        ))
+    }
 }
 
 fn visible_to(view: &SavedView, auth: &AuthContext) -> bool {
@@ -100,6 +123,7 @@ fn tenant_views(state: &AppState, tenant: &str) -> Result<Vec<Versioned<SavedVie
 
 /// Reads a view the caller owns; a view they cannot see reads as not found.
 fn owned(state: &AppState, auth: &AuthContext, id: &str) -> Result<Versioned<SavedView>, ApiError> {
+    let id = valid_id(id)?;
     let found = state
         .kv
         .get::<SavedView>(NAMESPACE, &key(&auth.tenant_id, id))?
@@ -117,16 +141,25 @@ fn owned(state: &AppState, auth: &AuthContext, id: &str) -> Result<Versioned<Sav
     Ok(found)
 }
 
-async fn audit(
+/// Records a change already written, and undoes the write when the record cannot be kept, so
+/// no view changes without an audit entry.
+async fn audit_or_undo(
     state: &AppState,
     auth: &AuthContext,
     id: &str,
     summary: &str,
+    undo: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
-    state
+    match state
         .audit_endpoint(AUDIT_KIND, &auth.principal_id, id, summary)
         .await
-        .map_err(ApiError::from)
+    {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            undo()?;
+            Err(ApiError::from(err))
+        }
+    }
 }
 
 pub async fn list_saved_views(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -181,13 +214,12 @@ pub async fn create_saved_view(State(state): State<AppState>, request: Request<B
                 update_time: Timestamp::now().to_string(),
                 ..view
             };
-            state.kv.put(
-                NAMESPACE,
-                &key(&auth.tenant_id, &stored.id),
-                Expect::Absent,
-                &stored,
-            )?;
-            audit(&state, &auth, &stored.id, "Saved an Activity view").await?;
+            let at = key(&auth.tenant_id, &stored.id);
+            state.kv.put(NAMESPACE, &at, Expect::Absent, &stored)?;
+            audit_or_undo(&state, &auth, &stored.id, "Saved an Activity view", || {
+                Ok(state.kv.delete(NAMESPACE, &at)?)
+            })
+            .await?;
             Ok((CreateSavedViewResponse { view: Some(stored) }, None))
         },
     )
@@ -201,20 +233,32 @@ pub async fn update_saved_view(State(state): State<AppState>, request: Request<B
         request,
         |state, auth, req: UpdateSavedViewRequest| async move {
             let view = checked(&state, req.view)?;
+            let _gate = state.kv.lock().await;
             let current = owned(&state, &auth, &view.id)?;
             let stored = SavedView {
-                id: current.value.id,
-                owner: current.value.owner,
+                id: current.value.id.clone(),
+                owner: current.value.owner.clone(),
                 update_time: Timestamp::now().to_string(),
                 ..view
             };
-            state.kv.put(
-                NAMESPACE,
-                &key(&auth.tenant_id, &stored.id),
-                Expect::Version(current.version),
-                &stored,
-            )?;
-            audit(&state, &auth, &stored.id, "Changed an Activity view").await?;
+            let at = key(&auth.tenant_id, &stored.id);
+            let written =
+                state
+                    .kv
+                    .put(NAMESPACE, &at, Expect::Version(current.version), &stored)?;
+            audit_or_undo(
+                &state,
+                &auth,
+                &stored.id,
+                "Changed an Activity view",
+                || {
+                    state
+                        .kv
+                        .put(NAMESPACE, &at, Expect::Version(written), &current.value)?;
+                    Ok(())
+                },
+            )
+            .await?;
             Ok((UpdateSavedViewResponse { view: Some(stored) }, None))
         },
     )
@@ -234,9 +278,17 @@ pub async fn delete_saved_view(State(state): State<AppState>, request: Request<B
                     "Send `id`.",
                 ));
             }
-            owned(&state, &auth, &req.id)?;
-            state.kv.delete(NAMESPACE, &key(&auth.tenant_id, &req.id))?;
-            audit(&state, &auth, &req.id, "Deleted an Activity view").await?;
+            let _gate = state.kv.lock().await;
+            let current = owned(&state, &auth, &req.id)?;
+            let at = key(&auth.tenant_id, &req.id);
+            state.kv.delete(NAMESPACE, &at)?;
+            audit_or_undo(&state, &auth, &req.id, "Deleted an Activity view", || {
+                state
+                    .kv
+                    .put(NAMESPACE, &at, Expect::Absent, &current.value)?;
+                Ok(())
+            })
+            .await?;
             Ok((DeleteSavedViewResponse {}, None))
         },
     )

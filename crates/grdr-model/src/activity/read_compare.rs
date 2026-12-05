@@ -13,7 +13,7 @@ use prost::Message;
 use super::error::ActivityError;
 use super::lens::{ResolvedLens, resolve_lens};
 use super::plan::{
-    FieldUse, bounded, check_field_use, coverage, revision, sample_rate, suppressed,
+    Cell, FieldUse, bounded, check_field_use, coverage, revision, sample_rate, suppress_cells,
 };
 use super::registry::{RegistryField, registry};
 use super::row::{ActivityRow, wire_value};
@@ -63,17 +63,45 @@ fn share(count: u64, total: u64) -> u32 {
     u32::try_from(ppm).unwrap_or(u32::MAX)
 }
 
-fn counts(rows: &[(ActivityRow, u64)], field: &RegistryField) -> BTreeMap<String, u64> {
-    let mut out: BTreeMap<String, u64> = BTreeMap::new();
+/// Weighted and raw event counts per value of `field`.
+fn counts(rows: &[(ActivityRow, u64)], field: &RegistryField) -> BTreeMap<String, (u64, u64)> {
+    let mut out: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for (row, weight) in rows {
         let value = row
             .value(&field.name)
             .map(|v| wire_value(field, &v))
             .unwrap_or_default();
         let slot = out.entry(value).or_default();
-        *slot = slot.saturating_add(*weight);
+        slot.0 = slot.0.saturating_add(*weight);
+        slot.1 = slot.1.saturating_add(1);
     }
     out
+}
+
+/// Values hidden on either side: each side's totals are returned, so each side is suppressed
+/// with its complement, and a value hidden on one side is hidden on both.
+fn hidden_values(ctx: &ActivityContext<'_>, person_linked: bool, raws: &[(u64, u64)]) -> Vec<bool> {
+    let cell = |raw: u64| Cell {
+        raw,
+        ..Cell::default()
+    };
+    let mut sel: Vec<Cell> = raws.iter().map(|(s, _)| cell(*s)).collect();
+    let mut base: Vec<Cell> = raws.iter().map(|(_, b)| cell(*b)).collect();
+    loop {
+        let changed_sel = suppress_cells(ctx, person_linked, &mut sel);
+        let changed_base = suppress_cells(ctx, person_linked, &mut base);
+        let mut synced = false;
+        for (s, b) in sel.iter_mut().zip(base.iter_mut()) {
+            if s.suppressed != b.suppressed {
+                s.suppressed = true;
+                b.suppressed = true;
+                synced = true;
+            }
+        }
+        if !(changed_sel || changed_base || synced) {
+            return sel.iter().map(|c| c.suppressed).collect();
+        }
+    }
 }
 
 fn total(rows: &[(ActivityRow, u64)]) -> u64 {
@@ -113,18 +141,37 @@ pub fn compare_events(
     let (sel_total, base_total) = (total(&sel_rows), total(&base_rows));
     let top_k = bounded(req.top_k, ctx.limits.top_k_default, ctx.limits.top_k_max);
     let mut out = Vec::with_capacity(fields.len());
+    let pins_person = selection.pins_person || baseline.pins_person;
     for field in fields {
         let sel = counts(&sel_rows, field);
         let base = counts(&base_rows, field);
-        let person_linked = field.grouping == Grouping::PersonLinked;
-        let values: BTreeSet<&String> = sel.keys().chain(base.keys()).collect();
+        let person_linked = pins_person || field.grouping == Grouping::PersonLinked;
+        let values: Vec<&String> = sel
+            .keys()
+            .chain(base.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let pair = |value: &String| {
+            (
+                sel.get(value).copied().unwrap_or_default(),
+                base.get(value).copied().unwrap_or_default(),
+            )
+        };
+        let raws: Vec<(u64, u64)> = values
+            .iter()
+            .map(|v| {
+                let ((_, s), (_, b)) = pair(v);
+                (s, b)
+            })
+            .collect();
+        let hidden_flags = hidden_values(ctx, person_linked, &raws);
         let mut shares: Vec<(u32, ValueShare)> = values
             .into_iter()
-            .map(|value| {
-                let s = sel.get(value).copied().unwrap_or(0);
-                let b = base.get(value).copied().unwrap_or(0);
+            .zip(hidden_flags)
+            .map(|(value, hidden)| {
+                let ((s, _), (b, _)) = pair(value);
                 let (sp, bp) = (share(s, sel_total), share(b, base_total));
-                let hidden = suppressed(ctx, person_linked, s) || suppressed(ctx, person_linked, b);
                 let share = ValueShare {
                     value: value.clone(),
                     selection_count: if hidden { 0 } else { s },

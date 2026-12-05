@@ -14,16 +14,25 @@ use grdr_model::{ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, Mode
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
-const CANARY: &str = "CANARY-a7c3";
-const ACTIVITY: &str = "/grdr.api.activity.v1alpha1.ActivityService/";
-const VIEWS: &str = "/grdr.api.activity.v1alpha1.SavedViewService/";
+pub(super) const CANARY: &str = "CANARY-a7c3";
+pub(super) const ACTIVITY: &str = "/grdr.api.activity.v1alpha1.ActivityService/";
+pub(super) const VIEWS: &str = "/grdr.api.activity.v1alpha1.SavedViewService/";
 
 async fn post<Req: Serialize>(app: &Router, path: &str, req: &Req) -> (StatusCode, Value) {
+    post_as(app, "test-console-token", path, req).await
+}
+
+pub(super) async fn post_as<Req: Serialize>(
+    app: &Router,
+    token: &str,
+    path: &str,
+    req: &Req,
+) -> (StatusCode, Value) {
     let resp = app
         .clone()
         .oneshot(
             Request::post(path)
-                .header(header::AUTHORIZATION, "Bearer test-console-token")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .header("connect-protocol-version", "1")
                 .body(Body::from(serde_json::to_vec(req).unwrap()))
@@ -41,7 +50,7 @@ async fn post<Req: Serialize>(app: &Router, path: &str, req: &Req) -> (StatusCod
     )
 }
 
-fn grdr_code(body: &Value) -> &str {
+pub(super) fn grdr_code(body: &Value) -> &str {
     body["details"][0]["debug"]["metadata"]["code"]
         .as_str()
         .unwrap_or_default()
@@ -49,6 +58,14 @@ fn grdr_code(body: &Value) -> &str {
 
 async fn seeded() -> (AppState, Router) {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed(&state).await;
+    let app = routes::build_router(state.clone(), None);
+    (state, app)
+}
+
+/// 24 receipts over the last ten minutes across three sessions, every one carrying `CANARY` in
+/// its captured fields.
+pub(super) async fn seed(state: &AppState) {
     let now = Timestamp::now().as_millisecond();
     {
         let mut data = state.inner.write().await;
@@ -102,8 +119,6 @@ async fn seeded() -> (AppState, Router) {
             });
         }
     }
-    let app = routes::build_router(state.clone(), None);
-    (state, app)
 }
 
 #[tokio::test]
@@ -127,7 +142,7 @@ async fn person_and_content_group_bys_are_refused_with_their_codes() {
 #[tokio::test]
 async fn reads_answer_with_coverage_and_never_return_captured_content() {
     let (_, app) = seeded().await;
-    let window = json!({ "relative_window": { "seconds": 3600 } });
+    let window = json!({ "window": { "relativeWindow": { "seconds": 3600 } } });
     let reads = [
         ("SearchEvents", json!({ "lens": window })),
         (

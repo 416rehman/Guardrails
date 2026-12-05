@@ -252,6 +252,28 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
     params: PageParams<'_>,
     spec: CollectionPageSpec,
 ) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
+    page_collection_bound(state, auth, items, params, spec, PageBinding::default())
+}
+
+/// Request state beyond the filter and order that a page depends on, such as a Lens.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PageBinding<'a> {
+    /// Sealed into every page token, so a token minted under one request state is refused
+    /// under another.
+    pub token: &'a str,
+    /// Folded into the ETag, so a cached page is never revalidated once the answer changes.
+    pub etag: &'a str,
+}
+
+/// Pages a collection whose items also depend on `binding`.
+pub fn page_collection_bound<T: KeysetItem + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    items: Vec<T>,
+    params: PageParams<'_>,
+    spec: CollectionPageSpec,
+    binding: PageBinding<'_>,
+) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
     let hwm = state.revisions.current(spec.collection);
     let tenant = auth.tenant_id.as_str();
     let ctx = PageContext {
@@ -262,7 +284,9 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         page_bounds: PageBounds::from_limits(&state.limits.server.rest),
         page_token: params.page_token,
         filter: params.filter,
+        filter_limits: &state.limits.filter,
         order_by: params.order_by,
+        binding: binding.token,
         hwm,
         now: Timestamp::now(),
     };
@@ -275,8 +299,13 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         spec.default_order,
     )?;
     let digest_seed = format!(
-        "ps={}&pt={}&f={}&o={}",
-        params.page_size, params.page_token, params.filter, params.order_by
+        "ps={}&pt={}&f={}&o={}&bt={}&be={}",
+        params.page_size,
+        params.page_token,
+        params.filter,
+        params.order_by,
+        binding.token,
+        binding.etag
     );
     let rev = state
         .revisions

@@ -6,6 +6,7 @@
 //! inherited child supervision (`grdr-engine`/`grdr-uplink`/`grdr-updater`/`grdr-proxy`),
 //! live OS sensor telemetry, snapshot sync, and signed binary floor cache (`docs/design/11`).
 
+mod activity_reads;
 mod admin_accounts;
 mod approval_mutations;
 mod approval_ops;

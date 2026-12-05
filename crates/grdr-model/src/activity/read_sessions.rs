@@ -13,11 +13,10 @@ use prost::Message;
 
 use super::error::ActivityError;
 use super::lens::{ResolvedLens, TimeWindow, cursor_time, parse_lens_filter, resolve_lens};
-use super::plan::{bounded, coverage, revision, sample_rate};
-use super::read_events::{cursor, key, session_rows};
-use super::registry::registry;
+use super::plan::{bounded, check_size, coverage, revision};
+use super::read_events::{cursor, session_rows};
 use super::row::ActivityRow;
-use super::source::{ActivityContext, sample_weight};
+use super::source::ActivityContext;
 
 fn count<T>(items: impl Iterator<Item = T>) -> u64 {
     u64::try_from(items.count()).unwrap_or(u64::MAX)
@@ -37,6 +36,7 @@ fn session_lens(ctx: &ActivityContext<'_>, rows: &[ActivityRow]) -> ResolvedLens
         device_id: None,
         filter: None,
         retention_floor_ms: i64::MIN,
+        pins_person: true,
     }
 }
 
@@ -96,6 +96,9 @@ pub fn get_session_summary(
     }
     let mut session = header(&req.id, &rows);
     ctx.source.decorate_session(&mut session);
+    if ctx.pseudonymous() {
+        session.user_id = None;
+    }
     let mut turns: BTreeMap<u32, (String, u64)> = BTreeMap::new();
     let mut verdicts: BTreeMap<i32, u64> = BTreeMap::new();
     for row in &rows {
@@ -152,14 +155,11 @@ pub fn list_session_events(
     ctx: &ActivityContext<'_>,
     req: &ListSessionEventsRequest,
 ) -> Result<ListSessionEventsResponse, ActivityError> {
+    let filter = parse_lens_filter(ctx, req.lens.as_ref().map_or("", |l| l.filter.as_str()))?;
     let all = session_rows(ctx, &req.id)?;
     if all.is_empty() {
         return Err(ActivityError::not_found("session"));
     }
-    let filter = parse_lens_filter(
-        registry()?,
-        req.lens.as_ref().map_or("", |l| l.filter.as_str()),
-    )?;
     let rows: Vec<&ActivityRow> = all
         .iter()
         .filter(|r| {
@@ -199,7 +199,7 @@ pub fn list_session_events(
     };
     let page = rows.get(start..end).unwrap_or_default();
     Ok(ListSessionEventsResponse {
-        events: page.iter().map(|r| r.public_event()).collect(),
+        events: page.iter().map(|r| ctx.present(r)).collect(),
         before: (start > 0)
             .then(|| page.first().map(|r| cursor(r)))
             .flatten(),
@@ -221,14 +221,19 @@ pub fn session_match_counts(
     ctx: &ActivityContext<'_>,
     lens: &Lens,
 ) -> Result<(BTreeMap<String, u64>, Coverage), ActivityError> {
+    // A sampled read would drop sessions that only allowed actions from the list, so this read
+    // is exact and refused above the size threshold instead.
     let resolved = resolve_lens(Some(lens), ctx)?;
-    let rate = sample_rate(ctx, ctx.source.estimate(&resolved.scan(1))?)?;
+    check_size(ctx, ctx.source.estimate(&resolved.scan(1))?)?;
     let mut out: BTreeMap<String, u64> = BTreeMap::new();
-    let mut rows = ctx.source.scan(&resolved.scan(rate))?;
-    rows.sort_by(|a, b| key(a).cmp(&key(b)));
-    for row in rows.iter().filter(|r| resolved.matches(r)) {
+    for row in ctx
+        .source
+        .scan(&resolved.scan(1))?
+        .iter()
+        .filter(|r| resolved.matches(r))
+    {
         let slot = out.entry(row.event.session_id.clone()).or_default();
-        *slot = slot.saturating_add(sample_weight(row, rate));
+        *slot = slot.saturating_add(1);
     }
-    Ok((out, coverage(ctx, &resolved, rate, CoverageSource::Raw)?))
+    Ok((out, coverage(ctx, &resolved, 1, CoverageSource::Raw)?))
 }

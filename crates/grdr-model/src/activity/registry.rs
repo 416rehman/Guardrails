@@ -16,6 +16,7 @@ use grdr_proto::descriptor::{
 };
 
 use super::error::ActivityError;
+use crate::IdentityMode;
 use crate::aip_filter::{FilterFieldSpec, FilterFieldType};
 
 const EVENT_MESSAGE: &str = "ActivityEvent";
@@ -64,10 +65,19 @@ pub fn registry() -> Result<&'static Registry, ActivityError> {
     }
 }
 
-/// The registry as the schema read returns it, with the caller's retention.
-pub fn activity_schema(retention_secs: u64) -> Result<GetActivitySchemaResponse, ActivityError> {
+/// The registry as the schema read returns it, with the caller's retention. Where the
+/// organisation shows people as pseudonyms, person fields are left out (D-56).
+pub fn activity_schema(
+    retention_secs: u64,
+    identity_mode: IdentityMode,
+) -> Result<GetActivitySchemaResponse, ActivityError> {
     let reg = registry()?;
-    let fields = reg.fields.iter().map(field_to_proto).collect();
+    let fields = reg
+        .fields
+        .iter()
+        .filter(|f| !(f.person && identity_mode == IdentityMode::Pseudonymous))
+        .map(field_to_proto)
+        .collect();
     Ok(GetActivitySchemaResponse {
         fields,
         retention_seconds: retention_secs,

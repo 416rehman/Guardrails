@@ -27,8 +27,8 @@ message SavedView {
   string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // Route the view opens, from the console route registry.
   string route_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // URL search string holding the Lens and page settings.
-  string search = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // URL search string holding the Lens and page settings; its filter can name a person.
+  string search = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // Principal that owns the view.
   string owner = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   // Who can open the view.

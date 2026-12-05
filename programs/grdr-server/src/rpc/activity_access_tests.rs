@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Who may read Activity and keep saved views, and what each caller sees.
+
+use std::collections::BTreeMap;
+
+use axum::Router;
+use axum::http::StatusCode;
+use jiff::Timestamp;
+use serde_json::{Value, json};
+
+use grdr_model::{
+    ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, IdentityMode, Verdict,
+};
+
+use super::tests::{ACTIVITY, VIEWS, grdr_code, post_as, seed};
+use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::routes;
+use crate::store::{AppState, MAX_RETAINED_EVENTS, StorageBackend};
+
+const ADMIN: &str = "test-console-token";
+const ALICE: &str = "alice-token";
+const BOB: &str = "bob-token";
+const NO_SCOPE: &str = "no-scope-token";
+const READ_ONLY: &str = "read-only-token";
+const OPERATOR: &str = "operator-principal-token";
+const WINDOW: &str = r#"{ "window": { "relativeWindow": { "seconds": 3600 } } }"#;
+
+fn principal(id: &str, plane: AuthPlane, scopes: &[&str]) -> PrincipalIdentity {
+    PrincipalIdentity {
+        principal_id: id.into(),
+        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        plane,
+        scopes: scopes.iter().map(ToString::to_string).collect(),
+        assurance: ConfirmAssertion::None,
+    }
+}
+
+fn security() -> ServerSecurityConfig {
+    let console = AuthPlane::Console;
+    ServerSecurityConfig {
+        api_token: Some(ADMIN.into()),
+        operator_token: Some("test-operator-token".into()),
+        principal_tokens: BTreeMap::from([
+            (
+                ALICE.into(),
+                principal("acc_alice", console, &["activity:read", "activity:write"]),
+            ),
+            (
+                BOB.into(),
+                principal("acc_bob", console, &["activity:read", "activity:write"]),
+            ),
+            (
+                NO_SCOPE.into(),
+                principal("acc_none", console, &["keys:read"]),
+            ),
+            (
+                READ_ONLY.into(),
+                principal("acc_reader", console, &["activity:read"]),
+            ),
+            (
+                OPERATOR.into(),
+                principal("opr_ops", AuthPlane::Operator, &["operator:*"]),
+            ),
+        ]),
+        ..ServerSecurityConfig::default()
+    }
+}
+
+async fn app() -> (AppState, Router) {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed(&state).await;
+    let app = routes::build_router_with_security(state.clone(), None, security());
+    (state, app)
+}
+
+fn window() -> Value {
+    serde_json::from_str(WINDOW).unwrap()
+}
+
+async fn create_view(app: &Router, token: &str, name: &str, visibility: &str) -> String {
+    let (status, body) = post_as(
+        app,
+        token,
+        &format!("{VIEWS}CreateSavedView"),
+        &json!({ "view": {
+            "name": name,
+            "route_id": "activity",
+            "search": "?filter=verdict%3Ddeny",
+            "visibility": visibility,
+        } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["view"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn view_names(app: &Router, token: &str) -> Vec<String> {
+    let (status, body) = post_as(app, token, &format!("{VIEWS}ListSavedViews"), &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["views"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn other_realms_and_missing_scopes_cannot_read_activity_or_views() {
+    let (state, app) = app().await;
+    let operator = routes::build_operator_router_with_security(state.clone(), None, security());
+    let calls = [
+        (
+            format!("{ACTIVITY}SearchEvents"),
+            json!({ "lens": window() }),
+        ),
+        (format!("{ACTIVITY}GetEvent"), json!({ "id": "att_000" })),
+        (format!("{VIEWS}ListSavedViews"), json!({})),
+        (
+            format!("{VIEWS}CreateSavedView"),
+            json!({ "view": { "name": "x", "route_id": "activity", "visibility": "private" } }),
+        ),
+    ];
+    for (path, req) in &calls {
+        for (router, token) in [
+            (&app, "test-operator-token"),
+            (&app, OPERATOR),
+            (&operator, "test-operator-token"),
+            (&operator, OPERATOR),
+            (&app, NO_SCOPE),
+        ] {
+            let (status, body) = post_as(router, token, path, req).await;
+            assert!(
+                matches!(
+                    status,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+                ),
+                "{token} reached {path}: {status} {body}"
+            );
+            assert!(!body.to_string().contains("att_0"), "{path}: {body}");
+        }
+    }
+    let (status, body) = post_as(
+        &app,
+        READ_ONLY,
+        &format!("{VIEWS}CreateSavedView"),
+        &calls[3].1,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "activity:read cannot save views: {body}"
+    );
+
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "activity-reader");
+    endpoint.enrol(&app, &state, "activity-reader").await;
+    for (path, req) in &calls {
+        let (status, body) =
+            crate::device_auth_tests::post(&app, endpoint.request(path, req, None)).await;
+        assert!(
+            matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+            "a device credential reached {path}: {status} {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn private_views_stay_private_and_only_their_owner_changes_a_shared_one() {
+    let (_, app) = app().await;
+    let private = create_view(&app, ALICE, "Alice private", "private").await;
+    let shared = create_view(&app, ALICE, "Alice shared", "organisation").await;
+
+    assert_eq!(view_names(&app, BOB).await, vec!["Alice shared".to_owned()]);
+    let mine = view_names(&app, ALICE).await;
+    assert!(mine.contains(&"Alice private".to_owned()), "{mine:?}");
+
+    let change = |id: &str| {
+        json!({ "view": {
+            "id": id,
+            "name": "Taken",
+            "route_id": "activity",
+            "visibility": "organisation",
+        } })
+    };
+    let (status, body) = post_as(
+        &app,
+        BOB,
+        &format!("{VIEWS}UpdateSavedView"),
+        &change(&shared),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = post_as(
+        &app,
+        BOB,
+        &format!("{VIEWS}DeleteSavedView"),
+        &json!({ "id": shared }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    for (method, req) in [
+        ("UpdateSavedView", change(&private)),
+        ("DeleteSavedView", json!({ "id": private })),
+    ] {
+        let (status, body) = post_as(&app, BOB, &format!("{VIEWS}{method}"), &req).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "another person's private view reads as missing: {body}"
+        );
+    }
+    assert_eq!(view_names(&app, ALICE).await.len(), 2);
+}
+
+#[tokio::test]
+async fn saved_view_ids_must_be_ones_the_server_issued() {
+    let (_, app) = app().await;
+    for id in [
+        "../x",
+        "svw_",
+        "svw_ZZ",
+        "svw_0123456789abcdef0123456789ABCDEF",
+        "a/b",
+    ] {
+        let (status, body) = post_as(
+            &app,
+            ALICE,
+            &format!("{VIEWS}DeleteSavedView"),
+            &json!({ "id": id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(grdr_code(&body), "GRDR-ACTIVITY-0005", "{id}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn sensitive_reads_are_audited_without_the_filter() {
+    let (state, app) = app().await;
+    let (status, body) = post_as(
+        &app,
+        ALICE,
+        &format!("{ACTIVITY}SearchEvents"),
+        &json!({ "lens": { "window": { "relativeWindow": { "seconds": 3600 } }, "filter": "agent_name = \"claude-code\"" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = post_as(
+        &app,
+        ALICE,
+        &format!("{ACTIVITY}AggregateEvents"),
+        &json!({ "lens": window(), "group_by": ["verdict"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let audit = state.inner.read().await.audit.clone();
+    let access: Vec<_> = audit.iter().filter(|e| e.kind == "audit.access").collect();
+    assert_eq!(
+        access.len(),
+        1,
+        "only the sensitive read is recorded: {access:?}"
+    );
+    assert_eq!(access[0].actor, "acc_alice");
+    assert!(access[0].target.ends_with("SearchEvents"));
+    assert!(!format!("{access:?}").contains("claude-code"), "{access:?}");
+}
+
+#[tokio::test]
+async fn tail_polls_are_spaced_per_principal() {
+    let (_, app) = app().await;
+    let tail = format!("{ACTIVITY}TailEvents");
+    let req = json!({ "lens": window() });
+    let (status, body) = post_as(&app, ALICE, &tail, &req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post_as(&app, ALICE, &tail, &req).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(grdr_code(&body), "GRDR-ACTIVITY-0007", "{body}");
+    let (status, body) = post_as(&app, BOB, &tail, &req).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "another person polls on their own budget: {body}"
+    );
+}
+
+#[tokio::test]
+async fn pseudonymous_organisations_never_show_or_filter_by_person() {
+    let (state, app) = app().await;
+    state.inner.write().await.privacy.identity_mode = IdentityMode::Pseudonymous;
+
+    let (status, schema) = post_as(
+        &app,
+        ALICE,
+        &format!("{ACTIVITY}GetActivitySchema"),
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{schema}");
+    assert!(!schema.to_string().contains("\"user_id\""), "{schema}");
+
+    let (status, body) = post_as(
+        &app,
+        ALICE,
+        &format!("{ACTIVITY}SearchEvents"),
+        &json!({ "lens": { "window": { "relativeWindow": { "seconds": 3600 } }, "filter": "user_id = \"usr_1\"" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(grdr_code(&body), "GRDR-ACTIVITY-0003", "{body}");
+
+    for (method, req) in [
+        ("SearchEvents", json!({ "lens": window() })),
+        ("GetEvent", json!({ "id": "att_000" })),
+        ("GetSessionSummary", json!({ "id": "ses_0" })),
+    ] {
+        let (status, body) = post_as(&app, ALICE, &format!("{ACTIVITY}{method}"), &req).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {body}");
+        assert!(
+            !body.to_string().contains("usr_"),
+            "{method} showed a person: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
+    let (state, app) = app().await;
+    let tenant = grdr_ports::SingleCtx::new(grdr_ports::OrgId::new("default").unwrap());
+    let before = {
+        use grdr_model::activity::ActivitySource as _;
+        state.org_activity(&tenant).await.source.revision()
+    };
+    {
+        let mut data = state.inner.write().await;
+        let now = Timestamp::now();
+        let extra = MAX_RETAINED_EVENTS.saturating_add(10);
+        for i in 0..extra {
+            let at = now
+                .checked_sub(jiff::SignedDuration::from_millis(
+                    i64::try_from(extra - i).unwrap() * 100,
+                ))
+                .unwrap();
+            let attempt = ActionAttempt {
+                id: format!("bulk_{i:04}"),
+                session_id: "ses_bulk".into(),
+                device_id: "dev_1".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileRead,
+                control_point: ControlPoint::Hook,
+                target: "/tmp/x".into(),
+                timestamp: at,
+                ..Default::default()
+            };
+            let receipt = DecisionReceipt {
+                receipt_id: format!("rcp_bulk_{i:04}"),
+                attempt_id: attempt.id.clone(),
+                session_id: "ses_bulk".into(),
+                device_id: "dev_1".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileRead,
+                control_point: ControlPoint::Hook,
+                target: "/tmp/x".into(),
+                verdict: Verdict::Allow,
+                would_be: None,
+                rule_id: None,
+                pack_id: None,
+                mode_applied: None,
+                grant_id: None,
+                reason: String::new(),
+                next_step: String::new(),
+                receipt_digest: String::new(),
+                decided_at: at,
+                key_id: None,
+                signature: None,
+                signature_verified: None,
+            };
+            crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, at);
+        }
+        assert_eq!(data.receipts.len(), MAX_RETAINED_EVENTS);
+        assert!(data.retained.dropped_receipts > 0);
+    }
+    let after = {
+        use grdr_model::activity::ActivitySource as _;
+        state.org_activity(&tenant).await.source.revision()
+    };
+    assert!(
+        after > before,
+        "the revision moves forward as receipts roll off"
+    );
+
+    let (status, body) = post_as(
+        &app,
+        ALICE,
+        &format!("{ACTIVITY}AggregateEvents"),
+        &json!({ "lens": window(), "group_by": ["verdict"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let coverage = &body["coverage"]["state"];
+    assert!(coverage.get("complete").is_none(), "{body}");
+    assert!(
+        coverage.get("partial").is_some() || coverage.get("couldNotLook").is_some(),
+        "{body}"
+    );
+    assert_eq!(
+        body["coverage"]["gaps"][0]["reason"], "COULD_NOT_LOOK_REASON_RETENTION",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn list_sessions_page_tokens_stay_with_their_lens() {
+    let (_, app) = app().await;
+    let path = "/grdr.api.activity.v1alpha1.SessionService/ListSessions";
+    let (status, first) = post_as(
+        &app,
+        ALICE,
+        path,
+        &json!({ "page_size": 1, "lens": { "window": { "relativeWindow": { "seconds": 3600 } } } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let token = first["pageInfo"]["nextPageToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{first}"))
+        .to_owned();
+    let (status, body) = post_as(
+        &app,
+        ALICE,
+        path,
+        &json!({
+            "page_size": 1,
+            "page_token": token,
+            "lens": { "window": { "relativeWindow": { "seconds": 3600 } }, "filter": "verdict = deny" },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}

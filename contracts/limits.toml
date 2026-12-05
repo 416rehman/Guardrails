@@ -516,6 +516,12 @@ retention_secs = 15897600
 saved_views_per_owner = 200
 saved_view_text_max_chars = 2048
 
+# Every AIP-160 filter the server and the local console parse; refused before planning when over.
+[filter]
+max_chars = 2048
+max_depth = 16
+max_terms = 16
+
 [broker]
 max_worker_threads = 8
 

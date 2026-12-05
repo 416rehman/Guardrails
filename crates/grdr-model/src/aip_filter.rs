@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_schema::limits::FilterLimits;
 use jiff::Timestamp;
-
-pub const MAX_FILTER_TERMS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterFieldType {
@@ -53,7 +52,15 @@ pub enum FilterExpr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterError {
     Syntax(String),
-    TooManyTerms(usize),
+    TooLong {
+        max_chars: u32,
+    },
+    TooDeep {
+        max_depth: u32,
+    },
+    TooManyTerms {
+        max_terms: u32,
+    },
     UnknownField(String),
     TypeMismatch {
         field: String,
@@ -82,7 +89,9 @@ pub trait FilterRecord {
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
-    terms: usize,
+    terms: u32,
+    depth: u32,
+    limits: &'a FilterLimits,
     allowed: &'a [FilterFieldSpec],
 }
 
@@ -90,8 +99,17 @@ impl std::fmt::Display for FilterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Syntax(msg) => write!(f, "invalid filter syntax: {msg}"),
-            Self::TooManyTerms(n) => {
-                write!(f, "filter exceeds {MAX_FILTER_TERMS} term limit (got {n})")
+            Self::TooLong { max_chars } => {
+                write!(f, "filter is longer than {max_chars} characters")
+            }
+            Self::TooDeep { max_depth } => {
+                write!(
+                    f,
+                    "filter nests parentheses and NOT deeper than {max_depth} levels"
+                )
+            }
+            Self::TooManyTerms { max_terms } => {
+                write!(f, "filter has more than {max_terms} comparisons")
             }
             Self::UnknownField(field) => {
                 write!(f, "field '{field}' is not filterable on this resource")
@@ -120,6 +138,22 @@ impl<'a> Parser<'a> {
             self.pos = self.pos.saturating_add(1);
         }
         tok
+    }
+
+    /// Enters one level of parentheses or `NOT`, refusing past the depth bound so a hostile
+    /// filter can never recurse deep enough to exhaust the stack.
+    fn descend(&mut self) -> Result<(), FilterError> {
+        self.depth = self.depth.saturating_add(1);
+        if self.depth > self.limits.max_depth {
+            return Err(FilterError::TooDeep {
+                max_depth: self.limits.max_depth,
+            });
+        }
+        Ok(())
+    }
+
+    fn ascend(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     fn parse_or(&mut self) -> Result<FilterExpr, FilterError> {
@@ -157,7 +191,9 @@ impl<'a> Parser<'a> {
     fn parse_unary(&mut self) -> Result<FilterExpr, FilterError> {
         if matches!(self.peek(), Some(Token::Not | Token::Minus)) {
             self.advance();
+            self.descend()?;
             let inner = self.parse_unary()?;
+            self.ascend();
             return Ok(FilterExpr::Not(Box::new(inner)));
         }
         self.parse_primary()
@@ -166,10 +202,12 @@ impl<'a> Parser<'a> {
     fn parse_primary(&mut self) -> Result<FilterExpr, FilterError> {
         if matches!(self.peek(), Some(Token::LParen)) {
             self.advance();
+            self.descend()?;
             let inner = self.parse_or()?;
             if !matches!(self.advance(), Some(Token::RParen)) {
                 return Err(FilterError::Syntax("unclosed '(' in filter".into()));
             }
+            self.ascend();
             return Ok(inner);
         }
 
@@ -201,8 +239,10 @@ impl<'a> Parser<'a> {
         };
 
         self.terms = self.terms.saturating_add(1);
-        if self.terms > MAX_FILTER_TERMS {
-            return Err(FilterError::TooManyTerms(self.terms));
+        if self.terms > self.limits.max_terms {
+            return Err(FilterError::TooManyTerms {
+                max_terms: self.limits.max_terms,
+            });
         }
 
         let Some(spec) = self.allowed.iter().find(|s| s.name == field) else {
@@ -218,10 +258,19 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Parses an AIP-160 filter over `allowed` fields. A filter over `limits` is refused: by length
+/// before it is tokenized, by nesting and comparisons while it is parsed.
 pub fn parse_filter(
     raw: &str,
     allowed: &[FilterFieldSpec],
+    limits: &FilterLimits,
 ) -> Result<Option<FilterExpr>, FilterError> {
+    let max_chars = usize::try_from(limits.max_chars).unwrap_or(usize::MAX);
+    if raw.chars().nth(max_chars).is_some() {
+        return Err(FilterError::TooLong {
+            max_chars: limits.max_chars,
+        });
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -234,6 +283,8 @@ pub fn parse_filter(
         tokens: &tokens,
         pos: 0,
         terms: 0,
+        depth: 0,
+        limits,
         allowed,
     };
     let expr = parser.parse_or()?;
@@ -458,6 +509,16 @@ mod tests {
         }
     }
 
+    const LIMITS: FilterLimits = FilterLimits {
+        max_chars: 2_048,
+        max_depth: 16,
+        max_terms: 16,
+    };
+
+    fn parse(raw: &str) -> Result<Option<FilterExpr>, FilterError> {
+        parse_filter(raw, specs(), &LIMITS)
+    }
+
     fn specs() -> &'static [FilterFieldSpec] {
         &[
             FilterFieldSpec {
@@ -481,12 +542,10 @@ mod tests {
 
     #[test]
     fn parses_and_evaluates_compound_aip160_filter() {
-        let expr = parse_filter(
-            r#"os = "macos" AND (online = true OR blocked_count >= 5) AND NOT os:win"#,
-            specs(),
-        )
-        .unwrap()
-        .unwrap();
+        let expr =
+            parse(r#"os = "macos" AND (online = true OR blocked_count >= 5) AND NOT os:win"#)
+                .unwrap()
+                .unwrap();
 
         let rec = MapFilterRecord(BTreeMap::from([
             ("os", FilterValue::Text("macos".into())),
@@ -499,15 +558,15 @@ mod tests {
     #[test]
     fn rejects_bare_literals_unknown_fields_and_excess_terms() {
         assert!(matches!(
-            parse_filter("macos", specs()),
+            parse("macos"),
             Err(FilterError::BareLiteralDisallowed(_))
         ));
         assert!(matches!(
-            parse_filter("target = '/etc/passwd'", specs()),
+            parse("target = '/etc/passwd'"),
             Err(FilterError::UnknownField(_))
         ));
         assert!(matches!(
-            parse_filter("online = maybe", specs()),
+            parse("online = maybe"),
             Err(FilterError::TypeMismatch { .. })
         ));
         let many = (0..17)
@@ -515,8 +574,43 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" AND ");
         assert!(matches!(
-            parse_filter(&many, specs()),
-            Err(FilterError::TooManyTerms(17))
+            parse(&many),
+            Err(FilterError::TooManyTerms { max_terms: 16 })
+        ));
+    }
+
+    fn wrapped(open: &str, depth: usize) -> String {
+        let close = if open == "(" {
+            ")".repeat(depth)
+        } else {
+            String::new()
+        };
+        format!("{}os = \"a\"{close}", open.repeat(depth))
+    }
+
+    #[test]
+    fn refuses_deep_nesting_and_long_filters_before_recursing() {
+        assert!(matches!(
+            parse(&wrapped("(", 20_000)),
+            Err(FilterError::TooLong { max_chars: 2_048 })
+        ));
+        for open in ["(", "NOT ", "-"] {
+            assert!(
+                matches!(
+                    parse(&wrapped(open, 17)),
+                    Err(FilterError::TooDeep { max_depth: 16 })
+                ),
+                "{open} nested past the bound"
+            );
+            assert!(parse(&wrapped(open, 16)).is_ok(), "{open} within the bound");
+        }
+        let long_allowed = FilterLimits {
+            max_chars: 1_000_000,
+            ..LIMITS
+        };
+        assert!(matches!(
+            parse_filter(&wrapped("(", 100_000), specs(), &long_allowed),
+            Err(FilterError::TooDeep { max_depth: 16 })
         ));
     }
 }

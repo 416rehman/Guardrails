@@ -14,8 +14,8 @@ use prost::Message;
 use super::error::{ActivityError, CODE_ACTIVITY_INVALID_FIELD};
 use super::lens::{ResolvedLens, TimeWindow};
 use super::plan::{
-    FieldUse, bounded, check_field_use, coverage, grain_source, revision, rollup_grain,
-    sample_rate, suppressed,
+    Cell, FieldUse, bounded, check_field_use, coverage, grain_source, revision, rollup_grain,
+    sample_rate, suppress_cells,
 };
 use super::registry::RegistryField;
 use super::row::wire_value;
@@ -29,13 +29,16 @@ const SECS_PER_DAY: u64 = 86_400;
 #[derive(Default)]
 struct Acc {
     events: u64,
+    /// Events read, before sampling weights; small-group suppression tests this.
+    raw: u64,
     sessions: BTreeSet<String>,
     devices: BTreeSet<String>,
 }
 
 impl Acc {
-    fn add(&mut self, weight: u64, session: &str, device: &str) {
+    fn add(&mut self, weight: u64, raw: u64, session: &str, device: &str) {
         self.events = self.events.saturating_add(weight);
+        self.raw = self.raw.saturating_add(raw);
         if !session.is_empty() {
             self.sessions.insert(session.to_owned());
         }
@@ -208,7 +211,7 @@ fn accumulate(
             buckets
                 .entry((bucket, key))
                 .or_default()
-                .add(row.events, "", "");
+                .add(row.events, row.events, "", "");
         }
         return Ok(buckets);
     }
@@ -227,6 +230,7 @@ fn accumulate(
         let bucket = bucket_of(&lens.window, interval, row.observed_ms);
         buckets.entry((bucket, key)).or_default().add(
             sample_weight(&row, rate),
+            1,
             &row.event.session_id,
             &row.event.device_id,
         );
@@ -235,14 +239,12 @@ fn accumulate(
 }
 
 fn to_row(
-    ctx: &ActivityContext<'_>,
     bucket_start: String,
     key: Vec<String>,
     acc: &Acc,
     measures: &[Measure],
-    person_linked: bool,
+    hidden: bool,
 ) -> AggregateRow {
-    let hidden = suppressed(ctx, person_linked, acc.events);
     AggregateRow {
         bucket_start,
         key,
@@ -255,6 +257,88 @@ fn to_row(
             .collect(),
         suppressed: hidden,
     }
+}
+
+/// Which aggregate cells are hidden: the totals in rank order, and every bucket by its key.
+struct HiddenCells {
+    totals: Vec<Cell>,
+    buckets: BTreeMap<(i64, Vec<String>), Cell>,
+}
+
+/// Suppresses small person-linked groups across the three ways an aggregate can be summed: the
+/// totals across groups, each group's buckets over time, and each bucket across groups. Hiding
+/// in one direction can expose a remainder in another, so it repeats until nothing changes.
+fn hidden_cells(
+    ctx: &ActivityContext<'_>,
+    person_linked: bool,
+    ranked: &[(&Vec<String>, &Acc)],
+    buckets: &Buckets,
+    top_k: usize,
+) -> HiddenCells {
+    let mut totals: Vec<Cell> = ranked
+        .iter()
+        .enumerate()
+        .map(|(i, (_, acc))| Cell {
+            raw: acc.raw,
+            withheld: i >= top_k,
+            suppressed: false,
+        })
+        .collect();
+    suppress_cells(ctx, person_linked, &mut totals);
+    let rank: BTreeMap<&Vec<String>, usize> = ranked
+        .iter()
+        .enumerate()
+        .map(|(i, (k, _))| (*k, i))
+        .collect();
+    let mut cells: BTreeMap<(i64, Vec<String>), Cell> = buckets
+        .iter()
+        .map(|((bucket, key), acc)| {
+            let total = rank.get(key).and_then(|i| totals.get(*i)).copied();
+            let cell = Cell {
+                raw: acc.raw,
+                withheld: total.is_none_or(|t| t.withheld),
+                suppressed: total.is_some_and(|t| t.suppressed),
+            };
+            ((*bucket, key.clone()), cell)
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for group in [
+            group_by(&cells, |(_, key)| key.clone()),
+            group_by(&cells, |(bucket, _)| vec![bucket.to_string()]),
+        ] {
+            for members in group.into_values() {
+                let mut slice: Vec<Cell> = members
+                    .iter()
+                    .filter_map(|k| cells.get(k).copied())
+                    .collect();
+                if suppress_cells(ctx, person_linked, &mut slice) {
+                    changed = true;
+                    for (k, cell) in members.iter().zip(slice) {
+                        cells.insert(k.clone(), cell);
+                    }
+                }
+            }
+        }
+        if !changed {
+            return HiddenCells {
+                totals,
+                buckets: cells,
+            };
+        }
+    }
+}
+
+fn group_by(
+    cells: &BTreeMap<(i64, Vec<String>), Cell>,
+    by: impl Fn(&(i64, Vec<String>)) -> Vec<String>,
+) -> BTreeMap<Vec<String>, Vec<(i64, Vec<String>)>> {
+    let mut out: BTreeMap<Vec<String>, Vec<(i64, Vec<String>)>> = BTreeMap::new();
+    for key in cells.keys() {
+        out.entry(by(key)).or_default().push(key.clone());
+    }
+    out
 }
 
 /// Counts events over time and by up to the operator's maximum of group-by fields.
@@ -273,50 +357,47 @@ pub fn aggregate_events(
         None => sample_rate(ctx, ctx.source.estimate(&lens.scan(1))?)?,
     };
     let buckets = accumulate(ctx, &lens, &fields, interval, grain, rate)?;
-    let person_linked = fields.iter().any(|f| f.grouping == Grouping::PersonLinked);
+    let person_linked =
+        lens.pins_person || fields.iter().any(|f| f.grouping == Grouping::PersonLinked);
 
     let mut totals: BTreeMap<Vec<String>, Acc> = BTreeMap::new();
     for ((_, key), acc) in &buckets {
         let total = totals.entry(key.clone()).or_default();
         total.events = total.events.saturating_add(acc.events);
+        total.raw = total.raw.saturating_add(acc.raw);
         total.sessions.extend(acc.sessions.iter().cloned());
         total.devices.extend(acc.devices.iter().cloned());
     }
     let top_k = bounded(req.top_k, ctx.limits.top_k_default, ctx.limits.top_k_max);
     let mut ranked: Vec<(&Vec<String>, &Acc)> = totals.iter().collect();
     ranked.sort_by(|a, b| b.1.events.cmp(&a.1.events).then_with(|| a.0.cmp(b.0)));
+    let hidden = hidden_cells(ctx, person_linked, &ranked, &buckets, top_k);
     ranked.truncate(top_k);
-    let kept: BTreeSet<&Vec<String>> = ranked.iter().map(|(k, _)| *k).collect();
 
     let rows = if interval == 0 {
         Vec::new()
     } else {
         buckets
             .iter()
-            .filter(|((_, key), _)| kept.contains(key))
-            .map(|((bucket, key), acc)| {
-                to_row(
-                    ctx,
-                    rfc3339(*bucket),
-                    key.clone(),
-                    acc,
-                    &measures,
-                    person_linked,
-                )
+            .filter_map(|((bucket, key), acc)| {
+                let cell = hidden.buckets.get(&(*bucket, key.clone()))?;
+                (!cell.withheld).then(|| {
+                    to_row(
+                        rfc3339(*bucket),
+                        key.clone(),
+                        acc,
+                        &measures,
+                        cell.suppressed,
+                    )
+                })
             })
             .collect()
     };
     let totals = ranked
         .into_iter()
-        .map(|(key, acc)| {
-            to_row(
-                ctx,
-                String::new(),
-                key.clone(),
-                acc,
-                &measures,
-                person_linked,
-            )
+        .zip(hidden.totals)
+        .map(|((key, acc), cell)| {
+            to_row(String::new(), key.clone(), acc, &measures, cell.suppressed)
         })
         .collect();
     Ok(AggregateEventsResponse {
@@ -349,7 +430,7 @@ pub fn get_facet_counts(
         } else {
             lens.clone()
         };
-        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        let mut counts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         let mut total = 0u64;
         for row in rows.iter().filter(|r| facet_lens.matches(r)) {
             let weight = sample_weight(row, rate);
@@ -359,24 +440,40 @@ pub fn get_facet_counts(
                 .map(|v| wire_value(spec, &v))
                 .unwrap_or_default();
             let slot = counts.entry(value).or_default();
-            *slot = slot.saturating_add(weight);
+            slot.0 = slot.0.saturating_add(weight);
+            slot.1 = slot.1.saturating_add(1);
         }
-        let mut ranked: Vec<(String, u64)> = counts.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        ranked.truncate(top_k);
-        let shown: u64 = ranked.iter().map(|(_, c)| *c).fold(0, u64::saturating_add);
-        let person_linked = spec.grouping == Grouping::PersonLinked;
+        let mut ranked: Vec<(String, (u64, u64))> = counts.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+        let mut cells: Vec<Cell> = ranked
+            .iter()
+            .enumerate()
+            .map(|(i, (_, (_, raw)))| Cell {
+                raw: *raw,
+                withheld: i >= top_k,
+                suppressed: false,
+            })
+            .collect();
+        let person_linked = lens.pins_person || spec.grouping == Grouping::PersonLinked;
+        suppress_cells(ctx, person_linked, &mut cells);
+        // Suppressed values count in `other_count`, which the suppression keeps at or above
+        // the threshold, so subtracting the shown values from a total recovers none of them.
+        let shown: u64 = ranked
+            .iter()
+            .zip(&cells)
+            .filter(|(_, c)| c.shown())
+            .map(|((_, (count, _)), _)| *count)
+            .fold(0, u64::saturating_add);
         facets.push(FacetCounts {
             field: spec.name.clone(),
             values: ranked
                 .into_iter()
-                .map(|(value, count)| {
-                    let hidden = suppressed(ctx, person_linked, count);
-                    FacetValue {
-                        value,
-                        count: if hidden { 0 } else { count },
-                        suppressed: hidden,
-                    }
+                .zip(cells)
+                .filter(|(_, c)| !c.withheld)
+                .map(|((value, (count, _)), cell)| FacetValue {
+                    value,
+                    count: if cell.suppressed { 0 } else { count },
+                    suppressed: cell.suppressed,
                 })
                 .collect(),
             other_count: total.saturating_sub(shown),

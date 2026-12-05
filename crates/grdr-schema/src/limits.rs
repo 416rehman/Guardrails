@@ -38,6 +38,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         egress: parse_egress(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
         activity: crate::limits_activity::parse_activity(&sections)?,
+        filter: crate::limits_filter::parse_filter_limits(&sections)?,
         model: parse_model(&sections)?,
     };
     validate_limits(&cfg)?;

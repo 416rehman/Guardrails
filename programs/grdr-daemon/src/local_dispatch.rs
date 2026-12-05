@@ -230,7 +230,8 @@ fn dispatch_with_access(
         LocalCommandKind::Ping
         | LocalCommandKind::Status
         | LocalCommandKind::QuerySpool
-        | LocalCommandKind::ListReceipts => true,
+        | LocalCommandKind::ListReceipts
+        | LocalCommandKind::ReadActivity => true,
         LocalCommandKind::PrepareApproval
         | LocalCommandKind::ListApprovals
         | LocalCommandKind::GetApproval
@@ -275,6 +276,7 @@ fn dispatch_with_access(
         LocalCommandKind::Status => handle_local_status(req, state, privileged_caller, caller),
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
+        LocalCommandKind::ReadActivity => crate::activity_reads::handle(req, state, caller),
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),

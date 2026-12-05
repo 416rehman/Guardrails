@@ -5,8 +5,8 @@
 
 use grdr_proto::common::{
     CouldNotLookReason, Coverage, CoverageComplete, CoverageCouldNotLook, CoverageGap,
-    CoverageLaggingAfter, CoverageSampled, CoverageSource, CoverageState, FacetVisibility,
-    Grouping, RevisionMeta, RollupGrain,
+    CoverageLaggingAfter, CoveragePartial, CoverageSampled, CoverageSource, CoverageState,
+    FacetVisibility, Grouping, RevisionMeta, RollupGrain,
 };
 use jiff::Timestamp;
 
@@ -14,13 +14,17 @@ use super::error::{
     ActivityError, ActivityErrorKind, CODE_ACTIVITY_CONTENT_REFUSED, CODE_ACTIVITY_INVALID_FIELD,
     CODE_ACTIVITY_PERSON_REFUSED, CODE_ACTIVITY_TOO_LARGE,
 };
-use super::lens::ResolvedLens;
+use super::lens::{ResolvedLens, TimeWindow};
 use super::registry::{RegistryField, registry};
-use super::source::ActivityContext;
+use super::source::{ActivityContext, ReadAudience};
 use crate::aip_filter::FilterExpr;
 
 const SECS_PER_HOUR: u64 = 3_600;
 const SECS_PER_DAY: u64 = 86_400;
+/// A partial answer read one of the two stretches a window splits into: the part the source
+/// holds, and the part it reports as a gap.
+const PARTIAL_ANSWERED: u32 = 1;
+const PARTIAL_TOTAL: u32 = 2;
 
 /// What a read does with a field; each use has its own allowlist in the registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,20 +101,26 @@ pub fn check_field_use(
     Ok(spec)
 }
 
-/// One Allow event in N to read so the scan fits the interactive budget; refuses reads
-/// above the background threshold with their estimated size.
-pub(super) fn sample_rate(ctx: &ActivityContext<'_>, estimate: u64) -> Result<u32, ActivityError> {
-    let limits = ctx.limits;
-    if estimate > limits.background_threshold_rows {
+/// Refuses a read whose estimated size is above the background threshold, before it scans.
+pub(super) fn check_size(ctx: &ActivityContext<'_>, estimate: u64) -> Result<(), ActivityError> {
+    if estimate > ctx.limits.background_threshold_rows {
         return Err(ActivityError::new(
             ActivityErrorKind::ResourceExhausted,
             CODE_ACTIVITY_TOO_LARGE,
             format!(
                 "This read covers about {estimate} events, more than an interactive read may scan."
             ),
-            "Narrow the range or the filter, or run it as a background hunt.",
+            "Narrow the range or the filter.",
         ));
     }
+    Ok(())
+}
+
+/// One Allow event in N to read so the scan fits the interactive budget; refuses reads
+/// above the background threshold with their estimated size.
+pub(super) fn sample_rate(ctx: &ActivityContext<'_>, estimate: u64) -> Result<u32, ActivityError> {
+    let limits = ctx.limits;
+    check_size(ctx, estimate)?;
     if estimate <= limits.interactive_scan_rows {
         return Ok(1);
     }
@@ -182,6 +192,25 @@ fn rfc3339(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+fn gap_span(gap: &CoverageGap) -> Option<(i64, i64)> {
+    let ms = |raw: &str| raw.parse::<Timestamp>().ok().map(|t| t.as_millisecond());
+    Some((ms(&gap.start_time)?, ms(&gap.end_time)?))
+}
+
+/// True when the gaps leave no part of `window` readable.
+fn gaps_cover(gaps: &[CoverageGap], window: &TimeWindow) -> bool {
+    let mut spans: Vec<(i64, i64)> = gaps.iter().filter_map(gap_span).collect();
+    spans.sort_unstable();
+    let mut reached = window.start_ms;
+    for (start, end) in spans {
+        if start > reached {
+            break;
+        }
+        reached = reached.max(end);
+    }
+    reached >= window.end_ms
+}
+
 /// Coverage of a read over `lens` at `sample_rate` from `source`.
 pub(super) fn coverage(
     ctx: &ActivityContext<'_>,
@@ -200,9 +229,11 @@ pub(super) fn coverage(
         });
     }
     let read = lens.scan(1).window;
-    if read.end_ms > read.start_ms {
-        gaps.extend(ctx.source.gaps(&read)?);
-    }
+    let source_gaps = if read.end_ms > read.start_ms {
+        ctx.source.gaps(&read)?
+    } else {
+        Vec::new()
+    };
     let lag = ctx
         .source
         .lagging_after_ms()
@@ -211,6 +242,15 @@ pub(super) fn coverage(
         CoverageState::CouldNotLook(CoverageCouldNotLook {
             reason: CouldNotLookReason::Retention as i32,
         })
+    } else if gaps_cover(&source_gaps, &read) {
+        CoverageState::CouldNotLook(CoverageCouldNotLook {
+            reason: source_gaps.first().map_or(0, |g| g.reason),
+        })
+    } else if !source_gaps.is_empty() {
+        CoverageState::Partial(CoveragePartial {
+            answered: PARTIAL_ANSWERED,
+            total: PARTIAL_TOTAL,
+        })
     } else if sample_rate > 1 {
         CoverageState::Sampled(CoverageSampled { rate: sample_rate })
     } else if let Some(t) = lag {
@@ -218,6 +258,7 @@ pub(super) fn coverage(
     } else {
         CoverageState::Complete(CoverageComplete {})
     };
+    gaps.extend(source_gaps);
     Ok(Coverage {
         state: Some(state),
         source: source as i32,
@@ -255,7 +296,64 @@ pub(super) fn bounded(requested: u32, default: u32, max: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-/// True when a count on a person-linked key is too small to show.
-pub(super) fn suppressed(ctx: &ActivityContext<'_>, person_linked: bool, count: u64) -> bool {
-    person_linked && count > 0 && count < u64::from(ctx.limits.small_group_min)
+/// One count a read may return. `raw` is the events actually read, never the sampled weight,
+/// so a single sampled event can never pass the threshold by weight alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Cell {
+    pub raw: u64,
+    /// Not returned at all (beyond the top K), but recoverable as a remainder.
+    pub withheld: bool,
+    pub suppressed: bool,
+}
+
+impl Cell {
+    pub(super) fn shown(&self) -> bool {
+        !self.withheld && !self.suppressed
+    }
+}
+
+/// Hides person-linked cells smaller than the operator's threshold, then hides the smallest shown
+/// cells until everything hidden adds up to at least the threshold, so no hidden count can be
+/// recovered by subtracting the shown ones from a total another read returns. Returns whether it
+/// hid anything. Nothing is hidden from a person reading their own activity.
+pub(super) fn suppress_cells(
+    ctx: &ActivityContext<'_>,
+    person_linked: bool,
+    cells: &mut [Cell],
+) -> bool {
+    if !person_linked || ctx.privacy.audience == ReadAudience::Owner {
+        return false;
+    }
+    let min = u64::from(ctx.limits.small_group_min);
+    let mut changed = false;
+    for cell in cells.iter_mut() {
+        if cell.shown() && cell.raw > 0 && cell.raw < min {
+            cell.suppressed = true;
+            changed = true;
+        }
+    }
+    loop {
+        if !cells.iter().any(|c| c.suppressed) {
+            return changed;
+        }
+        let hidden = cells
+            .iter()
+            .filter(|c| !c.shown())
+            .map(|c| c.raw)
+            .fold(0, u64::saturating_add);
+        if hidden >= min {
+            return changed;
+        }
+        let smallest = cells
+            .iter_mut()
+            .filter(|c| c.shown() && c.raw > 0)
+            .min_by_key(|c| c.raw);
+        match smallest {
+            Some(cell) => {
+                cell.suppressed = true;
+                changed = true;
+            }
+            None => return changed,
+        }
+    }
 }
