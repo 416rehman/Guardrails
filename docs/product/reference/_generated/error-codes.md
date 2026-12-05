@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (596 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (597 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -213,6 +213,7 @@ Generated automatically from `contracts/codes/registry.toml` (596 registered cod
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0006` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
