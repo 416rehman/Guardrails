@@ -118,8 +118,10 @@ pub struct PersistedDaemonSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredLocalApproval {
     pub approval: grdr_model::LocalApproval,
-    pub uid: Option<u32>,
-    pub windows_sid: Option<String>,
+    /// Who queued the request. Flattened, so the account fields sit beside `approval`, and an
+    /// entry without `containment` loads as Standard: the owner no contained caller may act for.
+    #[serde(flatten)]
+    pub owner: StoredPrincipal,
     pub policy_context: Option<String>,
     pub target_fingerprint: String,
 }
@@ -678,5 +680,49 @@ mod tests {
         let store = LocalStore::open(dir.clone()).unwrap();
         grdr_ports_testkit::assert_store_port_contract(&store).unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_approval_owner_keeps_containment_and_defaults_to_standard() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let entry = StoredLocalApproval {
+            approval: grdr_model::LocalApproval {
+                request: grdr_model::ApprovalRequest {
+                    id: "apr_1".into(),
+                    receipt_id: "rcp-1".into(),
+                    session_id: "sess-1".into(),
+                    device_id: "dev-1".into(),
+                    device_name: "host".into(),
+                    agent_name: "agent".into(),
+                    action_class: ActionClass::FileRead,
+                    target: "/work/a".into(),
+                    rule_id: "local.r".into(),
+                    rule_title: "Review".into(),
+                    required_grade: grdr_model::ApprovalGrade::G0,
+                    reason: String::new(),
+                    requested_at: now,
+                    state: grdr_model::ApprovalState::Pending { expires_at: now },
+                },
+                action_digest: "digest".into(),
+                retry_token: "rty_1".into(),
+                binding_code: "abcdef".into(),
+                click_approval: grdr_model::LocalClickApproval::RequiresUserPresence,
+            },
+            owner: StoredPrincipal {
+                uid: Some(7),
+                windows_sid: None,
+                containment: StoredContainment::Contained,
+            },
+            policy_context: None,
+            target_fingerprint: "fp".into(),
+        };
+        let mut json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["containment"], "contained");
+        assert_eq!(json["uid"], 7);
+        let decoded: StoredLocalApproval = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(decoded, entry);
+        json.as_object_mut().unwrap().remove("containment");
+        let decoded: StoredLocalApproval = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.owner.containment, StoredContainment::Standard);
     }
 }

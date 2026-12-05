@@ -70,8 +70,8 @@ fn session_key(uid: Option<u32>, sid: Option<&str>, session_id: &str) -> String 
 
 pub(crate) fn approval_session(entry: &StoredLocalApproval) -> String {
     session_key(
-        entry.uid,
-        entry.windows_sid.as_deref(),
+        entry.owner.uid,
+        entry.owner.windows_sid.as_deref(),
         &entry.approval.request.session_id,
     )
 }
@@ -238,7 +238,7 @@ pub(crate) fn evict_for_capacity(
             if matches!(entry.approval.request.state, ApprovalState::Pending { .. }) {
                 let sess_slot = session_counts.entry(approval_session(entry)).or_insert(0);
                 *sess_slot = sess_slot.saturating_add(1);
-                let owner = (entry.uid, entry.windows_sid.as_deref());
+                let owner = (entry.owner.uid, entry.owner.windows_sid.as_deref());
                 let owner_slot = owner_counts.entry(owner).or_insert(0);
                 *owner_slot = owner_slot.saturating_add(1);
             }
@@ -255,7 +255,7 @@ pub(crate) fn evict_for_capacity(
                     .copied()
                     .unwrap_or(0);
                 let owner_count = owner_counts
-                    .get(&(entry.uid, entry.windows_sid.as_deref()))
+                    .get(&(entry.owner.uid, entry.owner.windows_sid.as_deref()))
                     .copied()
                     .unwrap_or(0);
                 (
