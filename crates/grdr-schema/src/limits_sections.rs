@@ -310,6 +310,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "schema_health_interval_ms",
             "migration_copy_chunk_bytes",
             "migration_bus_batch",
+            "writer_lease_ttl_ms",
+            "writer_lease_renew_ms",
         ],
     ),
     (
@@ -424,6 +426,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "edit_anyway_ttl_secs",
             "step_up_challenge_secs",
             "console_launch_secs",
+            "shutdown_drain_ms",
             "console_session_secs",
             "console_session_idle_secs",
             "idempotency_entries_per_tenant",

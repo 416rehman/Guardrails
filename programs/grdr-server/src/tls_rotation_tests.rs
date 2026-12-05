@@ -108,7 +108,9 @@ impl Replica {
         .expect("staged TLS");
         let listener = Router::new().route("/", get(|| async { StatusCode::NO_CONTENT }));
         let serve = tokio::spawn(async move {
-            let _ = transport.serve(tcp, listener, "console").await;
+            let _ = transport
+                .serve(tcp, listener, "console", std::future::pending())
+                .await;
         });
         let mut roots = RootCertStore::empty();
         roots.add(ca.der().clone()).expect("root store");
@@ -234,7 +236,7 @@ fn memory() -> AppState {
     AppState::init(StorageBackend::Memory, false).expect("state")
 }
 
-/// A store directory several states open, like replicas sharing one database.
+/// A store directory that successive server processes open, one at a time.
 fn shared_store() -> (PathBuf, impl Fn() -> AppState) {
     let dir = std::env::temp_dir().join(format!("grdr-rotation-{}", uuid::Uuid::now_v7()));
     let open_dir = dir.clone();
@@ -418,37 +420,40 @@ async fn a_restart_while_a_key_waits_keeps_the_old_key_and_a_decided_switch_surv
 }
 
 #[tokio::test]
-async fn replicas_sharing_the_store_count_the_same_devices_and_switch_together() {
+async fn a_replacement_server_counts_the_same_devices_and_switches() {
+    // One server writes a store at a time, so a replacement (an upgrade or a reschedule)
+    // must reach the same rotation decision from the store alone.
     let ca = issuer("replicated fleet CA");
     let (old, new) = (server_leaf(&ca), server_leaf(&ca));
     let (old_pin, new_pin) = (pin(&old), pin(&new));
     let files = Files::new(&old);
     let (dir, open) = shared_store();
     let first = Replica::start(&ca, &files, open()).await;
-    let second = Replica::start(&ca, &files, open()).await;
     let laptop_a = first.enrol("rotation-replica-a").await;
     let laptop_b = first.enrol("rotation-replica-b").await;
     files.stage(&new);
     first.wait_until_staged(&new_pin).await;
-    second.wait_until_staged(&new_pin).await;
     first.check_in(&laptop_a, &[&old_pin, &new_pin]).await;
     first.check_in(&laptop_b, &[&old_pin]).await;
+    first.refresh();
+    let counted = first.progress();
+    drop(first);
 
+    let second = Replica::start(&ca, &files, open()).await;
+    second.wait_until_staged(&new_pin).await;
     second.refresh();
     assert_eq!(
         second.progress(),
-        first.progress(),
-        "a replica that never saw the devices counts the same"
+        counted,
+        "a server that never saw the devices counts the same"
     );
     assert_eq!(second.progress(), (2, 1, 0, 2));
     assert_eq!(second.served().await, old.0.der().as_ref());
 
-    first.check_in(&laptop_b, &[&old_pin, &new_pin]).await;
+    second.check_in(&laptop_b, &[&old_pin, &new_pin]).await;
     second.refresh();
-    first.refresh();
     second.wait_until_served(&new.0).await;
-    first.wait_until_served(&new.0).await;
-    drop((first, second));
+    drop(second);
     let _ = std::fs::remove_dir_all(dir);
 }
 

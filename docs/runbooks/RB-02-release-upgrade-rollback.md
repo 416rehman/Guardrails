@@ -17,7 +17,7 @@ rpo: 0m
 ## Actions
 
 1. Take a pre-upgrade backup before applying migrations.
-2. Upgrade the server. The release applies expand and backfill migrations before taking traffic. A PostgreSQL advisory lock or SQLite exclusive transaction lets one replica migrate at a time. Old and new replicas can serve together after an additive change.
+2. Upgrade the server. The release applies expand and backfill migrations before taking traffic. A PostgreSQL advisory lock or SQLite exclusive transaction lets one replica migrate at a time. Every profile runs one server replica today, so the chart upgrades it with the `Recreate` strategy: the old server stops and releases the event-store lease before the new one starts ([server replicas](../product/operate/server-profiles.md#server-replicas)). Once a profile is marked replica-safe, old and new replicas can serve together after an additive change.
    - In Helm, put the migration and runtime DSNs in separate keys in the database Secret. Select the migration key with `storage.database.migrationUrlKey` (default `migration-url`). The `schema` init container runs `grdr server migrate --schema`.
    - In Compose, set `GRDR_SCHEMA_POSTGRES_DSN` for the `grdr-schema` service and `GRDR_POSTGRES_DSN` for the replicas.
    - On a VM, run the schema command with the migration credential before starting the server, or pipe the credential into `grdr-server --postgres-migration-dsn-stdin` through your secret provider. Set `GRDR_POSTGRES_DSN` to the runtime DSN in the server environment.

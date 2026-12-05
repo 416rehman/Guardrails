@@ -399,6 +399,7 @@ pub struct ServerRestLimits {
     pub edit_anyway_ttl_secs: u64,
     pub step_up_challenge_secs: u64,
     pub console_launch_secs: u64,
+    pub shutdown_drain_ms: u64,
     pub console_session_secs: u64,
     pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
@@ -454,6 +455,8 @@ pub struct ServerRelationalLimits {
     pub schema_health_interval_ms: u64,
     pub migration_copy_chunk_bytes: usize,
     pub migration_bus_batch: usize,
+    pub writer_lease_ttl_ms: u64,
+    pub writer_lease_renew_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

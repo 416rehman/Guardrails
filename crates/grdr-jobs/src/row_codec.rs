@@ -83,7 +83,7 @@ pub(crate) fn decode_json<T: DeserializeOwned>(raw: &str) -> Result<T, CodedErro
     })
 }
 
-fn map_job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobTuple> {
+pub(crate) fn map_job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobTuple> {
     Ok((
         row.get(0)?,
         row.get(1)?,
@@ -98,7 +98,7 @@ fn map_job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobTuple> {
     ))
 }
 
-fn decode_job_tuple(tuple: JobTuple) -> Result<JobRecord, CodedError> {
+pub(crate) fn decode_job_tuple(tuple: JobTuple) -> Result<JobRecord, CodedError> {
     let (
         org_str,
         id,
