@@ -108,7 +108,7 @@ impl DurableKv {
                 "Inspect disk space and SQLite permissions.",
             )
         })?;
-        let jobs_path = path.with_file_name("operator-jobs.sqlite3");
+        let jobs_path = path.with_file_name(grdr_server_config::state_layout::OPERATOR_JOBS_FILE);
         let jobs = Arc::new(grdr_jobs::SqliteJobJournal::open(&jobs_path)?);
         Ok(Self {
             backend: KvBackend::StandaloneSqlite {

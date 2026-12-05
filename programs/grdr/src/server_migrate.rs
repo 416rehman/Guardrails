@@ -5,6 +5,8 @@
 mod bus;
 #[path = "server_migrate_copy.rs"]
 mod copy;
+#[path = "server_migrate_organisations.rs"]
+mod organisations;
 #[path = "server_migrate_schema.rs"]
 pub(crate) mod schema;
 #[path = "server_migrate_source.rs"]
@@ -25,8 +27,8 @@ use grdr_model::CodedError;
 use grdr_ports::{BusPort, ProfileKind, SingleCtx};
 use grdr_rel_sqlite::SqliteRelationalStore;
 use grdr_server_config::state_layout::{
-    BUS_FILE, ClusterDirs, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
-    resolve_cluster_dirs,
+    BUS_FILE, ClusterDirs, ClusterHome, Migration, ORGANISATION_FILE, RELATIONAL_FILE,
+    dirs_overlap, resolve_cluster_dirs,
 };
 use jiff::Timestamp;
 use serde::Serialize;
@@ -65,6 +67,8 @@ pub struct MigrateOptions<'a> {
     /// The cluster's `storage.object_store.dir`.
     pub target_object_store_dir: Option<&'a Path>,
     pub postgres_dsn: Option<&'a str>,
+    /// The directory-only role a cluster server reads organisations through.
+    pub operator_postgres_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
     pub ca_pem: Option<&'a str>,
@@ -75,6 +79,7 @@ pub struct MigrateOptions<'a> {
 struct Plan {
     profile: ProfileKind,
     inventory: SourceInventory,
+    directory: Vec<organisations::SourceOrganisation>,
     dirs: ClusterDirs,
     chunk_bytes: usize,
     bus_batch: usize,
@@ -173,9 +178,11 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
             "Rebuild grdr from a tree with a valid contracts/limits.toml.",
         )
     })?;
+    let directory = organisations::read_source(inventory.path_of(ORGANISATION_FILE))?;
     let plan = Plan {
         profile,
         inventory,
+        directory,
         dirs,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
@@ -192,10 +199,9 @@ fn execute(
     targets: Option<&Targets>,
 ) -> Result<MigrationReport, CodedError> {
     let rel_path = plan.source(RELATIONAL_FILE)?;
-    let orgs: Vec<SingleCtx> = copy::discover_organisations(rel_path)?
-        .into_iter()
-        .map(SingleCtx::new)
-        .collect();
+    let owners = copy::discover_organisations(rel_path)?;
+    organisations::check_covers(&plan.directory, &owners)?;
+    let orgs: Vec<SingleCtx> = owners.into_iter().map(SingleCtx::new).collect();
     let verification = match targets {
         None => copy_everything(plan, &orgs, None, None)?,
         Some(t) => write_targets(plan, opts, t, &orgs)?,
@@ -284,6 +290,7 @@ fn admit(
     t: &Targets,
     orgs: &[SingleCtx],
 ) -> Result<(), CodedError> {
+    organisations::ensure_target_free(t.organisations.as_ref(), &plan.directory)?;
     let rel_path = plan.source(RELATIONAL_FILE)?;
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
@@ -315,6 +322,11 @@ fn copy_everything(
     for org in orgs {
         copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
     }
+    organisations::copy(
+        &plan.directory,
+        targets.map(|t| t.organisations.as_ref()),
+        &mut ledger,
+    )?;
     let mut verification = ledger.records(dst_rel.is_some());
     let objects = staged.map(|s| s.objects.staging.as_path());
     let state = staged.map(|s| s.state.staging.as_path());
@@ -333,7 +345,13 @@ fn copy_everything(
             }
             // The outbox was checked to hold no operator state, and host-bound secrets cannot
             // be opened on another machine.
-            (Migration::Rows | Migration::Outbox | Migration::HostBound, _) => continue,
+            (
+                Migration::Rows
+                | Migration::Outbox
+                | Migration::HostBound
+                | Migration::Organisations,
+                _,
+            ) => continue,
         };
         verification.push(state::copy_entry(
             entry,
@@ -415,11 +433,13 @@ fn migrate_with_targets(
 #[cfg(test)]
 fn offline_targets(
     relational: grdr_rel_postgres::PostgresRelationalStore,
+    organisations: std::sync::Arc<dyn organisations::DirectoryTarget>,
     leases: std::sync::Arc<dyn grdr_ports::JobPort>,
     bus: Option<grdr_bus_nats::NatsJetStreamBus>,
 ) -> Targets {
     Targets {
         relational: std::sync::Arc::new(relational),
+        organisations,
         leases,
         bus,
     }

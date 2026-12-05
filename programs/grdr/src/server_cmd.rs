@@ -55,6 +55,15 @@ pub struct ServerMigrateArgs {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
 
+    /// The cluster's directory-only database role, which receives the organisation records.
+    #[arg(
+        long,
+        env = "GRDR_OPERATOR_POSTGRES_DSN",
+        hide_env_values = true,
+        conflicts_with = "schema"
+    )]
+    operator_postgres_dsn: Option<String>,
+
     /// NATS JetStream URL for `--to distributed`.
     #[arg(long, env = "GRDR_NATS_URL", conflicts_with = "schema")]
     nats_url: Option<String>,
@@ -151,6 +160,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 target_object_store_dir,
                 target_data_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 resume,
                 migration_dsn,
@@ -192,6 +202,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             target_data_dir: target.data_dir.as_deref(),
                             target_object_store_dir: target.object_store_dir.as_deref(),
                             postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            operator_postgres_dsn: operator_postgres_dsn.as_deref(),
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),

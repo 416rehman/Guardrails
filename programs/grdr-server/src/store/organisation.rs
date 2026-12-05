@@ -136,7 +136,9 @@ impl OrganisationDirectory {
 
     pub(crate) fn open_embedded(dir: Option<&Path>) -> Result<Self, CodedError> {
         let conn = match dir {
-            Some(dir) => Connection::open(dir.join("organisation.sqlite3")),
+            Some(dir) => {
+                Connection::open(dir.join(grdr_server_config::state_layout::ORGANISATION_FILE))
+            }
             None => Connection::open_in_memory(),
         }
         .map_err(storage_error)?;

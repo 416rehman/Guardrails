@@ -22,6 +22,10 @@ pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
 pub const JOBS_FILE: &str = "jobs.sqlite3";
 pub const OUTBOX_JOBS_FILE: &str = "outbox-jobs.sqlite3";
 pub const OUTBOX_SECRETS_DIR: &str = "outbox-secrets";
+pub const ORGANISATION_FILE: &str = "organisation.sqlite3";
+pub const OPERATOR_STATE_FILE: &str = "operator.sqlite3";
+pub const OPERATOR_JOBS_FILE: &str = "operator-jobs.sqlite3";
+pub const OPERATOR_KEY_FILE: &str = "operator.key";
 /// Outbox tables holding operator state that a cluster outbox cannot take over yet.
 pub const OUTBOX_OPERATOR_TABLES: &[&str] =
     &["outbox_destination", "outbox_dlq", "outbox_org_egress"];
@@ -70,6 +74,8 @@ pub enum Migration {
     Outbox,
     /// Secrets sealed to this host's keystore; they cannot be opened on another machine.
     HostBound,
+    /// The organisation directory; clusters keep it in PostgreSQL behind the operator role.
+    Organisations,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +119,26 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(JOBS_FILE, EntryKind::Sqlite, state(ClusterHome::StateDir)),
     entry(OUTBOX_JOBS_FILE, EntryKind::Sqlite, Migration::Outbox),
     entry(OUTBOX_SECRETS_DIR, EntryKind::Dir, Migration::HostBound),
+    entry(
+        ORGANISATION_FILE,
+        EntryKind::Sqlite,
+        Migration::Organisations,
+    ),
+    entry(
+        OPERATOR_STATE_FILE,
+        EntryKind::Sqlite,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        OPERATOR_JOBS_FILE,
+        EntryKind::Sqlite,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        OPERATOR_KEY_FILE,
+        EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
 ];
 
 const fn entry(name: &'static str, kind: EntryKind, migration: Migration) -> LayoutEntry {

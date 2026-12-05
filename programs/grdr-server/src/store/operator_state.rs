@@ -190,11 +190,16 @@ impl OperatorPlaneState {
             StorageBackend::Memory => None,
         };
         let kv = match state_dir {
-            Some(dir) => DurableKv::new_sqlite_file(&dir.join("operator.sqlite3"))?,
+            Some(dir) => DurableKv::new_sqlite_file(
+                &dir.join(grdr_server_config::state_layout::OPERATOR_STATE_FILE),
+            )?,
             None => DurableKv::new(None)?,
         };
         let operator_key = match state_dir {
-            Some(dir) => load_or_create_keypair(&dir.join("operator.key")).map_err(|e| {
+            Some(dir) => load_or_create_keypair(
+                &dir.join(grdr_server_config::state_layout::OPERATOR_KEY_FILE),
+            )
+            .map_err(|e| {
                 CodedError::new(
                     CODE_STORE_IO,
                     format!("Failed initializing isolated operator keypair: {e}"),
