@@ -195,11 +195,13 @@ impl EmbeddedStorage {
         expected: Option<&str>,
         value: &str,
     ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
         self.relational
             .put_operator_kv_if_unchanged(namespace, key, expected, value)
     }
 
     pub(crate) fn operator_kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_operator_kv(namespace, key)
     }
 

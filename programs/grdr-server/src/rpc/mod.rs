@@ -254,9 +254,29 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
     spec: CollectionPageSpec,
 ) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
     let hwm = state.revisions.current(spec.collection);
-    let tenant = auth.tenant_id.as_str();
+    let digest_seed = format!(
+        "ps={}&pt={}&f={}&o={}",
+        params.page_size, params.page_token, params.filter, params.order_by
+    );
+    let collection = spec.collection;
+    let paged = page_collection_at(state, auth, hwm, items, params, spec)?;
+    let rev = state
+        .revisions
+        .meta_for(collection, &auth.tenant_id, &digest_seed);
+    Ok((paged, rev))
+}
+
+/// Pages a collection whose revision the caller keeps itself, at high-water mark `hwm`.
+pub fn page_collection_at<T: KeysetItem + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    hwm: u64,
+    items: Vec<T>,
+    params: PageParams<'_>,
+    spec: CollectionPageSpec,
+) -> Result<PagedSlice<T>, ApiError> {
     let ctx = PageContext {
-        tenant,
+        tenant: auth.tenant_id.as_str(),
         principal: auth.principal_id.as_str(),
         method: spec.method,
         page_size: params.page_size,
@@ -267,22 +287,14 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         hwm,
         now: Timestamp::now(),
     };
-    let paged = paginate_keyset(
+    Ok(paginate_keyset(
         items,
         &ctx,
         &state.page_key,
         spec.allowed_filters,
         spec.allowed_sort,
         spec.default_order,
-    )?;
-    let digest_seed = format!(
-        "ps={}&pt={}&f={}&o={}",
-        params.page_size, params.page_token, params.filter, params.order_by
-    );
-    let rev = state
-        .revisions
-        .meta_for(spec.collection, tenant, &digest_seed);
-    Ok((paged, rev))
+    )?)
 }
 
 pub fn revision_for_ctx(

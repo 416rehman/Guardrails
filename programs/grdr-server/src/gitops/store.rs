@@ -55,12 +55,12 @@ pub(crate) fn tenant_prefix(tenant_id: &str) -> String {
 
 impl GitopsStore {
     pub fn new(state: &AppState) -> Self {
-        Self {
-            kv: state.kv.clone(),
-            op_kv: state.operator_kv.clone(),
-            limits: Arc::clone(&state.limits),
-            policy_gate: Arc::clone(&state.policy_gate),
-        }
+        Self::from_parts(
+            state.kv.clone(),
+            state.operator_kv.clone(),
+            Arc::clone(&state.limits),
+            Arc::clone(&state.policy_gate),
+        )
     }
 
     /// A store over one storage without a full `AppState`, keeping the tenant and operator
@@ -70,12 +70,26 @@ impl GitopsStore {
         storage: Option<Arc<crate::store::EmbeddedStorage>>,
         limits: Arc<LimitsConfig>,
     ) -> Result<Self, grdr_model::CodedError> {
-        Ok(Self {
-            kv: DurableKv::new(storage.clone())?,
-            op_kv: DurableKv::new_operator(storage)?,
+        Ok(Self::from_parts(
+            DurableKv::new(storage.clone())?,
+            DurableKv::new_operator(storage)?,
             limits,
-            policy_gate: Arc::default(),
-        })
+            Arc::default(),
+        ))
+    }
+
+    fn from_parts(
+        kv: DurableKv,
+        op_kv: DurableKv,
+        limits: Arc<LimitsConfig>,
+        policy_gate: Arc<Mutex<()>>,
+    ) -> Self {
+        Self {
+            kv,
+            op_kv,
+            limits,
+            policy_gate,
+        }
     }
 
     /// Takes the gate every policy-pack and binding write holds; always taken before a KV gate.

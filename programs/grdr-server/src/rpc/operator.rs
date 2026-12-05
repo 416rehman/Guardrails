@@ -22,7 +22,7 @@ use grdr_proto::common::CollectionKind;
 use crate::aip::pagination::OrderSpec;
 use crate::bff::OperatorBrowser;
 use crate::connect_error::ApiError;
-use crate::rpc::{CollectionPageSpec, PageParams, page_collection_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{CollectionPageSpec, PageParams, page_collection_at, run_rpc, run_rpc_ctx};
 use crate::store::kv::etag_mismatch;
 use crate::store::tls_pins::RotationProgress;
 use crate::store::{AppState, OperatorView};
@@ -261,11 +261,12 @@ pub async fn get_server_certificate_rotation(
         state,
         request,
         |state, auth, req: GetServerCertificateRotationRequest| async move {
-            let progress = state.server_certificate_rotation()?;
+            let (progress, rev) = state.server_certificate_rotation_revision(&auth.tenant_id)?;
             let rotation = rotation_to_proto(&progress);
-            let (page, rev) = page_collection_ctx(
+            let page = page_collection_at(
                 &state,
                 &auth,
+                rev.high_water_mark,
                 progress.unconfirmed,
                 PageParams {
                     page_size: req.page_size,
@@ -308,13 +309,15 @@ pub async fn approve_server_certificate_switch(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let headers = request.headers().clone();
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
         state,
         request,
-        |state, auth, req: ApproveServerCertificateSwitchRequest| async move {
+        move |state, auth, req: ApproveServerCertificateSwitchRequest| async move {
+            let if_match = extract_if_match(&headers)?;
             let progress = state
-                .approve_server_certificate_switch(&req.next_pin, &auth)
+                .approve_server_certificate_switch(&req.next_pin, &auth, if_match.as_deref())
                 .await?;
             Ok((
                 ApproveServerCertificateSwitchResponse {
