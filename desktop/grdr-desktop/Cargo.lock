@@ -1713,6 +1713,7 @@ dependencies = [
  "jiff 1.0.3",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
