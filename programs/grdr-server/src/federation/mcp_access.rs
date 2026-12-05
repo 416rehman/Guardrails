@@ -7,6 +7,7 @@
 use grdr_identity::token_exchange::GrdrAccessClaims;
 use jiff::Timestamp;
 
+use super::id_jag::resolve_tenant_for_spiffe;
 use super::types::FederationState;
 
 pub const ACCESS_TOKEN_TYP: &str = "at+jwt";
@@ -61,36 +62,50 @@ impl FederationState {
     ) -> Result<VerifiedResourceToken, ResourceTokenError> {
         self.ensure_healthy()
             .map_err(|_| ResourceTokenError::Unavailable)?;
-        let rt = self.runtime.read().await;
-        let claims: GrdrAccessClaims = rt
-            .key_ring
-            .verify_jwt(token, Some(ACCESS_TOKEN_TYP))
-            .map_err(|_| ResourceTokenError::Invalid)?;
-        if claims.iss != rt.issuer_url {
-            return Err(ResourceTokenError::Invalid);
-        }
-        let now = Timestamp::now().as_second();
-        if claims.exp <= now {
-            return Err(ResourceTokenError::Expired);
-        }
-        if claims.iat > now.saturating_add(rt.limits.max_skew_secs) {
-            return Err(ResourceTokenError::Invalid);
-        }
-        if !resources.contains(&claims.aud) {
-            return Err(ResourceTokenError::WrongAudience);
-        }
-        if claims.cnf.is_some() {
-            return Err(ResourceTokenError::SenderConstrained);
-        }
-        if rt.jti_deny_list.is_revoked(&claims.jti) {
+        let (claims, matched_lease, resolved_tenant, now) = {
+            let rt = self.runtime.read().await;
+            let claims: GrdrAccessClaims = rt
+                .key_ring
+                .verify_jwt(token, Some(ACCESS_TOKEN_TYP))
+                .map_err(|_| ResourceTokenError::Invalid)?;
+            if claims.iss != rt.issuer_url {
+                return Err(ResourceTokenError::Invalid);
+            }
+            let now = Timestamp::now().as_second();
+            if claims.exp <= now {
+                return Err(ResourceTokenError::Expired);
+            }
+            if claims.iat > now.saturating_add(rt.limits.max_skew_secs) {
+                return Err(ResourceTokenError::Invalid);
+            }
+            if !resources.contains(&claims.aud) {
+                return Err(ResourceTokenError::WrongAudience);
+            }
+            if claims.cnf.is_some() {
+                return Err(ResourceTokenError::SenderConstrained);
+            }
+            let matched_lease = rt
+                .tenants
+                .values()
+                .flat_map(|t| t.leases.iter())
+                .find(|l| l.jti == claims.jti)
+                .cloned();
+            let resolved_tenant = matched_lease
+                .as_ref()
+                .map(|l| l.tenant_id.clone())
+                .or_else(|| resolve_tenant_for_spiffe(&rt, &claims.spiffe_id));
+            (claims, matched_lease, resolved_tenant, now)
+        };
+        if let Some(ref tenant_id) = resolved_tenant
+            && self
+                .ledger
+                .is_jti_revoked(tenant_id, &claims.jti, now)
+                .await
+                .map_err(|_| ResourceTokenError::Unavailable)?
+        {
             return Err(ResourceTokenError::Revoked);
         }
-        let lease = rt
-            .tenants
-            .values()
-            .flat_map(|t| t.leases.iter())
-            .find(|l| l.jti == claims.jti)
-            .ok_or(ResourceTokenError::Invalid)?;
+        let lease = matched_lease.ok_or(ResourceTokenError::Invalid)?;
         if lease.revoked || lease.expires_at <= now {
             return Err(ResourceTokenError::Revoked);
         }
@@ -115,6 +130,7 @@ impl FederationState {
         audience: &str,
         ttl_secs: i64,
     ) -> String {
+        use super::runtime::tenant_trust_domain;
         use super::types::ActiveServerLease;
         let mut rt = self.runtime.write().await;
         let now = Timestamp::now().as_second();
@@ -129,7 +145,7 @@ impl FederationState {
             client_id: "test-client".into(),
             scope: scope.to_owned(),
             agi_id: "agi_test".into(),
-            spiffe_id: "spiffe://test.example/agent".into(),
+            spiffe_id: format!("spiffe://{}/agent", tenant_trust_domain(tenant_id)),
             act: None,
             cnf: None,
         };

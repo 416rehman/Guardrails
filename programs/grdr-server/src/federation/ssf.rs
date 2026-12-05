@@ -11,7 +11,6 @@ use grdr_identity::jwt_keys::{
 use grdr_identity::standards_adapters::{
     SecurityEventKind, SecurityEventToken, SetSubjectIdentifier, build_security_event_token,
 };
-use grdr_identity::token_exchange::JtiDenyList;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -41,17 +40,6 @@ pub struct SsfStreamResponse {
     audience: String,
     delivery_method: String,
     events_requested: Vec<String>,
-}
-
-impl SsfStreamResponse {
-    fn from_state(state: &SsfStreamState, issuer_url: &str) -> Self {
-        Self {
-            stream_id: state.stream_id.clone(),
-            audience: state.audience(issuer_url).to_owned(),
-            delivery_method: state.delivery_method.clone(),
-            events_requested: state.events_requested.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,9 +81,20 @@ pub struct SsfEventIngestResponse {
 
 #[derive(Default)]
 struct SsfApplyOutcome {
-    revoked_jtis: Vec<String>,
+    revoked: Vec<(String, i64)>,
     orphaned_instances: Vec<String>,
     outbound_jti: Option<String>,
+}
+
+impl SsfStreamResponse {
+    fn from_state(state: &SsfStreamState, issuer_url: &str) -> Self {
+        Self {
+            stream_id: state.stream_id.clone(),
+            audience: state.audience(issuer_url).to_owned(),
+            delivery_method: state.delivery_method.clone(),
+            events_requested: state.events_requested.clone(),
+        }
+    }
 }
 
 pub async fn get_ssf_configuration(
@@ -202,72 +201,84 @@ pub async fn post_ssf_event(
     let now = Timestamp::now();
     let now_sec = now.as_second();
 
-    let mut rt = st.runtime.write().await;
-    let issuer_url = rt.issuer_url.clone();
-    let max_skew = rt.limits.max_skew_secs;
-    let max_ssf_events = rt.limits.federation.max_ssf_events;
-
-    let set_tok: SecurityEventToken = {
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
-        let jwt = req.set.trim();
-        let probe: SecurityEventToken =
-            decode_unverified_claims(jwt).map_err(|_| api_denied("invalid SET claims"))?;
-        let keys = tenant
-            .trusted_ssf_keys_by_issuer
-            .get(&probe.iss)
-            .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?;
-        let tok: SecurityEventToken = verify_jwt_with_jwks(jwt, Some("secevent+jwt"), keys)
-            .map_err(|_| api_denied("SET signature verification failed"))?;
-        if tok.aud != tenant.ssf_stream.audience(&issuer_url) {
-            return Err(api_denied("SET audience mismatch"));
-        }
-        if tok.jti.trim().is_empty() || tok.events.is_empty() {
-            return Err(api_bad_request("SET jti and events cannot be empty"));
-        }
-        if tok.iat > now_sec.saturating_add(max_skew)
-            || now_sec.saturating_sub(tok.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
-        {
-            return Err(api_denied("SET iat is outside 300s freshness window"));
-        }
-        tok
+    let (issuer_url, max_skew, max_ssf_events, set_tok) = {
+        let mut rt = st.runtime.write().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_skew = rt.limits.max_skew_secs;
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        let set_tok: SecurityEventToken = {
+            let tenant = rt.tenant_mut(&ctx.tenant_id);
+            let jwt = req.set.trim();
+            let probe: SecurityEventToken =
+                decode_unverified_claims(jwt).map_err(|_| api_denied("invalid SET claims"))?;
+            let keys = tenant
+                .trusted_ssf_keys_by_issuer
+                .get(&probe.iss)
+                .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?;
+            let tok: SecurityEventToken = verify_jwt_with_jwks(jwt, Some("secevent+jwt"), keys)
+                .map_err(|_| api_denied("SET signature verification failed"))?;
+            if tok.aud != tenant.ssf_stream.audience(&issuer_url) {
+                return Err(api_denied("SET audience mismatch"));
+            }
+            if tok.jti.trim().is_empty() || tok.events.is_empty() {
+                return Err(api_bad_request("SET jti and events cannot be empty"));
+            }
+            if tok.iat > now_sec.saturating_add(max_skew)
+                || now_sec.saturating_sub(tok.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
+            {
+                return Err(api_denied("SET iat is outside 300s freshness window"));
+            }
+            tok
+        };
+        (issuer_url, max_skew, max_ssf_events, set_tok)
     };
 
-    let replay_key = format!("{}:{}:{}", ctx.tenant_id, set_tok.iss, set_tok.jti);
-    if rt.ssf_jti_replay.is_revoked(&replay_key) {
-        return Err(api_denied("SET jti replay rejected"));
-    }
     let replay_exp = set_tok
         .iat
         .saturating_add(MAX_FEDERATION_TOKEN_TTL_SECS)
         .saturating_add(max_skew)
         .max(now_sec.saturating_add(60));
-    rt.ssf_jti_replay
-        .revoke(replay_key, replay_exp, now_sec)
-        .map_err(|e| api_denied(&e.to_string()))?;
+    let consumed = st
+        .ledger
+        .consume_ssf_event(
+            &ctx.tenant_id,
+            &set_tok.iss,
+            &set_tok.jti,
+            replay_exp,
+            now_sec,
+        )
+        .await?;
 
-    let mut deny_list = std::mem::take(&mut rt.jti_deny_list);
-    let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
-    let outcome = apply_ssf_events(
-        &mut tenant,
-        &mut deny_list,
+    let applied = commit_ssf_events(
+        &st,
+        &ctx.tenant_id,
         &issuer_url,
         max_ssf_events,
         &set_tok,
         now,
-    );
-    rt.jti_deny_list = deny_list;
-    rt.tenants.insert(ctx.tenant_id.clone(), tenant);
-    let out = outcome?;
-
-    st.persist_runtime(&rt)?;
-    drop(rt);
+    )
+    .await;
+    let out = match applied {
+        Ok(out) => out,
+        Err(err) => {
+            // Not applied: release the SET jti so the transmitter's retry is not a replay.
+            if let Err(release_err) = st.ledger.release(consumed).await {
+                tracing::warn!(
+                    message = %release_err.0.reason(),
+                    "SET jti could not be released after a failed apply"
+                );
+            }
+            return Err(err);
+        }
+    };
+    let revoked_jtis: Vec<String> = out.revoked.iter().map(|(jti, _)| jti.clone()).collect();
     st.append_audit(
         "ssf.caep.processed",
         auth_actor(auth.as_deref()),
         format!(
             "Processed signed SSF/CAEP event `{}`; revoked {} JTIs",
             set_tok.jti,
-            out.revoked_jtis.len()
+            revoked_jtis.len()
         ),
         set_tok.jti,
     )
@@ -275,15 +286,33 @@ pub async fn post_ssf_event(
 
     Ok(Json(SsfEventIngestResponse {
         processed: true,
-        revoked_jtis: out.revoked_jtis,
+        revoked_jtis,
         orphaned_instances: out.orphaned_instances,
         outbound_set_jti: out.outbound_jti,
     }))
 }
 
+async fn commit_ssf_events(
+    st: &FederationState,
+    tenant_id: &str,
+    issuer_url: &str,
+    max_ssf_events: usize,
+    set_tok: &SecurityEventToken,
+    now: Timestamp,
+) -> Result<SsfApplyOutcome, FedError> {
+    let mut rt = st.runtime.write().await;
+    let mut tenant = rt.tenant_mut(tenant_id).clone();
+    let out = apply_ssf_events(&mut tenant, issuer_url, max_ssf_events, set_tok, now)?;
+    st.ledger
+        .revoke_jtis(tenant_id, &out.revoked, now.as_second())
+        .await?;
+    rt.tenants.insert(tenant_id.to_owned(), tenant);
+    st.persist_runtime(&rt)?;
+    Ok(out)
+}
+
 fn apply_ssf_events(
     tenant: &mut TenantFederationState,
-    deny_list: &mut JtiDenyList,
     issuer_url: &str,
     max_ssf_events: usize,
     set_tok: &SecurityEventToken,
@@ -302,7 +331,6 @@ fn apply_ssf_events(
         };
         apply_single_ssf_event(
             tenant,
-            deny_list,
             issuer_url,
             max_ssf_events,
             uri,
@@ -318,7 +346,6 @@ fn apply_ssf_events(
 #[allow(clippy::too_many_arguments)]
 fn apply_single_ssf_event(
     tenant: &mut TenantFederationState,
-    deny_list: &mut JtiDenyList,
     issuer_url: &str,
     max_ssf_events: usize,
     uri: &str,
@@ -333,25 +360,17 @@ fn apply_single_ssf_event(
     let risc_disabled = SecurityEventKind::RiscAccountDisabled.event_uri();
 
     if uri == session_revoked || uri == cred_change || uri == risc_disabled {
-        let rev = revoke_tenant_leases(tenant, deny_list, now.as_second(), |lease| {
+        let rev = revoke_tenant_leases(tenant, now.as_second(), |lease| {
             lease.session_id == subject_id
                 || lease.instance_agi_id == subject_id
                 || lease.sponsor_id == subject_id
                 || lease.device_id == subject_id
         })?;
-        for jti in rev {
-            if !out.revoked_jtis.contains(&jti) {
-                out.revoked_jtis.push(jti);
-            }
-        }
+        merge_revoked(&mut out.revoked, rev);
         if uri == risc_disabled {
-            let (orph, more) = orphan_sponsor_instances(tenant, deny_list, subject_id, now)?;
-            out.orphaned_instances.extend(orph);
-            for jti in more {
-                if !out.revoked_jtis.contains(&jti) {
-                    out.revoked_jtis.push(jti);
-                }
-            }
+            let orphan_out = orphan_sponsor_instances(tenant, subject_id, now)?;
+            out.orphaned_instances.extend(orphan_out.orphaned_agis);
+            merge_revoked(&mut out.revoked, orphan_out.revoked);
         }
         out.outbound_jti = Some(emit_outbound_caep_revocation(
             tenant,
@@ -364,10 +383,10 @@ fn apply_single_ssf_event(
         && let Some(al) = payload.get("grdr-al").and_then(|v| v.as_str())
         && matches!(al, "AL0" | "AL1")
     {
-        let rev = revoke_tenant_leases(tenant, deny_list, now.as_second(), |lease| {
+        let rev = revoke_tenant_leases(tenant, now.as_second(), |lease| {
             lease.instance_agi_id == subject_id || lease.session_id == subject_id
         })?;
-        out.revoked_jtis.extend(rev);
+        merge_revoked(&mut out.revoked, rev);
         out.outbound_jti = Some(emit_outbound_caep_revocation(
             tenant,
             issuer_url,
@@ -377,6 +396,16 @@ fn apply_single_ssf_event(
         ));
     }
     Ok(())
+}
+
+fn merge_revoked(target: &mut Vec<(String, i64)>, incoming: Vec<(String, i64)>) {
+    for (jti, exp) in incoming {
+        if let Some(existing) = target.iter_mut().find(|(seen, _)| seen == &jti) {
+            existing.1 = existing.1.max(exp);
+        } else {
+            target.push((jti, exp));
+        }
+    }
 }
 
 fn emit_outbound_caep_revocation(

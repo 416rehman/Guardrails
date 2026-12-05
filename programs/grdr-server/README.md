@@ -84,6 +84,8 @@ In Console **Settings**, organisation administrators can register and remove wor
 
 Deployments upgrading from an earlier beta must register external issuers again. Previously stored signing keys were not associated with individual issuers.
 
+Tokens meant for a single use (ID-JAG assertions, DPoP proofs, Shared Signals events, workload enrolment tokens and hardware attestation nonces) are recorded in the relational store when the server accepts them, and revoked token ids are recorded there too. Every replica reads the same record, so a token is accepted once across the deployment, a revocation applies on every replica, and both survive a restart. Each record is kept until the token expires; one replica at a time removes expired records every `server.federation.token_use_prune_secs` seconds. Each organisation may record `server.federation.token_uses_per_org_per_min` single-use tokens per replica per minute; requests over that limit get HTTP 429 (`GRDR-API-0429`) and can be retried after the minute resets. On PostgreSQL these checks run with the `server.federation.token_use_timeout_ms` statement timeout.
+
 The defaults for device authorisation, signing-key cache lifetime, workload issuers per organisation, and snapshot size live in `contracts/limits.toml`. To override them at startup, pass a copy of that contract with the desired values via `--federation-limits-file` or `GRDR_FEDERATION_LIMITS_FILE`.
 
 ## What it does

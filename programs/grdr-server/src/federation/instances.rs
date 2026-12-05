@@ -224,10 +224,10 @@ pub async fn retire_instance(
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
     let now = Timestamp::now();
-    let mut rt = st.runtime.write().await;
-    let mut deny_list = std::mem::take(&mut rt.jti_deny_list);
-    let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
-    let retire_res: Result<AgentInstanceRecord, FedError> = (|| {
+    let now_sec = now.as_second();
+    let updated = {
+        let mut rt = st.runtime.write().await;
+        let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
         {
             let inst = tenant
                 .instances
@@ -236,19 +236,23 @@ pub async fn retire_instance(
             inst.transition_lifecycle(AgentLifecycle::Retired, now)
                 .map_err(|e| api_conflict(&e.to_string()))?;
         }
-        let _ = revoke_tenant_leases(&mut tenant, &mut deny_list, now.as_second(), |lease| {
+        let revoked = revoke_tenant_leases(&mut tenant, now_sec, |lease| {
             lease.instance_agi_id == req.agi_id
         })?;
-        tenant
+        let updated = tenant
             .instances
             .get(&req.agi_id)
             .cloned()
-            .ok_or_else(|| api_not_found("agent instance not found"))
-    })();
-    rt.jti_deny_list = deny_list;
-    rt.tenants.insert(ctx.tenant_id.clone(), tenant);
-    let updated = retire_res?;
-    st.persist_runtime(&rt)?;
+            .ok_or_else(|| api_not_found("agent instance not found"))?;
+        // Ledger first, as in revoke_lease: a failed write leaves the instance Active so the
+        // retry can revoke its leases on every replica.
+        st.ledger
+            .revoke_jtis(&ctx.tenant_id, &revoked, now_sec)
+            .await?;
+        rt.tenants.insert(ctx.tenant_id.clone(), tenant);
+        st.persist_runtime(&rt)?;
+        updated
+    };
     Ok(Json(updated))
 }
 

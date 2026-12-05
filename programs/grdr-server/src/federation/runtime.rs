@@ -8,11 +8,10 @@ use std::sync::Arc;
 use grdr_crypto::fill_random;
 use grdr_identity::attest::{AgentInstanceAliasMap, SponsorState};
 use grdr_identity::broker_types::{Ceiling, CredentialClass};
-use grdr_identity::jwt_keys::TokenKeyRing;
+use grdr_identity::jwt_keys::{MAX_ACCESS_TOKEN_TTL_SECS, TokenKeyRing};
 use grdr_identity::registry_correlation::Agent365LicenseState;
 use grdr_identity::spiffe::AgentLifecycle;
-use grdr_identity::standards_adapters::{IdJagReplayCache, SecurityEventToken, TokenStatusList};
-use grdr_identity::token_exchange::{DpopProofVerifier, JtiDenyList};
+use grdr_identity::standards_adapters::{SecurityEventToken, TokenStatusList};
 use grdr_model::error::{
     CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_STORE_CORRUPT, CODE_STORE_IO,
     CODE_UNAUTHORIZED,
@@ -30,6 +29,7 @@ use crate::connect_error::{
 };
 use crate::store::AppState;
 
+use super::ledger::TokenUseLedger;
 use super::persist::{
     load_limits, load_snapshot_strict, persist_snapshot_atomic, resolve_state_dir,
 };
@@ -37,6 +37,12 @@ use super::types::{
     ActiveServerLease, FedError, FederationLimits, FederationRuntime, FederationState,
     MAX_LOCAL_CEILING_TTL_SECS, SsfStreamState, TenantFederationState,
 };
+
+#[derive(Default)]
+pub struct OrphanOutcome {
+    pub orphaned_agis: Vec<String>,
+    pub revoked: Vec<(String, i64)>,
+}
 
 impl TenantFederationState {
     pub fn new(tenant_id: &str, ssf_events: &[String]) -> Self {
@@ -176,9 +182,11 @@ fn build_federation_state(
     let load_error = state_dir
         .as_ref()
         .and_then(|dir| load_snapshot_strict(dir, &snapshot_key, max_bytes, &mut rt).err());
+    let ledger = TokenUseLedger::from_app(&app);
     FederationState {
         app,
         runtime: Arc::new(RwLock::new(rt)),
+        ledger,
         state_dir,
         load_error,
     }
@@ -206,12 +214,6 @@ fn empty_runtime(
         device_hmac_key,
         snapshot_key,
         key_ring,
-        dpop_verifier: DpopProofVerifier::new(),
-        jti_deny_list: JtiDenyList::new(),
-        id_jag_replay: IdJagReplayCache::new(),
-        ssf_jti_replay: JtiDenyList::new(),
-        oidc_enrol_jti_replay: JtiDenyList::new(),
-        hw_nonce_replay: JtiDenyList::new(),
         device_codes: BTreeMap::new(),
         user_code_index: BTreeMap::new(),
         tenants: BTreeMap::new(),
@@ -248,38 +250,32 @@ pub fn push_bounded_ssf_event(
 
 pub fn revoke_tenant_leases(
     tenant: &mut TenantFederationState,
-    deny_list: &mut JtiDenyList,
     now_sec: i64,
     predicate: impl Fn(&ActiveServerLease) -> bool,
-) -> Result<Vec<String>, FedError> {
-    let mut revoked_jtis = Vec::new();
+) -> Result<Vec<(String, i64)>, FedError> {
+    let mut revoked = Vec::new();
     for lease in &mut tenant.leases {
         if !lease.revoked && predicate(lease) {
             lease.revoked = true;
-            deny_list
-                .revoke(
-                    lease.jti.clone(),
-                    lease.expires_at.max(now_sec.saturating_add(900)),
-                    now_sec,
-                )
-                .map_err(|e| api_internal(&e.to_string()))?;
+            let expires_at = lease
+                .expires_at
+                .max(now_sec.saturating_add(MAX_ACCESS_TOKEN_TTL_SECS));
             tenant
                 .status_list
                 .set_revoked(lease.status_index, true)
                 .map_err(|e| api_internal(&e.to_string()))?;
-            revoked_jtis.push(lease.jti.clone());
+            revoked.push((lease.jti.clone(), expires_at));
         }
     }
     tenant.status_list_bytes = tenant.status_list.as_bytes().to_vec();
-    Ok(revoked_jtis)
+    Ok(revoked)
 }
 
 pub fn orphan_sponsor_instances(
     tenant: &mut TenantFederationState,
-    deny_list: &mut JtiDenyList,
     sponsor_id: &str,
     now: Timestamp,
-) -> Result<(Vec<String>, Vec<String>), FedError> {
+) -> Result<OrphanOutcome, FedError> {
     let mut orphaned_agis = Vec::new();
     for inst in tenant.instances.values_mut() {
         let matches = inst
@@ -294,10 +290,13 @@ pub fn orphan_sponsor_instances(
             orphaned_agis.push(inst.agi_id.clone());
         }
     }
-    let revoked_jtis = revoke_tenant_leases(tenant, deny_list, now.as_second(), |lease| {
+    let revoked = revoke_tenant_leases(tenant, now.as_second(), |lease| {
         lease.sponsor_id == sponsor_id || orphaned_agis.contains(&lease.instance_agi_id)
     })?;
-    Ok((orphaned_agis, revoked_jtis))
+    Ok(OrphanOutcome {
+        orphaned_agis,
+        revoked,
+    })
 }
 
 pub fn require_console_scope<'a>(
@@ -368,6 +367,14 @@ pub fn api_internal(msg: &str) -> FedError {
         fix: "Inspect server logs and retry.".into(),
         metadata: BTreeMap::new(),
     }))
+}
+
+pub fn api_rate_limited(msg: &str, retry_after_secs: i64) -> FedError {
+    FedError(ApiError::rate_limited(
+        msg,
+        "Retry after the window resets; raise server.federation.token_uses_per_org_per_min if the load is expected.",
+        retry_after_secs,
+    ))
 }
 
 pub fn default_instance_ceiling(issuer_url: &str) -> Ceiling {

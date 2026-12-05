@@ -53,6 +53,10 @@ pub struct PostgresConfig {
     pub ca_cert_pem: Option<String>,
     #[serde(default = "default_pool_size")]
     pub max_pool_size: u16,
+    /// Server-side `statement_timeout` for one-time token ledger transactions, which sit on
+    /// the token and resource-access request path; `None` keeps the session default.
+    #[serde(default)]
+    pub token_use_statement_timeout_ms: Option<u32>,
 }
 
 impl fmt::Debug for PostgresTransport {
@@ -125,6 +129,7 @@ impl PostgresConfig {
             connect_timeout_ms: 5_000,
             ca_cert_pem: None,
             max_pool_size: DEFAULT_POOL_SIZE,
+            token_use_statement_timeout_ms: None,
         }
     }
 
@@ -143,6 +148,11 @@ impl PostgresConfig {
 
     pub fn with_max_pool_size(mut self, max_pool_size: u16) -> Self {
         self.max_pool_size = max_pool_size.max(1);
+        self
+    }
+
+    pub fn with_token_use_statement_timeout_ms(mut self, timeout_ms: u32) -> Self {
+        self.token_use_statement_timeout_ms = Some(timeout_ms.max(1));
         self
     }
 
@@ -248,6 +258,7 @@ impl PostgresConfig {
             connect_timeout_ms: 5_000,
             ca_cert_pem,
             max_pool_size,
+            token_use_statement_timeout_ms: None,
         })
     }
 

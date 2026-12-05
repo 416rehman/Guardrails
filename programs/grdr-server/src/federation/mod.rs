@@ -7,6 +7,12 @@ mod enrol_validate;
 mod id_jag;
 mod instances;
 mod instances_ops;
+mod issuance;
+mod ledger;
+#[cfg(test)]
+mod ledger_race_tests;
+#[cfg(test)]
+mod ledger_tests;
 mod mcp_access;
 mod oauth_token;
 mod oidc;

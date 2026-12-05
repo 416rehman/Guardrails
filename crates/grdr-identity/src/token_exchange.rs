@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
@@ -19,9 +19,6 @@ use crate::jwt_keys::{
     keypair_to_jwk, sign_jwt_with_key, split_jwt_raw,
 };
 use crate::spiffe::SpiffeId;
-
-const MAX_JTI_REPLAY_CACHE: usize = 32_768;
-const MAX_JTI_PER_JKT: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActorClaim {
@@ -95,20 +92,10 @@ pub struct TokenExchangeRequest {
     pub dpop_jkt: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct JtiDenyList {
-    revoked_expiries: BTreeMap<String, i64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedDpop {
     pub jti: String,
     pub jkt: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct DpopProofVerifier {
-    seen_jti_expiries: BTreeMap<(String, String), i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -143,199 +130,11 @@ pub fn sign_dpop_proof(
     sign_jwt_with_key(client_kp, &header, payload)
 }
 
-impl DpopProofVerifier {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn check_proof_unrecorded(
-        &self,
-        dpop_jwt: &str,
-        expected_method: &str,
-        expected_url: &str,
-        presented_access_token: Option<&str>,
-        now: Timestamp,
-    ) -> Result<VerifiedDpop, IdentityError> {
-        let (header, p_raw, signing_input, sig_arr) = split_jwt_raw(dpop_jwt)?;
-        if header.typ != "dpop+jwt" || header.alg != "EdDSA" {
-            return Err(IdentityError::IssuerError(
-                "DPoP proof must use typ=dpop+jwt and alg=EdDSA".to_string(),
-            ));
-        }
-        let jwk = header
-            .jwk
-            .as_ref()
-            .ok_or_else(|| IdentityError::IssuerError("DPoP header missing jwk".to_string()))?;
-        let pk_arr = jwk.public_key_bytes()?;
-        verify_ed25519_raw(&pk_arr, signing_input.as_bytes(), &sig_arr).map_err(|_| {
-            IdentityError::IssuerError("DPoP proof signature verification failed".to_string())
-        })?;
-        let payload: DpopPayload = serde_json::from_slice(&p_raw)
-            .map_err(|e| IdentityError::IssuerError(format!("parse DPoP payload: {e}")))?;
-
-        if !payload.htm.eq_ignore_ascii_case(expected_method) || payload.htu != expected_url {
-            return Err(IdentityError::IssuerError(
-                "DPoP proof htm/htu does not match request".to_string(),
-            ));
-        }
-        let now_sec = now.as_second();
-        if payload.iat > now_sec.saturating_add(60)
-            || now_sec.saturating_sub(payload.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
-        {
-            return Err(IdentityError::IssuerError(
-                "DPoP proof iat outside accepted window".to_string(),
-            ));
-        }
-        if let Some(tok) = presented_access_token {
-            let expected_ath = B64_URL.encode(sha256_digest(tok.as_bytes()));
-            if !payload
-                .ath
-                .as_deref()
-                .is_some_and(|ath| constant_time_eq(ath.as_bytes(), expected_ath.as_bytes()))
-            {
-                return Err(IdentityError::IssuerError(
-                    "DPoP ath claim does not match presented access token".to_string(),
-                ));
-            }
-        }
-        if payload.jti.trim().is_empty() {
-            return Err(IdentityError::IssuerError(
-                "DPoP proof jti cannot be empty".to_string(),
-            ));
-        }
-        let jkt = jwk.thumbprint_sha256_b64()?;
-        let key = (jkt.clone(), payload.jti.clone());
-        if self
-            .seen_jti_expiries
-            .get(&key)
-            .is_some_and(|exp| *exp > now_sec)
-        {
-            return Err(IdentityError::IssuerError(
-                "DPoP proof jti replayed".to_string(),
-            ));
-        }
-        Ok(VerifiedDpop {
-            jti: payload.jti,
-            jkt,
-        })
-    }
-
-    pub fn record_jti(
-        &mut self,
-        verified: &VerifiedDpop,
-        now: Timestamp,
-    ) -> Result<(), IdentityError> {
-        let now_sec = now.as_second();
-        self.seen_jti_expiries.retain(|_, exp| *exp > now_sec);
-        let key = (verified.jkt.clone(), verified.jti.clone());
-        if self.seen_jti_expiries.contains_key(&key) {
-            return Err(IdentityError::IssuerError(
-                "DPoP proof jti replayed".to_string(),
-            ));
-        }
-        let per_key_count = self
-            .seen_jti_expiries
-            .keys()
-            .filter(|(k, _)| k == &verified.jkt)
-            .count();
-        if per_key_count >= MAX_JTI_PER_JKT || self.seen_jti_expiries.len() >= MAX_JTI_REPLAY_CACHE
-        {
-            return Err(IdentityError::RateLimitExceeded("dpop-jti-cache".into()));
-        }
-        self.seen_jti_expiries
-            .insert(key, now_sec.saturating_add(MAX_FEDERATION_TOKEN_TTL_SECS));
-        Ok(())
-    }
-
-    pub fn verify_proof(
-        &mut self,
-        dpop_jwt: &str,
-        expected_method: &str,
-        expected_url: &str,
-        presented_access_token: Option<&str>,
-        now: Timestamp,
-    ) -> Result<String, IdentityError> {
-        let verified = self.check_proof_unrecorded(
-            dpop_jwt,
-            expected_method,
-            expected_url,
-            presented_access_token,
-            now,
-        )?;
-        self.record_jti(&verified, now)?;
-        Ok(verified.jkt)
-    }
-}
-
-impl JtiDenyList {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn revoke(
-        &mut self,
-        jti: impl Into<String>,
-        expires_at_epoch: i64,
-        now_epoch: i64,
-    ) -> Result<(), IdentityError> {
-        self.revoked_expiries.retain(|_, exp| *exp > now_epoch);
-        if expires_at_epoch <= now_epoch {
-            return Ok(());
-        }
-        let key = jti.into();
-        if !self.revoked_expiries.contains_key(&key)
-            && self.revoked_expiries.len() >= MAX_JTI_REPLAY_CACHE
-        {
-            return Err(IdentityError::RateLimitExceeded("jti-deny-list".into()));
-        }
-        self.revoked_expiries.insert(key, expires_at_epoch);
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn is_revoked(&self, jti: &str) -> bool {
-        self.revoked_expiries.contains_key(jti)
-    }
-
-    pub fn prune_expired(&mut self, now_epoch: i64) {
-        self.revoked_expiries.retain(|_, exp| *exp > now_epoch);
-    }
-
-    #[must_use]
-    pub fn export_active(&self, now_epoch: i64) -> Vec<(String, i64)> {
-        self.revoked_expiries
-            .iter()
-            .filter(|(_, exp)| **exp > now_epoch)
-            .map(|(k, v)| (k.clone(), *v))
-            .collect()
-    }
-
-    pub fn import_active(&mut self, entries: Vec<(String, i64)>, now_epoch: i64) {
-        for (jti, exp) in entries {
-            if exp > now_epoch && self.revoked_expiries.len() < MAX_JTI_REPLAY_CACHE {
-                self.revoked_expiries.insert(jti, exp);
-            }
-        }
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.revoked_expiries.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.revoked_expiries.is_empty()
-    }
-}
-
 impl TokenExchangeService {
-    pub fn exchange(
+    pub fn exchange_stateless(
         &self,
         req: &TokenExchangeRequest,
-        deny_list: &JtiDenyList,
+        subject_revoked: bool,
         now: Timestamp,
     ) -> Result<(GrdrAccessClaims, Ceiling), IdentityError> {
         let now_sec = now.as_second();
@@ -344,7 +143,7 @@ impl TokenExchangeService {
                 "subject token issuer does not match local authorization server".to_string(),
             ));
         }
-        if deny_list.is_revoked(&req.subject_claims.jti) {
+        if subject_revoked {
             return Err(IdentityError::IssuerError(
                 "subject token jti is revoked".to_string(),
             ));
@@ -489,7 +288,74 @@ impl TokenExchangeService {
     }
 }
 
-#[must_use]
+/// Validate a DPoP proof signature, `htm`/`htu`/`iat`/`ath` claims without mutating a cache.
+pub fn verify_dpop_proof_stateless(
+    dpop_jwt: &str,
+    expected_method: &str,
+    expected_url: &str,
+    presented_access_token: Option<&str>,
+    now: Timestamp,
+) -> Result<(VerifiedDpop, i64), IdentityError> {
+    let (header, p_raw, signing_input, sig_arr) = split_jwt_raw(dpop_jwt)?;
+    if header.typ != "dpop+jwt" || header.alg != "EdDSA" {
+        return Err(IdentityError::IssuerError(
+            "DPoP proof must use typ=dpop+jwt and alg=EdDSA".to_string(),
+        ));
+    }
+    let jwk = header
+        .jwk
+        .as_ref()
+        .ok_or_else(|| IdentityError::IssuerError("DPoP header missing jwk".to_string()))?;
+    let pk_arr = jwk.public_key_bytes()?;
+    verify_ed25519_raw(&pk_arr, signing_input.as_bytes(), &sig_arr).map_err(|_| {
+        IdentityError::IssuerError("DPoP proof signature verification failed".to_string())
+    })?;
+    let payload: DpopPayload = serde_json::from_slice(&p_raw)
+        .map_err(|e| IdentityError::IssuerError(format!("parse DPoP payload: {e}")))?;
+
+    if !payload.htm.eq_ignore_ascii_case(expected_method) || payload.htu != expected_url {
+        return Err(IdentityError::IssuerError(
+            "DPoP proof htm/htu does not match request".to_string(),
+        ));
+    }
+    let now_sec = now.as_second();
+    if payload.iat > now_sec.saturating_add(60)
+        || now_sec.saturating_sub(payload.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
+    {
+        return Err(IdentityError::IssuerError(
+            "DPoP proof iat outside accepted window".to_string(),
+        ));
+    }
+    if let Some(tok) = presented_access_token {
+        let expected_ath = B64_URL.encode(sha256_digest(tok.as_bytes()));
+        if !payload
+            .ath
+            .as_deref()
+            .is_some_and(|ath| constant_time_eq(ath.as_bytes(), expected_ath.as_bytes()))
+        {
+            return Err(IdentityError::IssuerError(
+                "DPoP ath claim does not match presented access token".to_string(),
+            ));
+        }
+    }
+    if payload.jti.is_empty()
+        || payload.jti.trim() != payload.jti
+        || payload.jti.chars().any(char::is_control)
+    {
+        return Err(IdentityError::IssuerError(
+            "DPoP proof jti must be trimmed, non-empty, and free of control characters".to_string(),
+        ));
+    }
+    let jkt = jwk.thumbprint_sha256_b64()?;
+    Ok((
+        VerifiedDpop {
+            jti: payload.jti,
+            jkt,
+        },
+        payload.iat,
+    ))
+}
+
 pub fn normalize_actor_profile(claims: &GrdrAccessClaims) -> ActorProfileClaims {
     let act = claims.act.clone().unwrap_or(ActorClaim {
         sub: claims.spiffe_id.clone(),

@@ -6,7 +6,6 @@ use axum::extract::{Extension, Path, Query, State};
 use grdr_identity::standards_adapters::{
     SecurityEventKind, SetSubjectIdentifier, build_security_event_token,
 };
-use grdr_identity::token_exchange::JtiDenyList;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,8 +13,8 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    api_bad_request, api_conflict, api_not_found, auth_actor, orphan_sponsor_instances,
-    push_bounded_ssf_event, require_console_scope,
+    OrphanOutcome, api_bad_request, api_conflict, api_not_found, auth_actor,
+    orphan_sponsor_instances, push_bounded_ssf_event, require_console_scope,
 };
 use super::scim_resources::{
     ScimListQuery, ScimListResponse, ScimUserWire, paginate_cursor, to_scim_user_wire,
@@ -189,25 +188,26 @@ pub async fn patch_scim_user(
         (user.user_name.clone(), user.id.clone())
     };
     let res = if !next_active {
-        let mut deny_list = std::mem::take(&mut rt.jti_deny_list);
-        let cascade = cascade_sponsor_deprovision(
+        cascade_sponsor_deprovision(
             &mut tenant,
-            &mut deny_list,
             &issuer_url,
             max_ssf_events,
             &existing_id,
             &user_name,
             now,
-        );
-        rt.jti_deny_list = deny_list;
-        cascade
+        )
     } else {
-        Ok((Vec::new(), Vec::new()))
+        Ok(OrphanOutcome::default())
     };
-    let (orphaned, revoked) = res?;
+    let outcome = res?;
+    st.ledger
+        .revoke_jtis(&ctx.tenant_id, &outcome.revoked, now.as_second())
+        .await?;
     rt.tenants.insert(ctx.tenant_id.clone(), tenant);
     st.persist_runtime(&rt)?;
     drop(rt);
+    let orphaned = outcome.orphaned_agis;
+    let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
         if next_active {
             "scim.user.activated"
@@ -259,21 +259,22 @@ pub async fn delete_scim_user(
         .scim_users
         .remove(&id)
         .ok_or_else(|| api_not_found("SCIM user not found"))?;
-    let mut deny_list = std::mem::take(&mut rt.jti_deny_list);
-    let res = cascade_sponsor_deprovision(
+    let outcome = cascade_sponsor_deprovision(
         &mut tenant,
-        &mut deny_list,
         &issuer_url,
         max_ssf_events,
         &removed.id,
         &removed.user_name,
         now,
-    );
-    rt.jti_deny_list = deny_list;
-    let (orphaned, revoked) = res?;
+    )?;
+    st.ledger
+        .revoke_jtis(&ctx.tenant_id, &outcome.revoked, now.as_second())
+        .await?;
     rt.tenants.insert(ctx.tenant_id.clone(), tenant);
     st.persist_runtime(&rt)?;
     drop(rt);
+    let orphaned = outcome.orphaned_agis;
+    let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
         "scim.user.deleted",
         auth_actor(auth.as_deref()),
@@ -295,28 +296,29 @@ pub async fn delete_scim_user(
 
 fn cascade_sponsor_deprovision(
     tenant: &mut TenantFederationState,
-    deny_list: &mut JtiDenyList,
     issuer_url: &str,
     max_ssf_events: usize,
     user_id: &str,
     user_name: &str,
     now: Timestamp,
-) -> Result<(Vec<String>, Vec<String>), FedError> {
-    let (mut orphaned, mut revoked) = orphan_sponsor_instances(tenant, deny_list, user_id, now)?;
+) -> Result<OrphanOutcome, FedError> {
+    let mut outcome = orphan_sponsor_instances(tenant, user_id, now)?;
     if user_name != user_id {
-        let (more_orph, more_rev) = orphan_sponsor_instances(tenant, deny_list, user_name, now)?;
-        for agi in more_orph {
-            if !orphaned.contains(&agi) {
-                orphaned.push(agi);
+        let more = orphan_sponsor_instances(tenant, user_name, now)?;
+        for agi in more.orphaned_agis {
+            if !outcome.orphaned_agis.contains(&agi) {
+                outcome.orphaned_agis.push(agi);
             }
         }
-        for jti in more_rev {
-            if !revoked.contains(&jti) {
-                revoked.push(jti);
+        for (jti, exp) in more.revoked {
+            if let Some(existing) = outcome.revoked.iter_mut().find(|(seen, _)| seen == &jti) {
+                existing.1 = existing.1.max(exp);
+            } else {
+                outcome.revoked.push((jti, exp));
             }
         }
     }
-    if !orphaned.is_empty() || !revoked.is_empty() {
+    if !outcome.orphaned_agis.is_empty() || !outcome.revoked.is_empty() {
         let subject = SetSubjectIdentifier {
             format: "iss_sub".to_string(),
             iss: Some(issuer_url.to_owned()),
@@ -333,7 +335,7 @@ fn cascade_sponsor_deprovision(
         );
         push_bounded_ssf_event(&mut tenant.ssf_events, max_ssf_events, event);
     }
-    Ok((orphaned, revoked))
+    Ok(outcome)
 }
 
 fn resolve_patch_active(patch: &ScimPatchRequest) -> Option<bool> {

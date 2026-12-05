@@ -27,7 +27,7 @@ use crate::federation::FederationState;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
-fn test_security_config() -> ServerSecurityConfig {
+pub(super) fn test_security_config() -> ServerSecurityConfig {
     let mut sec = ServerSecurityConfig {
         api_token: Some("console-secret".into()),
         operator_token: Some("operator-secret".into()),
@@ -66,7 +66,7 @@ fn test_security_config() -> ServerSecurityConfig {
     sec
 }
 
-async fn send_json(
+pub(super) async fn send_json(
     app: &axum::Router,
     method: &str,
     path: &str,
@@ -98,7 +98,7 @@ async fn send_json(
     (status, json)
 }
 
-fn dpop_header(
+pub(super) fn dpop_header(
     kp: &SigningKeypair,
     method: &str,
     url: &str,

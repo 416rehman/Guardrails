@@ -263,11 +263,10 @@ pub async fn enrol_attested_hardware(
     }
     let now = Timestamp::now();
     let now_sec = now.as_second();
-    let mut rt = st.runtime.write().await;
-    let max_skew = rt.limits.max_skew_secs;
-    let max_devices = rt.limits.max_devices;
-
     let payload: HardwareAttestationPayload = {
+        let mut rt = st.runtime.write().await;
+        let max_skew = rt.limits.max_skew_secs;
+        let max_devices = rt.limits.max_devices;
         let tenant = rt.tenant_mut(&ctx.tenant_id);
         if tenant.enrolled_devices.contains_key(&req.device_id) {
             return Err(api_conflict(&format!(
@@ -328,16 +327,15 @@ pub async fn enrol_attested_hardware(
         parsed
     };
 
-    let hw_replay_key = format!(
-        "{}:{}:{}",
-        ctx.tenant_id, req.hardware_vendor, payload.nonce
-    );
-    if rt.hw_nonce_replay.is_revoked(&hw_replay_key) {
-        return Err(api_denied("hardware attestation nonce replay rejected"));
-    }
-    rt.hw_nonce_replay
-        .revoke(hw_replay_key, payload.exp, now_sec)
-        .map_err(|e| api_denied(&e.to_string()))?;
+    st.ledger
+        .consume_hardware_nonce(
+            &ctx.tenant_id,
+            &req.hardware_vendor,
+            &payload.nonce,
+            payload.exp,
+            now_sec,
+        )
+        .await?;
 
     let cert = BootKeyCertificate {
         device_id: req.device_id.clone(),
@@ -357,10 +355,29 @@ pub async fn enrol_attested_hardware(
         deployment_key_id: None,
         enrolled_at: now,
     };
-    rt.tenant_mut(&ctx.tenant_id)
-        .enrolled_devices
-        .insert(dev.device_id.clone(), dev.clone());
-    st.persist_runtime(&rt)?;
+    let mut rt = st.runtime.write().await;
+    let max_devices = rt.limits.max_devices;
+    {
+        let tenant = rt.tenant_mut(&ctx.tenant_id);
+        if tenant.enrolled_devices.contains_key(&dev.device_id) {
+            return Err(api_conflict(&format!(
+                "device_id `{}` is already enrolled",
+                dev.device_id
+            )));
+        }
+        if tenant.enrolled_devices.len() >= max_devices {
+            return Err(api_denied("tenant enrolled device cap reached"));
+        }
+        tenant
+            .enrolled_devices
+            .insert(dev.device_id.clone(), dev.clone());
+    }
+    if let Err(err) = st.persist_runtime(&rt) {
+        rt.tenant_mut(&ctx.tenant_id)
+            .enrolled_devices
+            .remove(&dev.device_id);
+        return Err(err);
+    }
     Ok(Json(EnrolmentDecisionResponse {
         device: dev,
         cert: Some(cert),

@@ -7,7 +7,9 @@ use axum::http::HeaderMap;
 use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
 use grdr_identity::spiffe::{AgentLifecycle, SpiffeId};
 use grdr_identity::standards_adapters::{ID_JAG_GRANT_TYPE, MAX_STATUS_LIST_BYTES};
-use grdr_identity::token_exchange::{DpopCnfClaim, GrdrAccessClaims, VerifiedDpop};
+use grdr_identity::token_exchange::{
+    DpopCnfClaim, GrdrAccessClaims, VerifiedDpop, verify_dpop_proof_stateless,
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -15,8 +17,7 @@ use uuid::Uuid;
 use super::id_jag::{handle_id_jag_grant, handle_token_exchange};
 use super::runtime::{api_bad_request, api_denied, api_not_found, api_unauthorized};
 use super::types::{
-    ActiveServerLease, DeviceFlowStatus, FedError, FederationRuntime, FederationState,
-    TenantFederationState,
+    ActiveServerLease, DeviceFlowStatus, FedError, FederationState, TenantFederationState,
 };
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -89,51 +90,82 @@ async fn handle_device_code_token(
     let now = Timestamp::now();
     let now_sec = now.as_second();
 
+    let (verified_dpop, tenant_id, sub, ttl, rec_client_id, rec_scope, agi_id, spiffe_str) = {
+        let rt = st.runtime.read().await;
+        let verified_dpop = verify_optional_dpop_stateless(
+            &rt.issuer_url,
+            dpop_hdr,
+            "POST",
+            "/oauth2/token",
+            None,
+            now,
+        )?;
+        let rec = rt
+            .device_codes
+            .get(code)
+            .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
+        if rec.client_id != client_id {
+            return Err(api_unauthorized("device_code client_id mismatch"));
+        }
+        if rec.expires_at <= now_sec {
+            return Err(api_denied("expired_token"));
+        }
+        if rec.status != DeviceFlowStatus::Authorized {
+            return Err(api_bad_request("authorization_pending"));
+        }
+        let tenant_id = rec
+            .tenant_id
+            .clone()
+            .ok_or_else(|| api_denied("device_code has not bound to an authorized tenant"))?;
+        let sub = rec
+            .pseudonym_sub
+            .clone()
+            .ok_or_else(|| api_bad_request("missing bound pseudonym"))?;
+        let agi_id = req
+            .instance_agi_id
+            .clone()
+            .unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
+        if let Some(tenant) = rt.tenant(&tenant_id)
+            && let Some(inst) = tenant.instances.get(&agi_id)
+            && inst.lifecycle != AgentLifecycle::Active
+        {
+            return Err(api_denied("target agent instance is not active"));
+        }
+        let org_seg = tenant_id.strip_prefix("org-").unwrap_or(&tenant_id);
+        let spiffe = SpiffeId::agent_instance(org_seg, &agi_id)
+            .map_err(|e| api_bad_request(&e.to_string()))?;
+        let ttl = req
+            .requested_ttl_secs
+            .unwrap_or(MAX_ACCESS_TOKEN_TTL_SECS)
+            .clamp(60, MAX_ACCESS_TOKEN_TTL_SECS);
+        (
+            verified_dpop,
+            tenant_id,
+            sub,
+            ttl,
+            rec.client_id.clone(),
+            rec.scope.clone(),
+            agi_id,
+            spiffe.as_str().to_owned(),
+        )
+    };
+
+    if let Some((ref verified, dpop_iat)) = verified_dpop {
+        st.ledger
+            .consume_dpop(&tenant_id, verified, dpop_iat, now_sec)
+            .await?;
+    }
+
     let mut rt = st.runtime.write().await;
-    let verified_dpop = check_dpop_unrecorded(&rt, dpop_hdr, "POST", "/oauth2/token", None, now)?;
     let rec = rt
         .device_codes
-        .get(code)
-        .cloned()
+        .remove(code)
         .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
-    if rec.client_id != client_id {
-        return Err(api_unauthorized("device_code client_id mismatch"));
-    }
-    if rec.expires_at <= now_sec {
-        return Err(api_denied("expired_token"));
-    }
-    if rec.status != DeviceFlowStatus::Authorized {
-        return Err(api_bad_request("authorization_pending"));
-    }
-    let tenant_id = rec
-        .tenant_id
-        .clone()
-        .ok_or_else(|| api_denied("device_code has not bound to an authorized tenant"))?;
-    let sub = rec
-        .pseudonym_sub
-        .clone()
-        .ok_or_else(|| api_bad_request("missing bound pseudonym"))?;
+    rt.user_code_index.remove(&rec.user_code);
 
-    let agi_id = req
-        .instance_agi_id
-        .clone()
-        .unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
-    if let Some(tenant) = rt.tenant(&tenant_id)
-        && let Some(inst) = tenant.instances.get(&agi_id)
-        && inst.lifecycle != AgentLifecycle::Active
-    {
-        return Err(api_denied("target agent instance is not active"));
-    }
-    let org_seg = tenant_id.strip_prefix("org-").unwrap_or(&tenant_id);
-    let spiffe =
-        SpiffeId::agent_instance(org_seg, &agi_id).map_err(|e| api_bad_request(&e.to_string()))?;
-    let ttl = req
-        .requested_ttl_secs
-        .unwrap_or(MAX_ACCESS_TOKEN_TTL_SECS)
-        .clamp(60, MAX_ACCESS_TOKEN_TTL_SECS);
     let jti = format!("jti_{}", Uuid::now_v7().simple());
     let exp = now_sec.saturating_add(ttl);
-    let dpop_jkt = verified_dpop.as_ref().map(|v| v.jkt.clone());
+    let dpop_jkt = verified_dpop.as_ref().map(|(v, _)| v.jkt.clone());
     let aud = rt.issuer_url.clone();
     let claims = GrdrAccessClaims {
         iss: rt.issuer_url.clone(),
@@ -142,21 +174,13 @@ async fn handle_device_code_token(
         iat: now_sec,
         exp,
         jti: jti.clone(),
-        client_id: rec.client_id.clone(),
-        scope: rec.scope.clone(),
+        client_id: rec_client_id,
+        scope: rec_scope.clone(),
         agi_id: agi_id.clone(),
-        spiffe_id: spiffe.as_str().to_owned(),
+        spiffe_id: spiffe_str,
         act: None,
         cnf: dpop_jkt.clone().map(|jkt| DpopCnfClaim { jkt }),
     };
-
-    if let Some(ref verified) = verified_dpop {
-        rt.dpop_verifier
-            .record_jti(verified, now)
-            .map_err(|e| api_unauthorized(&e.to_string()))?;
-    }
-    rt.device_codes.remove(code);
-    rt.user_code_index.remove(&rec.user_code);
 
     let jwt = rt
         .key_ring
@@ -193,27 +217,25 @@ async fn handle_device_code_token(
         token_type: token_type_for_dpop(dpop_jkt.as_deref()),
         expires_in: ttl,
         jti,
-        scope: rec.scope,
+        scope: rec_scope,
         sub,
         cnf_jkt: dpop_jkt,
     }))
 }
 
-pub(crate) fn check_dpop_unrecorded(
-    rt: &FederationRuntime,
+pub(crate) fn verify_optional_dpop_stateless(
+    issuer_url: &str,
     dpop_hdr: Option<&str>,
     method: &str,
     path: &str,
     access_token: Option<&str>,
     now: Timestamp,
-) -> Result<Option<VerifiedDpop>, FedError> {
+) -> Result<Option<(VerifiedDpop, i64)>, FedError> {
     let Some(jwt) = dpop_hdr else {
         return Ok(None);
     };
-    let expected_url = format!("{}{path}", rt.issuer_url.trim_end_matches('/'));
-    let verified = rt
-        .dpop_verifier
-        .check_proof_unrecorded(jwt, method, &expected_url, access_token, now)
+    let expected_url = format!("{}{path}", issuer_url.trim_end_matches('/'));
+    let verified = verify_dpop_proof_stateless(jwt, method, &expected_url, access_token, now)
         .map_err(|e| api_unauthorized(&e.to_string()))?;
     Ok(Some(verified))
 }

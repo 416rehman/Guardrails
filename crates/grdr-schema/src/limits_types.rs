@@ -368,6 +368,9 @@ pub struct ServerFederationLimits {
     pub max_leases: usize,
     pub max_workload_issuers: usize,
     pub jwks_cache_secs: u32,
+    pub token_use_prune_secs: u32,
+    pub token_uses_per_org_per_min: u32,
+    pub token_use_timeout_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

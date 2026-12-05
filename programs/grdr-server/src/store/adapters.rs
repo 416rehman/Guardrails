@@ -13,7 +13,7 @@ use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 pub(crate) enum ServerRelational {
-    Sqlite(SqliteRelationalStore),
+    Sqlite(std::sync::Arc<SqliteRelationalStore>),
     Postgres(std::sync::Arc<PostgresRelationalStore>),
 }
 
@@ -26,8 +26,11 @@ impl ServerRelational {
     pub(crate) fn connect_postgres_store(
         dsn: &str,
         ca_pem: Option<&str>,
+        token_use_timeout_ms: u32,
     ) -> Result<std::sync::Arc<PostgresRelationalStore>, CodedError> {
-        let config = PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem);
+        let config = PostgresConfig::parse_verified_dsn(dsn)?
+            .with_default_ca_cert_pem(ca_pem)
+            .with_token_use_statement_timeout_ms(token_use_timeout_ms);
         let store = PostgresRelationalStore::connect(config)?;
         store.check_runtime_schema()?;
         grdr_server_config::state_layout::refuse_unfinished_import(
