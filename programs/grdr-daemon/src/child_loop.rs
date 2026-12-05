@@ -23,6 +23,7 @@ use crate::supervisor::child_link::ChildLink;
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
 
 pub(crate) mod pinned_binary;
+mod policy_resend;
 
 const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
@@ -153,31 +154,37 @@ fn supervise_engine_slot(
     };
     let mut respawn_needed = false;
     if let Some(child) = slot.child.as_mut() {
-        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
-            let reason = child
-                .unhealthy_reason
-                .clone()
-                .unwrap_or_else(|| "child-unresponsive".to_string());
-            let transition = child.record_crash_event(now, active_digests);
-            let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
-            slot.last_ladder_rung = transition.to;
-            if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
-                slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+        if child.heartbeat_tick(hb_seq, mono, epoch, now) {
+            if child.policy_lagging() {
+                let link = child.link().clone();
+                drop(slot);
+                policy_resend::resend_policy_to_lagging_engine(state, &link);
             }
-            if let Ok(mut data) = state.inner.lock() {
-                if !data.lifecycle.is_recovery() {
-                    data.degraded_reason = reason;
-                }
-                for rule_id in fail_closed_ids {
-                    data.forced_deny_rule_ids.insert(rule_id);
-                }
-            }
-            slot.child = None;
-            respawn_needed = !matches!(
-                transition.action,
-                LadderAction::StopServiceSuppressed { .. }
-            );
+            return;
         }
+        let reason = child
+            .unhealthy_reason
+            .clone()
+            .unwrap_or_else(|| "child-unresponsive".to_string());
+        let transition = child.record_crash_event(now, active_digests);
+        let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
+        slot.last_ladder_rung = transition.to;
+        if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
+            slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+        }
+        if let Ok(mut data) = state.inner.lock() {
+            if !data.lifecycle.is_recovery() {
+                data.degraded_reason = reason;
+            }
+            for rule_id in fail_closed_ids {
+                data.forced_deny_rule_ids.insert(rule_id);
+            }
+        }
+        slot.child = None;
+        respawn_needed = !matches!(
+            transition.action,
+            LadderAction::StopServiceSuppressed { .. }
+        );
     } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
         respawn_needed = true;
     }

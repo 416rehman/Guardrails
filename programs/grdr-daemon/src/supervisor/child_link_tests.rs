@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 
@@ -13,6 +14,7 @@ use grdr_wire::messages::{ErrorFrame, HandoverStage, LocalResponseFrame, UplinkE
 use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy, accept};
 
 use super::io_thread::check_reply;
+use super::slots::LinkShared;
 use super::*;
 use crate::child_loop::supervise_children;
 use crate::state::DaemonState;
@@ -39,6 +41,8 @@ struct FakeEngine {
     thread: JoinHandle<()>,
     release: SyncSender<()>,
     bundle_epochs: Receiver<u64>,
+    /// The argument of every engine control command received, in order.
+    controls: Receiver<String>,
 }
 
 fn budget(frame_io: Duration) -> LinkBudget {
@@ -69,13 +73,14 @@ fn connect_fake(
     let (daemon_r, engine_w) = std::io::pipe().expect("pipe");
     let (release, release_rx) = sync_channel::<()>(1);
     let (bundle_tx, bundle_epochs) = mpsc::channel::<u64>();
+    let (control_tx, controls) = mpsc::channel::<String>();
     let thread = std::thread::spawn(move || {
         run_fake_engine(
             role,
             pipe_stream(engine_r, engine_w, Duration::from_secs(30)),
             behaviour,
             &release_rx,
-            &bundle_tx,
+            (&bundle_tx, &control_tx),
         );
     });
     // The handshake is not under test; only the link's frames use the short timeout.
@@ -94,6 +99,7 @@ fn connect_fake(
             thread,
             release,
             bundle_epochs,
+            controls,
         },
     )
 }
@@ -110,7 +116,7 @@ fn run_fake_engine(
     stream: PipeStream,
     behaviour: EngineBehaviour,
     release: &Receiver<()>,
-    bundles: &mpsc::Sender<u64>,
+    (bundles, controls): (&mpsc::Sender<u64>, &mpsc::Sender<String>),
 ) {
     let policy = ServerIdentityPolicy {
         profile: Profile::Inherited,
@@ -148,7 +154,11 @@ fn run_fake_engine(
             return;
         }
         let reply = match frame.payload {
-            Some(WirePayload::Heartbeat(hb)) => WirePayload::Heartbeat(hb),
+            // Like grdr-engine, a heartbeat reply reports the epoch of the loaded bundle.
+            Some(WirePayload::Heartbeat(hb)) => WirePayload::Heartbeat(HeartbeatFrame {
+                epoch: held_epoch.unwrap_or(hb.epoch),
+                ..hb
+            }),
             Some(WirePayload::BundleLoad(bundle)) => {
                 held_epoch = Some(bundle.epoch);
                 let _ = bundles.send(bundle.epoch);
@@ -176,6 +186,7 @@ fn run_fake_engine(
                 })
             }
             Some(WirePayload::LocalRequest(req)) => {
+                let _ = controls.send(req.argument);
                 WirePayload::LocalResponse(LocalResponseFrame {
                     request_id: req.request_id,
                     ok: true,
@@ -858,6 +869,177 @@ fn a_faulted_link_reports_the_link_failure_before_an_epoch_mismatch() {
     assert!(err.to_string().starts_with("GRDR-DAEM-0014"), "{err}");
     drop(link);
     engine.thread.join().expect("engine thread");
+}
+
+#[test]
+fn policy_placed_after_the_io_thread_stopped_is_refused_at_once() {
+    let shared = LinkShared::new();
+    assert!(shared.close_policy().is_empty());
+    let op = Box::new(LinkOp {
+        frame: WireFrame::with_payload(1, 0, WirePayload::BundleLoad(BundleLoadFrame::default())),
+        expect: ReplyExpectation::NoReply,
+        shed_after: None,
+        reply: None,
+    });
+    assert_eq!(shared.place_policy(op), Err(LinkFault::Closed));
+    assert!(shared.take_policy().is_none());
+}
+
+/// Fills an engine's queue with decisions under the daemon's epoch and returns their callers.
+fn fill_engine_queue(
+    state: &DaemonState,
+    link: &ChildLink,
+    pending_max: u32,
+) -> Vec<JoinHandle<Result<EngineResultFrame, SupervisorError>>> {
+    let epoch = state.inner.lock().expect("state").epoch;
+    let callers = (0..u64::from(pending_max))
+        .map(|n| {
+            let link = link.clone();
+            std::thread::spawn(move || {
+                link.forward_to_engine(EngineForwardFrame {
+                    epoch,
+                    ..forward(n)
+                })
+            })
+        })
+        .collect();
+    let deadline = deadline_after(Duration::from_secs(5));
+    while link.pending() < pending_max && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(link.pending(), pending_max, "the queue must be full");
+    callers
+}
+
+#[test]
+fn a_check_in_under_a_full_queue_still_brings_the_engine_its_keys_and_bundle() {
+    let (base, state) = test_state("checkin-full-queue");
+    let budget = LinkBudget {
+        frame_io: Duration::from_secs(2),
+        queue_wait: Duration::from_secs(2),
+        hang_after: Duration::from_secs(6),
+        pending_max: 4,
+        ..budget(Duration::from_secs(2))
+    };
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::from_millis(300),
+        },
+        budget.frame_io,
+    );
+    let child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Engine, &base),
+        idle_child_process(),
+        channel,
+        budget,
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    state.engine.lock().expect("slot").child = Some(child);
+    state.recompile_floor(None).expect("first bundle");
+    let before = state.inner.lock().expect("state").epoch;
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(before)
+    );
+
+    let queued = fill_engine_queue(&state, &link, budget.pending_max);
+    // What a check-in does once the reply is applied: new keys, then the new policy.
+    crate::engine_snapshot::sync_engine_trust_keys(&state).expect("trust keys");
+    state
+        .recompile_floor(None)
+        .expect("a full queue must not fail a saved policy change");
+    let after = state.inner.lock().expect("state").epoch;
+    assert!(after > before);
+
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(after)
+    );
+    assert!(
+        engine
+            .controls
+            .try_iter()
+            .any(|argument| argument == "trust_keys_sync"),
+        "the trust keys must reach the engine"
+    );
+    assert!(matches!(
+        link.health(Instant::now()),
+        LinkHealth::Live { .. }
+    ));
+    for caller in queued {
+        let _ = caller.join().expect("caller");
+    }
+    state.engine.lock().expect("slot").child = None;
+    drop(link);
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn an_engine_that_missed_a_bundle_is_sent_it_again() {
+    let (base, state) = test_state("policy-lag");
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    let spec = child_spec(ChildRole::Engine, &base);
+    let child = SupervisedChild::from_channel(
+        &spec,
+        idle_child_process(),
+        channel,
+        budget(Duration::from_secs(5)),
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    {
+        let mut slot = state.engine.lock().expect("slot");
+        slot.spec = Some(spec);
+        slot.child = Some(child);
+    }
+    let held = state.inner.lock().expect("state").epoch;
+    link.send_bundle(BundleLoadFrame {
+        epoch: held,
+        ..BundleLoadFrame::default()
+    })
+    .expect("bundle");
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(held)
+    );
+    // The daemon moves on to a policy whose bundle never reached the engine.
+    let missed = held.saturating_add(1);
+    state.inner.lock().expect("state").epoch = missed;
+
+    let clock = SystemClock::new();
+    let mut resent = None;
+    for seq in 1..=10u64 {
+        supervise_children(&state, &clock, seq);
+        if let Ok(epoch) = engine.bundle_epochs.try_recv() {
+            resent = Some((seq, epoch));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (seq, epoch) = resent.expect("the missed bundle must be sent again");
+    assert_eq!(epoch, missed);
+    assert!(
+        seq >= 3,
+        "one lagging heartbeat reply alone must not resend: tick {seq}"
+    );
+    assert!(
+        state.engine.lock().expect("slot").child.is_some(),
+        "no restart needed"
+    );
+
+    state.engine.lock().expect("slot").child = None;
+    drop(link);
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]

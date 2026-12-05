@@ -38,6 +38,8 @@ const SNAPSHOT_FILE_PREFIX: &str = "grdrsnap1:";
 const ENGINE_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 const ENGINE_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 const ENGINE_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
+/// Logged when a saved policy change has not reached the engine yet.
+pub(crate) const ENGINE_POLICY_PENDING: &str = "GRDR-DAEM-0018";
 const MAX_SNAPSHOT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_HWM_FILE_BYTES: u64 = 16 * 1024;
 
@@ -305,12 +307,25 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
         enforce_signatures: true,
     })
     .map_err(|e| format!("encode trust_keys_sync: {e}"))?;
-    match crate::child_loop::live_link(&state.engine) {
-        Some(link) => link
-            .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-        None => Ok(()),
+    if let Some(link) = crate::child_loop::live_link(&state.engine)
+        && let Err(err) = link.send_policy_control(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
+    {
+        // Restarting the engine sends it the keys, its snapshot and the bundle again.
+        log_undelivered_policy(Err(err.to_string()));
+        link.close();
+    }
+    Ok(())
+}
+
+/// Logs a policy change the engine did not confirm. The change is saved and is not undone: the
+/// engine gets it from the bundle still waiting on its link, or when supervision restarts it.
+pub(crate) fn log_undelivered_policy(delivered: Result<(), String>) {
+    if let Err(err) = delivered {
+        tracing::warn!(
+            code = ENGINE_POLICY_PENDING,
+            error = %err,
+            "the engine has not confirmed the saved policy change"
+        );
     }
 }
 

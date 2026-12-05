@@ -6,13 +6,13 @@
 //! answers queued requests in order, checking that each reply belongs to its request. A heartbeat
 //! waits in its own slot, served before the next queued request, so a long queue never delays
 //! supervision (design 11 section 1: heartbeats bypass credit). Callers wait only on their own
-//! reply. A policy bundle also waits in its own slot ahead of queued requests, and the I/O thread
-//! sends a decision only under the epoch of the last bundle the engine received, since the engine
-//! exits on a decision for any other epoch.
+//! reply. Engine policy, trust keys and bundles, waits in its own queue ahead of queued requests
+//! and is never refused, and the I/O thread sends a decision only under the epoch of the last
+//! bundle the engine received, since the engine exits on a decision for any other epoch.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use grdr_wire::frame::{WireFrame, WirePayload};
@@ -24,9 +24,11 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 
 use self::io_thread::run_io_loop;
+use self::slots::{HeartbeatSlot, LinkPhase, LinkShared};
 use crate::supervisor::{ChildRole, SupervisorError};
 
 mod io_thread;
+mod slots;
 
 /// The health condition for a child that stopped answering, shared with the tamper table.
 pub(crate) const CHILD_UNRESPONSIVE: &str = "child-unresponsive";
@@ -108,7 +110,7 @@ pub(crate) struct ChildLink {
 
 enum Queued {
     Op(Box<LinkOp>),
-    /// Wakes the I/O thread so it serves a heartbeat placed in the slot.
+    /// Wakes the I/O thread so it serves a heartbeat or policy placed ahead of the queue.
     Wake,
 }
 
@@ -119,33 +121,6 @@ struct LinkOp {
     expect: ReplyExpectation,
     shed_after: Option<Instant>,
     reply: Option<SyncSender<LinkReply>>,
-}
-
-enum HeartbeatSlot {
-    Empty,
-    Waiting(Box<LinkOp>),
-    InFlight,
-}
-
-enum LinkPhase {
-    Idle,
-    InFlight { since: Instant },
-    Faulted(LinkFault),
-}
-
-struct LinkStatus {
-    phase: LinkPhase,
-    acked: Option<HeartbeatFrame>,
-}
-
-struct LinkShared {
-    status: Mutex<LinkStatus>,
-    heartbeat: Mutex<HeartbeatSlot>,
-    pending: AtomicU32,
-    /// The newest policy bundle not yet sent. It is never refused, so the engine always reaches
-    /// the daemon's policy unless the link fails and the child is restarted.
-    bundle: Mutex<Option<Box<LinkOp>>>,
-    wake_queued: AtomicBool,
 }
 
 impl LinkFault {
@@ -192,92 +167,6 @@ impl LinkBudget {
     }
 }
 
-impl LinkShared {
-    fn status(&self) -> MutexGuard<'_, LinkStatus> {
-        self.status.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn heartbeat(&self) -> MutexGuard<'_, HeartbeatSlot> {
-        self.heartbeat
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn fault(&self) -> Option<LinkFault> {
-        match self.status().phase {
-            LinkPhase::Faulted(fault) => Some(fault),
-            LinkPhase::Idle | LinkPhase::InFlight { .. } => None,
-        }
-    }
-
-    fn set_fault(&self, fault: LinkFault) {
-        let mut status = self.status();
-        if !matches!(status.phase, LinkPhase::Faulted(_)) {
-            status.phase = LinkPhase::Faulted(fault);
-        }
-    }
-
-    fn set_phase_unless_faulted(&self, phase: LinkPhase) {
-        let mut status = self.status();
-        if !matches!(status.phase, LinkPhase::Faulted(_)) {
-            status.phase = phase;
-        }
-    }
-
-    fn take_waiting_heartbeat(&self) -> Option<Box<LinkOp>> {
-        let mut slot = self.heartbeat();
-        match std::mem::replace(&mut *slot, HeartbeatSlot::InFlight) {
-            HeartbeatSlot::Waiting(op) => Some(op),
-            other => {
-                *slot = other;
-                None
-            }
-        }
-    }
-
-    fn finish_heartbeat(&self, result: &LinkReply) {
-        *self.heartbeat() = HeartbeatSlot::Empty;
-        if let Ok(Some(WireFrame {
-            payload: Some(WirePayload::Heartbeat(hb)),
-            ..
-        })) = result
-        {
-            self.status().acked = Some(hb.clone());
-        }
-    }
-
-    fn bundle(&self) -> MutexGuard<'_, Option<Box<LinkOp>>> {
-        self.bundle.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Places `op` in the bundle slot. Of two waiting bundles the one with the higher epoch is
-    /// kept, and the other's caller is told it was delivered, as the kept bundle carries its policy.
-    fn place_bundle(&self, op: Box<LinkOp>) {
-        let mut slot = self.bundle();
-        let superseded = match slot.take() {
-            Some(waiting) if frame_epoch(&waiting.frame) > frame_epoch(&op.frame) => {
-                *slot = Some(waiting);
-                op
-            }
-            Some(waiting) => {
-                *slot = Some(op);
-                waiting
-            }
-            None => {
-                *slot = Some(op);
-                return;
-            }
-        };
-        if let Some(reply) = superseded.reply {
-            let _ = reply.try_send(Ok(None));
-        }
-    }
-
-    fn release_pending(&self) {
-        self.pending.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 impl ChildLink {
     /// Moves `channel` onto a new I/O thread and returns the handle that queues requests on it.
     pub(crate) fn start<S>(
@@ -292,16 +181,7 @@ impl ChildLink {
             .unwrap_or(usize::MAX)
             .saturating_add(1);
         let (ops, rx) = sync_channel(capacity);
-        let shared = Arc::new(LinkShared {
-            status: Mutex::new(LinkStatus {
-                phase: LinkPhase::Idle,
-                acked: None,
-            }),
-            heartbeat: Mutex::new(HeartbeatSlot::Empty),
-            pending: AtomicU32::new(0),
-            bundle: Mutex::new(None),
-            wake_queued: AtomicBool::new(false),
-        });
+        let shared = Arc::new(LinkShared::new());
         let worker_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name(format!("{}-link", role.label()))
@@ -407,44 +287,50 @@ impl ChildLink {
         argument: &str,
         payload: Vec<u8>,
     ) -> Result<(String, Vec<u8>), SupervisorError> {
-        let request_id = format!("ctl-{}", uuid::Uuid::now_v7().simple());
-        let frame = WireFrame::with_payload(
-            1,
-            0,
-            WirePayload::LocalRequest(LocalRequestFrame {
-                request_id: request_id.clone(),
-                kind: LocalCommandKind::Unspecified as i32,
-                argument: argument.to_owned(),
-                payload,
-                limit: 0,
-            }),
-        );
-        let expect = ReplyExpectation::LocalResponse { request_id };
-        match self.request(frame, expect, Delivery::Required)?.payload {
-            Some(WirePayload::LocalResponse(resp)) if resp.ok => Ok((resp.message, resp.payload)),
-            Some(WirePayload::LocalResponse(resp)) => Err(SupervisorError::ChildError(format!(
-                "engine control `{argument}` failed: {}",
-                resp.message
-            ))),
-            _ => Err(LinkFault::UnexpectedFrame.error(self.role)),
-        }
+        let (frame, expect) = control_frame(argument, payload);
+        let reply = self.submit(frame, expect, Delivery::Required);
+        self.control_result(argument, reply)
+    }
+
+    /// Runs an engine control command that changes policy, such as a trust key sync, in order
+    /// with bundles and ahead of queued requests. A full queue never refuses it.
+    pub(crate) fn send_policy_control(
+        &self,
+        argument: &str,
+        payload: Vec<u8>,
+    ) -> Result<(String, Vec<u8>), SupervisorError> {
+        let (frame, expect) = control_frame(argument, payload);
+        let reply = self.send_policy(frame, expect);
+        self.control_result(argument, reply)
     }
 
     /// Sends a policy bundle ahead of queued requests. A full queue never refuses it: a bundle the
     /// engine missed would leave every later decision on the floor.
     pub(crate) fn send_bundle(&self, bundle: BundleLoadFrame) -> Result<(), SupervisorError> {
+        let frame = WireFrame::with_payload(1, 0, WirePayload::BundleLoad(bundle));
+        self.send_policy(frame, ReplyExpectation::NoReply)
+            .map(|_| ())
+    }
+
+    /// Queues a bundle without waiting for it, unless a bundle is already waiting to be sent.
+    /// Returns whether it was queued.
+    pub(crate) fn resend_bundle(&self, bundle: BundleLoadFrame) -> Result<bool, SupervisorError> {
         if let Some(fault) = self.shared.fault() {
             return Err(fault.error(self.role));
         }
-        let (reply_tx, reply_rx) = sync_channel(1);
-        self.shared.place_bundle(Box::new(LinkOp {
-            frame: WireFrame::with_payload(1, 0, WirePayload::BundleLoad(bundle)),
-            expect: ReplyExpectation::NoReply,
-            shed_after: None,
-            reply: Some(reply_tx),
-        }));
-        self.wake();
-        self.await_reply(&reply_rx).map(|_| ())
+        let queued = self
+            .shared
+            .place_bundle_if_none_waiting(Box::new(LinkOp {
+                frame: WireFrame::with_payload(1, 0, WirePayload::BundleLoad(bundle)),
+                expect: ReplyExpectation::NoReply,
+                shed_after: None,
+                reply: None,
+            }))
+            .map_err(|fault| fault.error(self.role))?;
+        if queued {
+            self.wake();
+        }
+        Ok(queued)
     }
 
     /// Sends an uplink command; an empty command id is replaced so the reply can be matched.
@@ -471,6 +357,39 @@ impl ChildLink {
         };
         let frame = WireFrame::with_payload(1, 0, WirePayload::UpdaterCommand(cmd));
         self.request(frame, expect, Delivery::Shed)
+    }
+
+    fn send_policy(&self, frame: WireFrame, expect: ReplyExpectation) -> LinkReply {
+        if let Some(fault) = self.shared.fault() {
+            return Err(fault.error(self.role));
+        }
+        let (reply_tx, reply_rx) = sync_channel(1);
+        self.shared
+            .place_policy(Box::new(LinkOp {
+                frame,
+                expect,
+                shed_after: None,
+                reply: Some(reply_tx),
+            }))
+            .map_err(|fault| fault.error(self.role))?;
+        self.wake();
+        self.await_reply(&reply_rx)
+    }
+
+    fn control_result(
+        &self,
+        argument: &str,
+        reply: LinkReply,
+    ) -> Result<(String, Vec<u8>), SupervisorError> {
+        match reply?.map(|frame| frame.payload) {
+            Some(Some(WirePayload::LocalResponse(resp))) if resp.ok => {
+                Ok((resp.message, resp.payload))
+            }
+            Some(Some(WirePayload::LocalResponse(resp))) => Err(SupervisorError::ChildError(
+                format!("engine control `{argument}` failed: {}", resp.message),
+            )),
+            _ => Err(LinkFault::UnexpectedFrame.error(self.role)),
+        }
     }
 
     fn submit(&self, frame: WireFrame, expect: ReplyExpectation, delivery: Delivery) -> LinkReply {
@@ -514,6 +433,22 @@ impl ChildLink {
             Err(RecvTimeoutError::Disconnected) => Err(LinkFault::Closed.error(self.role)),
         }
     }
+}
+
+fn control_frame(argument: &str, payload: Vec<u8>) -> (WireFrame, ReplyExpectation) {
+    let request_id = format!("ctl-{}", uuid::Uuid::now_v7().simple());
+    let frame = WireFrame::with_payload(
+        1,
+        0,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            request_id: request_id.clone(),
+            kind: LocalCommandKind::Unspecified as i32,
+            argument: argument.to_owned(),
+            payload,
+            limit: 0,
+        }),
+    );
+    (frame, ReplyExpectation::LocalResponse { request_id })
 }
 
 fn ensure_command_id(command_id: &mut String) {

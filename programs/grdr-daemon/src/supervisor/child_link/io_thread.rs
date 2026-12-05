@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! The I/O thread that owns a child's channel: it serves the heartbeat slot, then the bundle slot,
-//! then queued requests, and checks every reply against its request.
+//! The I/O thread that owns a child's channel: it serves the heartbeat slot, then the policy
+//! queue, then queued requests, and checks every reply against its request.
 
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
@@ -12,10 +12,8 @@ use std::time::Instant;
 use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 
-use super::{
-    HeartbeatSlot, LinkBudget, LinkFault, LinkOp, LinkPhase, LinkReply, LinkShared, Queued,
-    ReplyExpectation, frame_epoch,
-};
+use super::slots::{HeartbeatSlot, LinkPhase, LinkShared};
+use super::{LinkBudget, LinkFault, LinkOp, LinkReply, Queued, ReplyExpectation, frame_epoch};
 use crate::supervisor::{ChildRole, SupervisorError};
 
 pub(super) fn run_io_loop<S: FrameStream>(
@@ -32,13 +30,14 @@ pub(super) fn run_io_loop<S: FrameStream>(
             shared.finish_heartbeat(&result);
             continue;
         }
-        let bundle = shared.bundle().take();
-        if let Some(bundle) = bundle {
-            let result = run_op(role, budget, &mut channel, &bundle, shared, None);
-            if result.is_ok() {
-                held_epoch = frame_epoch(&bundle.frame);
+        if let Some(policy) = shared.take_policy() {
+            let result = run_op(role, budget, &mut channel, &policy, shared, None);
+            if result.is_ok()
+                && let Some(WirePayload::BundleLoad(bundle)) = &policy.frame.payload
+            {
+                held_epoch = Some(bundle.epoch);
             }
-            if let Some(reply) = bundle.reply {
+            if let Some(reply) = policy.reply {
                 let _ = reply.try_send(result);
             }
             continue;
@@ -56,9 +55,10 @@ pub(super) fn run_io_loop<S: FrameStream>(
         }
     }
     *shared.heartbeat() = HeartbeatSlot::Empty;
-    let bundle = shared.bundle().take();
-    if let Some(reply) = bundle.and_then(|bundle| bundle.reply) {
-        let _ = reply.try_send(Err(LinkFault::Closed.error(role)));
+    for policy in shared.close_policy() {
+        if let Some(reply) = policy.reply {
+            let _ = reply.try_send(Err(LinkFault::Closed.error(role)));
+        }
     }
     while let Ok(queued) = rx.try_recv() {
         if let Queued::Op(op) = queued {
