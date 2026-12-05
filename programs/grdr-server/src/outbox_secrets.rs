@@ -379,6 +379,11 @@ mod tests {
             r#"{"kind":"splunk_hec","secret_ref":{"key":"hec","store":"keystore"},"index":"main"}"#,
             r#"{"kind":"object_storage","access_key_id":{"key":"ak","store":"keystore"},"secret_access_key":{"key":"sk","store":"env"},"region":"eu"}"#,
             r#"{"kind":"webhook_ed25519"}"#,
+            r#"{"kind":"notification","channel":"signed_webhook","routing_key_secret":{"key":"rk","store":"env"},"signing":{"primary":{"scheme":"v1a_ed25519","secret_ref":{"key":"p","store":"keystore"}},"previous":{"key":{"scheme":"v1_hmac_sha256","secret_ref":{"key":"o","store":"openbao"}},"expires_at":"2030-01-01T00:00:00Z"}}}"#,
+            r#"{"kind":"notification","channel":"slack","routing_key_secret":null,"signing":null}"#,
+            r#"{"kind":"smtp_smart_host","config":{"host":"mail.example","port":587,"ehlo_domain":"grdr.example","tls":"start_tls","auth":{"scheme":"plain","username":"u","secret_ref":{"key":"pw","store":"keystore"}},"dkim_signing_enabled":false}}"#,
+            r#"{"kind":"smtp_smart_host","config":{"host":"mail.example","port":587,"ehlo_domain":"grdr.example","tls":"start_tls","auth":{"scheme":"login","username":"u","secret_ref":{"key":"pw","store":"env"}},"dkim_signing_enabled":false}}"#,
+            r#"{"kind":"smtp_smart_host","config":{"host":"mail.example","port":587,"ehlo_domain":"grdr.example","tls":"start_tls","auth":{"scheme":"none"},"dkim_signing_enabled":false}}"#,
         ] {
             let spec: OutboxDestinationSpec = serde_json::from_str(&format!(
                 r#"{{"destination_id":"d","endpoint_url":"https://sink.example","host_constraints":[],"paused":false,"sink_kind":{sink}}}"#

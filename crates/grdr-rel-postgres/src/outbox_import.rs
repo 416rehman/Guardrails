@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use grdr_model::CodedError;
 use grdr_ports::{
-    OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort, OutboxSnapshot, SingleCtx,
+    InvalidOutboxRow, OutboxDeadLetterRow, OutboxDeliverySigner, OutboxDestinationRow,
+    OutboxImportPort, OutboxSnapshot, SingleCtx, dead_letter_destination,
 };
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -17,6 +18,11 @@ use crate::wire::WireStatement;
 
 const SCHEDULE_SQL: &str = "INSERT INTO outbox_schedule (organisation_id) VALUES ($1)
     ON CONFLICT (organisation_id) DO NOTHING";
+const PRUNE_DESTINATIONS_SQL: &str = "DELETE FROM outbox_destination WHERE organisation_id = $1
+    AND destination_id NOT IN (SELECT jsonb_array_elements_text($2::jsonb))";
+const PRUNE_DEAD_LETTERS_SQL: &str = "DELETE FROM outbox_dlq WHERE organisation_id = $1
+    AND item_id NOT IN (SELECT jsonb_array_elements_text($2::jsonb))";
+const PRUNE_EGRESS_SQL: &str = "DELETE FROM outbox_org_egress WHERE organisation_id = $1";
 const DESTINATION_SQL: &str = "INSERT INTO outbox_destination VALUES ($1, $2, $3)
     ON CONFLICT (organisation_id, destination_id) DO UPDATE SET spec_json = EXCLUDED.spec_json";
 const DEAD_LETTER_SQL: &str =
@@ -33,6 +39,10 @@ const READ_DEAD_LETTERS_SQL: &str =
     WHERE organisation_id = $1 ORDER BY item_id";
 const READ_EGRESS_SQL: &str =
     "SELECT settings_json FROM outbox_org_egress WHERE organisation_id = $1";
+const COUNT_SQL: &str =
+    "SELECT ((SELECT count(*) FROM outbox_destination WHERE organisation_id = $1)
+    + (SELECT count(*) FROM outbox_dlq WHERE organisation_id = $1)
+    + (SELECT count(*) FROM outbox_org_egress WHERE organisation_id = $1))::text";
 
 /// The shared PostgreSQL outbox as an import target: rows are sealed under the cluster's
 /// outbox key exactly as a cluster server seals them.
@@ -50,17 +60,45 @@ impl SealedOutboxImport {
 
 impl OutboxImportPort for SealedOutboxImport {
     fn import_outbox(&self, ctx: &SingleCtx, snapshot: &OutboxSnapshot) -> Result<(), CodedError> {
+        snapshot.validate().map_err(|row| invalid_row(&row))?;
         let org = ctx.organisation_id();
         let org_param = || org.as_str().to_owned();
-        let mut statements = vec![WireStatement {
-            sql: SCHEDULE_SQL,
-            params: strings([org_param()]),
-        }];
+        let ids = |ids: Vec<&str>| Value::from(ids).to_string();
+        let mut statements = vec![
+            WireStatement {
+                sql: SCHEDULE_SQL,
+                params: strings([org_param()]),
+            },
+            WireStatement {
+                sql: PRUNE_DESTINATIONS_SQL,
+                params: strings([
+                    org_param(),
+                    ids(snapshot
+                        .destinations
+                        .iter()
+                        .map(|row| row.destination_id.as_str())
+                        .collect()),
+                ]),
+            },
+            WireStatement {
+                sql: PRUNE_DEAD_LETTERS_SQL,
+                params: strings([
+                    org_param(),
+                    ids(snapshot
+                        .dead_letters
+                        .iter()
+                        .map(|row| row.item_id.as_str())
+                        .collect()),
+                ]),
+            },
+        ];
         for row in &snapshot.destinations {
-            let spec: Value = serde_json::from_str(&row.spec_json).map_err(|_| invalid_row())?;
-            if spec.get("destination_id").and_then(Value::as_str) != Some(&row.destination_id) {
-                return Err(invalid_row());
-            }
+            let spec: Value = serde_json::from_str(&row.spec_json).map_err(|_| {
+                invalid_row(&InvalidOutboxRow {
+                    table: grdr_ports::OUTBOX_DESTINATION_TABLE,
+                    id: row.destination_id.clone(),
+                })
+            })?;
             let stored = self.seal.seal_destination(org, spec)?;
             statements.push(WireStatement {
                 sql: DESTINATION_SQL,
@@ -68,12 +106,12 @@ impl OutboxImportPort for SealedOutboxImport {
             });
         }
         for row in &snapshot.dead_letters {
-            let entry: Value = serde_json::from_str(&row.entry_json).map_err(|_| invalid_row())?;
-            let field = |name: &str| entry.get(name).and_then(Value::as_str).map(str::to_owned);
-            if field("item_id").as_deref() != Some(row.item_id.as_str()) {
-                return Err(invalid_row());
-            }
-            let destination = field("destination_id").ok_or_else(invalid_row)?;
+            let destination = dead_letter_destination(row).ok_or_else(|| {
+                invalid_row(&InvalidOutboxRow {
+                    table: grdr_ports::OUTBOX_DEAD_LETTER_TABLE,
+                    id: row.item_id.clone(),
+                })
+            })?;
             let stored = self.seal.seal_dead_letter(
                 org,
                 &row.item_id,
@@ -90,12 +128,16 @@ impl OutboxImportPort for SealedOutboxImport {
                 ]),
             });
         }
-        if let Some(egress) = &snapshot.egress_json {
-            statements.push(WireStatement {
+        statements.push(match &snapshot.egress_json {
+            Some(egress) => WireStatement {
                 sql: EGRESS_SQL,
                 params: strings([org_param(), egress.clone()]),
-            });
-        }
+            },
+            None => WireStatement {
+                sql: PRUNE_EGRESS_SQL,
+                params: strings([org_param()]),
+            },
+        });
         self.store
             .execute_wire_statements(&job_scope(ctx)?, &statements)?;
         Ok(())
@@ -149,6 +191,31 @@ impl OutboxImportPort for SealedOutboxImport {
             .transpose()?;
         Ok(snapshot)
     }
+
+    fn count_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
+        let rows = self.store.execute_wire_statements(
+            &job_scope(ctx)?,
+            &[WireStatement {
+                sql: COUNT_SQL,
+                params: strings([ctx.organisation_id().as_str().to_owned()]),
+            }],
+        )?;
+        let [count] = rows
+            .into_iter()
+            .next()
+            .and_then(|rows| rows.into_iter().next())
+            .map(columns::<1>)
+            .ok_or_else(protected_data_error)??;
+        count.parse().map_err(|_| protected_data_error())
+    }
+
+    fn delivery_signer(&self) -> Result<OutboxDeliverySigner, CodedError> {
+        let signer = self.store.outbox_delivery_signer(&self.seal)?;
+        Ok(OutboxDeliverySigner {
+            key_id: signer.key_id().to_owned(),
+            public_key_b64: signer.public_key_b64(),
+        })
+    }
 }
 
 fn columns<const N: usize>(row: Vec<Option<String>>) -> Result<[String; N], CodedError> {
@@ -159,10 +226,13 @@ fn columns<const N: usize>(row: Vec<Option<String>>) -> Result<[String; N], Code
     values.try_into().map_err(|_| protected_data_error())
 }
 
-fn invalid_row() -> CodedError {
+fn invalid_row(row: &InvalidOutboxRow) -> CodedError {
     CodedError::new(
         grdr_model::error::CODE_INVALID_INPUT,
-        "An outbox row to import does not match its identifier or is not valid JSON.",
+        format!(
+            "Outbox row `{}` in {} does not match its identifier or is not valid JSON.",
+            row.id, row.table
+        ),
         "Repair the source outbox row, then retry.",
     )
 }

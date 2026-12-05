@@ -256,18 +256,23 @@ pub(crate) fn read_outbox_key(path: &Path) -> Result<grdr_crypto::AeadKey, Coded
             "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private regular 32-byte key file.",
         )
     })?;
-    let bytes: [u8; OUTBOX_KEY_LEN_BYTES] = raw.as_slice().try_into().map_err(|_| {
-        CodedError::new(
+    if raw.len() != OUTBOX_KEY_LEN_BYTES {
+        return Err(CodedError::new(
             CODE_BOOT_CONFIG_INVALID,
             format!(
                 "storage.outbox.key_file {} must be {OUTBOX_KEY_LEN_BYTES} raw bytes",
                 path.display()
             ),
             "Provision a 32-byte shared outbox key file on every replica.",
+        ));
+    }
+    grdr_crypto::AeadKey::try_from_slice(&raw).map_err(|err| {
+        CodedError::new(
+            CODE_BOOT_CONFIG_INVALID,
+            format!("storage.outbox.key_file {}: {err}", path.display()),
+            "Provision a 32-byte shared outbox key file on every replica.",
         )
-    })?;
-    let bytes = Zeroizing::new(bytes);
-    Ok(grdr_crypto::AeadKey::from_bytes(*bytes))
+    })
 }
 
 #[cfg(test)]

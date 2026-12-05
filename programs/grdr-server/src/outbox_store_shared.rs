@@ -116,13 +116,7 @@ impl SharedOutbox {
         key: AeadKey,
     ) -> Result<Self, CodedError> {
         let seal = OutboxSeal::new(key);
-        let candidate = SigningKeypair::generate().map_err(|_| protected_data_error())?;
-        let seed = Zeroizing::new(candidate.seed_b64());
-        let sealed = seal.seal_signing_seed(seed.as_bytes())?;
-        let stored = postgres.outbox_signing_seed(&sealed)?;
-        let seed = seal.open_signing_seed(&stored)?;
-        let decoded = std::str::from_utf8(&seed).map_err(|_| protected_data_error())?;
-        let signer = SigningKeypair::from_seed_b64(decoded).map_err(|_| protected_data_error())?;
+        let signer = postgres.outbox_delivery_signer(&seal)?;
         Ok(Self {
             postgres,
             seal,

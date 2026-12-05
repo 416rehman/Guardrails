@@ -361,7 +361,7 @@ GRDR-MCP-0008 = { owner = "grdr-mcp", file = "programs/grdr-mcp/src/lib.rs" }
 GRDR-MIGRATE-0001 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0002 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0003 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
-GRDR-MIGRATE-0004 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
+GRDR-MIGRATE-0004 = { owner = "grdr", file = "programs/grdr/src/server_migrate_report.rs" }
 GRDR-MIGRATE-0005 = { owner = "grdr", file = "programs/grdr/src/server_migrate_schema.rs" }
 GRDR-MIGRATE-0006 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0007 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
@@ -370,6 +370,8 @@ GRDR-MIGRATE-0009 = { owner = "grdr", file = "programs/grdr/src/server_migrate.r
 GRDR-MIGRATE-0010 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0011 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0012 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
+GRDR-MIGRATE-0013 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
+GRDR-MIGRATE-0014 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATION-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }
 GRDR-MIGRATION-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }
 GRDR-MIGRATION-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }

@@ -55,13 +55,15 @@ pub struct ServerMigrateArgs {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
 
-    /// NATS JetStream URL for `--to distributed`.
-    #[arg(long, env = "GRDR_NATS_URL", conflicts_with = "schema")]
+    /// NATS JetStream URL for `--to distributed`; ignored with --schema, since cluster hosts
+    /// set GRDR_NATS_URL.
+    #[arg(long, env = "GRDR_NATS_URL")]
     nats_url: Option<String>,
 
     /// The cluster's shared outbox key (`storage.outbox.key_file`), which seals the export
-    /// destinations and dead letters the migration moves.
-    #[arg(long, env = "GRDR_OUTBOX_KEY_FILE", conflicts_with = "schema")]
+    /// destinations and dead letters the migration moves; ignored with --schema, since
+    /// cluster hosts set GRDR_OUTBOX_KEY_FILE.
+    #[arg(long, env = "GRDR_OUTBOX_KEY_FILE")]
     outbox_key_file: Option<PathBuf>,
 
     /// Finish a migration into this database that an earlier run started but did not complete.
@@ -856,6 +858,46 @@ mod tests {
         io.flush().unwrap();
         io.read_exact(&mut header).unwrap();
         assert_eq!(header[0], b'X');
+    }
+
+    /// clap treats a value from the environment as explicit, so a setting cluster hosts
+    /// export must never conflict with --schema, or the upgrade step fails on every host.
+    #[test]
+    fn migrate_settings_read_from_the_environment_never_conflict_with_schema() {
+        use clap::Args as _;
+        let mut cmd = ServerMigrateArgs::augment_args(clap::Command::new("migrate"));
+        cmd.build();
+        let schema = cmd
+            .get_arguments()
+            .find(|arg| arg.get_id() == "schema")
+            .unwrap()
+            .clone();
+        let from_env: Vec<_> = cmd
+            .get_arguments()
+            .filter(|arg| arg.get_env().is_some())
+            .collect();
+        assert!(from_env.iter().any(|arg| arg.get_id() == "outbox_key_file"));
+        for arg in from_env {
+            let conflicts_schema = cmd
+                .get_arg_conflicts_with(arg)
+                .iter()
+                .chain(cmd.get_arg_conflicts_with(&schema).iter())
+                .any(|other| other.get_id() == "schema" || other.get_id() == arg.get_id());
+            assert!(
+                !conflicts_schema,
+                "--{} conflicts with --schema",
+                arg.get_id()
+            );
+        }
+        let parsed = cmd.try_get_matches_from([
+            "migrate",
+            "--schema",
+            "--outbox-key-file",
+            "outbox.key",
+            "--nats-url",
+            "nats://bus:4222",
+        ]);
+        assert!(parsed.is_ok(), "{parsed:?}");
     }
 
     #[test]

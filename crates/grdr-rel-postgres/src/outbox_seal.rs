@@ -5,7 +5,7 @@
 //! jobs and dead letters, each under the cluster's outbox key and bound to its organisation
 //! and identifier. The server and `grdr server migrate` both write through this codec.
 
-use grdr_crypto::{AeadKey, open_token, seal_token};
+use grdr_crypto::{AeadKey, SigningKeypair, open_token, seal_token};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::OrgId;
@@ -94,14 +94,22 @@ impl OutboxSeal {
         .map_err(|_| protected_data_error())
     }
 
-    pub fn seal_signing_seed(&self, seed: &[u8]) -> Result<String, CodedError> {
-        seal_token(&self.key, SIGNING_SEED_DOMAIN, &[], seed).map_err(|_| protected_data_error())
+    /// A new delivery signing key, sealed as `grdr_delivery_key` keeps it.
+    pub fn seal_new_signer(&self) -> Result<String, CodedError> {
+        let candidate = SigningKeypair::generate().map_err(|_| protected_data_error())?;
+        let seed = Zeroizing::new(candidate.seed_b64());
+        seal_token(&self.key, SIGNING_SEED_DOMAIN, &[], seed.as_bytes())
+            .map_err(|_| protected_data_error())
     }
 
-    pub fn open_signing_seed(&self, sealed: &str) -> Result<Zeroizing<Vec<u8>>, CodedError> {
-        open_token(&self.key, SIGNING_SEED_DOMAIN, &[], sealed)
-            .map(Zeroizing::new)
-            .map_err(|_| protected_data_error())
+    /// The delivery signing key sealed in `grdr_delivery_key`; any other outbox key fails.
+    pub fn open_signer(&self, sealed: &str) -> Result<SigningKeypair, CodedError> {
+        let seed = Zeroizing::new(
+            open_token(&self.key, SIGNING_SEED_DOMAIN, &[], sealed)
+                .map_err(|_| delivery_key_error())?,
+        );
+        let decoded = std::str::from_utf8(&seed).map_err(|_| delivery_key_error())?;
+        SigningKeypair::from_seed_b64(decoded).map_err(|_| delivery_key_error())
     }
 
     /// Replaces a destination's endpoint with its sealed form, returning the stored JSON.
@@ -189,6 +197,16 @@ pub fn protected_data_error() -> CodedError {
     )
 }
 
+/// The outbox key does not open the database's delivery signing key, so it is not the key
+/// the cluster's servers share.
+pub fn delivery_key_error() -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        "The shared outbox key does not open this database's delivery signing key.",
+        "Give every cluster server and `grdr server migrate` the same storage.outbox.key_file.",
+    )
+}
+
 pub fn endpoint_error() -> CodedError {
     CodedError::new(
         CODE_STORE_IO,
@@ -227,6 +245,21 @@ mod tests {
         assert!(seal().open_destination(&org("org-a"), &moved).is_err());
         let other_key = OutboxSeal::new(AeadKey::from_bytes([8; 32]));
         assert!(other_key.open_destination(&org("org-a"), &stored).is_err());
+    }
+
+    #[test]
+    fn a_delivery_signer_opens_only_under_the_key_that_sealed_it() {
+        let sealed = seal().seal_new_signer().unwrap();
+        let signer = seal().open_signer(&sealed).unwrap();
+        assert_eq!(
+            seal().open_signer(&sealed).unwrap().key_id(),
+            signer.key_id()
+        );
+        let other_key = OutboxSeal::new(AeadKey::from_bytes([8; 32]));
+        let Err(err) = other_key.open_signer(&sealed) else {
+            panic!("another outbox key opened the delivery signer");
+        };
+        assert_eq!(err.message, delivery_key_error().message);
     }
 
     #[test]

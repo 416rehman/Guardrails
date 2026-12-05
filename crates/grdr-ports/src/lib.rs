@@ -75,7 +75,11 @@ pub use keys::{
     CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
     KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret,
 };
-pub use outbox::{OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort, OutboxSnapshot};
+pub use outbox::{
+    InvalidOutboxRow, OUTBOX_DEAD_LETTER_TABLE, OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE,
+    OutboxDeadLetterRow, OutboxDeliverySigner, OutboxDestinationRow, OutboxImportPort,
+    OutboxSnapshot, dead_letter_destination,
+};
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, PolicyRepo,
     RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord, UserRepo,

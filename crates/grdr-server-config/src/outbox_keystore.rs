@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Where a server's OS keystore keeps export secrets. `grdr-server` resolves `keystore`
-//! secret references here and `grdr server migrate` moves them, so both read these names.
+//! secret references here and `grdr server migrate` refuses them, since a cluster cannot
+//! open a host's keystore, so both read these names.
 
 use grdr_crypto::sha256_hex;
 use grdr_ports::OrgId;

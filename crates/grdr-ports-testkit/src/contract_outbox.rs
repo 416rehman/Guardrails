@@ -7,7 +7,8 @@ use grdr_ports::{
 use serde_json::Value;
 
 /// What every `OutboxImportPort` must do: read back what it imported, in order, keep each
-/// organisation's rows to itself, and replace rather than duplicate on a second import.
+/// organisation's rows to itself, count them, replace rather than duplicate on a second
+/// import, and converge on a smaller snapshot.
 pub fn assert_outbox_import_port_contract(
     port: &dyn OutboxImportPort,
     org_a: &str,
@@ -63,6 +64,38 @@ pub fn assert_outbox_import_port_contract(
     }
     if !export(&b)?.is_empty() {
         return Err("another organisation read the imported rows".into());
+    }
+    let counted = port.count_rows(&a).map_err(|e| e.to_string())?;
+    if counted != snapshot.row_count() {
+        return Err(format!(
+            "expected {} rows counted, counted {counted}",
+            snapshot.row_count()
+        ));
+    }
+    let smaller = OutboxSnapshot {
+        destinations: vec![destination("b-sink", "https://b.example/moved")],
+        dead_letters: vec![dead_letter("item-2")],
+        egress_json: None,
+    };
+    port.import_outbox(&a, &smaller)
+        .map_err(|e| e.to_string())?;
+    let read = export(&a)?;
+    let ids: Vec<&str> = read
+        .destinations
+        .iter()
+        .map(|d| d.destination_id.as_str())
+        .collect();
+    if ids != ["b-sink"] || read.dead_letters != smaller.dead_letters || read.egress_json.is_some()
+    {
+        return Err("a second, smaller import did not replace the first".into());
+    }
+    for (got, want) in read.destinations.iter().zip(&smaller.destinations) {
+        if json(&got.spec_json)? != json(&want.spec_json)? {
+            return Err("a second import did not replace the destination's settings".into());
+        }
+    }
+    if port.count_rows(&b).map_err(|e| e.to_string())? != 0 {
+        return Err("another organisation counted the imported rows".into());
     }
     Ok(())
 }

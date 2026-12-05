@@ -1739,7 +1739,6 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-egress",
- "grdr-identity",
  "grdr-integrations",
  "grdr-ipc-os",
  "grdr-jobs",

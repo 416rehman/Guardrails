@@ -66,10 +66,10 @@ pub enum Migration {
     /// onto NATS JetStream for `distributed`.
     Bus,
     /// The export outbox: destinations, dead letters and egress settings move into the
-    /// cluster's PostgreSQL outbox, sealed under its outbox key, and the keystore secrets the
-    /// destinations name move into the cluster's keystore.
+    /// cluster's PostgreSQL outbox, sealed under its outbox key. Queued exports and
+    /// destinations naming a `keystore` secret refuse the migration.
     Outbox,
-    /// Secrets sealed to this host's keystore; only what the outbox step reads moves.
+    /// Secrets sealed to this host's keystore; they cannot be opened on another machine.
     HostBound,
     /// Jobs and their steps, copied through the job port into the cluster database, whose
     /// fence sequence is then raised past every fence the embedded install issued.

@@ -3,24 +3,19 @@
 
 //! The export outbox moves into the cluster's shared PostgreSQL outbox. Destinations, dead
 //! letters and egress settings go through the outbox import port, which seals them under
-//! the cluster's outbox key; the keystore secrets the destinations name are read with this
-//! host's keystore and written into the cluster's.
+//! the cluster's outbox key. Queued exports and `keystore` secrets cannot move, so either
+//! refuses the migration before anything is written.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
-use grdr_crypto::{Sha256Hasher, sha256_hex};
-use grdr_identity::keystore::OsKeystore;
-use grdr_identity::secret_store::SecretStore;
+use grdr_crypto::{fill_random, hmac_sha256_hex, sha256_hex};
 use grdr_integrations::manifest::SecretRef;
 use grdr_model::CodedError;
-use grdr_ports::{
-    OrgId, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort, OutboxSnapshot, SingleCtx,
-};
-use grdr_server_config::outbox_keystore::{
-    KEYSTORE_ENTROPY, KEYSTORE_NAMESPACE, KEYSTORE_REF_STORE, keystore_key,
-};
-use grdr_server_config::state_layout::{OUTBOX_JOBS_FILE, OUTBOX_SECRETS_DIR};
+use grdr_ports::{OrgId, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort};
+use grdr_ports::{OutboxSnapshot, SingleCtx};
+use grdr_rel_postgres::OUTBOX_JOB_KIND;
+use grdr_server_config::outbox_keystore::KEYSTORE_REF_STORE;
+use grdr_server_config::state_layout::OUTBOX_JOBS_FILE;
 use rusqlite::Connection;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -31,37 +26,61 @@ use crate::server_migrate::source::{
 use crate::server_migrate::state::{ParityRecord, io_err, planned};
 use crate::server_migrate::target::Targets;
 use crate::server_migrate::{
-    CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_OUTBOX_SECRET, CODE_MIGRATE_SOURCE_INVALID,
-    CODE_MIGRATE_TARGET_NOT_EMPTY,
+    CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_OUTBOX_QUEUED, CODE_MIGRATE_OUTBOX_SECRET,
+    CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT_EMPTY,
 };
 
-/// A keystore secret a destination names, read from the embedded host's keystore.
-struct KeystoreSecret {
-    org: OrgId,
-    key: String,
-    value: Zeroizing<Vec<u8>>,
-}
+/// The sink a server signs with its delivery key, which a cluster replaces with its own.
+const SIGNED_WEBHOOK_SINK: &str = "webhook_ed25519";
+const PARITY_KEY_BYTES: usize = 32;
 
 /// The embedded outbox's operator state, read and checked before anything moves.
-#[derive(Default)]
 pub(super) struct SourceOutbox {
     orgs: BTreeMap<OrgId, OutboxSnapshot>,
-    secrets: Vec<KeystoreSecret>,
+    /// Keys this run's digests, so a printed digest says nothing about endpoint tokens.
+    parity_key: Zeroizing<[u8; PARITY_KEY_BYTES]>,
 }
 
 impl SourceOutbox {
     pub(super) fn is_empty(&self) -> bool {
         self.orgs.values().all(OutboxSnapshot::is_empty)
     }
+
+    /// Signed-webhook destinations, as `organisation/destination`.
+    pub(super) fn signed_webhooks(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        for (org, snapshot) in &self.orgs {
+            for row in &snapshot.destinations {
+                let kind = serde_json::from_str::<Value>(&row.spec_json)
+                    .ok()
+                    .and_then(|spec| {
+                        spec.pointer("/sink_kind/kind")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                if kind.as_deref() == Some(SIGNED_WEBHOOK_SINK) {
+                    found.push(format!("{org}/{}", row.destination_id));
+                }
+            }
+        }
+        found
+    }
 }
 
-/// Reads destinations, dead letters and egress settings, then every keystore secret the
-/// destinations name. A secret this host's keystore cannot open refuses the migration.
+/// Reads destinations, dead letters and egress settings. Refuses queued exports, a row the
+/// cluster could not read, and a destination naming a `keystore` secret.
 pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, CodedError> {
+    let mut parity_key = Zeroizing::new([0_u8; PARITY_KEY_BYTES]);
+    fill_random(parity_key.as_mut())
+        .map_err(|e| io_err(format!("Could not generate a digest key: {e}")))?;
     let Some(path) = inventory.path_of(OUTBOX_JOBS_FILE) else {
-        return Ok(SourceOutbox::default());
+        return Ok(SourceOutbox {
+            orgs: BTreeMap::new(),
+            parity_key,
+        });
     };
     let conn = open_sqlite_readonly(path)?;
+    refuse_queued_exports(&conn)?;
     let mut orgs: BTreeMap<OrgId, OutboxSnapshot> = BTreeMap::new();
     for (org, destination_id, [spec_json]) in
         rows::<1>(&conn, "outbox_destination", "destination_id, spec_json")?
@@ -92,8 +111,73 @@ pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, C
     for (org, json, []) in rows::<0>(&conn, "outbox_org_egress", "settings_json")? {
         orgs.entry(org).or_default().egress_json = Some(json);
     }
-    let secrets = read_secrets(inventory.path_of(OUTBOX_SECRETS_DIR), &orgs)?;
-    Ok(SourceOutbox { orgs, secrets })
+    for (org, snapshot) in &orgs {
+        snapshot
+            .validate()
+            .map_err(|row| source_row(row.table, &format!("{org}/{}", row.id)))?;
+        refuse_keystore_refs(snapshot)?;
+    }
+    Ok(SourceOutbox { orgs, parity_key })
+}
+
+/// A queued export lives in the embedded job journal, which a cluster does not read, so it
+/// would be lost.
+fn refuse_queued_exports(conn: &Connection) -> Result<(), CodedError> {
+    if !table_exists(conn, "job")? {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT organisation_id, COUNT(*) FROM job
+             WHERE kind LIKE ?1 AND status_tag IN ('queued', 'running')
+             GROUP BY organisation_id ORDER BY organisation_id",
+        )
+        .map_err(migrate_sql_err)?;
+    let queued = stmt
+        .query_map([format!("{OUTBOX_JOB_KIND}.%")], |row| {
+            Ok(format!(
+                "{}: {}",
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?
+            ))
+        })
+        .map_err(migrate_sql_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(migrate_sql_err)?;
+    if queued.is_empty() {
+        return Ok(());
+    }
+    Err(CodedError::new(
+        CODE_MIGRATE_OUTBOX_QUEUED,
+        format!(
+            "The embedded server still has exports waiting to be delivered ({}); the cluster cannot take them over.",
+            queued.join(", ")
+        ),
+        "Start the embedded server and let it deliver them (resume any paused destination); exports that keep failing become dead letters, which move. Then stop it and retry.",
+    ))
+}
+
+/// A `keystore` secret is sealed to this host and account, so no cluster server can read
+/// it; the destination has to name a store the cluster shares first.
+fn refuse_keystore_refs(snapshot: &OutboxSnapshot) -> Result<(), CodedError> {
+    for row in &snapshot.destinations {
+        let spec: Value = serde_json::from_str(&row.spec_json)
+            .map_err(|_| source_row("outbox_destination", &row.destination_id))?;
+        if let Some(secret) = SecretRef::all_in(&spec)
+            .into_iter()
+            .find(|secret| secret.store == KEYSTORE_REF_STORE)
+        {
+            return Err(CodedError::new(
+                CODE_MIGRATE_OUTBOX_SECRET,
+                format!(
+                    "Export destination `{}` keeps secret `{}` in this host's keystore, which cluster servers cannot read.",
+                    row.destination_id, secret.key
+                ),
+                "On the embedded server, store the secret in OpenBao (`openbao`) or the environment (`env`) and point the destination at it, then retry.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Rows of `table` with their organisation, the first selected column, and the `N` columns
@@ -133,64 +217,24 @@ fn rows<const N: usize>(
     Ok(out)
 }
 
-fn read_secrets(
-    root: Option<&Path>,
-    orgs: &BTreeMap<OrgId, OutboxSnapshot>,
-) -> Result<Vec<KeystoreSecret>, CodedError> {
-    let mut wanted: BTreeMap<(OrgId, String), String> = BTreeMap::new();
-    for (org, snapshot) in orgs {
-        for row in &snapshot.destinations {
-            let spec: Value = serde_json::from_str(&row.spec_json)
-                .map_err(|_| source_row("outbox_destination", &row.destination_id))?;
-            for secret_ref in SecretRef::all_in(&spec) {
-                if secret_ref.store == KEYSTORE_REF_STORE {
-                    wanted
-                        .entry((org.clone(), secret_ref.key))
-                        .or_insert_with(|| row.destination_id.clone());
-                }
-            }
+/// Refuses outbox rows for an organisation the relational store does not hold, so the
+/// import never writes outside the organisations this run marks.
+pub(super) fn check_organisations(
+    source: &SourceOutbox,
+    orgs: &[SingleCtx],
+) -> Result<(), CodedError> {
+    for org in source.orgs.keys() {
+        if !orgs.iter().any(|ctx| ctx.organisation_id() == org) {
+            return Err(CodedError::new(
+                CODE_MIGRATE_SOURCE_INVALID,
+                format!(
+                    "The export outbox holds settings for organisation `{org}`, which the embedded server does not hold."
+                ),
+                "Delete that organisation's export destinations and dead letters on the embedded server, then retry.",
+            ));
         }
     }
-    let mut secrets = Vec::with_capacity(wanted.len());
-    for ((org, key), destination) in wanted {
-        let value = load_source_secret(root, &keystore_key(&org, &key))
-            .map_err(|detail| unopenable_secret(&destination, &key, &detail))?;
-        let Some(value) = value else {
-            return Err(unopenable_secret(
-                &destination,
-                &key,
-                "this host's keystore holds no value for it",
-            ));
-        };
-        secrets.push(KeystoreSecret { org, key, value });
-    }
-    Ok(secrets)
-}
-
-/// Reads one entry of the embedded keystore without changing the source directory.
-#[cfg(windows)]
-fn load_source_secret(
-    root: Option<&Path>,
-    name: &str,
-) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    let root = root.ok_or_else(|| format!("the source has no {OUTBOX_SECRETS_DIR} directory"))?;
-    grdr_identity::secret_store::DpapiSecretStore::open_readonly(root, KEYSTORE_ENTROPY.to_vec())
-        .load_secret_readonly(name)
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(not(windows))]
-fn load_source_secret(
-    root: Option<&Path>,
-    name: &str,
-) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    let store = OsKeystore::open_platform(
-        root.map(Path::to_path_buf),
-        KEYSTORE_ENTROPY.to_vec(),
-        KEYSTORE_NAMESPACE,
-    )
-    .map_err(|e| e.to_string())?;
-    block_on(store.load_secret(name))?.map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// The target's outbox import, required once the source outbox holds anything.
@@ -209,177 +253,108 @@ pub(super) fn target_port<'a>(
     }
 }
 
-/// Refuses a target that already holds outbox state for an organisation being moved.
-pub(super) fn ensure_target_empty(
+/// Refuses a target that already holds outbox rows for `org`, counted without the key.
+pub(super) fn ensure_org_empty(
     source: &SourceOutbox,
     port: Option<&dyn OutboxImportPort>,
+    org: &SingleCtx,
 ) -> Result<(), CodedError> {
     let Some(port) = port else {
         return Ok(());
     };
-    for org in source.orgs.keys() {
-        if !port.export_outbox(&SingleCtx::new(org.clone()))?.is_empty() {
-            return Err(CodedError::new(
-                CODE_MIGRATE_TARGET_NOT_EMPTY,
-                format!(
-                    "The target outbox already holds export settings for organisation `{org}`."
-                ),
-                "Migrate into an empty database, or rerun with --resume if this migration wrote them.",
-            ));
-        }
+    if !source.orgs.contains_key(org.organisation_id()) || port.count_rows(org)? == 0 {
+        return Ok(());
     }
-    Ok(())
+    Err(CodedError::new(
+        CODE_MIGRATE_TARGET_NOT_EMPTY,
+        format!(
+            "The target outbox already holds export settings for organisation `{}`.",
+            org.organisation_id()
+        ),
+        "Migrate into an empty database, or rerun with --resume if this migration wrote them.",
+    ))
 }
 
-/// Moves the outbox and its keystore secrets, or only counts and digests them when `port`
-/// and `state_dir` are `None`.
+/// Counts and digests the outbox without writing it.
+pub(super) fn plan_outbox(source: &SourceOutbox) -> Result<ParityRecord, CodedError> {
+    Ok(planned(
+        OUTBOX_JOBS_FILE,
+        source_count(source),
+        digest_rows(source.parity_key.as_slice(), source.orgs.iter())?,
+    ))
+}
+
+/// Moves the outbox through `port`, which [`target_port`] leaves out only for an empty one.
 pub(super) fn copy_outbox(
     source: &SourceOutbox,
     port: Option<&dyn OutboxImportPort>,
-    state_dir: Option<&Path>,
-) -> Result<Vec<ParityRecord>, CodedError> {
-    let rows = copy_rows(source, port)?;
-    let secrets = copy_secrets(source, state_dir)?;
-    Ok(vec![rows, secrets])
-}
-
-fn copy_rows(
-    source: &SourceOutbox,
-    port: Option<&dyn OutboxImportPort>,
 ) -> Result<ParityRecord, CodedError> {
-    let count = source.orgs.values().map(OutboxSnapshot::row_count).sum();
-    let source_digest = digest_rows(source.orgs.iter())?;
-    let Some(port) = port else {
-        return Ok(planned(OUTBOX_JOBS_FILE, to_u64(count), source_digest));
-    };
     let mut copied = BTreeMap::new();
-    for (org, snapshot) in &source.orgs {
-        let ctx = SingleCtx::new(org.clone());
-        port.import_outbox(&ctx, snapshot)?;
-        copied.insert(org.clone(), port.export_outbox(&ctx)?);
-    }
-    Ok(ParityRecord {
-        item: OUTBOX_JOBS_FILE.to_string(),
-        source_count: to_u64(count),
-        target_count: to_u64(copied.values().map(OutboxSnapshot::row_count).sum()),
-        source_digest,
-        target_digest: digest_rows(copied.iter())?,
-    })
-}
-
-fn copy_secrets(
-    source: &SourceOutbox,
-    state_dir: Option<&Path>,
-) -> Result<ParityRecord, CodedError> {
-    let source_digest = digest_secrets(source.secrets.iter().map(|s| (s, s.value.as_slice())));
-    let count = to_u64(source.secrets.len());
-    let Some(state_dir) = state_dir else {
-        return Ok(planned(OUTBOX_SECRETS_DIR, count, source_digest));
-    };
-    let mut copied = Vec::with_capacity(source.secrets.len());
-    if !source.secrets.is_empty() {
-        let store = OsKeystore::open_platform(
-            Some(state_dir.join(OUTBOX_SECRETS_DIR)),
-            KEYSTORE_ENTROPY.to_vec(),
-            KEYSTORE_NAMESPACE,
-        )
-        .map_err(|e| {
-            io_err(format!(
-                "The cluster's outbox keystore cannot be opened: {e}"
-            ))
-        })?;
-        for secret in &source.secrets {
-            let name = keystore_key(&secret.org, &secret.key);
-            block_on(store.store_secret(&name, &secret.value))
-                .and_then(|r| r.map_err(|e| e.to_string()))
-                .map_err(|e| io_err(format!("Failed writing an outbox secret: {e}")))?;
-            let read = block_on(store.load_secret(&name))
-                .and_then(|r| r.map_err(|e| e.to_string()))
-                .map_err(|e| io_err(format!("Failed re-reading an outbox secret: {e}")))?;
-            if let Some(read) = read {
-                copied.push((secret, read));
-            }
+    if let Some(port) = port {
+        for (org, snapshot) in &source.orgs {
+            let ctx = SingleCtx::new(org.clone());
+            port.import_outbox(&ctx, snapshot)?;
+            copied.insert(org.clone(), port.export_outbox(&ctx)?);
         }
     }
     Ok(ParityRecord {
-        item: OUTBOX_SECRETS_DIR.to_string(),
-        source_count: count,
-        target_count: to_u64(copied.len()),
-        source_digest,
-        target_digest: digest_secrets(copied.iter().map(|(s, v)| (*s, v.as_slice()))),
+        item: OUTBOX_JOBS_FILE.to_string(),
+        source_count: source_count(source),
+        target_count: to_u64(copied.values().map(OutboxSnapshot::row_count).sum()),
+        source_digest: digest_rows(source.parity_key.as_slice(), source.orgs.iter())?,
+        target_digest: digest_rows(source.parity_key.as_slice(), copied.iter())?,
     })
 }
 
-/// A digest over every row that ignores how the stores order and format their JSON.
+fn source_count(source: &SourceOutbox) -> u64 {
+    to_u64(source.orgs.values().map(OutboxSnapshot::row_count).sum())
+}
+
+/// A keyed digest over every row that ignores how the stores order and format their JSON.
 fn digest_rows<'a>(
+    key: &[u8],
     orgs: impl Iterator<Item = (&'a OrgId, &'a OutboxSnapshot)>,
 ) -> Result<String, CodedError> {
     let mut lines = Vec::new();
     for (org, snapshot) in orgs {
         for row in &snapshot.destinations {
-            let digest = json_digest(&row.spec_json)?;
+            let digest = json_digest(key, &row.spec_json)?;
             lines.push(format!(
                 "destination\0{org}\0{}\0{digest}",
                 row.destination_id
             ));
         }
         for row in &snapshot.dead_letters {
-            let digest = json_digest(&row.entry_json)?;
+            let digest = json_digest(key, &row.entry_json)?;
             lines.push(format!(
                 "dead_letter\0{org}\0{}\0{}\0{digest}",
                 row.item_id, row.dead_lettered_at_secs
             ));
         }
         if let Some(egress) = &snapshot.egress_json {
-            lines.push(format!("egress\0{org}\0{}", json_digest(egress)?));
+            lines.push(format!("egress\0{org}\0{}", json_digest(key, egress)?));
         }
     }
-    Ok(digest_lines(lines))
-}
-
-fn digest_secrets<'a>(secrets: impl Iterator<Item = (&'a KeystoreSecret, &'a [u8])>) -> String {
-    digest_lines(
-        secrets
-            .map(|(s, value)| format!("{}\0{}\0{}", s.org, s.key, sha256_hex(value)))
-            .collect(),
-    )
-}
-
-fn digest_lines(mut lines: Vec<String>) -> String {
     lines.sort();
-    let mut hasher = Sha256Hasher::new();
+    let mut joined = String::new();
     for line in &lines {
-        hasher.update(sha256_hex(line.as_bytes()).as_bytes());
+        joined.push_str(&sha256_hex(line.as_bytes()));
     }
-    hasher.finalize_hex()
+    Ok(hmac_sha256_hex(key, joined.as_bytes()))
 }
 
-/// A digest of the JSON that ignores key order and whitespace.
-fn json_digest(json: &str) -> Result<String, CodedError> {
+/// A keyed digest of the JSON that ignores key order and whitespace.
+fn json_digest(key: &[u8], json: &str) -> Result<String, CodedError> {
     let value: Value = serde_json::from_str(json)
-        .map_err(|_| io_err("An outbox row is not valid JSON.".to_string()))?;
-    Ok(sha256_hex(Zeroizing::new(value.to_string()).as_bytes()))
-}
-
-fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .map(|runtime| runtime.block_on(future))
-        .map_err(|e| e.to_string())
+        .map_err(|_| io_err("A copied outbox row is not valid JSON.".to_string()))?;
+    Ok(hmac_sha256_hex(
+        key,
+        Zeroizing::new(value.to_string()).as_bytes(),
+    ))
 }
 
 fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
-}
-
-fn unopenable_secret(destination: &str, key: &str, detail: &str) -> CodedError {
-    CodedError::new(
-        CODE_MIGRATE_OUTBOX_SECRET,
-        format!(
-            "Export destination `{destination}` uses keystore secret `{key}`, which cannot be read: {detail}."
-        ),
-        "Run the migration on the host, and as the user, that ran the embedded server. If the secret was lost, provision it again on the embedded server, then retry.",
-    )
 }
 
 fn source_row(table: &str, id: &str) -> CodedError {
