@@ -1,0 +1,28 @@
+# Project root ceremony request (docs/design/22 section 6.2, 24 section 10).
+# A change to this file landing on main starts .github/workflows/root-ceremony.yml, which runs each
+# custodian's rounds inside that custodian's GitHub Actions environment. Each environment keeps its
+# keys as its own secrets; the workflow opens a pull request with the signed root and transcript.
+schema = "grdr.ceremony.v1alpha1"
+ceremony_id = "project-root-1"
+kind = "project"
+# Project root lifetime: 2 years, re-signed at each annual rotation (22 section 6.1).
+expires_days = 730
+# Where the combined root goes is dist.toml `trust.initial_root_path`; its transcript goes here.
+transcript_path = "deploy/release/tuf/1.root.transcript.json"
+# Each environment keeps the keys of its custodians in its secret GRDR_TUF_KEYS; a dry run uses
+# GRDR_TUF_DRYRUN_KEYS instead and deletes it after signing.
+
+# The release signer signs binaries with verified SLSA provenance and holds one root key.
+[[custodians]]
+role = "release-signer"
+environment = "release-signer"
+
+# The online timestamp, snapshot, targets and rollout key lives with the release signer (22 section 6.1).
+[[custodians]]
+role = "release-ops"
+environment = "release-signer"
+
+# The independent rebuilder holds the second root key, in its own environment.
+[[custodians]]
+role = "rebuilder"
+environment = "rebuilder"

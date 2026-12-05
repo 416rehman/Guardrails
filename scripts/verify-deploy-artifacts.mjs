@@ -207,6 +207,10 @@ for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
 dist = tomls["deploy/release/dist.toml"]
 assert dist["phone_home"] is False
 assert len(dist["updates"]["sources"]) >= 2
+for trust_key in ("initial_root_path", "trusted_root_path"):
+    trust_file = Path(dist["trust"][trust_key])
+    assert trust_file.is_file(), f"dist.toml trust.{trust_key} names {trust_file}, which does not exist"
+    json.loads(trust_file.read_text("utf-8"))
 
 support = tomls["contracts/support.toml"]
 assert support["platform"]["databases"]["postgresql_major"] == 18

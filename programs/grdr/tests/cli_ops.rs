@@ -853,6 +853,79 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Each environment's state directory holds exactly its own custodian's key file and nothing of
+/// any other environment, so no round ever brought two root keys onto one machine.
+fn check_environments_hold_only_their_own_keys(
+    project_dir: &Path,
+    roles: &[(&str, &str)],
+) -> Result<(), Box<dyn Error>> {
+    for (role, env) in roles {
+        let env_dir = project_dir.join(format!("envs/{env}"));
+        let mut held = Vec::new();
+        for entry in walk_files(&env_dir)? {
+            held.push(
+                entry
+                    .strip_prefix(&env_dir)?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+        check(
+            held == [format!("keys/{role}.key")],
+            &format!("environment {env} must hold only keys/{role}.key, found {held:?}"),
+        )?;
+        let own_key = fs::read(env_dir.join(format!("keys/{role}.key")))?;
+        for (other_role, other_env) in roles.iter().filter(|(r, _)| r != role) {
+            let other_dir = project_dir.join(format!("envs/{other_env}"));
+            for file in walk_files(&other_dir)? {
+                check(
+                    !contains(&fs::read(&file)?, &own_key),
+                    &format!("{other_role}'s environment holds {role}'s private key"),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The contributions, draft, signatures, root and transcript are public and carry no key.
+fn check_public_outputs_hold_no_key(
+    project_dir: &Path,
+    roles: &[(&str, &str)],
+) -> Result<(), Box<dyn Error>> {
+    let envs = project_dir.join("envs");
+    for (role, env) in roles {
+        let key = fs::read(envs.join(format!("{env}/keys/{role}.key")))?;
+        for file in walk_files(project_dir)? {
+            if file.starts_with(&envs) {
+                continue;
+            }
+            check(
+                !contains(&fs::read(&file)?, &key),
+                &format!("{} holds {role}'s private key", file.display()),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn walk_files(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files.extend(walk_files(&path)?);
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
 fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
     let dir = std::env::temp_dir().join(format!("grdr-cli-site-{}", uuid::Uuid::now_v7().simple()));
     fs::create_dir_all(&dir)?;
@@ -912,15 +985,7 @@ fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
             &String::from_utf8_lossy(&contribute.stderr),
         )?;
     }
-    check(
-        !project_dir
-            .join("envs/ci-release-signer/keys/rebuilder.key")
-            .exists()
-            && !project_dir
-                .join("envs/ci-rebuilder/keys/release-signer.key")
-                .exists(),
-        "each environment must hold only its own private key",
-    )?;
+    check_environments_hold_only_their_own_keys(&project_dir, &roles)?;
 
     let draft = project_dir.join("root.draft.json");
     let draft_run = run_cli(
@@ -978,6 +1043,8 @@ fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
             &String::from_utf8_lossy(&sign.stderr),
         )?;
     }
+
+    check_environments_hold_only_their_own_keys(&project_dir, &roles)?;
 
     let one_signature = run_cli(
         &[
@@ -1037,6 +1104,7 @@ fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
             && project_dir.join("out/ceremony-transcript.json").is_file(),
         "combine must write the root and the transcript",
     )?;
+    check_public_outputs_hold_no_key(&project_dir, &roles)?;
 
     let missing_origin = run_cli(
         &[

@@ -1,0 +1,455 @@
+name: root-ceremony
+
+# Project TUF root ceremony across the release-signer and rebuilder environments (docs/design/22
+# section 6.2, 24 section 10). Each custodian creates its key inside its own environment, keeps it as
+# that environment's secret and hands out only its public contribution and its signature; no job
+# outside an environment, and no other environment, ever holds that key. The custodians, environments
+# and secret names are data in deploy/release/ceremony/ceremony.toml.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/release/ceremony/ceremony.toml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run every round with throwaway keys, delete them afterwards and open no pull request
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: root-ceremony
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan the rounds and check the environments
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      ceremony_id: ${{ steps.plan.outputs.ceremony_id }}
+      kind: ${{ steps.plan.outputs.kind }}
+      expires_days: ${{ steps.plan.outputs.expires_days }}
+      root_path: ${{ steps.plan.outputs.root_path }}
+      transcript_path: ${{ steps.plan.outputs.transcript_path }}
+      environments: ${{ steps.plan.outputs.environments }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: plan
+        name: Read the ceremony request
+        shell: bash
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [ "$DRY_RUN" != true ] && [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::a ceremony that keeps its keys runs only on refs/heads/main (got $REF_NAME); dispatch a dry run instead"
+            exit 1
+          fi
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          python3 -I -B deploy/release/ceremony_tools.py plan --dry-run "$DRY_RUN" | tee -a "$GITHUB_OUTPUT"
+      - name: Check that every custodian environment exists and admits only main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ steps.plan.outputs.dry_run }}
+          ENVIRONMENTS: ${{ steps.plan.outputs.environments }}
+        run: |
+          while IFS= read -r env; do
+            if ! doc=$(gh api "repos/$GH_REPO/environments/$env" 2> /dev/null); then
+              echo "::error::create the $env environment and its GRDR_CEREMONY_TOKEN secret first (deploy/release/README.md, Root ceremony)"
+              exit 1
+            fi
+            [ "$DRY_RUN" = true ] && continue
+            custom=$(jq -r '.deployment_branch_policy.custom_branch_policies // false' <<< "$doc")
+            if [ "$custom" != true ]; then
+              echo "::error::the $env environment must admit only the main branch (deployment branches: selected, main)"
+              exit 1
+            fi
+            branches=$(gh api "repos/$GH_REPO/environments/$env/deployment-branch-policies" --jq '[.branch_policies[] | .type + ":" + .name] | sort | join(",")')
+            if [ "$branches" != "branch:main" ]; then
+              echo "::error::the $env environment admits $branches; it must admit only branch:main"
+              exit 1
+            fi
+          done < <(jq -r '.include[].environment' <<< "$ENVIRONMENTS")
+
+  build:
+    needs: plan
+    name: Build the ceremony command
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: build
+        name: Build grdr from this commit
+        shell: bash
+        run: |
+          cargo build --release --locked -p grdr --bin grdr
+          mkdir -p ceremony-cli
+          cp target/release/grdr ceremony-cli/grdr
+          echo "sha256=$(sha256sum ceremony-cli/grdr | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ceremony-cli
+          path: ceremony-cli/
+          retention-days: 1
+          if-no-files-found: error
+
+  contribute:
+    needs: [plan, build]
+    name: Contribute the keys of the ${{ matrix.environment }} environment
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: ${{ matrix.environment }}
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.plan.outputs.environments) }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - name: Fetch the ceremony command and check its digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          gh run download "$RUN_ID" --name ceremony-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/cli/grdr"
+      - name: Create the keys, keep them as this environment's secret and export the public contributions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GRDR_CEREMONY_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+          CEREMONY_ID: ${{ needs.plan.outputs.ceremony_id }}
+          KIND: ${{ needs.plan.outputs.kind }}
+          ROLES: ${{ matrix.roles }}
+          ENVIRONMENT_NAME: ${{ matrix.environment }}
+        run: |
+          : "${GH_TOKEN:?the $ENVIRONMENT_NAME environment holds no GRDR_CEREMONY_TOKEN secret}"
+          secret=GRDR_TUF_KEYS
+          if [ "$DRY_RUN" = true ]; then
+            secret=GRDR_TUF_DRYRUN_KEYS
+          fi
+          umask 077
+          mkdir -p "contribution-$ENVIRONMENT_NAME"
+          keys=""
+          for role in $ROLES; do
+            key_dir="$RUNNER_TEMP/keys/$role"
+            "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase contribute --kind "$KIND" \
+              --ceremony-id "$CEREMONY_ID" --role "$role" --environment "$ENVIRONMENT_NAME" \
+              --key-dir "$key_dir" --out "contribution-$ENVIRONMENT_NAME/$role.json"
+            keys="$keys${keys:+,}$role:$(cat "$key_dir/$role.key")"
+            shred --remove "$key_dir/$role.key"
+          done
+          printf '%s' "$keys" | gh secret set "$secret" --env "$ENVIRONMENT_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contribution-${{ matrix.environment }}
+          path: contribution-${{ matrix.environment }}/
+          retention-days: 7
+          if-no-files-found: error
+
+  draft:
+    needs: [plan, build, contribute]
+    name: Draft the unsigned root
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      signers: ${{ steps.draft.outputs.signers }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: draft
+        name: Draft the root from the public contributions and list its signers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.build.outputs.sha256 }}
+          CEREMONY_ID: ${{ needs.plan.outputs.ceremony_id }}
+          KIND: ${{ needs.plan.outputs.kind }}
+          EXPIRES_DAYS: ${{ needs.plan.outputs.expires_days }}
+        run: |
+          gh run download "$RUN_ID" --name ceremony-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/cli/grdr"
+          gh run download "$RUN_ID" --pattern 'contribution-*' --dir "$RUNNER_TEMP/contributions"
+          args=()
+          for contribution in "$RUNNER_TEMP"/contributions/*/*.json; do
+            args+=(--contribution "$contribution")
+          done
+          mkdir -p root-draft
+          "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase draft --kind "$KIND" \
+            --ceremony-id "$CEREMONY_ID" --expires-days "$EXPIRES_DAYS" "${args[@]}" --out root-draft/root.draft.json
+          python3 -I -B deploy/release/ceremony_tools.py signers --draft root-draft/root.draft.json >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-draft
+          path: root-draft/
+          retention-days: 7
+          if-no-files-found: error
+
+  sign:
+    needs: [plan, build, draft]
+    name: Sign the root in the ${{ matrix.environment }} environment
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: ${{ matrix.environment }}
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.draft.outputs.signers) }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - name: Fetch the ceremony command, its digest checked, and the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          gh run download "$RUN_ID" --name ceremony-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/cli/grdr"
+          gh run download "$RUN_ID" --name root-draft --dir "$RUNNER_TEMP/draft"
+      - name: Sign the draft with this environment's root keys and export only the signatures
+        shell: bash
+        env:
+          CUSTODIAN_KEYS: ${{ needs.plan.outputs.dry_run == 'true' && secrets.GRDR_TUF_DRYRUN_KEYS || secrets.GRDR_TUF_KEYS }}
+          ROLES: ${{ matrix.roles }}
+          ENVIRONMENT_NAME: ${{ matrix.environment }}
+        run: |
+          : "${CUSTODIAN_KEYS:?the $ENVIRONMENT_NAME environment holds no ceremony keys; the contribute round stores them}"
+          umask 077
+          mkdir -p "signature-$ENVIRONMENT_NAME"
+          IFS=',' read -r -a entries <<< "$CUSTODIAN_KEYS"
+          for role in $ROLES; do
+            key=""
+            for entry in "${entries[@]}"; do
+              if [ "${entry%%:*}" = "$role" ]; then
+                key="${entry#*:}"
+              fi
+            done
+            if [ -z "$key" ]; then
+              echo "::error::the $ENVIRONMENT_NAME environment holds no key for $role"
+              exit 1
+            fi
+            key_dir="$RUNNER_TEMP/keys/$role"
+            mkdir -p "$key_dir"
+            printf '%s' "$key" > "$key_dir/$role.key"
+            "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase sign --role "$role" --key-dir "$key_dir" \
+              --draft "$RUNNER_TEMP/draft/root.draft.json" --out "signature-$ENVIRONMENT_NAME/$role.json"
+            shred --remove "$key_dir/$role.key"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature-${{ matrix.environment }}
+          path: signature-${{ matrix.environment }}/
+          retention-days: 7
+          if-no-files-found: error
+
+  forget-dry-run-keys:
+    needs: [plan, sign]
+    if: needs.plan.outputs.dry_run == 'true'
+    name: Delete the dry-run keys of the ${{ matrix.environment }} environment
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    environment: ${{ matrix.environment }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.environments) }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - name: Delete the throwaway key secret
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GRDR_CEREMONY_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ENVIRONMENT_NAME: ${{ matrix.environment }}
+        run: gh secret delete GRDR_TUF_DRYRUN_KEYS --env "$ENVIRONMENT_NAME"
+
+  combine:
+    needs: [plan, build, sign]
+    name: Combine the signatures and check the root
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      root_fingerprint: ${{ steps.combine.outputs.root_fingerprint }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: combine
+        name: Verify the 2-of-2 threshold, write the root and its transcript and check them
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.build.outputs.sha256 }}
+          ROOT_PATH: ${{ needs.plan.outputs.root_path }}
+          TRANSCRIPT_PATH: ${{ needs.plan.outputs.transcript_path }}
+        run: |
+          gh run download "$RUN_ID" --name ceremony-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/cli/grdr"
+          gh run download "$RUN_ID" --name root-draft --dir "$RUNNER_TEMP/draft"
+          gh run download "$RUN_ID" --pattern 'signature-*' --dir "$RUNNER_TEMP/signatures"
+          args=()
+          for signature in "$RUNNER_TEMP"/signatures/*/*.json; do
+            args+=(--signature "$signature")
+          done
+          out="$RUNNER_TEMP/out"
+          "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase combine \
+            --draft "$RUNNER_TEMP/draft/root.draft.json" "${args[@]}" --out-dir "$out"
+          python3 -I -B deploy/release/ceremony_tools.py check-root \
+            --root "$out/1.root.json" --transcript "$out/ceremony-transcript.json" >> "$GITHUB_OUTPUT"
+          cp "$out/1.root.json" "$ROOT_PATH"
+          cp "$out/ceremony-transcript.json" "$TRANSCRIPT_PATH"
+          python3 -I -B deploy/release/release_tools.py check-config
+          python3 -I -B deploy/release/ceremony_tools.py check-committed
+          mkdir -p ceremony-output
+          cp "$ROOT_PATH" "$TRANSCRIPT_PATH" ceremony-output/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ceremony-output
+          path: ceremony-output/
+          retention-days: 30
+          if-no-files-found: error
+
+  propose:
+    needs: [plan, combine]
+    if: needs.plan.outputs.dry_run == 'false'
+    name: Open the pull request that commits the root
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Commit the root and transcript on a branch and open the pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CEREMONY_ID: ${{ needs.plan.outputs.ceremony_id }}
+          ROOT_PATH: ${{ needs.plan.outputs.root_path }}
+          TRANSCRIPT_PATH: ${{ needs.plan.outputs.transcript_path }}
+          ROOT_FINGERPRINT: ${{ needs.combine.outputs.root_fingerprint }}
+        run: |
+          gh run download "$RUN_ID" --name ceremony-output --dir "$RUNNER_TEMP/output"
+          cp "$RUNNER_TEMP/output/$(basename "$ROOT_PATH")" "$ROOT_PATH"
+          cp "$RUNNER_TEMP/output/$(basename "$TRANSCRIPT_PATH")" "$TRANSCRIPT_PATH"
+          python3 -I -B deploy/release/ceremony_tools.py check-committed
+          branch="chore/root-ceremony-$CEREMONY_ID-$RUN_ID"
+          git switch --create "$branch"
+          git add -- "$ROOT_PATH" "$TRANSCRIPT_PATH"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --message "chore(release): commit the $CEREMONY_ID project root"
+          gh auth setup-git
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "chore(release): commit the $CEREMONY_ID project root" \
+            --body "Root ceremony run $RUN_ID signed \`$ROOT_PATH\` in the release-signer and rebuilder environments. Root fingerprint: \`$ROOT_FINGERPRINT\`. The transcript \`$TRANSCRIPT_PATH\` lists every custodian, its environment and whether it signed. Docs: docs/design/22 section 6.2 (22-19), 24 section 10."

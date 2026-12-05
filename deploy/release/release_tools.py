@@ -331,35 +331,28 @@ def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) 
             raise ValueError(f"TUF key_id '{kid}' does not match public key SHA-256 ({expected_kid})")
         decoded_keys[kid] = pub_raw
 
-    for critical_role in ("root", "targets", "binaries"):
-        role = roles.get(critical_role)
-        if not role or int(role.get("threshold", 0)) < 2:
-            raise ValueError(f"TUF role '{critical_role}' must enforce threshold >= 2")
+    for role_name, role in roles.items():
         kids = role.get("key_ids", [])
-        if len(set(kids)) < int(role["threshold"]):
-            raise ValueError(f"TUF role '{critical_role}' distinct key_ids below threshold")
+        threshold = int(role.get("threshold", 0))
+        if threshold < 1 or len(set(kids)) < threshold:
+            raise ValueError(f"TUF role '{role_name}' distinct key_ids below threshold")
         for kid in kids:
             if kid not in keys:
-                raise ValueError(f"TUF role '{critical_role}' references missing key '{kid}'")
+                raise ValueError(f"TUF role '{role_name}' references missing key '{kid}'")
+
+    # D-37: the root and binaries each need a signature from both the release-signer and rebuilder environments.
+    for two_environment_role in ("root", "binaries"):
+        role = roles.get(two_environment_role)
+        if not role or int(role.get("threshold", 0)) < 2:
+            raise ValueError(f"TUF role '{two_environment_role}' must enforce threshold >= 2")
 
     root_kids = set(roles["root"]["key_ids"])
-    pipeline_kids = set(roles["targets"]["key_ids"]) | set(roles["binaries"]["key_ids"])
-    if root_kids & pipeline_kids:
-        raise ValueError("offline 'root' keys must remain separate from targets/binaries keys")
-
-    seen_online_kids: set[str] = set()
-    for online_role in ("timestamp", "snapshot", "content", "rollout"):
+    for online_role in ("timestamp", "snapshot", "targets", "rollout"):
         role = roles.get(online_role)
-        if not role or int(role.get("threshold", 0)) < 1 or not role.get("key_ids"):
+        if not role:
             raise ValueError(f"TUF online role '{online_role}' missing key_ids or threshold")
-        for kid in role["key_ids"]:
-            if kid not in keys:
-                raise ValueError(f"TUF online role '{online_role}' references missing key '{kid}'")
-            if kid in root_kids or kid in pipeline_kids:
-                raise ValueError(f"TUF online role '{online_role}' reused offline/pipeline key '{kid}'")
-            if kid in seen_online_kids:
-                raise ValueError(f"TUF online role '{online_role}' reused another online role key '{kid}'")
-            seen_online_kids.add(kid)
+        if int(role["threshold"]) < 2 and root_kids & set(role["key_ids"]):
+            raise ValueError(f"TUF online role '{online_role}' signs alone with a root key")
 
     root_role = roles["root"]
     signed_msg = _canonical_root_signed_message(signed)

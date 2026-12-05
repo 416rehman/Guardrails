@@ -80,6 +80,8 @@ jobs:
           python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
           python3 -I -B deploy/release/release_tools.py check-fuzz-parity --targets security/fuzz-targets.toml --build-script .clusterfuzzlite/build.sh
           python3 -I -B deploy/release/test_release_tools.py -v
+          python3 -I -B deploy/release/test_ceremony_tools.py -v
+          python3 -I -B deploy/release/ceremony_tools.py check-committed
           python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
           python3 -I -B security/advisories/test_advisories.py -v
       - name: Verify release tags point exactly at HEAD commit and enforce main ref guard
