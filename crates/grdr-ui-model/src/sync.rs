@@ -134,9 +134,8 @@ pub fn build_offline_vm(
             &[("count", &count.to_string())],
         ),
         _ => view_state
-            .banner_summary()
-            .unwrap_or("Local telemetry unavailable.")
-            .to_owned(),
+            .banner_summary(locale)
+            .unwrap_or_else(|| say(locale, MessageKey::UiModelTelemetryUnavailable, &[])),
     };
     let connection_state = match view_state {
         ViewState::Loading => DaemonConnectionState::Connecting,
@@ -150,7 +149,7 @@ pub fn build_offline_vm(
                 code: "daemon-unreachable".to_owned(),
                 severity: "warning".to_owned(),
                 summary: sanitize_untrusted_text(detail),
-                remediation: "Start the protection service or run diagnostics.".to_owned(),
+                remediation: say(locale, MessageKey::UiModelRemediationOffline, &[]),
             }]
         })
         .unwrap_or_default();
@@ -242,7 +241,7 @@ pub fn build_offline_vm(
             pending_widening: None,
             pause_state: PauseState::Active,
             pause_confirm_from: None,
-            last_sync_label: "not yet synced".to_owned(),
+            last_sync_label: say(locale, MessageKey::UiModelSyncNever, &[]),
         },
     }
 }
@@ -279,18 +278,22 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
             } else {
                 ControlMode::Observe
             };
-            let hook_health = match control_mode {
-                ControlMode::Boundary => "Hooks and sandbox active",
-                ControlMode::Request => "Hooks active (requests checked)",
-                ControlMode::Observe => "Hooks not yet verified",
-            };
+            let hook_health = say(
+                locale,
+                match control_mode {
+                    ControlMode::Boundary => MessageKey::UiModelHooksBoundary,
+                    ControlMode::Request => MessageKey::UiModelHooksRequest,
+                    ControlMode::Observe => MessageKey::UiModelHooksObserve,
+                },
+                &[],
+            );
             AgentStatusVm {
                 id: a.id.clone(),
                 harness_id: a.harness_id.clone(),
                 name: sanitize_untrusted_text(&a.display_name),
                 icon_key: resolve_agent_icon_key(&a.catalogue_kind, &a.surfaces),
                 assurance_level: a.assurance_level.clone(),
-                hook_health: hook_health.to_owned(),
+                hook_health,
                 control_mode,
                 active_sessions: a.active_sessions,
             }

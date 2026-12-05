@@ -132,6 +132,7 @@ GRDR-CRYPTO-0009 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes
 GRDR-CRYPTO-0010 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes.rs" }
 GRDR-CRYPTO-0011 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes.rs" }
 GRDR-DAEMON-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
+GRDR-DAEMON-0002 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/unix_endpoint.rs" }
 GRDR-DAEM-0001 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0002 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0003 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/ipc_server.rs" }
@@ -597,3 +598,6 @@ GRDR-WIRE-0036 = { owner = "grdr-wire", file = "crates/grdr-wire/src/frame.rs", 
 GRDR-WIRE-0037 = { owner = "grdr-wire", file = "crates/grdr-wire/src/frame.rs", shared_with = ["grdr-engine", "grdr-updater", "grdr-uplink"] }
 GRDR-WIRE-0038 = { owner = "grdr-wire", file = "crates/grdr-wire/src/frame.rs" }
 GRDR-WIRE-0039 = { owner = "grdr-wire", file = "crates/grdr-wire/src/codes.rs" }
+GRDR-WIRE-0040 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }
+GRDR-WIRE-0041 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }
+GRDR-WIRE-0042 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }

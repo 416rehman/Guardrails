@@ -62,7 +62,7 @@ pub struct CompiledFloorCache {
 }
 
 impl CompiledFloorCache {
-    /// `engine_required` adds the engine-unavailable rows (`D-15`, design 12 section 3): a
+    /// `engine_required` adds the engine-unavailable rows (`D-15`): a
     /// class that an enabled Block rule enforces is denied, per agent scope, while the engine
     /// cannot answer. Ask rules add none, since no approval can complete without the engine.
     /// The rows follow the current packs only and are never carried over from `prior_rules`.
