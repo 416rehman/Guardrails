@@ -54,6 +54,7 @@ Nobody is at the machine to answer a UAC prompt, so never trigger one (`Start-Pr
 7. Make architectural decisions for the long term. No "make it work for now and deal with it later" stopgaps.
 8. Research how mature products in our space solve the problem and adopt proven patterns rather than inventing from scratch.
 9. Push back on harmful changes: if a requested task or change would hurt the end product more than it helps (for example, hard-coding compile-time types in a way that breaks data-driven extensibility or destroys modularity), push back directly, explain the concrete harm, and propose a better alternative before implementing it.
+10. Performance, network and storage cost are part of every design, not a later optimisation: state the hot path and its budget (latency, memory, bytes on the wire, bytes at rest, round trips), cache by default at every layer where data is reused (HTTP caching and ETags, in-process memoisation, query results, build artefacts), batch and stream instead of chatty calls, paginate and virtualise anything unbounded, compress and deduplicate stored data, and measure before and after. Every cache names its key, invalidation rule, size bound and tenancy scope, and never serves one organisation's data to another.
 
 ## Verification gates
 Run fast local verification per issue before shipping (CI runs the full workspace matrix on PRs):
