@@ -312,6 +312,7 @@ fn uplink_spec(
         work_dir: paths.state_dir.clone(),
         ladder_path: paths.data_dir.join("uplink-ladder.bin"),
         protected_profile: protected,
+        helper_bins: Vec::new(),
     }
 }
 

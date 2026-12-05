@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+#![deny(clippy::arithmetic_side_effects)]
+
+//! The per-OS step of [`crate::spawn::prepare_contained_spawn`]: the containment each OS attaches
+//! to a worker command, and every field of the spec it could not enforce.
+
+use std::process::Command;
+
+use crate::SandboxError;
+use crate::policy::{EnforcedMechanism, OsContainmentSpec};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::{ContainmentMode, policy::PrivilegePolicy};
+
+/// What the platform step enforced, what it could not, and the OS objects the launch keeps.
+pub(crate) struct PlatformOutcome {
+    pub command: Command,
+    pub mechanisms: Vec<EnforcedMechanism>,
+    pub missing: Vec<String>,
+    pub keep: PlatformKeep,
+}
+
+/// The OS objects that must outlive the started worker.
+#[derive(Debug, Default)]
+pub(crate) struct PlatformKeep {
+    #[cfg(target_os = "macos")]
+    pub profile_file: Option<crate::macos_profile_file::SeatbeltProfileFile>,
+    #[cfg(windows)]
+    pub job: Option<grdr_sensor_windows::WinJobObjectHandle>,
+}
+
+/// The spec fields no spawned worker gets on Linux or macOS: they need a cgroup or a launcher
+/// that wraps the process, which only [`crate::execute_contained_command`] sets up.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unix_unenforced(spec: &OsContainmentSpec, missing: &mut Vec<String>) {
+    if spec.memory_limit_bytes > 0 || spec.active_process_limit > 0 || spec.cgroup_dir.is_some() {
+        missing.push("memory and process limits are not applied to a spawned worker".into());
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn contain_for_platform(
+    program: &str,
+    args: &[String],
+    spec: &OsContainmentSpec,
+    _env_pairs: &[(String, String)],
+) -> Result<PlatformOutcome, SandboxError> {
+    use crate::linux_landlock::{
+        LandlockCoverage, collect_landlock_c_paths, compute_landlock_coverage, probe_landlock_abi,
+    };
+    use crate::linux_seccomp::{SeccompTargetArch, build_seccomp_denylist_bpf};
+    use crate::linux_sys::{ChildPrivilegeStep, install_linux_pre_exec};
+    use crate::policy::LinuxNamespaceMode;
+
+    let mut command = Command::new(program);
+    command.args(args);
+    let mut mechanisms = Vec::new();
+    let mut missing = Vec::new();
+    if spec.mode == ContainmentMode::ObserveOnly {
+        return Ok(PlatformOutcome {
+            command,
+            mechanisms,
+            missing,
+            keep: PlatformKeep::default(),
+        });
+    }
+    unix_unenforced(spec, &mut missing);
+    if spec.linux_namespace != LinuxNamespaceMode::Direct {
+        missing.push("a spawned worker runs without bubblewrap namespaces".into());
+    }
+    mechanisms.push(EnforcedMechanism::NoNewPrivs);
+    let privileges = match spec.privilege {
+        PrivilegePolicy::DropAll => {
+            mechanisms.push(EnforcedMechanism::CapabilitiesDropped);
+            ChildPrivilegeStep::DropCapabilities
+        }
+        PrivilegePolicy::Preserve => ChildPrivilegeStep::NoNewPrivs,
+    };
+
+    let seccomp = if spec.seccomp_denied_syscalls.is_empty() {
+        missing.push("no seccomp denylist".into());
+        None
+    } else {
+        let arch = SeccompTargetArch::current().ok_or_else(|| {
+            SandboxError::ContainmentSetup("seccomp BPF unsupported on this CPU".into())
+        })?;
+        mechanisms.push(EnforcedMechanism::SeccompBpfFilter);
+        Some(build_seccomp_denylist_bpf(
+            &spec.seccomp_denied_syscalls,
+            arch,
+            spec.max_seccomp_rules,
+        )?)
+    };
+
+    let workspace = spec.mode == ContainmentMode::WorkspaceContained;
+    let abi = if workspace {
+        probe_landlock_abi()
+    } else {
+        None
+    };
+    if workspace && abi.is_none() {
+        missing.push("Landlock unavailable on this kernel".into());
+    }
+    let entries = match abi {
+        Some(_) => collect_landlock_c_paths(spec)?,
+        None => Vec::new(),
+    };
+    if entries.is_empty() {
+        if !spec.deny_paths.is_empty() {
+            missing.push("deny paths need a Landlock ruleset".into());
+        }
+    } else {
+        mechanisms.push(EnforcedMechanism::LandlockRuleset);
+    }
+    let coverage = compute_landlock_coverage(abi, spec.unshare_network, true);
+    let enforce_net = matches!(
+        coverage,
+        LandlockCoverage::FsAndNetPort | LandlockCoverage::FsNetAndAbi6Scope
+    );
+    if enforce_net {
+        mechanisms.push(EnforcedMechanism::LandlockNetPort);
+    }
+    let sockets_denied = spec.seccomp_denied_syscalls.iter().any(|s| s == "socket");
+    if spec.unshare_network && !enforce_net && !sockets_denied {
+        missing.push("network not fenced: no Landlock TCP rules and sockets allowed".into());
+    }
+    let enforce_scope = abi.is_some_and(|v| v >= 6);
+    if enforce_scope && !entries.is_empty() {
+        mechanisms.push(EnforcedMechanism::LandlockUnixScope);
+    }
+    install_linux_pre_exec(
+        &mut command,
+        privileges,
+        abi,
+        entries,
+        Vec::new(),
+        enforce_net,
+        enforce_scope,
+        seccomp,
+        None,
+        None,
+    )?;
+    Ok(PlatformOutcome {
+        command,
+        mechanisms,
+        missing,
+        keep: PlatformKeep::default(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn contain_for_platform(
+    program: &str,
+    args: &[String],
+    spec: &OsContainmentSpec,
+    env_pairs: &[(String, String)],
+) -> Result<PlatformOutcome, SandboxError> {
+    use crate::macos::{build_macos_seatbelt_command, sbpl_denies_network};
+
+    let built = build_macos_seatbelt_command(program, args, spec, env_pairs)?;
+    let mut missing = Vec::new();
+    if spec.mode != ContainmentMode::ObserveOnly {
+        unix_unenforced(spec, &mut missing);
+        let sbpl = spec.macos_seatbelt_sbpl.as_deref();
+        if !built.mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt) {
+            missing.push("no Seatbelt profile for this worker".into());
+        }
+        if spec.unshare_network && !sbpl.is_some_and(sbpl_denies_network) {
+            missing.push("network not fenced: the Seatbelt profile allows network access".into());
+        }
+        if !spec.deny_paths.is_empty() {
+            missing.push("deny paths are not part of a pre-built Seatbelt profile".into());
+        }
+        // Under `deny default` root gains no operation the profile does not grant; under
+        // `allow default` it keeps every privilege of root.
+        if spec.privilege == PrivilegePolicy::DropAll
+            && spec.mode != ContainmentMode::WorkspaceContained
+            && crate::linux_sys::current_euid() == 0
+        {
+            missing.push("runs as root under an allow-default Seatbelt profile".into());
+        }
+    }
+    Ok(PlatformOutcome {
+        command: built.command,
+        mechanisms: built.mechanisms,
+        missing,
+        keep: PlatformKeep {
+            profile_file: built.profile_file,
+        },
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn contain_for_platform(
+    program: &str,
+    args: &[String],
+    spec: &OsContainmentSpec,
+    _env_pairs: &[(String, String)],
+) -> Result<PlatformOutcome, SandboxError> {
+    use std::os::windows::process::CommandExt;
+
+    use grdr_sensor_windows::{JobObjectPlan, WinJobObjectHandle};
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+    let mut command = Command::new(program);
+    command.args(args);
+    if spec.mode == ContainmentMode::ObserveOnly {
+        return Ok(PlatformOutcome {
+            command,
+            mechanisms: Vec::new(),
+            missing: Vec::new(),
+            keep: PlatformKeep::default(),
+        });
+    }
+    // Anonymous: only this handle reaches the job, so no process can open it by name.
+    let job = WinJobObjectHandle::from_plan(&JobObjectPlan {
+        job_name: String::new(),
+        kill_on_close: true,
+        no_breakaway: true,
+        active_process_limit: (spec.active_process_limit > 0).then_some(spec.active_process_limit),
+        memory_limit_bytes: spec.memory_limit_bytes,
+    })
+    .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
+    job.apply_ui_restrictions()
+        .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
+    // The worker runs no instruction before it is in the job: it starts suspended and
+    // `ContainedLaunch::attach` resumes it after the assignment.
+    command.creation_flags(CREATE_SUSPENDED);
+    let mut missing =
+        vec!["worker runs without an AppContainer or restricted, low-integrity token".to_string()];
+    if spec.unshare_network {
+        missing.push("network not fenced for a spawned Windows worker".into());
+    }
+    if !spec.deny_paths.is_empty() || spec.mode == ContainmentMode::WorkspaceContained {
+        missing.push("no filesystem ruleset for a spawned Windows worker".into());
+    }
+    if spec.privilege == PrivilegePolicy::DropAll {
+        missing.push("privileges of the starting account are kept".into());
+    }
+    Ok(PlatformOutcome {
+        command,
+        mechanisms: vec![EnforcedMechanism::WindowsJobObject],
+        missing,
+        keep: PlatformKeep { job: Some(job) },
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub(crate) fn contain_for_platform(
+    _program: &str,
+    _args: &[String],
+    _spec: &OsContainmentSpec,
+    _env_pairs: &[(String, String)],
+) -> Result<PlatformOutcome, SandboxError> {
+    Err(SandboxError::ContainmentSetup(
+        "OS sandbox containment unsupported on target operating system".into(),
+    ))
+}

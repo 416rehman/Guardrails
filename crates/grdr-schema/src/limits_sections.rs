@@ -226,6 +226,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "bridge_io_timeout_s",
             "bridge_accept_poll_ms",
             "bridge_connections_max",
+            "helper_exec_wait_ms",
         ],
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),

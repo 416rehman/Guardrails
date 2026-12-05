@@ -264,6 +264,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             bridge_io_timeout_s: req_u32(sections, sb, "bridge_io_timeout_s")?,
             bridge_accept_poll_ms: req_u32(sections, sb, "bridge_accept_poll_ms")?,
             bridge_connections_max: req_u32(sections, sb, "bridge_connections_max")?,
+            helper_exec_wait_ms: req_u32(sections, sb, "helper_exec_wait_ms")?,
         },
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,

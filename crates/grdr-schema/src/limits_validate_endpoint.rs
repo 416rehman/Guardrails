@@ -441,6 +441,10 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             "endpoint.sandbox.bridge_connections_max",
             u64::from(ep.sandbox.bridge_connections_max),
         ),
+        (
+            "endpoint.sandbox.helper_exec_wait_ms",
+            u64::from(ep.sandbox.helper_exec_wait_ms),
+        ),
     ] {
         ensure_positive_u64(k, v)?;
     }

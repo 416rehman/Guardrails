@@ -26,9 +26,12 @@ use grdr_run::gate::{
 use grdr_run::planner::{
     ContainmentStrategy, HostOsKind, LaunchRequestSpec, PlatformContainmentPlan, build_launch_plan,
 };
+#[cfg(unix)]
 use grdr_run::planner_macos::{MacOsSuperviseConfig, MacOsSuperviseMissMode};
 use grdr_sandbox_engine::policy::EnforcedMechanism;
+#[cfg(unix)]
 use grdr_sensor_macos::{DeadlineMissPolicy, MacOsContainmentMode};
+#[cfg(unix)]
 use grdr_sensor_windows::LaunchRoute;
 use grdr_wire::floor_bin::{
     FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
@@ -162,6 +165,8 @@ fn sample_req(
     )
 }
 
+// A macOS Seatbelt plan reads the home folder from the Unix account database.
+#[cfg(unix)]
 #[test]
 fn plans_delegate_wrap_tools_wrap_agent_and_scrubs_secrets() {
     let mut env = BTreeMap::new();
@@ -1253,6 +1258,8 @@ fn linux_plan_wires_sensor_probe_tier_execution_options_and_proxy_port() {
     let _ = std::fs::remove_dir_all(&state_dir);
 }
 
+// A macOS Seatbelt plan reads the home folder from the Unix account database.
+#[cfg(unix)]
 #[test]
 fn plans_macos_supervise_descendants_budget_and_scoped_tmpdir() {
     let env = BTreeMap::new();
