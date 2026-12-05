@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
+
+//! Taking the shim's offline spool as one pending batch, reading it as an untrusted claim, and
+//! clearing or quarantining it afterwards.
+
+use std::fs::File;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, open_nofollow_file, sync_parent_dir, verify_open_file_trust,
+};
+use grdr_wire::hook_spool::{
+    HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES,
+    HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE, lock_spool_within,
+};
+
+const PENDING_SUFFIX: &str = "ingest";
+const REJECTED_SUFFIX: &str = "rejected";
+/// How long a pass waits for a shim that is appending; a busy spool is left for the next pass.
+pub(super) const LOCK_WAIT: Duration = Duration::from_millis(250);
+
+/// The pending batch as read, capped at the spool cap plus the rotate overhead.
+pub(super) struct PendingBatch {
+    pub(super) bytes: Vec<u8>,
+    pub(super) truncated: bool,
+    pub(super) dropped_by_shim: u64,
+}
+
+/// Why a pending batch was set aside instead of sealed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rejection {
+    /// A symlink, directory or other non-regular file.
+    NotRegularFile,
+    /// Owned by another account or writable by others.
+    Untrusted,
+}
+
+pub(super) enum Taken {
+    Nothing,
+    Batch(PendingBatch),
+    Rejected(Rejection),
+}
+
+enum ReadFailure {
+    Rejected(Rejection),
+    Retry(String),
+}
+
+impl Rejection {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRegularFile => "not-a-regular-file",
+            Self::Untrusted => "untrusted-owner-or-mode",
+        }
+    }
+}
+
+/// The batch a pass works on: one already pending from an earlier pass, or the live spool claimed
+/// now. A batch that cannot be trusted is quarantined so it never blocks the spool.
+pub(super) fn take_batch(state_dir: &Path, protected: bool, cap: u64) -> Result<Taken, String> {
+    let pending_spool = pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE);
+    if !entry_exists(&pending_spool) && !claim_spool(state_dir)? {
+        return Ok(Taken::Nothing);
+    }
+    match read_pending(state_dir, protected, cap) {
+        Ok(batch) => Ok(Taken::Batch(batch)),
+        Err(ReadFailure::Retry(error)) => Err(error),
+        Err(ReadFailure::Rejected(rejection)) => {
+            quarantine(state_dir)?;
+            Ok(Taken::Rejected(rejection))
+        }
+    }
+}
+
+/// Removes a fully sealed batch.
+pub(super) fn clear_batch(state_dir: &Path) -> Result<(), String> {
+    for name in [HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_DROPS_FILE] {
+        match std::fs::remove_file(pending_path(state_dir, name)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("GRDR-DAEM-0002: clear offline hook batch: {err}")),
+        }
+    }
+    sync_parent_dir(state_dir).map_err(|e| format!("GRDR-DAEM-0002: {e}"))
+}
+
+pub(super) fn pending_path(state_dir: &Path, name: &str) -> PathBuf {
+    state_dir.join(format!("{name}.{PENDING_SUFFIX}"))
+}
+
+fn entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Moves the live spool and its drop counter aside under the shim's lock, so a shim that runs
+/// meanwhile starts a fresh file.
+fn claim_spool(state_dir: &Path) -> Result<bool, String> {
+    let spool = state_dir.join(HOOK_OFFLINE_SPOOL_FILE);
+    if !entry_exists(&spool) {
+        return Ok(false);
+    }
+    let lock = open_nofollow_file(
+        &state_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE),
+        OpenNofollowAccess::ReadWriteCreate,
+        0o600,
+    )
+    .map_err(|e| format!("GRDR-DAEM-0002: open offline hook spool lock: {e}"))?;
+    if !lock_spool_within(&lock, LOCK_WAIT)
+        .map_err(|e| format!("GRDR-DAEM-0002: lock offline hook spool: {e}"))?
+    {
+        return Ok(false);
+    }
+    std::fs::rename(&spool, pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE))
+        .map_err(|e| format!("GRDR-DAEM-0002: claim offline hook spool: {e}"))?;
+    let drops = state_dir.join(HOOK_OFFLINE_DROPS_FILE);
+    if entry_exists(&drops) {
+        std::fs::rename(&drops, pending_path(state_dir, HOOK_OFFLINE_DROPS_FILE))
+            .map_err(|e| format!("GRDR-DAEM-0002: claim offline hook drop count: {e}"))?;
+    }
+    sync_parent_dir(state_dir).map_err(|e| format!("GRDR-DAEM-0002: {e}"))?;
+    Ok(true)
+}
+
+fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBatch, ReadFailure> {
+    let spool_cap = cap.saturating_add(HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES);
+    let (bytes, truncated) = read_trusted(
+        &pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE),
+        spool_cap,
+        protected,
+    )?;
+    let drops_path = pending_path(state_dir, HOOK_OFFLINE_DROPS_FILE);
+    let dropped_by_shim = if entry_exists(&drops_path) {
+        let (raw, _) = read_trusted(&drops_path, HOOK_OFFLINE_DROPS_MAX_BYTES, protected)?;
+        String::from_utf8_lossy(&raw)
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(PendingBatch {
+        bytes,
+        truncated,
+        dropped_by_shim,
+    })
+}
+
+fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool), ReadFailure> {
+    let regular = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
+    if !regular(path) {
+        return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
+    }
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
+        if regular(path) {
+            ReadFailure::Retry(format!("GRDR-DAEM-0002: open offline hook batch: {e}"))
+        } else {
+            ReadFailure::Rejected(Rejection::NotRegularFile)
+        }
+    })?;
+    check_open_file(&file, protected)?;
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| ReadFailure::Retry(format!("GRDR-DAEM-0002: read offline hook batch: {e}")))?;
+    let limit = usize::try_from(cap).unwrap_or(usize::MAX);
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
+    Ok((bytes, truncated))
+}
+
+fn check_open_file(file: &File, protected: bool) -> Result<(), ReadFailure> {
+    let is_file = file.metadata().is_ok_and(|m| m.is_file());
+    if !is_file {
+        return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
+    }
+    verify_open_file_trust(file, protected).map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))
+}
+
+/// Renames the pending batch to a unique quarantine name, never following a link.
+fn quarantine(state_dir: &Path) -> Result<(), String> {
+    let stamp = uuid::Uuid::now_v7().simple().to_string();
+    for name in [HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_DROPS_FILE] {
+        let pending = pending_path(state_dir, name);
+        if !entry_exists(&pending) {
+            continue;
+        }
+        let target = state_dir.join(format!("{name}.{REJECTED_SUFFIX}-{stamp}"));
+        std::fs::rename(&pending, &target)
+            .map_err(|e| format!("GRDR-DAEM-0002: quarantine offline hook batch: {e}"))?;
+    }
+    sync_parent_dir(state_dir).map_err(|e| format!("GRDR-DAEM-0002: {e}"))
+}
