@@ -31,6 +31,17 @@ pub struct SnapshotSealConfig {
     pub read_only: bool,
 }
 
+/// What a daemon snapshot directory holds before it is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersistedSnapshotState {
+    /// Neither a snapshot nor a high-water mark exists.
+    Missing,
+    /// A plaintext snapshot and no high-water mark; loading always refuses it.
+    Unsealed,
+    /// A high-water mark, a sealed envelope or an unparseable snapshot: opening needs the sealing key.
+    Sealed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SealedSnapshotEnvelope {
@@ -75,11 +86,12 @@ fn max_hwm_bytes() -> Result<usize, StoreError> {
     })
 }
 
-/// Whether persisted state needs the existing sealing key: a high-water mark, a sealed envelope or
-/// an unparseable snapshot. A plaintext snapshot does not, since loading always refuses it.
-pub fn has_sealed_state_or_hwm(snapshot_path: &Path, hwm_path: &Path) -> Result<bool, StoreError> {
+pub fn persisted_snapshot_state(
+    snapshot_path: &Path,
+    hwm_path: &Path,
+) -> Result<PersistedSnapshotState, StoreError> {
     match std::fs::symlink_metadata(hwm_path) {
-        Ok(_) => return Ok(true),
+        Ok(_) => return Ok(PersistedSnapshotState::Sealed),
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => {
             return Err(StoreError::Io {
@@ -90,7 +102,9 @@ pub fn has_sealed_state_or_hwm(snapshot_path: &Path, hwm_path: &Path) -> Result<
     }
     let raw = match read_bounded_nofollow(snapshot_path, max_snapshot_bytes()?) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(PersistedSnapshotState::Missing);
+        }
         Err(err) => {
             return Err(StoreError::Io {
                 path: redact_path_label(snapshot_path),
@@ -99,9 +113,13 @@ pub fn has_sealed_state_or_hwm(snapshot_path: &Path, hwm_path: &Path) -> Result<
         }
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
-        return Ok(true);
+        return Ok(PersistedSnapshotState::Sealed);
     };
-    Ok(looks_like_sealed_envelope(&value))
+    Ok(if looks_like_sealed_envelope(&value) {
+        PersistedSnapshotState::Sealed
+    } else {
+        PersistedSnapshotState::Unsealed
+    })
 }
 
 pub(crate) fn load_and_verify_snapshot(

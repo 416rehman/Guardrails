@@ -152,6 +152,7 @@ impl DaemonState {
             .map_err(|e| format!("query flight recorder head seq: {e}"))?;
 
         let derived_id = derive_device_id(&signing_key);
+        let first_run = snap.is_none() && recovery.is_none();
         let last_checkin_server_s = snap.as_ref().and_then(|s| s.last_checkin_server_s);
         let persisted_pins = snap
             .as_ref()
@@ -316,6 +317,11 @@ impl DaemonState {
             .into_iter()
             .filter(|grant| crate::grant_ops::valid_server_grant(&data, grant))
             .collect();
+        // Seal at once: a sealing key with no snapshot beside it reads as deleted state next start.
+        if first_run {
+            persist_snapshot(&mut data)
+                .map_err(|e| format!("GRDR-DAEM-0001: seal the first daemon snapshot: {e}"))?;
+        }
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
             engine: Arc::new(Mutex::new(ChildSlot::empty())),
@@ -517,11 +523,8 @@ mod tests {
         let summary = state.health_summary();
         assert!(summary.degraded_reason.contains("GRDR-DAEM-0012"));
         assert!(summary.degraded_reason.contains("GRDR-LSTORE-0018"));
-        let guard = state.inner.lock().unwrap();
-        assert!(guard.lifecycle.is_recovery());
-        assert!(guard.packs.is_empty(), "unsealed packs must not load");
-        assert!(guard.grants.is_empty());
-        assert!(guard.trusted_keys.is_empty());
+        assert!(state.inner.lock().unwrap().lifecycle.is_recovery());
+        crate::snapshot_custody::tests::assert_planted_trust_absent(&state);
     }
 
     #[test]
@@ -688,33 +691,7 @@ mod tests {
         drop(rolled_back);
 
         // 3. Missing seal after HWM exists enters safe recovery (GRDR-LSTORE-0018) and never trusts unsealed file.
-        let sneaky_unsealed = grdr_store_local::PersistedDaemonSnapshot {
-            schema_version: 2,
-            device_id: "dev-sneaky".to_owned(),
-            hostname: "workstation".to_owned(),
-            packs: vec![PolicyPack {
-                id: "pack-sneaky-unsealed".to_owned(),
-                name: "Sneaky".to_owned(),
-                description: String::new(),
-                version: "1".to_owned(),
-                channel: "local".to_owned(),
-                rules: Vec::new(),
-                key_id: None,
-                signature: None,
-            }],
-            grants: Vec::new(),
-            approvals: Vec::new(),
-            approval_streaks: Default::default(),
-            revoked_grant_ids: Vec::new(),
-            trusted_keys: Vec::new(),
-            operator_pins: Vec::new(),
-            kill_switch: grdr_model::KillSwitchState::Inactive,
-            attempts: Vec::new(),
-            receipts: Vec::new(),
-            pending_attempts: Vec::new(),
-            pending_receipts: Vec::new(),
-            last_checkin_server_s: None,
-        };
+        let sneaky_unsealed = crate::snapshot_custody::tests::planted_trust_snapshot(2);
         let sneaky_bytes = serde_json::to_vec(&sneaky_unsealed).unwrap();
         std::fs::write(&snap_path, &sneaky_bytes).unwrap();
         assert_unsealed_snapshot_refused(&data_dir, &state_dir);

@@ -7,9 +7,10 @@
 use std::path::Path;
 
 use grdr_crypto::{KeyFileScope, SigningKeypair};
-use grdr_identity::{SnapshotSealingRequest, resolve_snapshot_sealing_key};
+use grdr_identity::{SealingKeyOrigin, SnapshotSealingRequest, resolve_snapshot_sealing_key};
 use grdr_store_local::{
-    LocalStore, PersistedDaemonSnapshot, SnapshotSealConfig, StoreError, has_sealed_state_or_hwm,
+    LocalStore, PersistedDaemonSnapshot, PersistedSnapshotState, SnapshotSealConfig, StoreError,
+    persisted_snapshot_state,
 };
 
 use crate::dir_guard::scrub_p8_text;
@@ -42,8 +43,8 @@ pub(crate) fn open_daemon_snapshot_store(
     let fallback_key_path = data_dir.join(SNAPSHOT_FALLBACK_KEY_FILE);
     let seal_key_id = format!("snapshot-seal-{}", signing_key.key_id());
 
-    let sealed_or_hwm = has_sealed_state_or_hwm(&snapshot_path, &hwm_path)?;
-    let create_if_missing = !read_only && !sealed_or_hwm;
+    let persisted = persisted_snapshot_state(&snapshot_path, &hwm_path)?;
+    let create_if_missing = !read_only && persisted == PersistedSnapshotState::Missing;
     let sealing_key = resolve_snapshot_sealing_key(SnapshotSealingRequest {
         vault_dir: &vault_dir,
         fallback_key_path: &fallback_key_path,
@@ -53,10 +54,23 @@ pub(crate) fn open_daemon_snapshot_store(
     })
     .map_err(|e| StoreError::Key(e.to_string()))?;
 
-    if sealing_key.is_none() && sealed_or_hwm {
-        return Err(StoreError::SealInvalid(
-            "snapshot sealing key missing for existing sealed snapshot".to_owned(),
-        ));
+    match (
+        persisted,
+        sealing_key.as_ref().map(|resolved| resolved.origin),
+    ) {
+        (PersistedSnapshotState::Sealed, None) => {
+            return Err(StoreError::SealInvalid(
+                "snapshot sealing key missing for existing sealed snapshot".to_owned(),
+            ));
+        }
+        // The key outlives the state it sealed, so a lone key means the state was deleted.
+        (PersistedSnapshotState::Missing, Some(SealingKeyOrigin::Existing)) => {
+            return Err(StoreError::Rollback(
+                "sealed snapshot and its high-water mark are missing while the sealing key remains"
+                    .to_owned(),
+            ));
+        }
+        _ => {}
     }
 
     LocalStore::open_sealed(
@@ -134,3 +148,7 @@ fn build_recovery_details(err: &StoreError) -> RecoveryDetails {
         summary,
     }
 }
+
+#[cfg(test)]
+#[path = "snapshot_custody_tests.rs"]
+pub(crate) mod tests;

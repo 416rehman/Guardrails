@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use super::*;
+
+const DEVICE_ID: &str = "dev-engine-snapshot";
+
+struct Dirs {
+    root: PathBuf,
+    data: PathBuf,
+    state: PathBuf,
+}
+
+impl Dirs {
+    fn create() -> Self {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-engine-snapshot-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let data = root.join("data");
+        let state = root.join("state");
+        ensure_dir_secure(&data, false).unwrap();
+        ensure_dir_secure(&state, true).unwrap();
+        Self { root, data, state }
+    }
+
+    fn snapshot_path(&self) -> PathBuf {
+        engine_state_dir(&self.state).join(SNAPSHOT_FILE_NAME)
+    }
+
+    fn hwm_path(&self) -> PathBuf {
+        self.data.join(SNAPSHOT_HWM_FILE_NAME)
+    }
+
+    fn persist(&self, key: &SigningKeypair, epoch: u64, body: &[u8]) {
+        persist_encrypted_engine_snapshot(&self.data, &self.state, key, DEVICE_ID, epoch, body)
+            .unwrap();
+    }
+
+    fn load(&self, key: &SigningKeypair) -> Result<Option<serde_json::Value>, String> {
+        load_encrypted_engine_snapshot(&self.data, &self.state, key, DEVICE_ID)
+    }
+}
+
+impl Drop for Dirs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn first_run_without_engine_snapshot_or_hwm_loads_nothing() {
+    let dirs = Dirs::create();
+    let key = SigningKeypair::generate().unwrap();
+    assert_eq!(dirs.load(&key).unwrap(), None);
+}
+
+#[test]
+fn older_engine_snapshot_replayed_after_hwm_deleted_is_refused() {
+    let dirs = Dirs::create();
+    let key = SigningKeypair::generate().unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"old"}"#);
+    let old_snapshot = std::fs::read(dirs.snapshot_path()).unwrap();
+    dirs.persist(&key, 2, br#"{"baseline":"new"}"#);
+    assert_eq!(
+        dirs.load(&key).unwrap(),
+        Some(serde_json::json!({"baseline": "new"}))
+    );
+
+    std::fs::write(dirs.snapshot_path(), &old_snapshot).unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let err = dirs.load(&key).unwrap_err();
+    assert!(err.starts_with("GRDR-DAEM-0001"), "{err}");
+    assert!(err.contains("without its signed HWM"), "{err}");
+    assert_eq!(std::fs::read(dirs.snapshot_path()).unwrap(), old_snapshot);
+}
+
+#[test]
+fn current_engine_snapshot_without_hwm_is_refused() {
+    let dirs = Dirs::create();
+    let key = SigningKeypair::generate().unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"only"}"#);
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let err = dirs.load(&key).unwrap_err();
+    assert!(err.contains("without its signed HWM"), "{err}");
+}

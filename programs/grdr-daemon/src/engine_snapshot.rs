@@ -164,21 +164,22 @@ pub(crate) fn load_encrypted_engine_snapshot(
         }
     }
 
+    let Some(hwm) = hwm_opt else {
+        return Err(
+            "GRDR-DAEM-0001: engine.snapshot present without its signed HWM (rollback refused)"
+                .to_owned(),
+        );
+    };
     let raw = read_verified_private_text(&snap_path, MAX_SNAPSHOT_FILE_BYTES)?;
     let (epoch, seq, token) = parse_snapshot_wire_line(&raw)?;
-    if let Some(hwm) = hwm_opt {
-        if epoch < hwm.epoch || (epoch == hwm.epoch && seq < hwm.seq) {
-            return Err(format!(
-                "GRDR-DAEM-0001: engine.snapshot rollback rejected ({epoch}:{seq} < {}:{})",
-                hwm.epoch, hwm.seq
-            ));
-        }
-        if epoch == hwm.epoch && seq == hwm.seq && sha256_hex(raw.as_bytes()) != hwm.snapshot_sha256
-        {
-            return Err(
-                "GRDR-DAEM-0001: engine.snapshot hash mismatch against signed HWM".to_owned(),
-            );
-        }
+    if epoch < hwm.epoch || (epoch == hwm.epoch && seq < hwm.seq) {
+        return Err(format!(
+            "GRDR-DAEM-0001: engine.snapshot rollback rejected ({epoch}:{seq} < {}:{})",
+            hwm.epoch, hwm.seq
+        ));
+    }
+    if epoch == hwm.epoch && seq == hwm.seq && sha256_hex(raw.as_bytes()) != hwm.snapshot_sha256 {
+        return Err("GRDR-DAEM-0001: engine.snapshot hash mismatch against signed HWM".to_owned());
     }
 
     let aad = format!("{device_id}\0{epoch}\0{seq}");
@@ -476,3 +477,7 @@ fn engine_verification_keys(guard: &crate::types::DaemonData) -> Vec<TrustedKeyI
     keys.extend(guard.grant_signer.verifier().cloned());
     keys
 }
+
+#[cfg(test)]
+#[path = "engine_snapshot_tests.rs"]
+mod tests;

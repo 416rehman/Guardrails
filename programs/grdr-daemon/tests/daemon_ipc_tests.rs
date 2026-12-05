@@ -203,13 +203,34 @@ fn assert_missing_seal_recovery(
         Some("GRDR-LSTORE-0018")
     );
     assert!(health.degraded_reason.contains("GRDR-LSTORE-0018"));
+    assert_planted_trust(status, false);
+}
+
+/// Checks whether the grant, pack, device id and kill switch planted in the e2e snapshot are live.
+fn assert_planted_trust(status: &serde_json::Value, loaded: bool) {
+    let field = |name: &str| status.get(name).cloned().unwrap_or_default();
+    let (packs, grants, kill_state) = if loaded {
+        (2, 1, "killed")
+    } else {
+        (0, 0, "inactive")
+    };
+    assert_eq!(field("packs_count").as_u64(), Some(packs), "{status:?}");
+    assert_eq!(field("grants_count").as_u64(), Some(grants), "{status:?}");
     assert_eq!(
-        status
-            .get("packs_count")
-            .and_then(serde_json::Value::as_u64),
-        Some(0)
+        field("kill_switch")
+            .get("state")
+            .and_then(serde_json::Value::as_str),
+        Some(kill_state),
+        "{status:?}"
+    );
+    assert_eq!(
+        field("device_id").as_str() == Some(E2E_PLANTED_DEVICE_ID),
+        loaded,
+        "{status:?}"
     );
 }
+
+const E2E_PLANTED_DEVICE_ID: &str = "dev-e2e-sealed";
 
 #[test]
 fn daemon_self_test_non_destructive_and_cross_crate_dacl_contract() {
@@ -825,9 +846,28 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
         .unwrap_or_else(|err| panic!("step {step}: {err}"))
     };
 
+    let grant_key = SigningKeypair::generate().unwrap();
+    let now = Timestamp::now();
+    let mut planted_grant = Grant {
+        grant_id: "gr-e2e-planted".into(),
+        rule_id: "essentials.credential-read".into(),
+        session_id: "sess-e2e-planted".into(),
+        device_id: E2E_PLANTED_DEVICE_ID.into(),
+        action_class: ActionClass::FileRead,
+        target_pattern: "/home/user/.ssh/id_rsa".into(),
+        scope: GrantScope::Session,
+        grade: ApprovalGrade::G0,
+        granted_at: now,
+        expires_at: now.checked_add(jiff::SignedDuration::from_secs(3_600)).ok(),
+        remaining_uses: None,
+        note: String::new(),
+        key_id: None,
+        signature: None,
+    };
+    grant_key.sign_grant(&mut planted_grant).unwrap();
     let unsealed_v2 = PersistedDaemonSnapshot {
         schema_version: 2,
-        device_id: "dev-e2e-sealed".into(),
+        device_id: E2E_PLANTED_DEVICE_ID.into(),
         hostname: "local-workstation".into(),
         packs: vec![
             grdr_model::eval::essentials_pack(),
@@ -842,13 +882,20 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
                 signature: None,
             },
         ],
-        grants: Vec::new(),
+        grants: vec![planted_grant],
         approvals: Vec::new(),
         approval_streaks: Default::default(),
-        revoked_grant_ids: Vec::new(),
-        trusted_keys: Vec::new(),
-        operator_pins: Vec::new(),
-        kill_switch: KillSwitchState::Inactive,
+        revoked_grant_ids: vec!["gr-e2e-revoked".into()],
+        trusted_keys: vec![grant_key.public_info_for(&[grdr_model::KeyPurpose::Grant])],
+        operator_pins: vec![grdr_store_local::OperatorPin {
+            key_id: grant_key.key_id().to_owned(),
+        }],
+        kill_switch: KillSwitchState::Killed {
+            scope: grdr_model::KillScope::Device,
+            target_id: E2E_PLANTED_DEVICE_ID.into(),
+            reason: "planted".into(),
+            issued_at: now,
+        },
         attempts: Vec::new(),
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
@@ -887,13 +934,7 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
         None,
         "{status:?}"
     );
-    assert_eq!(
-        status
-            .get("packs_count")
-            .and_then(serde_json::Value::as_u64),
-        Some(2),
-        "sealed snapshot packs must load"
-    );
+    assert_planted_trust(&status, true);
     assert!(
         !health.degraded_reason.contains("GRDR-DAEM-0012"),
         "{health:?}"

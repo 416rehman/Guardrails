@@ -34,8 +34,8 @@ use crate::fs_hardening::{
     read_bounded_nofollow, redact_path_label,
 };
 pub use crate::snapshot_seal::{
-    CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, CODE_STORE_SEAL_INVALID, SnapshotSealConfig,
-    has_sealed_state_or_hwm,
+    CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, CODE_STORE_SEAL_INVALID, PersistedSnapshotState,
+    SnapshotSealConfig, persisted_snapshot_state,
 };
 
 /// The version the store writes. Version 3 introduces AEAD sealing and high-water mark generation binding.
@@ -545,10 +545,19 @@ mod tests {
         };
 
         // 1. Saving seals the snapshot at generation 1 with its HWM stored apart.
+        let snap_path = snap_dir.join(SNAPSHOT_FILE);
+        assert_eq!(
+            persisted_snapshot_state(&snap_path, &hwm_path).unwrap(),
+            PersistedSnapshotState::Missing
+        );
         let store = LocalStore::open_sealed(snap_dir.clone(), seal_cfg.clone()).unwrap();
         store
             .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-sealed"))
             .unwrap();
+        assert_eq!(
+            persisted_snapshot_state(&snap_path, &hwm_path).unwrap(),
+            PersistedSnapshotState::Sealed
+        );
         let loaded = store.load_snapshot().unwrap().unwrap();
         assert_eq!(loaded.device_id, "dev-sealed");
         assert_eq!(store.snapshot_generation(), 1);
@@ -614,7 +623,10 @@ mod tests {
         // 6. Without an HWM, an unsealed snapshot is still refused and left untouched.
         let forged_bytes = serde_json::to_vec(&base_snapshot(2, "dev-forged")).unwrap();
         fs::write(snap_dir.join(SNAPSHOT_FILE), &forged_bytes).unwrap();
-        assert!(!has_sealed_state_or_hwm(&snap_dir.join(SNAPSHOT_FILE), &hwm_path).unwrap());
+        assert_eq!(
+            persisted_snapshot_state(&snap_dir.join(SNAPSHOT_FILE), &hwm_path).unwrap(),
+            PersistedSnapshotState::Unsealed
+        );
         let forged_err = store.load_snapshot().unwrap_err();
         assert_eq!(forged_err.code(), CODE_STORE_MISSING_SEAL);
         assert!(matches!(forged_err, StoreError::MissingSeal(_)));
