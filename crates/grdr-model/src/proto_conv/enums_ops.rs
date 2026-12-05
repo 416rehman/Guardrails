@@ -198,6 +198,7 @@ mod tests {
     fn finding_class_other_lossless_round_trip() {
         let ts = "2026-06-01T12:00:00Z".parse::<Timestamp>().expect("ts");
         let finding = Finding {
+            organisation: None,
             id: "fnd-oth-1".into(),
             session_id: "sess-1".into(),
             device_id: "dev-1".into(),
@@ -284,6 +285,7 @@ mod tests {
         assert!(proto_to_artifact(base_art).is_ok());
 
         let mut base_finding = finding_to_proto(&Finding {
+            organisation: None,
             id: "f-1".into(),
             session_id: "s-1".into(),
             device_id: "d-1".into(),

@@ -333,6 +333,7 @@ impl LiveWindowsEventLogCollector {
                 let Some(sysmon_pid) = expected_pid else {
                     return Ok(CapturedWindowsEvent::Sysmon(Box::new(
                         SysmonNormalizationOutcome::TamperFinding(Finding {
+                            organisation: None,
                             id: format!(
                                 "fnd-sysmon-unverified-{}-{}",
                                 meta.system_pid,

@@ -51,7 +51,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
 use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
@@ -63,6 +62,7 @@ use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::Transport;
 
 const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
+const OPERATOR_POSTGRES_DSN_ENV: &str = "GRDR_OPERATOR_POSTGRES_DSN";
 pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 
 #[derive(Parser)]
@@ -78,6 +78,10 @@ struct Args {
     /// Optional runtime limits contract for federation.
     #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]
     federation_limits_file: Option<PathBuf>,
+
+    /// Name for the organisation created at first start.
+    #[arg(long, env = "GRDR_ORGANISATION_NAME")]
+    organisation_name: Option<String>,
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<SecretToken>,
@@ -247,12 +251,19 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let mut state = match AppState::init_with_boot_trust(
+    // D-59: the directory role's credential comes from the environment, never from argv.
+    let operator_postgres_dsn = std::env::var(OPERATOR_POSTGRES_DSN_ENV)
+        .ok()
+        .filter(|dsn| !dsn.trim().is_empty())
+        .map(zeroize::Zeroizing::new);
+    let mut state = match AppState::init_with_boot_trust_and_org(
         profile,
         backend,
         args.demo_seed,
         ca_pem.as_deref(),
         bus_credentials.as_deref().map(String::as_str),
+        args.organisation_name,
+        operator_postgres_dsn.as_deref().map(String::as_str),
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -276,15 +287,6 @@ async fn main() -> ExitCode {
             }
         };
     }
-    info!(
-        deployment_id = %state.fleet_replies.deployment_id(),
-        fleet_key_id = %state.signing_key.key_id(),
-        pinned_key = %state
-            .signing_key
-            .public_info_for(&KeyPurpose::fleet_delegable())
-            .pinned_spec(),
-        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-    );
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
@@ -464,6 +466,7 @@ async fn main() -> ExitCode {
         console_address,
         &state.limits.server.rest,
         boot.api.web_dir.as_deref(),
+        state.org_id().clone(),
         browser.console.clone(),
     ) {
         security.console_launch = Some(launch);
@@ -478,7 +481,7 @@ async fn main() -> ExitCode {
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
-    let console_router = routes::build_console_router_with_federation(
+    let console_router = routes::build_tenant_listener(
         state.clone(),
         boot.api.web_dir.clone(),
         ServerSecurityConfig {

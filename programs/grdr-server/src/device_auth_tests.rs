@@ -499,7 +499,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                 "read-only".into(),
                 PrincipalIdentity {
                     principal_id: "acc_reader".into(),
-                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
+                    tenant_id: state.org_id().to_string(),
                     plane: AuthPlane::Console,
                     scopes: vec!["keys:read".into()],
                     assurance: ConfirmAssertion::StepUpVerified,
@@ -509,7 +509,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                 "agent-session".into(),
                 PrincipalIdentity {
                     principal_id: "session:device-management".into(),
-                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
+                    tenant_id: state.org_id().to_string(),
                     plane: AuthPlane::Console,
                     scopes: vec!["*".into()],
                     assurance: ConfirmAssertion::StepUpVerified,
@@ -1965,7 +1965,9 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
         Some(2),
     );
     state.inner.write().await.grants = vec![session_grant];
-    state.persist_store(&*state.inner.read().await).unwrap();
+    state
+        .persist_store_snapshot(&*state.inner.read().await)
+        .unwrap();
 
     let mut r_grant = receipt(&a.id, Some("grant-session-2uses"));
     r_grant.decided_at = now;
@@ -2055,6 +2057,7 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
     state.inner.write().await.audit.insert(
         0,
         grdr_model::AuditEntry {
+            organisation: None,
             id: "aud-concurrent-mem".into(),
             timestamp: Timestamp::now(),
             kind: "policy.rule.mode_updated".into(),

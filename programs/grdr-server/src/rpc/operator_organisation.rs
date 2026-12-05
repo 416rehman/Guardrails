@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::Request;
+use axum::response::Response;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use grdr_model::CodedError;
+use grdr_ports::OrgId;
+use grdr_proto::api::operator_organisation::{
+    CANCEL_DELETION, CREATE, CancelOrganisationDeletionRequest, CancelOrganisationDeletionResponse,
+    CreateOrganisationRequest, CreateOrganisationResponse, DELETE, DeleteOrganisationRequest,
+    DeleteOrganisationResponse, GET, GetOrganisationRequest, GetOrganisationResponse, LIST,
+    ListOrganisationsRequest, ListOrganisationsResponse, OrganisationRecord, RESUME,
+    ResumeOrganisationRequest, ResumeOrganisationResponse, SUSPEND, SuspendOrganisationRequest,
+    SuspendOrganisationResponse,
+};
+
+use crate::connect_error::{ApiError, CODE_API_PAGE_TOKEN_INVALID};
+use crate::rpc::run_rpc_ctx;
+use crate::store::OperatorPlaneState;
+use crate::store::organisation::{LifecycleChange, Organisation, OwnerOfRecord};
+
+pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        CREATE,
+        state,
+        request,
+        |state, auth, req: CreateOrganisationRequest| async move {
+            let request_id = Some(req.request_id.trim().to_owned()).filter(|id| !id.is_empty());
+            if let Some(id) = &request_id
+                && let Some(existing) =
+                    state
+                        .organisation_directory
+                        .list()?
+                        .into_iter()
+                        .find(|org| {
+                            org.request_id.as_deref() == Some(id.as_str())
+                                && org.created_by == auth.principal_id
+                        })
+            {
+                return Ok((
+                    CreateOrganisationResponse {
+                        organisation: Some(project(existing)),
+                    },
+                    None,
+                ));
+            }
+            let mut org = Organisation::new(
+                &req.name,
+                OwnerOfRecord::Customer,
+                auth.principal_id.clone(),
+            )?;
+            org.request_id = request_id;
+            state.record_org_audit(
+                "operator.organisation.created",
+                &auth.principal_id,
+                &org.id,
+                format!("Created organisation {} ({})", org.id, org.name),
+            )?;
+            state.organisation_directory.create(&org)?;
+            Ok((
+                CreateOrganisationResponse {
+                    organisation: Some(project(org)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn get(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        GET,
+        state,
+        request,
+        |state, _auth, req: GetOrganisationRequest| async move {
+            let org = OrgId::new(req.organisation_id)?;
+            let record = state.organisation_directory.get(&org)?.ok_or_else(|| {
+                CodedError::new(
+                    grdr_model::error::CODE_NOT_FOUND,
+                    "Organisation does not exist.",
+                    "Check the organisation identifier.",
+                )
+            })?;
+            Ok((
+                GetOrganisationResponse {
+                    organisation: Some(project(record)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn list(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        LIST,
+        state,
+        request,
+        |state, _auth, req: ListOrganisationsRequest| async move {
+            let rest = &state.limits.server.rest;
+            let page_size = usize::try_from(req.page_size)
+                .ok()
+                .filter(|size| *size > 0)
+                .unwrap_or(usize::try_from(rest.page_size_default).unwrap_or(usize::MAX))
+                .min(usize::try_from(rest.page_size_max).unwrap_or(usize::MAX));
+            let after = decode_page_token(&req.page_token)?;
+            let mut records: Vec<Organisation> = state
+                .organisation_directory
+                .list()?
+                .into_iter()
+                .filter(|org| after.as_ref().is_none_or(|last| &org.id > last))
+                .collect();
+            let next_page_token = if records.len() > page_size {
+                records.truncate(page_size);
+                records
+                    .last()
+                    .map(|org| URL_SAFE_NO_PAD.encode(org.id.as_str()))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Ok((
+                ListOrganisationsResponse {
+                    organisations: records.into_iter().map(project).collect(),
+                    next_page_token,
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn suspend(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        SUSPEND,
+        state,
+        request,
+        |state, auth, req: SuspendOrganisationRequest| async move {
+            let org = OrgId::new(req.organisation_id)?;
+            state.record_org_audit(
+                "operator.organisation.suspended",
+                &auth.principal_id,
+                &org,
+                format!("Suspended organisation {org}"),
+            )?;
+            let record = state.organisation_directory.change(
+                &org,
+                LifecycleChange::Suspend,
+                &auth.principal_id,
+            )?;
+            Ok((
+                SuspendOrganisationResponse {
+                    organisation: Some(project(record)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn resume(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        RESUME,
+        state,
+        request,
+        |state, auth, req: ResumeOrganisationRequest| async move {
+            let org = OrgId::new(req.organisation_id)?;
+            state.record_org_audit(
+                "operator.organisation.resumed",
+                &auth.principal_id,
+                &org,
+                format!("Resumed organisation {org}"),
+            )?;
+            let record = state.organisation_directory.change(
+                &org,
+                LifecycleChange::Resume,
+                &auth.principal_id,
+            )?;
+            Ok((
+                ResumeOrganisationResponse {
+                    organisation: Some(project(record)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn delete(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        DELETE,
+        state,
+        request,
+        |state, auth, req: DeleteOrganisationRequest| async move {
+            let record = state
+                .request_deletion(&req.organisation_id, &req.confirmation, &auth.principal_id)
+                .await?;
+            Ok((
+                DeleteOrganisationResponse {
+                    organisation: Some(project(record)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn cancel_deletion(
+    State(state): State<OperatorPlaneState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        CANCEL_DELETION,
+        state,
+        request,
+        |state, auth, req: CancelOrganisationDeletionRequest| async move {
+            let record = state
+                .cancel_deletion(&req.organisation_id, &auth.principal_id)
+                .await?;
+            Ok((
+                CancelOrganisationDeletionResponse {
+                    organisation: Some(project(record)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+fn decode_page_token(token: &str) -> Result<Option<OrgId>, ApiError> {
+    if token.is_empty() {
+        return Ok(None);
+    }
+    URL_SAFE_NO_PAD
+        .decode(token)
+        .ok()
+        .and_then(|raw| String::from_utf8(raw).ok())
+        .and_then(|raw| OrgId::new(raw).ok())
+        .map(Some)
+        .ok_or_else(|| {
+            ApiError::invalid_argument(
+                CODE_API_PAGE_TOKEN_INVALID,
+                "PAGE_TOKEN_INVALID",
+                "The page token is not one this server issued.",
+                "Restart the listing from an empty page_token.",
+            )
+        })
+}
+
+fn project(org: Organisation) -> OrganisationRecord {
+    let (shred_after, deletion_requested_by) = org
+        .deletion
+        .as_ref()
+        .map(|pending| {
+            (
+                pending.shred_after.to_string(),
+                pending.requested_by.clone(),
+            )
+        })
+        .unwrap_or_default();
+    OrganisationRecord {
+        organisation_id: org.id.to_string(),
+        name: org.name,
+        state: org.state as i32,
+        owner_of_record: match org.owner {
+            OwnerOfRecord::Customer => "customer".into(),
+        },
+        created_by: org.created_by,
+        created_at: org.created_at.to_string(),
+        shred_after,
+        deletion_requested_by,
+    }
+}

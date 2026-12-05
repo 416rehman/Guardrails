@@ -73,6 +73,23 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
                      AND has_sequence_privilege(reachable.oid, fence_seq.oid, 'UPDATE')
                )
                OR EXISTS (
+                   SELECT FROM pg_class AS directory
+                   WHERE (directory.relnamespace = to_regnamespace(current_schema())
+                          OR pg_table_is_visible(directory.oid))
+                     AND directory.relkind = 'r'
+                     AND directory.relname = 'organisation'
+                     AND (has_table_privilege(
+                              reachable.oid,
+                              directory.oid,
+                              'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'
+                          )
+                          OR has_any_column_privilege(
+                              reachable.oid,
+                              directory.oid,
+                              'SELECT, INSERT, UPDATE'
+                          ))
+               )
+               OR EXISTS (
                    SELECT FROM pg_class AS tbl
                    WHERE (tbl.relnamespace = to_regnamespace(current_schema())
                           OR pg_table_is_visible(tbl.oid))
@@ -124,7 +141,7 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
           AND tenant.relkind IN ('r', 'p', 'v', 'm', 'f')
           AND attr.attname = 'organisation_id' AND NOT attr.attisdropped
           AND NOT (
-              tenant.relname IN ('delegation_snapshot', 'outbox_schedule')
+              tenant.relname IN ('organisation', 'outbox_schedule')
               AND tenant.relnamespace = to_regnamespace(current_schema())
               AND tenant.relkind = 'r'
               AND pg_table_is_visible(tenant.oid)

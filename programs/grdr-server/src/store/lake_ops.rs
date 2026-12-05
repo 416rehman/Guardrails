@@ -15,7 +15,7 @@ use grdr_ports::{
     LakeRecord, RetentionClass, SingleCtx,
 };
 
-use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
+use super::{EmbeddedStorage, STORE_CONSUMER_GROUP};
 
 impl EmbeddedStorage {
     pub(crate) fn append_and_commit_event(
@@ -68,7 +68,7 @@ impl EmbeddedStorage {
         let fence = super::WriterLease::fence(&writer)?;
         let range = self
             .bus
-            .append(&self.org_ctx, EVENTS_STREAM, 0, &messages, now_ms)?;
+            .append(&self.org_ctx, &self.events_stream, 0, &messages, now_ms)?;
         append_events_to_lake(
             &self.lake,
             &self.org_ctx,
@@ -80,7 +80,7 @@ impl EmbeddedStorage {
         )?;
         self.bus.commit(
             STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
+            &self.events_stream,
             0,
             range.last_offset,
             None,

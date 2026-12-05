@@ -21,12 +21,10 @@ use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::OrgId;
 
 pub(crate) use declared::{VpaInstance, VpaVendor};
-pub use declared::{VpaInstanceSpec, declared_instances};
+pub use declared::{VpaInstanceSpec, declared_instance_orgs, declared_instances_scoped};
 
-use crate::auth::DEFAULT_TENANT;
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
-use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
 
 /// The vendor hook instances this server answers for, set once at startup.
@@ -101,7 +99,17 @@ impl AppState {
 
     /// Starts answering the vendor hooks named by the operator's VPA instances file, if any.
     pub fn start_vpa_hooks(&self) -> Result<usize, CodedError> {
-        self.vpa.load(declared_instances()?)
+        let multi_org = self.outbox_mode() == crate::store::OutboxMode::Shared;
+        self.vpa
+            .load(declared_instances_scoped(self.org_id(), multi_org)?)
+    }
+
+    pub(crate) fn vpa_instance_ids(&self) -> Vec<String> {
+        self.vpa
+            .instances
+            .get()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -112,7 +120,7 @@ impl Context {
             .instance(instance_id)
             .ok_or(Refusal(StatusCode::NOT_FOUND))?;
         let worker = OutboxWorker::for_app_state(state).map_err(internal)?;
-        let org = resolve_org_id(DEFAULT_TENANT).map_err(internal)?;
+        let org = state.org_id().clone();
         Ok(Self {
             instance,
             worker,

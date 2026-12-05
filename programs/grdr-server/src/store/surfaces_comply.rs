@@ -21,7 +21,7 @@ use grdr_proto::api::surfaces::{
 };
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
-use crate::auth::{AuthContext, DEFAULT_TENANT};
+use crate::auth::AuthContext;
 
 use super::surfaces_comply_helpers::{
     build_first_run_state, clean_customer_basis, comply_to_coded, parse_privacy_profile,
@@ -66,7 +66,7 @@ impl AppState {
                 .map(|c| (c.capture_level.clone(), c.pending_capture_change.clone()));
             let audit_len_before = guard.audit.len();
             if ops::activate_due_capture_and_audit(&mut guard, now)
-                && let Err(err) = self.persist_store(&guard)
+                && let Err(err) = self.persist_store(&mut guard)
             {
                 if let (Some((prev_cap, prev_pending)), Some(comp)) =
                     (prev_snapshot, guard.surfaces.compliance.as_mut())
@@ -83,7 +83,7 @@ impl AppState {
         let org_id = OrgId::new(tenant_id).ok();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
-            _ if !local || tenant_id != DEFAULT_TENANT => Ok(None),
+            _ if !local || tenant_id != self.org_id().as_str() => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -92,7 +92,7 @@ impl AppState {
         };
         let guard = self.inner.read().await;
         let evidence = org_id.as_ref().map_or_else(StoreData::default, |org| {
-            tenant_evidence(&guard, &SingleCtx::new(org.clone()), local)
+            tenant_evidence(&guard, &SingleCtx::new(org.clone()), self.org_id(), local)
         });
         let mut workspace = workspace::assemble_workspace_response(
             &guard,
@@ -206,6 +206,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.capture.activated".to_owned(),
@@ -255,7 +256,7 @@ impl AppState {
                 },
             )?;
             if let Some(summary) = staged_summary {
-                self.persist_store(&guard)?;
+                self.persist_store(&mut guard)?;
                 drop(guard);
                 self.emit_live(
                     &auth.tenant_id,
@@ -311,6 +312,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "compliance.retention.updated".to_owned(),
@@ -322,7 +324,7 @@ impl AppState {
                 target: "compliance-retention".to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
@@ -366,6 +368,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "onboarding.profile.updated".to_owned(),
@@ -377,7 +380,7 @@ impl AppState {
                 target: "first-run".to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         let out = build_first_run_state(&guard);
         drop(guard);
         self.emit_live(
@@ -402,7 +405,7 @@ impl AppState {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
             if ops::activate_due_capture_and_audit(&mut g, now) {
-                self.persist_store(&g)?;
+                self.persist_store(&mut g)?;
             }
         }
         let guard = self.inner.read().await;
@@ -427,7 +430,7 @@ impl AppState {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
             if ops::activate_due_capture_and_audit(&mut g, now) {
-                self.persist_store(&g)?;
+                self.persist_store(&mut g)?;
             }
         }
         let guard = self.inner.read().await;
@@ -480,10 +483,11 @@ impl AppState {
             now,
         )
         .map_err(comply_to_coded)?;
-        ops::validate_live_incident_and_finding_refs(&guard, &rec)?;
+        ops::validate_live_incident_and_finding_refs(self.org_id().as_str(), &guard, &rec)?;
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: rec.audit_kind.clone(),
@@ -495,7 +499,7 @@ impl AppState {
                 target: sanitize_inert_text(&rec.target_ref),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(rec)
     }
 }

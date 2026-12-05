@@ -113,9 +113,13 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
     Ok(())
 }
 
-pub fn authorize_org_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiError> {
+pub fn authorize_org_rest(
+    state: &crate::store::AppState,
+    auth: &AuthContext,
+    policy: RestPolicy,
+) -> Result<(), ApiError> {
     authorize_rest(auth, policy)?;
-    crate::device_auth::require_tenant_console(auth)?;
+    crate::device_auth::require_tenant_console(state, auth)?;
     Ok(())
 }
 

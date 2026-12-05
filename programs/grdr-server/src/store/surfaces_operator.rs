@@ -4,11 +4,10 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_comply::{PrivacyCeilingProfile, RetentionProposal, resolve_retention_policy};
+use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
-use grdr_model::{AuditEntry, CodedError, IdentityMode};
 use grdr_proto::api::operator::{
     ConfigRevisionEntry, GetOperatorStateResponse, OperatorRuntimeConfig,
     StageConfigRevisionRequest,
@@ -18,16 +17,13 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
-use super::AppState;
+use super::operator_state::{OperatorPlaneState, append_operator_audit};
 use super::surfaces_comply_helpers::clean_customer_basis;
-use super::surfaces_comply_seed::ensure_compliance_seeded;
 use super::surfaces_operator_helpers::{
     compute_config_diff, config_to_proto, is_revision_widening, parse_op_preset, profile_str,
     revision_to_proto,
 };
-use super::surfaces_operator_ops::{
-    compute_compat_matrix, drill_to_proto, ensure_operator_seeded, target_to_proto,
-};
+use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
 use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
 
 pub(crate) enum OperatorView {
@@ -35,40 +31,29 @@ pub(crate) enum OperatorView {
     LegacyAdministration,
 }
 
-impl AppState {
+impl OperatorPlaneState {
     pub(crate) async fn get_operator_state(
         &self,
         view: OperatorView,
     ) -> Result<GetOperatorStateResponse, CodedError> {
-        let now = Timestamp::now();
-        {
-            let mut guard = self.inner.write().await;
-            ensure_operator_seeded(&mut guard, now);
-        }
-        let guard = self.inner.read().await;
-        let op = guard.surfaces.operator.as_ref();
+        let guard = self.read_data()?;
+        let op = &guard.governance;
         let mut response = GetOperatorStateResponse {
-            runtime_config: op.map(|op| config_to_proto(&op.current)),
-            revisions: op
-                .map(|op| op.revisions.iter().map(revision_to_proto).collect())
-                .unwrap_or_default(),
+            runtime_config: Some(config_to_proto(&op.current)),
+            revisions: op.revisions.iter().map(revision_to_proto).collect(),
             ..Default::default()
         };
         if matches!(view, OperatorView::Configuration) {
             return Ok(response);
         }
-        let target_ver = op
-            .map(|o| o.target_upgrade_version.clone())
-            .unwrap_or_else(|| "0.2.0".to_owned());
-        let (preflight_matrix, overall_compatible) = compute_compat_matrix(&guard, &target_ver)?;
+        let target_ver = op.target_upgrade_version.clone();
+        let (preflight_matrix, overall_compatible) = compute_compat_matrix(&target_ver)?;
 
         response.preflight_matrix = preflight_matrix;
         response.target_version = target_ver;
         response.overall_compatible = overall_compatible;
-        if let Some(op) = op {
-            response.targets = op.targets.iter().map(target_to_proto).collect();
-            response.drills = op.drills.iter().map(drill_to_proto).collect();
-        }
+        response.targets = op.targets.iter().map(target_to_proto).collect();
+        response.drills = op.drills.iter().map(drill_to_proto).collect();
         Ok(response)
     }
 
@@ -114,10 +99,6 @@ impl AppState {
             }
         };
 
-        let mut guard = self.inner.write().await;
-        ensure_operator_seeded(&mut guard, now);
-        ensure_compliance_seeded(&mut guard, now);
-
         let mut basis = BTreeMap::new();
         let spec = grdr_comply::preset_spec(preset).map_err(|e| {
             CodedError::new(
@@ -126,45 +107,24 @@ impl AppState {
                 "Adjust the retention preset before staging this revision.",
             )
         })?;
-        let (recorded_preset_basis, comp_override) = guard
-            .surfaces
-            .compliance
-            .as_ref()
-            .map(|c| {
-                (
-                    c.recorded_legal_bases.get(&preset).cloned(),
-                    c.override_legal_basis.clone(),
-                )
-            })
-            .unwrap_or((None, None));
         if spec.requires_recorded_basis {
-            let explicit = recorded_preset_basis
-                .or_else(|| comp_override.clone())
-                .ok_or_else(|| {
-                    CodedError::new(
-                        CODE_INVALID_INPUT,
-                        format!(
-                            "Preset `{:?}` ({}) requires an explicit recorded legal basis in Compliance before staging.",
-                            spec.preset, spec.clause_id
-                        ),
-                        "Record override_legal_basis in Compliance before staging this regulated preset.",
-                    )
-                })?;
-            basis.insert(preset, clean_customer_basis(&explicit));
-        } else {
-            basis.insert(
-                preset,
-                recorded_preset_basis
-                    .map(|b| clean_customer_basis(&b))
-                    .unwrap_or_else(|| clean_customer_basis(&spec.legal_basis)),
-            );
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!(
+                    "Preset `{:?}` ({}) requires an organisation-level legal basis and cannot be configured in server BIOS.",
+                    spec.preset, spec.clause_id
+                ),
+                "Configure regulated retention presets per organisation via Console Compliance.",
+            ));
         }
+        basis.insert(preset, clean_customer_basis(&spec.legal_basis));
+
         let policy = resolve_retention_policy(&RetentionProposal {
-            organisation: auth.tenant_id.clone(),
+            organisation: self.org_id().to_string(),
             presets: vec![preset],
             ceiling_profile: profile,
             legal_basis: basis,
-            override_legal_basis: comp_override,
+            override_legal_basis: None,
             content_days: None,
             activity_days: None,
             decision_days: None,
@@ -179,19 +139,14 @@ impl AppState {
             )
         })?;
 
-        let op = guard.surfaces.operator.as_mut().ok_or_else(|| {
-            CodedError::new(
-                CODE_NOT_FOUND,
-                "Operator state uninitialized.",
-                "Reload operator plane.",
-            )
-        })?;
-        let next_ver = op
+        let mut guard = self.write_data()?;
+        let next_ver = guard
+            .governance
             .revisions
             .iter()
             .map(|r| r.version)
             .max()
-            .unwrap_or(op.current.version)
+            .unwrap_or(guard.governance.current.version)
             .saturating_add(1);
         let rev_id = format!("cfg-rev-{next_ver}");
         let summary_clean = sanitize_inert_text(
@@ -214,9 +169,9 @@ impl AppState {
             release_channel: channel,
             summary: summary_clean.clone(),
         };
-        let diff_lines = compute_config_diff(&op.current, &next_cfg);
+        let diff_lines = compute_config_diff(&guard.governance.current, &next_cfg);
 
-        for rev in &mut op.revisions {
+        for rev in &mut guard.governance.revisions {
             if matches!(
                 rev.state,
                 ConfigRevLifecycle::Draft | ConfigRevLifecycle::Validated
@@ -237,20 +192,16 @@ impl AppState {
             diff_lines,
             config: next_cfg,
         };
-        op.revisions.insert(0, entry.clone());
-
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "operator.config.staged".to_owned(),
-                actor,
-                summary: format!("Staged validated config revision {rev_id}"),
-                target: rev_id,
-            },
+        guard.governance.revisions.insert(0, entry.clone());
+        append_operator_audit(
+            &mut guard.audit,
+            "operator.config.staged",
+            &actor,
+            &rev_id,
+            format!("Staged validated BIOS config revision {rev_id}"),
+            now,
         );
-        self.persist_store(&guard)?;
+        self.persist_data(&guard)?;
         Ok(revision_to_proto(&entry))
     }
 
@@ -270,42 +221,9 @@ impl AppState {
             .into());
         }
 
-        let mut guard = self.inner.write().await;
-        ensure_operator_seeded(&mut guard, now);
-        ensure_compliance_seeded(&mut guard, now);
-
-        let candidate_profile = guard
-            .surfaces
-            .operator
-            .as_ref()
-            .and_then(|op| {
-                op.revisions
-                    .iter()
-                    .find(|r| r.revision_id == target_id)
-                    .map(|r| r.config.privacy_profile.clone())
-            })
-            .unwrap_or_default();
-
-        let active_wc = guard.privacy.identity_mode == IdentityMode::Pseudonymous
-            || guard
-                .surfaces
-                .compliance
-                .as_ref()
-                .is_some_and(|c| c.privacy_profile == PrivacyCeilingProfile::WorksCouncil);
-        if active_wc && candidate_profile != "works-council" {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "Cannot weaken active works-council privacy profile to standard via single-actor operator apply; two-approver co_approver_group quorum in Compliance is required first.",
-                "Complete dual-approver co_approver_group quorum with recorded legal basis in Compliance before applying a standard revision.",
-            )
-            .into());
-        }
-
-        let op = guard.surfaces.operator.as_mut().ok_or_else(|| {
-            CodedError::new(CODE_NOT_FOUND, "Operator state uninitialized.", "Reload.")
-        })?;
-
-        let idx = op
+        let mut guard = self.write_data()?;
+        let idx = guard
+            .governance
             .revisions
             .iter()
             .position(|r| r.revision_id == target_id)
@@ -317,10 +235,15 @@ impl AppState {
                 )
             })?;
 
-        let target_state = op.revisions.get(idx).map(|r| r.state);
+        let (target_state, candidate_cfg) = {
+            let Some(cand) = guard.governance.revisions.get(idx) else {
+                return Err(CodedError::new(CODE_NOT_FOUND, "Revision missing.", "Reload.").into());
+            };
+            (cand.state, cand.config.clone())
+        };
         if !matches!(
             target_state,
-            Some(ConfigRevLifecycle::Validated | ConfigRevLifecycle::Draft)
+            ConfigRevLifecycle::Validated | ConfigRevLifecycle::Draft
         ) {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -329,57 +252,44 @@ impl AppState {
             )
             .into());
         }
-        if let Some(candidate) = op.revisions.get(idx)
-            && is_revision_widening(&op.current, &candidate.config)
+
+        if guard.governance.current.privacy_profile == "works-council"
+            && candidate_cfg.privacy_profile != "works-council"
         {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Cannot weaken active BIOS works-council privacy profile to standard via single-actor apply.",
+                "Maintain works-council floor on the BIOS plane or authorize a co-signed operator change.",
+            )
+            .into());
+        }
+        if is_revision_widening(&guard.governance.current, &candidate_cfg) {
             crate::step_up::require_step_up(auth)?;
         }
 
-        for rev in &mut op.revisions {
+        for rev in &mut guard.governance.revisions {
             if rev.state == ConfigRevLifecycle::Applied {
                 rev.state = ConfigRevLifecycle::Superseded;
             }
         }
-        let applied_record = {
-            let Some(slot) = op.revisions.get_mut(idx) else {
+        let (next_current, applied_record) = {
+            let Some(slot) = guard.governance.revisions.get_mut(idx) else {
                 return Err(CodedError::new(CODE_NOT_FOUND, "Revision missing.", "Reload.").into());
             };
             slot.state = ConfigRevLifecycle::Applied;
             slot.applied_at = Some(now.to_string());
-            op.current = slot.config.clone();
-            slot.clone()
+            (slot.config.clone(), slot.clone())
         };
-
-        let next_current = op.current.clone();
-        if next_current.privacy_profile == "works-council" {
-            guard.privacy.identity_mode = IdentityMode::Pseudonymous;
-            guard.privacy.user_risk_scoring = false;
-            if let Some(ref mut comp) = guard.surfaces.compliance {
-                comp.privacy_profile = PrivacyCeilingProfile::WorksCouncil;
-                comp.pending_profile_downgrade = None;
-                super::surfaces_comply::ops::extend_pending_capture_for_works_council(comp, now)?;
-            }
-        } else {
-            guard.privacy.identity_mode = IdentityMode::Named;
-            if let Some(ref mut comp) = guard.surfaces.compliance {
-                comp.privacy_profile = PrivacyCeilingProfile::Standard;
-            }
-        }
-        guard.otlp_config.enabled = next_current.otlp_enabled;
-
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "operator.config.applied".to_owned(),
-                actor: auth.principal_id.clone(),
-                summary: format!("Applied operator config revision {target_id}"),
-                target: target_id.to_owned(),
-            },
+        guard.governance.current = next_current.clone();
+        append_operator_audit(
+            &mut guard.audit,
+            "operator.config.applied",
+            &auth.principal_id,
+            target_id,
+            format!("Applied BIOS config revision {target_id}"),
+            now,
         );
-        self.persist_store(&guard)?;
-        drop(guard);
+        self.persist_data(&guard)?;
         Ok((
             config_to_proto(&next_current),
             revision_to_proto(&applied_record),
@@ -403,18 +313,18 @@ impl AppState {
             .into());
         }
 
-        let mut guard = self.inner.write().await;
-        ensure_operator_seeded(&mut guard, now);
-        ensure_compliance_seeded(&mut guard, now);
-
+        let mut guard = self.write_data()?;
         let restore_idx = {
-            let op = guard.surfaces.operator.as_ref().ok_or_else(|| {
-                CodedError::new(CODE_NOT_FOUND, "Operator state uninitialized.", "Reload.")
-            })?;
             if let Some(tid) = target_revision_id.map(str::trim).filter(|s| !s.is_empty()) {
-                op.revisions.iter().position(|r| r.revision_id == tid)
+                guard
+                    .governance
+                    .revisions
+                    .iter()
+                    .position(|r| r.revision_id == tid)
             } else {
-                op.revisions
+                guard
+                    .governance
+                    .revisions
                     .iter()
                     .position(|r| r.state == ConfigRevLifecycle::Superseded)
             }
@@ -427,91 +337,55 @@ impl AppState {
             })?
         };
 
-        let (restored_profile, widening) = guard
-            .surfaces
-            .operator
-            .as_ref()
-            .and_then(|op| {
-                op.revisions.get(restore_idx).map(|r| {
-                    (
-                        r.config.privacy_profile.clone(),
-                        is_revision_widening(&op.current, &r.config),
-                    )
-                })
-            })
-            .unwrap_or_default();
+        let candidate_cfg = guard
+            .governance
+            .revisions
+            .get(restore_idx)
+            .map(|r| r.config.clone())
+            .ok_or_else(|| {
+                CodedError::new(CODE_NOT_FOUND, "Target revision missing.", "Reload.")
+            })?;
 
-        let active_wc = guard.privacy.identity_mode == IdentityMode::Pseudonymous
-            || guard
-                .surfaces
-                .compliance
-                .as_ref()
-                .is_some_and(|c| c.privacy_profile == PrivacyCeilingProfile::WorksCouncil);
-        if active_wc && restored_profile != "works-council" {
+        if guard.governance.current.privacy_profile == "works-council"
+            && candidate_cfg.privacy_profile != "works-council"
+        {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
-                "Rollback cannot downgrade active works-council privacy profile to standard via single-actor operator rollback; two-approver co_approver_group quorum in Compliance is required first.",
-                "Complete dual-approver co_approver_group quorum with recorded legal basis in Compliance before rolling back off works-council.",
+                "Rollback cannot downgrade active BIOS works-council privacy profile to standard via single-actor rollback.",
+                "Maintain works-council floor on the BIOS plane.",
             )
             .into());
         }
-        if widening {
+        if is_revision_widening(&guard.governance.current, &candidate_cfg) {
             crate::step_up::require_step_up(auth)?;
         }
 
-        let op = guard.surfaces.operator.as_mut().ok_or_else(|| {
-            CodedError::new(CODE_NOT_FOUND, "Operator state uninitialized.", "Reload.")
-        })?;
-        for rev in &mut op.revisions {
+        for rev in &mut guard.governance.revisions {
             if rev.state == ConfigRevLifecycle::Applied {
                 rev.state = ConfigRevLifecycle::RolledBack;
             }
         }
-        let restored_record = {
-            let Some(slot) = op.revisions.get_mut(restore_idx) else {
+        let (restored_cfg, restored_record) = {
+            let Some(slot) = guard.governance.revisions.get_mut(restore_idx) else {
                 return Err(
                     CodedError::new(CODE_NOT_FOUND, "Target revision missing.", "Reload.").into(),
                 );
             };
             slot.state = ConfigRevLifecycle::Applied;
             slot.applied_at = Some(now.to_string());
-            op.current = slot.config.clone();
-            slot.clone()
+            (slot.config.clone(), slot.clone())
         };
-
-        let restored_cfg = op.current.clone();
-        if restored_cfg.privacy_profile == "works-council" {
-            guard.privacy.identity_mode = IdentityMode::Pseudonymous;
-            guard.privacy.user_risk_scoring = false;
-            if let Some(ref mut comp) = guard.surfaces.compliance {
-                comp.privacy_profile = PrivacyCeilingProfile::WorksCouncil;
-                comp.pending_profile_downgrade = None;
-                super::surfaces_comply::ops::extend_pending_capture_for_works_council(comp, now)?;
-            }
-        } else {
-            guard.privacy.identity_mode = IdentityMode::Named;
-            if let Some(ref mut comp) = guard.surfaces.compliance {
-                comp.privacy_profile = PrivacyCeilingProfile::Standard;
-            }
-        }
-        guard.otlp_config.enabled = restored_cfg.otlp_enabled;
-
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "operator.config.rolled_back".to_owned(),
-                actor: auth.principal_id.clone(),
-                summary: format!(
-                    "Rolled back to {} ({reason_clean})",
-                    restored_record.revision_id
-                ),
-                target: restored_record.revision_id.clone(),
-            },
+        guard.governance.current = restored_cfg.clone();
+        let rev_id = restored_record.revision_id.clone();
+        append_operator_audit(
+            &mut guard.audit,
+            "operator.config.rolled_back",
+            &auth.principal_id,
+            &rev_id,
+            format!("Rolled back to {rev_id} ({reason_clean})"),
+            now,
         );
-        self.persist_store(&guard)?;
-        drop(guard);
+        self.persist_data(&guard)?;
         Ok((
             config_to_proto(&restored_cfg),
             revision_to_proto(&restored_record),

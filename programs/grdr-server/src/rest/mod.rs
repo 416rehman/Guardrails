@@ -60,18 +60,18 @@ pub fn device_v1_router() -> Router<AppState> {
 }
 
 pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
+    let Some(app) = auth_state.console_app().cloned() else {
+        return Router::new();
+    };
     let protected = route_table::mount_plane(EndpointPlane::Console)
         .layer(Extension(auth_state.clone()))
+        .layer(middleware::from_fn_with_state(app, if_match_middleware))
         .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
-            if_match_middleware,
-        ))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+            auth_state.limits.clone(),
             idempotency_middleware,
         ))
         .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+            auth_state.limits.clone(),
             rate_limit_middleware,
         ))
         .route_layer(middleware::from_fn_with_state(
@@ -86,11 +86,11 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     let protected = route_table::mount_plane(EndpointPlane::Operator)
         .layer(Extension(auth_state.clone()))
         .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+            auth_state.limits.clone(),
             idempotency_middleware,
         ))
         .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+            auth_state.limits.clone(),
             rate_limit_middleware,
         ))
         .route_layer(middleware::from_fn_with_state(
@@ -123,7 +123,7 @@ async fn if_match_middleware(
 }
 
 async fn rate_limit_middleware(
-    State(app): State<AppState>,
+    State(limits): State<std::sync::Arc<grdr_schema::limits::LimitsConfig>>,
     Extension(limiter): Extension<TenantRateLimiter>,
     request: Request<Body>,
     next: Next,
@@ -137,8 +137,7 @@ async fn rate_limit_middleware(
     };
     let path = request.uri().path();
     let class = traffic_class(request.method(), path);
-    let window_secs =
-        i64::try_from(app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+    let window_secs = i64::try_from(limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
     let decision = limiter
         .check(&auth.tenant_id, &auth.principal_id, class)
         .await;
@@ -159,7 +158,7 @@ fn storage_unavailable() -> Response {
 }
 
 async fn idempotency_middleware(
-    State(app): State<AppState>,
+    State(limits): State<std::sync::Arc<grdr_schema::limits::LimitsConfig>>,
     Extension(cache): Extension<IdempotencyCache>,
     request: Request<Body>,
     next: Next,
@@ -200,7 +199,7 @@ async fn idempotency_middleware(
         &idem_key,
     );
 
-    let max_body = app.limits.server.rest.max_body_bytes;
+    let max_body = limits.server.rest.max_body_bytes;
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, max_body).await else {
         return idempotency_error_response(

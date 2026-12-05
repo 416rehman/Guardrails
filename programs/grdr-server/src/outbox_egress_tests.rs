@@ -80,7 +80,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
     let addr = ok_server().await;
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_onsite").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_destination(
             &org,

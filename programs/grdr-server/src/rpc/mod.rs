@@ -6,6 +6,7 @@ pub mod device_keys;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
 pub mod operator;
+pub mod operator_organisation;
 pub mod overview;
 pub mod policy;
 pub mod response;
@@ -29,7 +30,7 @@ use crate::aip::filter::FilterFieldSpec;
 use crate::aip::pagination::{
     KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
 };
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
 };
@@ -60,34 +61,33 @@ pub struct CollectionPageSpec {
     pub default_order: OrderSpec,
 }
 
-pub async fn run_rpc<Req, Resp, F, Fut>(
-    method_path: &'static str,
-    state: AppState,
-    request: Request<Body>,
-    handler: F,
-) -> Response
-where
-    Req: Message + DeserializeOwned + Default,
-    Resp: Message + Serialize,
-    F: FnOnce(AppState, Req) -> Fut,
-    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
-{
-    run_rpc_ctx(method_path, state, request, |state, _auth, req| {
-        handler(state, req)
-    })
-    .await
+pub(crate) trait RpcState {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId>;
 }
 
-pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
+impl RpcState for AppState {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId> {
+        Some(self.org_id())
+    }
+}
+
+impl RpcState for std::sync::Arc<crate::store::organisation::OrganisationDirectory> {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId> {
+        None
+    }
+}
+
+pub async fn run_rpc_ctx<S, Req, Resp, F, Fut>(
     method_path: &'static str,
-    state: AppState,
+    state: S,
     request: Request<Body>,
     handler: F,
 ) -> Response
 where
+    S: RpcState,
     Req: Message + DeserializeOwned + Default,
     Resp: Message + Serialize,
-    F: FnOnce(AppState, AuthContext, Req) -> Fut,
+    F: FnOnce(S, AuthContext, Req) -> Fut,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
 {
     let (parts, body) = request.into_parts();
@@ -116,7 +116,7 @@ where
     let auth = if method_path == PUBLIC_HEALTH_PATH {
         AuthContext {
             principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: String::new(),
             plane: AuthPlane::Console,
             scopes: vec!["overview:read".into()],
             confirmation: ConfirmAssertion::None,
@@ -133,6 +133,25 @@ where
             ),
         );
     };
+
+    if method_path != PUBLIC_HEALTH_PATH
+        && auth.plane == AuthPlane::Console
+        && !matches!(
+            parts.extensions.get::<grdr_ports::TenantCtx>(),
+            Some(grdr_ports::TenantCtx::Single(ctx))
+                if Some(ctx.organisation_id()) == state.organisation()
+                    && ctx.organisation_id().as_str() == auth.tenant_id
+        )
+    {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &permission_denied_err(
+                "The request has no matching organisation context.",
+                "Authenticate to the organisation before using its API.",
+            ),
+        );
+    }
 
     if let Err(err) = authorize_descriptor(desc, &auth) {
         return encode_connect_error(encoding, &request_id, &err);
@@ -185,13 +204,17 @@ fn authorize_descriptor(
     desc: &grdr_proto::common::MethodDescriptor,
     auth: &AuthContext,
 ) -> Result<(), ApiError> {
-    if desc.service == OPERATOR_SVC && auth.plane != AuthPlane::Operator {
+    let operator_method = matches!(
+        desc.service,
+        OPERATOR_SVC | grdr_proto::api::operator_organisation::SERVICE
+    );
+    if operator_method && auth.plane != AuthPlane::Operator {
         return Err(permission_denied_err(
             "OperatorService requires the dedicated Operator Plane listener and realm (D-70).",
             "Send operator RPCs to --operator-bind with --operator-token.",
         ));
     }
-    if auth.plane == AuthPlane::Operator && desc.service != OPERATOR_SVC {
+    if auth.plane == AuthPlane::Operator && !operator_method && desc.path != PUBLIC_HEALTH_PATH {
         return Err(permission_denied_err(
             "Operator Plane cannot access tenant content or policy APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",
@@ -231,7 +254,17 @@ fn authorize_descriptor(
     Ok(())
 }
 
-fn permission_denied_err(message: &str, fix: &str) -> ApiError {
+pub(crate) fn scoped_resource_error(error: grdr_model::CodedError) -> ApiError {
+    if error.code == grdr_model::error::CODE_NOT_FOUND {
+        return permission_denied_err(
+            "The resource is unavailable in this organisation.",
+            "Use a resource identifier from the authenticated organisation.",
+        );
+    }
+    ApiError::from_coded(error)
+}
+
+pub(crate) fn permission_denied_err(message: &str, fix: &str) -> ApiError {
     ApiError::new(ApiErrorInner {
         code: ConnectCode::PermissionDenied,
         grdr_code: CODE_PERMISSION_DENIED.into(),

@@ -262,6 +262,8 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
         let receipt = policy::evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, ts);
         if receipt.verdict == Verdict::StepUp {
             approvals.push(ApprovalRequest {
+                organisation: None,
+                requested_by: attempt.user_id.clone(),
                 id: format!("apr-demo-{}", spec.id),
                 receipt_id: receipt.receipt_id.clone(),
                 session_id: attempt.session_id.clone(),
@@ -291,6 +293,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
     }
 
     let audit = vec![AuditEntry {
+        organisation: None,
         id: "aud-demo-init".into(),
         timestamp: add_seconds(now, -950),
         kind: "policy.pack.loaded".into(),

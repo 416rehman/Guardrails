@@ -250,14 +250,19 @@ impl PostgresSqlRegistry {
 pub fn rls_write_statements(ctx: &SingleCtx) -> Result<Vec<String>, CodedError> {
     let org = sanitize_rls_token(ctx.organisation_id().as_str())?;
     Ok(vec![
-        format!("SET LOCAL app.org_id = '{org}'"),
-        format!("SET LOCAL grdr.orgs = '{org}'"),
+        format!("SET LOCAL grdr.org = '{org}'"),
+        "SET LOCAL grdr.orgs = ''".into(),
+        "SET LOCAL grdr.orgset = ''".into(),
     ])
 }
 
 pub fn rls_session_statements(ctx: &TenantCtx) -> Result<Vec<String>, CodedError> {
     match ctx {
-        TenantCtx::Single(single) => rls_write_statements(single),
+        TenantCtx::Single(single) => {
+            let mut statements = vec!["SET TRANSACTION READ ONLY".into()];
+            statements.extend(rls_write_statements(single)?);
+            Ok(statements)
+        }
         TenantCtx::Set(set) => {
             let snap = sanitize_rls_token(set.snapshot_id())?;
             let mut orgs = Vec::with_capacity(set.organisation_ids().len());
@@ -265,6 +270,8 @@ pub fn rls_session_statements(ctx: &TenantCtx) -> Result<Vec<String>, CodedError
                 orgs.push(sanitize_rls_token(org.as_str())?);
             }
             Ok(vec![
+                "SET TRANSACTION READ ONLY".into(),
+                "SET LOCAL grdr.org = ''".into(),
                 format!("SET LOCAL grdr.orgset = '{snap}'"),
                 format!("SET LOCAL grdr.orgs = '{}'", orgs.join(",")),
             ])

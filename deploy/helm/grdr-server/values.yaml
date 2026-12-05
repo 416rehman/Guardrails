@@ -138,6 +138,7 @@ storage:
   database:
     existingSecret: ""
     urlKey: "database-url"
+    operatorUrlKey: "operator-database-url"
     migrationUrlKey: "migration-url"
   objectStore:
     dir: "/var/lib/grdr-objects"

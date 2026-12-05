@@ -162,9 +162,9 @@ impl Rp {
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| Error::Unavailable)?;
-        let jwks_cache_secs = i64::from(bff.app.limits.server.federation.jwks_cache_secs);
-        let clock_skew_secs = i64::try_from(bff.app.limits.server.preflight.clock_skew_http_fail_s)
-            .unwrap_or(i64::MAX);
+        let jwks_cache_secs = i64::from(bff.limits.server.federation.jwks_cache_secs);
+        let clock_skew_secs =
+            i64::try_from(bff.limits.server.preflight.clock_skew_http_fail_s).unwrap_or(i64::MAX);
         Ok(Self {
             config,
             http,
@@ -429,7 +429,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::auth::{AuthPlane, DEFAULT_TENANT};
+    use crate::auth::AuthPlane;
+    use crate::store::organisation_tests::FIXTURE_ID;
     use crate::store::{AppState, StorageBackend};
 
     #[test]
@@ -456,7 +457,7 @@ mod tests {
                     "idp-subject".into(),
                     Account {
                         id: "acc_signed_in".into(),
-                        tenant: DEFAULT_TENANT.into(),
+                        tenant: FIXTURE_ID.into(),
                         scopes: vec![],
                     },
                 )]),

@@ -72,7 +72,7 @@ impl Bff {
         if !self.accepts_sign_in(&account, &source) {
             return Err(Error::Forbidden);
         }
-        let limits = &self.app.limits.server.rest;
+        let limits = &self.limits.server.rest;
         let lifetime = limits.console_session_secs;
         let now = Timestamp::now().as_second();
         let id = zeroize::Zeroizing::new(random()?);
@@ -136,7 +136,7 @@ impl Bff {
             }
             let idle_expires_at = stored.value.expires_at.min(add_duration(
                 Timestamp::now().as_second(),
-                self.app.limits.server.rest.console_session_idle_secs,
+                self.limits.server.rest.console_session_idle_secs,
             ));
             if !touch || idle_expires_at <= stored.value.idle_expires_at {
                 return Ok(stored);
@@ -158,7 +158,7 @@ impl Bff {
         }
     }
 
-    fn open_session_key(&self, token: &str) -> Result<String, Error> {
+    pub(super) fn open_session_key(&self, token: &str) -> Result<String, Error> {
         if token.len() > 256 {
             return Err(Error::Invalid);
         }
@@ -169,7 +169,7 @@ impl Bff {
         Ok(session_key(&id))
     }
 
-    fn read_session(&self, key: &str) -> Result<Versioned<Session>, Error> {
+    pub(super) fn read_session(&self, key: &str) -> Result<Versioned<Session>, Error> {
         let Some(stored) = self
             .kv
             .get::<Session>(self.realm, key)
@@ -230,7 +230,27 @@ pub(super) fn add_duration(epoch: i64, seconds: u64) -> i64 {
 pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
     let session = bff.require_session(&request, false)?.value;
     let key = bff.open_session_key(bff.session_token(request.headers())?)?;
-    let rx = bff.app.live_tx.subscribe();
+    let Some(app) = bff.console.as_ref() else {
+        return Err(Error::Forbidden);
+    };
+    let check_org = app.org_id().clone();
+    let check_dir = app.organisation_directory.clone();
+    let org_stream_open = move || {
+        check_dir.get(&check_org).is_ok_and(|org| {
+            org.is_some_and(|o| {
+                matches!(
+                    o.state,
+                    crate::store::organisation::OrganisationState::Active
+                        | crate::store::organisation::OrganisationState::Suspended
+                )
+            })
+        })
+    };
+    if !org_stream_open() {
+        return Err(Error::Forbidden);
+    }
+    let rx = app.live_tx.subscribe();
+    let mut lifecycle_rx = app.operator_plane.org_lifecycle_tx.subscribe();
     let auth = AuthContext {
         principal_id: session.account.id,
         tenant_id: session.account.tenant,
@@ -256,8 +276,11 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
         std::future::ready(event)
     });
     let stream = stream.take_until(async move {
-        while bff.read_session(&key).is_ok() {
-            tokio::time::sleep(LIVE_RECHECK).await;
+        while bff.read_session(&key).is_ok() && org_stream_open() {
+            tokio::select! {
+                _ = lifecycle_rx.recv() => {}
+                _ = tokio::time::sleep(LIVE_RECHECK) => {}
+            }
         }
     });
     Ok(private_response(
@@ -268,7 +291,7 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::DEFAULT_TENANT;
+    use crate::store::organisation_tests::FIXTURE_ID;
     use crate::store::{AppState, StorageBackend};
 
     #[test]
@@ -284,7 +307,7 @@ mod tests {
             let issued = bff
                 .issue(Account {
                     id: "acc_user".into(),
-                    tenant: DEFAULT_TENANT.into(),
+                    tenant: FIXTURE_ID.into(),
                     scopes: vec![],
                 })
                 .unwrap();

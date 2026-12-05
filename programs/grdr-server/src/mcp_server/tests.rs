@@ -15,13 +15,13 @@ use crate::federation::FederationState;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
-fn mcp_security() -> ServerSecurityConfig {
+fn mcp_security(organisation: &str) -> ServerSecurityConfig {
     let mut tokens = BTreeMap::new();
     tokens.insert(
         "tok-no-mcp".into(),
         PrincipalIdentity {
             principal_id: "user-1".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: organisation.into(),
             plane: AuthPlane::Console,
             scopes: vec!["console:read".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -31,7 +31,7 @@ fn mcp_security() -> ServerSecurityConfig {
         "tok-mcp-read".into(),
         PrincipalIdentity {
             principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: organisation.into(),
             plane: AuthPlane::Console,
             scopes: vec!["mcp:read".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -41,7 +41,7 @@ fn mcp_security() -> ServerSecurityConfig {
         "tok-mcp-full".into(),
         PrincipalIdentity {
             principal_id: "agent:responder".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: organisation.into(),
             plane: AuthPlane::Console,
             scopes: vec![
                 "mcp:read".into(),
@@ -56,7 +56,7 @@ fn mcp_security() -> ServerSecurityConfig {
         "tok-mcp-no-underlying".into(),
         PrincipalIdentity {
             principal_id: "agent:limited-rpc".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: organisation.into(),
             plane: AuthPlane::Console,
             scopes: vec!["mcp:read".into(), "mcp:api-read".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -66,7 +66,7 @@ fn mcp_security() -> ServerSecurityConfig {
         "tok-mcp-other-agent".into(),
         PrincipalIdentity {
             principal_id: "agent:other".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: organisation.into(),
             plane: AuthPlane::Console,
             scopes: vec!["mcp:read".into(), "mcp:propose".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -86,7 +86,7 @@ fn mcp_security() -> ServerSecurityConfig {
         "tok-mcp-inventory".into(),
         PrincipalIdentity {
             principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: organisation.into(),
             plane: AuthPlane::Console,
             scopes: vec![
                 "mcp:read".into(),
@@ -111,7 +111,7 @@ type Tokens = BTreeMap<String, String>;
 
 /// Boots the console router with a federation state and one real access token per principal.
 async fn mcp_app(state: AppState) -> (axum::Router, Tokens, FederationState) {
-    let security = mcp_security();
+    let security = mcp_security(state.org_id().as_str());
     let fed = FederationState::from_app(state.clone());
     let mut tokens = BTreeMap::new();
     for (alias, id) in &security.principal_tokens {
@@ -239,6 +239,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     state.inner.write().await.findings.insert(
         0,
         Finding {
+            organisation: None,
             id: "fnd-inj-1".into(),
             session_id: "sess-1".into(),
             device_id: "dev-1".into(),
@@ -410,6 +411,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
         let mut inner = state.inner.write().await;
         // Findings triggered by `agent:analyst` itself must stay hidden from `tok-mcp-read`.
         inner.findings.push(Finding {
+            organisation: None,
             id: "fnd-self-lineage".into(),
             session_id: "sess-self".into(),
             device_id: "dev-1".into(),
@@ -426,6 +428,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
             detected_at: Timestamp::now(),
         });
         inner.findings.push(Finding {
+            organisation: None,
             id: "fnd-other-agent".into(),
             session_id: "sess-other".into(),
             device_id: "dev-2".into(),
@@ -505,7 +508,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     // The audience comes from the token's own `aud`; a header can neither fix nor break it.
     let attacker_token = fed
         .mint_test_token(
-            "org-1",
+            fed.app.org_id().as_str(),
             "analyst",
             "mcp:read",
             "https://attacker.example/mcp",
@@ -723,7 +726,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
 
     let evil_audience_token = fed
         .mint_test_token(
-            "org-1",
+            fed.app.org_id().as_str(),
             "analyst",
             "mcp:read",
             "https://evil.example/mcp",
@@ -851,15 +854,29 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
 
     let (st_ok, _, _) = mcp_rpc(&app, &tokens["tok-mcp-read"], "ping", json!({})).await;
     assert_eq!(st_ok, StatusCode::OK);
+    let (st_foreign, _, _) = mcp_rpc(&app, &tokens["tok-mcp-org2"], "ping", json!({})).await;
+    assert_eq!(st_foreign, StatusCode::FORBIDDEN);
 
     let no_audience = fed
-        .mint_test_token("org-1", "analyst", "mcp:read", "", TOKEN_TTL_SECS)
+        .mint_test_token(
+            fed.app.org_id().as_str(),
+            "analyst",
+            "mcp:read",
+            "",
+            TOKEN_TTL_SECS,
+        )
         .await;
     let (st_no_aud, _, _) = mcp_rpc(&app, &no_audience, "ping", json!({})).await;
     assert_eq!(st_no_aud, StatusCode::UNAUTHORIZED);
 
     let expired = fed
-        .mint_test_token("org-1", "analyst", "mcp:read", MCP_AUDIENCE, -10)
+        .mint_test_token(
+            fed.app.org_id().as_str(),
+            "analyst",
+            "mcp:read",
+            MCP_AUDIENCE,
+            -10,
+        )
         .await;
     let (st_expired, _, _) = mcp_rpc(&app, &expired, "ping", json!({})).await;
     assert_eq!(st_expired, StatusCode::UNAUTHORIZED);

@@ -311,6 +311,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "operator.server_certificate.switch_approved".to_owned(),
@@ -319,7 +320,7 @@ impl AppState {
                     target: next.clone(),
                 },
             );
-            self.persist_store(&guard)?;
+            self.persist_store(&mut guard)?;
         }
         let record = SwitchRecord {
             from: serving,

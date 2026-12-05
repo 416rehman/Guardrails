@@ -20,14 +20,14 @@ use grdr_schema::limits::ServerRestLimits;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use crate::auth::{DEFAULT_TENANT, single_header};
+use crate::auth::single_header;
 use crate::bff::{Account, Bff, SignIn, private_response};
 
 #[cfg(test)]
 #[path = "console_launch_tests.rs"]
 mod tests;
 
-const LAUNCH_PATH: &str = "/_grdr/console/launch";
+pub(crate) const LAUNCH_PATH: &str = "/_grdr/console/launch";
 pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "acc_local_console";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
@@ -88,6 +88,7 @@ struct LaunchToken {
 }
 
 pub struct ConsoleLaunch {
+    organisation: grdr_ports::OrgId,
     host: String,
     origin: String,
     bff: Arc<Bff>,
@@ -98,6 +99,7 @@ pub struct ConsoleLaunch {
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
+        organisation: grdr_ports::OrgId,
         limits: &ServerRestLimits,
         overview: Option<String>,
         bff: Arc<Bff>,
@@ -128,6 +130,7 @@ impl ConsoleLaunch {
         };
         Some((
             Self {
+                organisation,
                 host,
                 origin,
                 bff,
@@ -146,6 +149,7 @@ impl ConsoleLaunch {
         address: SocketAddr,
         limits: &ServerRestLimits,
         web_dir: Option<&std::path::Path>,
+        organisation: grdr_ports::OrgId,
         bff: Option<Arc<Bff>>,
     ) -> Option<(Arc<Self>, Zeroizing<String>)> {
         let overview = if web_dir.is_some_and(crate::routes::has_web_index) {
@@ -160,7 +164,7 @@ impl ConsoleLaunch {
             ))
         };
         let bff = bff?;
-        let (launch, token) = Self::new(address, limits, overview, bff)?;
+        let (launch, token) = Self::new(address, organisation, limits, overview, bff)?;
         let link = launch.link(&token);
         Some((Arc::new(launch), link))
     }
@@ -213,7 +217,7 @@ impl ConsoleLaunch {
             .issue_session(
                 Account {
                     id: LAUNCH_PRINCIPAL_ID.into(),
-                    tenant: DEFAULT_TENANT.into(),
+                    tenant: self.organisation.to_string(),
                     scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
                 },
                 SignIn::LocalConsole,

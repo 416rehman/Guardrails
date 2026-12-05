@@ -8,12 +8,12 @@ use grdr_model::FindingSeverity;
 use serde_json::Value;
 
 use super::support::*;
-use crate::auth::DEFAULT_TENANT;
 use crate::feed::FeedSubscription;
 use crate::feed::record::{FeedEvent, changes_since};
 use crate::feed::render::{envelope, render_for_destination};
 use crate::feed::subscription::EmailPreferences;
 use crate::store::StoreData;
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::dispatch::{OutboxDispatchPayload, OutboxSinkKind};
 
 fn events_of(data: &StoreData) -> Vec<FeedEvent> {
@@ -25,7 +25,7 @@ fn an_exported_record_keeps_its_ids_and_title_but_not_the_raw_target() {
     let mut data = StoreData::default();
     data.findings.push(finding("fnd_1", FindingSeverity::High));
     let events = events_of(&data);
-    let envelope = envelope(DEFAULT_TENANT, &events[0]).expect("envelope");
+    let envelope = envelope(FIXTURE_ID, &events[0]).expect("envelope");
     let text = serde_json::to_string(&envelope).expect("json");
     assert!(text.contains("fnd_1") && text.contains("Credential read"));
     assert!(!text.contains(".aws/credentials"), "{text}");
@@ -76,7 +76,7 @@ fn every_sink_kind_gets_the_payload_shape_it_takes() {
     };
     let render = |sink: OutboxSinkKind| {
         let dest = destination("d", addr, sink, subscription(&[ExportStream::Decision]));
-        render_for_destination(&dest, DEFAULT_TENANT, &refs, None, 100).expect("render")
+        render_for_destination(&dest, FIXTURE_ID, &refs, None, 100).expect("render")
     };
 
     for sink in [
@@ -153,8 +153,7 @@ fn findings_and_ask_escalations_become_mail_in_the_recipients_language() {
         });
         let dest = destination("mail", addr, smtp.clone(), feed);
         dest.feed.validate(&dest.sink_kind).expect("valid");
-        render_for_destination(&dest, DEFAULT_TENANT, &refs, Some(CONSOLE_URL), 100)
-            .expect("render")
+        render_for_destination(&dest, FIXTURE_ID, &refs, Some(CONSOLE_URL), 100).expect("render")
     };
 
     let english = mail_for("en-US");

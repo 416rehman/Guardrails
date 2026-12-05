@@ -92,7 +92,7 @@ impl Bff {
     }
 
     pub(super) fn passkey_lifetime(&self) -> u64 {
-        self.app.limits.server.rest.step_up_challenge_secs
+        self.limits.server.rest.step_up_challenge_secs
     }
 
     pub(super) fn start_assertion(
@@ -259,7 +259,7 @@ async fn register_start(
     {
         return Err(Error::Forbidden);
     }
-    let input = parse_register_start(request, bff.app.limits.server.rest.max_body_bytes).await?;
+    let input = parse_register_start(request, bff.limits.server.rest.max_body_bytes).await?;
     let sanitized = sanitize_untrusted_text(input.label.trim());
     let label = if sanitized.is_empty() {
         format!("Passkey {}", existing.len().saturating_add(1))

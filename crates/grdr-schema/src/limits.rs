@@ -414,6 +414,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             copy_life_days: req_u32(sections, t, "copy_life_days")?,
             pitr_window_days: req_u32(sections, t, "pitr_window_days")?,
             erasure_cancel_window_days: req_u32(sections, t, "erasure_cancel_window_days")?,
+            deletion_cancel_window_days: req_u32(sections, t, "deletion_cancel_window_days")?,
             payment_retry_days: req_u32(sections, t, "payment_retry_days")?,
             suspended_grace_days: req_u32(sections, t, "suspended_grace_days")?,
             free_inactive_days: req_u32(sections, t, "free_inactive_days")?,

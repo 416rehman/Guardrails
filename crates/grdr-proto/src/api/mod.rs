@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod inventory;
 pub mod operator;
+pub mod operator_organisation;
 pub mod overview;
 pub mod policy;
 pub mod response;
@@ -109,6 +110,7 @@ mod tests {
         for method in ALL_METHODS
             .iter()
             .chain(crate::common::SURFACES_AND_OPERATOR_METHODS.iter())
+            .chain(super::operator_organisation::METHODS.iter())
         {
             assert!(!method.scope.is_empty());
             assert!(method.path.starts_with('/'));

@@ -14,7 +14,7 @@ use grdr_model::FindingSeverity;
 use tokio::net::TcpListener;
 
 use super::support::*;
-use crate::auth::DEFAULT_TENANT;
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::dispatch::OutboxSinkKind;
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
@@ -75,7 +75,7 @@ async fn a_bucket_destination_receives_one_signed_compressed_object_per_batch() 
             .findings
             .insert(0, finding("fnd_1", FindingSeverity::High));
         guard.audit.insert(0, audit("aud_1"));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.delivered, 2, "one object per stream: {summary:?}");
@@ -83,7 +83,7 @@ async fn a_bucket_destination_receives_one_signed_compressed_object_per_batch() 
     let stored = puts.lock().expect("lock").clone();
     assert_eq!(stored.len(), 2);
     for (key, signed, body) in &stored {
-        assert!(key.starts_with(&format!("{DEFAULT_TENANT}/")), "{key}");
+        assert!(key.starts_with(&format!("{FIXTURE_ID}/")), "{key}");
         assert!(key.ends_with(".ndjson.zst"), "{key}");
         assert!(*signed, "the request carries a SigV4 signature");
         assert_eq!(body.get(..4), Some(&ZSTD_MAGIC[..]));

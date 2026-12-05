@@ -193,6 +193,22 @@ impl ApiError {
                 )
             } else if matches!(
                 err.code.as_str(),
+                crate::store::organisation::CODE_ORGANISATION_SHRED_EARLY
+                    | crate::store::organisation::CODE_ORGANISATION_HELD
+            ) {
+                (
+                    ConnectCode::FailedPrecondition,
+                    "ORGANISATION_LIFECYCLE_PRECONDITION",
+                    ErrorClass::Conflict,
+                )
+            } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
+                (
+                    ConnectCode::PermissionDenied,
+                    "PERMISSION_DENIED",
+                    ErrorClass::Permission,
+                )
+            } else if matches!(
+                err.code.as_str(),
                 CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
             ) {
                 (

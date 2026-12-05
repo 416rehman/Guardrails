@@ -181,6 +181,7 @@ fn apply_intel_verdict(
         ));
     }
     outcome.findings.push(Finding {
+        organisation: None,
         id: format!("fnd_intel_{}_{}", attempt.id, m.entry.record_id),
         session_id: attempt.session_id.clone(),
         device_id: attempt.device_id.clone(),

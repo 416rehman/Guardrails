@@ -21,6 +21,9 @@ use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT
 /// The schema ledger; the target keeps its own.
 const SCHEMA_LEDGER_TABLE: &str = "schema_migrations";
 const KV_TABLE: &str = "tenant_kv";
+/// Binds an embedded store to its one organisation; a cluster separates organisations with
+/// row-level security instead, and the organisation itself moves with the directory.
+const STORE_BINDING_TABLE: &str = "embedded_organisation";
 
 /// Per-row sha256 digests of a stage's source and target, so parity ignores row order and
 /// memory grows by one digest per row rather than by the row itself.
@@ -47,7 +50,7 @@ impl RowLedger {
             .collect()
     }
 
-    fn add(&mut self, item: &str, source: Vec<String>, target: Vec<String>) {
+    pub(super) fn add(&mut self, item: &str, source: Vec<String>, target: Vec<String>) {
         let entry = self.tables.entry(item.to_string()).or_default();
         entry.0.extend(source);
         entry.1.extend(target);
@@ -70,6 +73,11 @@ pub(super) fn copies_table(table: &str) -> bool {
         table,
         "device" | "session_summary" | "finding" | "policy_pack" | "user_profile" | KV_TABLE
     )
+}
+
+/// Whether the migration accounts for `table`: it copies it, or a cluster has no use for it.
+fn migrates_table(table: &str) -> bool {
+    copies_table(table) || table == STORE_BINDING_TABLE
 }
 
 /// Refuses a relational store holding rows in a table the migration would not move. The
@@ -96,7 +104,7 @@ pub(super) fn check_source_tables(rel_path: &Path) -> Result<(), CodedError> {
         let is_index = virtual_tables
             .iter()
             .any(|vt| name == vt || name.starts_with(&format!("{vt}_")));
-        let moved = core.contains(&name.as_str()) && copies_table(name);
+        let moved = core.contains(&name.as_str()) && migrates_table(name);
         if is_index || moved || name == SCHEMA_LEDGER_TABLE {
             continue;
         }
@@ -333,7 +341,7 @@ mod tests {
         );
         for table in tables {
             assert!(
-                copies_table(table),
+                migrates_table(table),
                 "core table `{table}` has no migration copier"
             );
         }

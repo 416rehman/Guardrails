@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_proto::api::operator as operator_rpc;
+use grdr_proto::api::operator_organisation;
 use grdr_proto::canonical::{
     bootstrap,
     common_types::{
@@ -134,6 +135,7 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
     for entry in ALL_METHODS
         .iter()
         .chain(SURFACES_AND_OPERATOR_METHODS.iter())
+        .chain(operator_organisation::METHODS.iter())
     {
         let prev = rust_methods.insert((entry.service, entry.method), entry);
         ensure(
@@ -148,7 +150,9 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
             continue;
         }
         for svc in &file.services {
-            if file.package == "grdr.operator.v1alpha1" && svc.name != "OperatorService" {
+            if file.package == "grdr.operator.v1alpha1"
+                && !matches!(svc.name.as_str(), "OperatorService" | "OrganisationService")
+            {
                 continue;
             }
             let svc_fqn = format!("{}.{}", file.package, svc.name);
@@ -818,6 +822,66 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.operator.v1alpha1.ListOperatorAuditResponse",
             operator::ListOperatorAuditResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.OrganisationRecord",
+            operator_organisation::OrganisationRecord::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.CreateOrganisationRequest",
+            operator_organisation::CreateOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.CreateOrganisationResponse",
+            operator_organisation::CreateOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOrganisationRequest",
+            operator_organisation::GetOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOrganisationResponse",
+            operator_organisation::GetOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationsRequest",
+            operator_organisation::ListOrganisationsRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationsResponse",
+            operator_organisation::ListOrganisationsResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.SuspendOrganisationRequest",
+            operator_organisation::SuspendOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.SuspendOrganisationResponse",
+            operator_organisation::SuspendOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.DeleteOrganisationRequest",
+            operator_organisation::DeleteOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.DeleteOrganisationResponse",
+            operator_organisation::DeleteOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ResumeOrganisationRequest",
+            operator_organisation::ResumeOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ResumeOrganisationResponse",
+            operator_organisation::ResumeOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.CancelOrganisationDeletionRequest",
+            operator_organisation::CancelOrganisationDeletionRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.CancelOrganisationDeletionResponse",
+            operator_organisation::CancelOrganisationDeletionResponse::KNOWN_TAGS,
         ),
         (
             "grdr.operator.v1alpha1.GetDeploymentHealthRequest",

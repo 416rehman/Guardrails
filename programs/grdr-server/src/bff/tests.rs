@@ -35,7 +35,7 @@ fn realm(app: &AppState, plane: AuthPlane, host: &str) -> Arc<Bff> {
 fn console_account(id: &str) -> Account {
     Account {
         id: id.into(),
-        tenant: DEFAULT_TENANT.into(),
+        tenant: crate::store::organisation_tests::FIXTURE_ID.into(),
         scopes: vec!["overview:read".into(), "activity:read".into()],
     }
 }
@@ -557,14 +557,14 @@ async fn live_events_apply_tenant_and_scope_before_serializing() {
         None,
     );
     app.emit_live(
-        DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         "audit:read",
         "audit",
         "outside-scope".into(),
         None,
     );
     app.emit_live(
-        DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         "activity:read",
         "activity",
         "allowed-event".into(),
@@ -1341,7 +1341,7 @@ mod security_audit_e2e {
     async fn cedar_person_proof_age_and_cli_bearer_step_up_work_with_operator_bff() {
         let step_up_ctx = AuthContext {
             principal_id: "op_cli".into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Operator,
             scopes: vec!["operator:write".into()],
             confirmation: ConfirmAssertion::StepUpVerified,
@@ -1361,18 +1361,18 @@ mod security_audit_e2e {
         let cli_kp = SigningKeypair::from_seed(sha256_digest(b"operator-cli-step-up"));
         let cli_auth = AuthContext {
             principal_id: "op_cli".into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Operator,
             scopes: vec!["operator:read".into(), "operator:write".into()],
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
-        let challenge = issue_challenge(&app.kv, 60, &cli_auth).unwrap();
+        let challenge = issue_challenge(&app.operator_plane.kv, 60, &cli_auth).unwrap();
         let mut principals = BTreeMap::new();
         principals.insert(
             "cli-op-token".into(),
             PrincipalIdentity {
                 principal_id: "op_cli".into(),
-                tenant_id: DEFAULT_TENANT.into(),
+                tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
                 plane: AuthPlane::Operator,
                 scopes: vec!["operator:read".into(), "operator:write".into()],
                 assurance: ConfirmAssertion::ConfirmedIntent,
@@ -1812,7 +1812,7 @@ mod security_audit_e2e {
             "sub-empty".into(),
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec![],
             },
         )]);
@@ -1821,17 +1821,17 @@ mod security_audit_e2e {
         for bad_console in [
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["".into()],
             },
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["policy:*".into()],
             },
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["policy: read".into()],
             },
         ] {
@@ -1842,7 +1842,7 @@ mod security_audit_e2e {
             "sub-admin".into(),
             Account {
                 id: crate::auth::CONSOLE_ADMIN_ID.to_ascii_uppercase(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 scopes: vec!["overview:read".into()],
             },
         )]);

@@ -177,6 +177,7 @@ impl EmbeddedStorage {
             .put_kv(&self.org_ctx, QUARANTINE, &digest, &encoded)?;
         if !findings.iter().any(|finding| finding.id == finding_id) {
             let finding = Finding {
+                organisation: None,
                 id: finding_id,
                 session_id: String::new(),
                 device_id: String::new(),

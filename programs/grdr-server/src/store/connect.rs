@@ -115,6 +115,7 @@ impl AppState {
         let mut guard = self.inner.write().await;
         self.issue_deployment_credential(&key, &plaintext_token)?;
         let entry = AuditEntry {
+            organisation: None,
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.created".into(),
             actor: "console-operator".into(),
@@ -142,6 +143,7 @@ impl AppState {
         let (updated, previous_status) = self.revoke_deployment_credential(id)?;
 
         let entry = AuditEntry {
+            organisation: None,
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.revoked".into(),
             actor: "console-operator".into(),
@@ -234,6 +236,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "integration.readiness.checked".into(),
                 actor: "console-operator".into(),
@@ -242,7 +245,7 @@ impl AppState {
                 timestamp: now,
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(updated)
     }
 }

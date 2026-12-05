@@ -65,6 +65,18 @@ impl AppState {
             ));
         }
         let mut guard = self.inner.write().await;
+        let organisation = self.organisation_directory.get(self.org_id())?;
+        if !organisation.is_some_and(|org| match org.state {
+            crate::store::organisation::OrganisationState::Active => true,
+            crate::store::organisation::OrganisationState::Suspended => {
+                endpoint.enrol_token.is_none()
+            }
+            _ => false,
+        }) {
+            return Err(forbidden(
+                "This organisation cannot accept device enrolment or check-in in its current state.",
+            ));
+        }
         let previous = match &self.storage {
             Some(storage) => storage.inventory_device(&device_id)?,
             None => guard
@@ -131,6 +143,7 @@ impl AppState {
             let code_now = device.last_refusal.as_ref().map(|r| r.code.as_str());
             if let Some(code) = code_now.filter(|_| code_now != code_before) {
                 audit.push(AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "device.checkin_refused".into(),
@@ -143,6 +156,7 @@ impl AppState {
                 audit.insert(
                     0,
                     AuditEntry {
+                        organisation: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: if previous.is_some() {
@@ -204,7 +218,7 @@ impl AppState {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             "inventory:read",
             "inventory.device",
             format!(

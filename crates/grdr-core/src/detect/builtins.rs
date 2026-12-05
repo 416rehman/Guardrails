@@ -291,6 +291,7 @@ pub(super) fn emit_builtin_finding(
     }
     out.dedup_keys.push(dedup_key.clone());
     out.findings.push(Finding {
+        organisation: None,
         id: format!("fnd_{}", dedup_key.get(..24).unwrap_or(&dedup_key)),
         session_id: ev.session_id.to_owned(),
         device_id: ev.device_id.to_owned(),

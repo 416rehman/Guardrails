@@ -10,6 +10,8 @@ mod export_scan;
 mod fence;
 mod flush;
 mod fuse_filter;
+mod key_slot;
+mod local_kek;
 mod manifest_verify;
 mod parquet_codec;
 mod parquet_modular;
@@ -26,7 +28,9 @@ mod store;
 mod thrift_compact;
 
 pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
+pub use local_kek::LocalLakeKek;
 pub use rebuild::LakeRebuildResult;
+pub use retention::catalogue_active_hold_ids;
 pub use store::LakeStore;
 
 #[cfg(test)]
@@ -288,7 +292,7 @@ mod tests {
             .unwrap()
             .to_string();
         let (_, arch_dek) =
-            crate::crypto::derive_segment_dek(reopened.org_kek(), &org, "archive", &day_dir);
+            crate::crypto::derive_segment_dek(&reopened.org_kek(), &org, "archive", &day_dir);
         let decrypted_arch = crate::crypto::open_envelope(
             &arch_dek,
             crate::crypto::archive_seal_domain(),

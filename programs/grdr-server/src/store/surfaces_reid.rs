@@ -67,7 +67,7 @@ impl AppState {
             format!("Requested two-approver re-identification for {pseudonym}"),
             rec.request_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(reid_to_proto(&rec))
     }
 
@@ -190,7 +190,7 @@ impl AppState {
             ),
             updated_rec.request_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(reid_to_proto(&updated_rec))
     }
 }

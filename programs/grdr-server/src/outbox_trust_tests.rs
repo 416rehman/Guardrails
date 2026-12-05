@@ -7,7 +7,6 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
 use grdr_integrations::manifest::SecretRef;
-use grdr_ports::OrgId;
 use tokio::net::TcpListener;
 
 use super::OutboxWorker;
@@ -122,7 +121,7 @@ async fn dead_letters_follow_only_an_unchanged_route() {
     let addr = reject_server().await;
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_requeue").expect("org");
+    let org = state.org_id().clone();
     let url = format!("http://{addr}/hook");
     worker
         .register_local_destination(&org, webhook(url.clone(), false))
@@ -165,7 +164,7 @@ async fn dead_letters_follow_only_an_unchanged_route() {
 async fn unprovisioned_secret_defers_without_burning_attempts_or_dead_lettering() {
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_secret").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_local_destination(
             &org,
@@ -208,7 +207,7 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
     let mut state = AppState::init(StorageBackend::Memory, true).expect("state");
     state.ephemeral_outbox = true;
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_mismatch").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_local_destination(
             &org,
@@ -231,7 +230,7 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
         .expect("register");
     let mut auth = AuthContext {
         principal_id: "op-admin".to_owned(),
-        tenant_id: "org_mismatch".to_owned(),
+        tenant_id: org.to_string(),
         plane: AuthPlane::Operator,
         scopes: vec!["*".to_owned()],
         confirmation: ConfirmAssertion::ConfirmedIntent,
@@ -301,7 +300,7 @@ async fn queued_items_are_held_when_the_route_changes_before_delivery() {
 
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_pinned").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_local_destination(&org, webhook(format!("http://{addr}/old-route"), false))
         .expect("route A");

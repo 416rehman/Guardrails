@@ -7,10 +7,47 @@ use grdr_ports::{
 };
 
 const CORE_TABLES_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS organisation (
+    organisation_id TEXT PRIMARY KEY,
+    initial INTEGER UNIQUE CHECK (initial = 1),
+    record TEXT NOT NULL
+);
+
+DO $org_acl$
+DECLARE
+    acl record;
+    grantee_sql text;
+BEGIN
+    FOR acl IN
+        SELECT DISTINCT grants.grantee, grants.privilege_type
+        FROM pg_class AS tbl CROSS JOIN LATERAL aclexplode(tbl.relacl) AS grants
+        WHERE tbl.relnamespace = to_regnamespace(current_schema())
+          AND tbl.relname = 'organisation'
+          AND tbl.relkind = 'r'
+          AND grants.grantee <> tbl.relowner
+    LOOP
+        grantee_sql := CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+                            ELSE quote_ident(pg_get_userbyid(acl.grantee)) END;
+        EXECUTE format('REVOKE %s ON TABLE organisation FROM %s', acl.privilege_type, grantee_sql);
+    END LOOP;
+END $org_acl$;
+
 CREATE TABLE IF NOT EXISTS delegation_snapshot (
-    snapshot_id TEXT NOT NULL,
     organisation_id TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, organisation_id)
+    snapshot_id TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, snapshot_id)
+);
+
+ALTER TABLE delegation_snapshot ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delegation_snapshot FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS delegation_snapshot_read_scope ON delegation_snapshot;
+CREATE POLICY delegation_snapshot_read_scope ON delegation_snapshot FOR SELECT USING (
+    snapshot_id = NULLIF(current_setting('grdr.orgset', true), '')
+    AND organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
+);
+DROP POLICY IF EXISTS delegation_snapshot_delete_scope ON delegation_snapshot;
+CREATE POLICY delegation_snapshot_delete_scope ON delegation_snapshot FOR DELETE USING (
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 
 CREATE TABLE IF NOT EXISTS device (
@@ -86,7 +123,7 @@ ALTER TABLE device ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS device_tenant_select_rls ON device;
 CREATE POLICY device_tenant_select_rls ON device FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
         AND organisation_id IN (
@@ -97,21 +134,21 @@ CREATE POLICY device_tenant_select_rls ON device FOR SELECT USING (
 );
 DROP POLICY IF EXISTS device_tenant_insert_rls ON device;
 CREATE POLICY device_tenant_insert_rls ON device FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS device_tenant_update_rls ON device;
 CREATE POLICY device_tenant_update_rls ON device FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS device_tenant_delete_rls ON device;
 CREATE POLICY device_tenant_delete_rls ON device FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 
 ALTER TABLE session_summary ENABLE ROW LEVEL SECURITY;
 ALTER TABLE session_summary FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS session_summary_tenant_select_rls ON session_summary;
 CREATE POLICY session_summary_tenant_select_rls ON session_summary FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
         AND organisation_id IN (
@@ -122,21 +159,21 @@ CREATE POLICY session_summary_tenant_select_rls ON session_summary FOR SELECT US
 );
 DROP POLICY IF EXISTS session_summary_tenant_insert_rls ON session_summary;
 CREATE POLICY session_summary_tenant_insert_rls ON session_summary FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS session_summary_tenant_update_rls ON session_summary;
 CREATE POLICY session_summary_tenant_update_rls ON session_summary FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS session_summary_tenant_delete_rls ON session_summary;
 CREATE POLICY session_summary_tenant_delete_rls ON session_summary FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 
 ALTER TABLE finding ENABLE ROW LEVEL SECURITY;
 ALTER TABLE finding FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS finding_tenant_select_rls ON finding;
 CREATE POLICY finding_tenant_select_rls ON finding FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
         AND organisation_id IN (
@@ -147,21 +184,21 @@ CREATE POLICY finding_tenant_select_rls ON finding FOR SELECT USING (
 );
 DROP POLICY IF EXISTS finding_tenant_insert_rls ON finding;
 CREATE POLICY finding_tenant_insert_rls ON finding FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS finding_tenant_update_rls ON finding;
 CREATE POLICY finding_tenant_update_rls ON finding FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS finding_tenant_delete_rls ON finding;
 CREATE POLICY finding_tenant_delete_rls ON finding FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 
 ALTER TABLE policy_pack ENABLE ROW LEVEL SECURITY;
 ALTER TABLE policy_pack FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS policy_pack_tenant_select_rls ON policy_pack;
 CREATE POLICY policy_pack_tenant_select_rls ON policy_pack FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
         AND organisation_id IN (
@@ -172,21 +209,21 @@ CREATE POLICY policy_pack_tenant_select_rls ON policy_pack FOR SELECT USING (
 );
 DROP POLICY IF EXISTS policy_pack_tenant_insert_rls ON policy_pack;
 CREATE POLICY policy_pack_tenant_insert_rls ON policy_pack FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS policy_pack_tenant_update_rls ON policy_pack;
 CREATE POLICY policy_pack_tenant_update_rls ON policy_pack FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS policy_pack_tenant_delete_rls ON policy_pack;
 CREATE POLICY policy_pack_tenant_delete_rls ON policy_pack FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 
 ALTER TABLE user_profile ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_profile FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS user_profile_tenant_select_rls ON user_profile;
 CREATE POLICY user_profile_tenant_select_rls ON user_profile FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
         AND organisation_id IN (
@@ -197,21 +234,21 @@ CREATE POLICY user_profile_tenant_select_rls ON user_profile FOR SELECT USING (
 );
 DROP POLICY IF EXISTS user_profile_tenant_insert_rls ON user_profile;
 CREATE POLICY user_profile_tenant_insert_rls ON user_profile FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS user_profile_tenant_update_rls ON user_profile;
 CREATE POLICY user_profile_tenant_update_rls ON user_profile FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS user_profile_tenant_delete_rls ON user_profile;
 CREATE POLICY user_profile_tenant_delete_rls ON user_profile FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 
 ALTER TABLE tenant_kv ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenant_kv FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_kv_tenant_select_rls ON tenant_kv;
 CREATE POLICY tenant_kv_tenant_select_rls ON tenant_kv FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
         AND organisation_id IN (
@@ -222,15 +259,15 @@ CREATE POLICY tenant_kv_tenant_select_rls ON tenant_kv FOR SELECT USING (
 );
 DROP POLICY IF EXISTS tenant_kv_tenant_insert_rls ON tenant_kv;
 CREATE POLICY tenant_kv_tenant_insert_rls ON tenant_kv FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS tenant_kv_tenant_update_rls ON tenant_kv;
 CREATE POLICY tenant_kv_tenant_update_rls ON tenant_kv FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS tenant_kv_tenant_delete_rls ON tenant_kv;
 CREATE POLICY tenant_kv_tenant_delete_rls ON tenant_kv FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 "#;
 
 const ENTITY_SEARCH_SQL: &str = r#"
@@ -251,7 +288,7 @@ ALTER TABLE entity_search_index ENABLE ROW LEVEL SECURITY;
 ALTER TABLE entity_search_index FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS entity_search_tenant_select_rls ON entity_search_index;
 CREATE POLICY entity_search_tenant_select_rls ON entity_search_index FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
         AND organisation_id IN (
@@ -262,15 +299,15 @@ CREATE POLICY entity_search_tenant_select_rls ON entity_search_index FOR SELECT 
 );
 DROP POLICY IF EXISTS entity_search_tenant_insert_rls ON entity_search_index;
 CREATE POLICY entity_search_tenant_insert_rls ON entity_search_index FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS entity_search_tenant_update_rls ON entity_search_index;
 CREATE POLICY entity_search_tenant_update_rls ON entity_search_index FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS entity_search_tenant_delete_rls ON entity_search_index;
 CREATE POLICY entity_search_tenant_delete_rls ON entity_search_index FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 "#;
 
 const OFFLINE_JOBS_AND_OUTBOX_SQL: &str =

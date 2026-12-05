@@ -21,7 +21,7 @@ async fn three_findings_behind_a_full_queue(
     for id in ["fnd_1", "fnd_2", "fnd_3"] {
         let mut guard = state.inner.write().await;
         guard.findings.insert(0, finding(id, FindingSeverity::High));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
 }
 
@@ -64,7 +64,7 @@ async fn a_failed_prune_or_a_crash_before_the_cursor_moves_never_loses_the_gap()
     for id in ["fnd_4", "fnd_5", "fnd_6"] {
         let mut guard = state.inner.write().await;
         guard.findings.insert(0, finding(id, FindingSeverity::High));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     let before = worker.store.feed_cursor(&org, "siem").expect("cursor");
     let dispatcher = Dispatcher {
@@ -121,7 +121,7 @@ async fn a_record_that_can_never_be_sent_is_set_aside_and_does_not_stall_the_des
         guard
             .findings
             .insert(0, finding("fnd_good", FindingSeverity::High));
-        state.persist_store(&guard).expect("persist");
+        state.persist_store(&mut guard).expect("persist");
     }
     state.feed.flush(&state).await;
     worker.drain_once().await.expect("drain");

@@ -13,7 +13,6 @@ use jiff::Timestamp;
 use super::decision_state::trim_retained;
 use super::surfaces_holds::push_compliance_audit;
 use super::{AppState, MAX_RETAINED_EVENTS};
-use crate::auth::DEFAULT_TENANT;
 
 const OBSERVED_TITLE_PREFIX: &str = "Observed: ";
 
@@ -81,7 +80,7 @@ impl AppState {
             }
             if taken > 0 {
                 trim_retained(&mut guard);
-                self.persist_store(&guard)?;
+                self.persist_store(&mut guard)?;
             }
             recorded = recorded.saturating_add(taken);
         }
@@ -97,7 +96,7 @@ impl AppState {
         records_added: usize,
         last_error: Option<&str>,
     ) {
-        if organisation_id != DEFAULT_TENANT {
+        if organisation_id != self.org_id().as_str() {
             return;
         }
         let mut guard = self.inner.write().await;
@@ -138,7 +137,7 @@ impl AppState {
             summary,
             source_id.to_owned(),
         );
-        self.persist_store(&guard)
+        self.persist_store(&mut guard)
     }
 }
 

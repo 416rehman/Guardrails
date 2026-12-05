@@ -185,6 +185,7 @@ pub async fn apply_packs_to_store(
     store.audit.insert(
         0,
         AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: "policy.gitops.applied".into(),
@@ -193,7 +194,7 @@ pub async fn apply_packs_to_store(
             target: "policy".into(),
         },
     );
-    if let Err(err) = app_state.persist_store(&store) {
+    if let Err(err) = app_state.persist_store(&mut store) {
         store.packs = previous_packs;
         store.findings = previous_findings;
         store.audit = previous_audit;
@@ -218,6 +219,7 @@ pub async fn append_audit_entry(
     store.audit.insert(
         0,
         AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: kind.to_owned(),
@@ -226,7 +228,7 @@ pub async fn append_audit_entry(
             target: "policy".into(),
         },
     );
-    if let Err(err) = app_state.persist_store(&store) {
+    if let Err(err) = app_state.persist_store(&mut store) {
         store.audit = previous;
         return Err(ApiError::from_coded(err));
     }

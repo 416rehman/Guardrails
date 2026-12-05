@@ -22,7 +22,7 @@ use grdr_proto::api::policy::{
 use grdr_proto::common::CollectionKind;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -47,11 +47,11 @@ pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -
 }
 
 pub async fn create_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
         state,
         request,
-        |state, req: CreateRuleRequest| async move {
+        |state, _auth, req: CreateRuleRequest| async move {
             let mode = proto_to_mode(req.mode).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -106,11 +106,11 @@ pub async fn create_rule(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
         state,
         request,
-        |state, req: UpdateRuleRequest| async move {
+        |state, _auth, req: UpdateRuleRequest| async move {
             let matcher = req
                 .matcher
                 .map(proto_to_rule_match)
@@ -137,7 +137,8 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
                         actor: req.actor,
                     },
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -152,12 +153,15 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn delete_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
         state,
         request,
-        |state, req: DeleteRuleRequest| async move {
-            state.delete_rule(&req.id).await?;
+        |state, _auth, req: DeleteRuleRequest| async move {
+            state
+                .delete_rule(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((DeleteRuleResponse {}, None))
@@ -167,11 +171,11 @@ pub async fn delete_rule(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
         state,
         request,
-        |state, req: UpdateRuleModeRequest| async move {
+        |state, _auth, req: UpdateRuleModeRequest| async move {
             let mode = proto_to_mode(req.mode).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -189,7 +193,8 @@ pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Bo
                         replay_confirmed: req.replay_confirmed,
                     },
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -204,11 +209,11 @@ pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Bo
 }
 
 pub async fn replay_rule(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
         state,
         request,
-        |state, req: ReplayRuleRequest| async move {
+        |state, _auth, req: ReplayRuleRequest| async move {
             let candidate_mode = proto_to_mode(req.candidate_mode).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -217,7 +222,10 @@ pub async fn replay_rule(State(state): State<AppState>, request: Request<Body>) 
                     "Supply Off, Watch, Ask, or Block.",
                 )
             })?;
-            let summary = state.replay_rule(&req.id, candidate_mode).await?;
+            let summary = state
+                .replay_rule(&req.id, candidate_mode)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             Ok((
                 ReplayRuleResponse {
                     summary: Some(replay_to_proto(&summary)),
@@ -266,11 +274,11 @@ pub async fn update_browser_policy(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
         state,
         request,
-        |state, req: UpdateBrowserPolicyRequest| async move {
+        |state, _auth, req: UpdateBrowserPolicyRequest| async move {
             let updated = state
                 .update_browser_policy(
                     &req.id,
@@ -281,7 +289,8 @@ pub async fn update_browser_policy(
                         managed_extension_only: req.managed_extension_only,
                     },
                 )
-                .await?;
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             state.bump_revision(CollectionKind::BrowserPolicies);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((

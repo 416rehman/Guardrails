@@ -206,7 +206,7 @@ impl Bff {
     }
 
     pub(super) fn flow_lifetime(&self) -> u64 {
-        self.app.limits.server.rest.console_launch_secs
+        self.limits.server.rest.console_launch_secs
     }
 }
 
@@ -229,8 +229,8 @@ pub(super) async fn limit_ceremony_requests(
             .check(bff.realm, &bucket, TrafficClass::Critical)
             .await;
         if !decision.allowed {
-            let window = i64::try_from(bff.app.limits.server.rest.rate_limit_window_secs)
-                .unwrap_or(i64::MAX);
+            let window =
+                i64::try_from(bff.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
             return private_response(rate_limited_response(&decision, window));
         }
     }

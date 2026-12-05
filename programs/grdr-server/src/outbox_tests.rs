@@ -29,13 +29,14 @@ async fn local_evidence_excludes_records_owned_by_another_organisation() {
     let state = AppState::init(StorageBackend::Memory, true).expect("seeded store");
     let mut data = state.inner.write().await;
     let foreign = OrgId::new("org-foreign").expect("foreign org");
-    let local = OrgId::new(crate::auth::DEFAULT_TENANT).expect("local org");
+    let local = OrgId::new(crate::store::organisation_tests::FIXTURE_ID).expect("local org");
     let device = data.devices.first().expect("seeded device").id.clone();
     data.respond
         .device_orgs
         .insert(device.clone(), foreign.to_string());
 
-    let local_data = super::super::tenant_evidence(&data, &SingleCtx::new(local), true);
+    let local_data =
+        super::super::tenant_evidence(&data, &SingleCtx::new(local.clone()), &local, true);
     assert!(
         !local_data
             .devices
@@ -49,7 +50,7 @@ async fn local_evidence_excludes_records_owned_by_another_organisation() {
             .any(|receipt| receipt.device_id == device)
     );
 
-    let foreign_data = super::super::tenant_evidence(&data, &SingleCtx::new(foreign), true);
+    let foreign_data = super::super::tenant_evidence(&data, &SingleCtx::new(foreign), &local, true);
     assert_eq!(foreign_data.devices.len(), 1);
     assert_eq!(
         foreign_data.devices.first().expect("owned device").id,
@@ -103,10 +104,10 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
 
     let mut state = AppState::init(StorageBackend::Memory, true).expect("init state");
     state.ephemeral_outbox = true;
-    let org_id = OrgId::new("org_default").expect("org");
+    let org_id = state.org_id().clone();
     let auth = AuthContext {
         principal_id: "console-admin".to_owned(),
-        tenant_id: "org_default".to_owned(),
+        tenant_id: org_id.to_string(),
         plane: AuthPlane::Console,
         scopes: vec!["*".to_owned()],
         confirmation: ConfirmAssertion::ConfirmedIntent,
@@ -459,7 +460,7 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
 
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_mem_retry").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_local_destination(
             &org,

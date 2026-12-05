@@ -151,8 +151,8 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS tenant_write ON %I', relation_name);
         EXECUTE format($policy$
             CREATE POLICY tenant_write ON %I
-            USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-            WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
+            USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+            WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
         $policy$, relation_name);
     END LOOP;
 END $rls$;

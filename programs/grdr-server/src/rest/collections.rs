@@ -69,7 +69,12 @@ pub(crate) fn with_etag(mut resp: Response, rev: &grdr_proto::common::RevisionMe
 }
 
 pub async fn get_health(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let rev = revision_for_ctx(&state, &default_sys_auth(), CollectionKind::Packs, "health");
+    let rev = revision_for_ctx(
+        &state,
+        &default_sys_auth(&state),
+        CollectionKind::Packs,
+        "health",
+    );
     if let Some(not_mod) = etag_not_modified(&headers, &rev) {
         return not_mod;
     }
@@ -114,7 +119,7 @@ pub async fn list_devices(
     headers: HeaderMap,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let items = state.inner.read().await.devices.clone();
@@ -161,7 +166,7 @@ pub async fn list_agents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let guard = state.inner.read().await;
@@ -219,7 +224,7 @@ pub async fn list_mcp_servers(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let guard = state.inner.read().await;
@@ -277,7 +282,7 @@ pub async fn list_artifacts(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
     let rows = state.artifacts().await;
@@ -372,10 +377,10 @@ pub async fn get_session(
     }
 }
 
-fn default_sys_auth() -> AuthContext {
+fn default_sys_auth(state: &AppState) -> AuthContext {
     AuthContext {
         principal_id: "public".into(),
-        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        tenant_id: state.org_id().to_string(),
         plane: crate::auth::AuthPlane::Console,
         scopes: Vec::new(),
         confirmation: crate::auth::ConfirmAssertion::None,

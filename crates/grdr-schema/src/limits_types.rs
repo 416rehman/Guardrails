@@ -467,6 +467,7 @@ pub struct ServerTenancyLimits {
     pub copy_life_days: u32,
     pub pitr_window_days: u32,
     pub erasure_cancel_window_days: u32,
+    pub deletion_cancel_window_days: u32,
     pub payment_retry_days: u32,
     pub suspended_grace_days: u32,
     pub free_inactive_days: u32,

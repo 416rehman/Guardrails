@@ -10,7 +10,7 @@ use grdr_bus_log::SqliteLogBus;
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_jobs::SqliteJobJournal;
 use grdr_model::{CodedError, error::CODE_STORE_IO};
-use grdr_ports::{JobPort, SchemaApply};
+use grdr_ports::{JobPort, OrgId, SchemaApply};
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
@@ -63,18 +63,24 @@ fn migration_stdin_config_err() -> CodedError {
 }
 
 impl EmbeddedStorage {
-    pub(crate) fn open(dir: &Path) -> Result<Self, CodedError> {
+    pub(crate) fn open(dir: &Path, org: &OrgId) -> Result<Self, CodedError> {
         let lease = LeaseConfig::exclusive(&limits()?);
-        Self::open_embedded(dir, lease)
+        Self::open_embedded(dir, org, lease)
     }
 
     /// The embedded store with its own lease settings; the directory lock makes this the
     /// only process on `dir`.
-    pub(super) fn open_embedded(dir: &Path, lease: LeaseConfig) -> Result<Self, CodedError> {
+    pub(super) fn open_embedded(
+        dir: &Path,
+        org: &OrgId,
+        lease: LeaseConfig,
+    ) -> Result<Self, CodedError> {
         let dir_lock = DirLock::acquire(dir)?;
-        let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
+        let store = SqliteRelationalStore::open(
             &dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
-        )?);
+        )?;
+        store.bind_organisation(org)?;
+        let relational = ServerRelational::Sqlite(store);
         let bus = ServerBus::Log(SqliteLogBus::open(
             &dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -91,6 +97,7 @@ impl EmbeddedStorage {
                 jobs,
             },
             lease,
+            org,
         )
     }
 
@@ -98,6 +105,7 @@ impl EmbeddedStorage {
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        org: &OrgId,
         ca_pem: Option<&str>,
     ) -> Result<Self, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
@@ -115,6 +123,7 @@ impl EmbeddedStorage {
                 jobs,
             },
             LeaseConfig::shared(&limits()?),
+            org,
         )
     }
 
@@ -123,6 +132,7 @@ impl EmbeddedStorage {
         object_store_dir: &Path,
         postgres_dsn: &str,
         nats_url: &str,
+        org: &OrgId,
         ca_pem: Option<&str>,
         bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
@@ -140,6 +150,7 @@ impl EmbeddedStorage {
                 jobs,
             },
             LeaseConfig::shared(&limits()?),
+            org,
         )
     }
 
@@ -147,6 +158,7 @@ impl EmbeddedStorage {
     #[cfg(test)]
     pub(crate) fn open_on_jobs(
         state_dir: &Path,
+        org: &OrgId,
         jobs: Arc<dyn JobPort + Send + Sync>,
         lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
@@ -167,6 +179,7 @@ impl EmbeddedStorage {
                 jobs,
             },
             lease,
+            org,
         )
     }
 }
@@ -178,6 +191,7 @@ fn connect_cluster_database(
     ca_pem: Option<&str>,
 ) -> Result<(ServerRelational, Arc<dyn JobPort + Send + Sync>), CodedError> {
     let store = ServerRelational::connect_postgres_store(postgres_dsn, ca_pem)?;
+    store.verify_tenant_role()?;
     let jobs: Arc<dyn JobPort + Send + Sync> = store.clone();
     Ok((ServerRelational::Postgres(store), jobs))
 }

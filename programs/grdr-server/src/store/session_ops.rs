@@ -25,6 +25,7 @@ use super::decision_state::{
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
 use super::integrity::server_keys;
+use super::organisation::OrganisationState;
 use super::users;
 use crate::device_auth::EndpointRequest;
 
@@ -32,6 +33,7 @@ impl AppState {
     pub async fn evaluate_and_record(
         &self,
         input: DecideInput,
+        principal: &str,
     ) -> Result<DecisionReceipt, CodedError> {
         if input.target.trim().is_empty() {
             return Err(CodedError::new(
@@ -52,6 +54,14 @@ impl AppState {
 
         let receipt = {
             let mut guard = self.inner.write().await;
+            let organisation = self.organisation_directory.get(self.org_id())?;
+            if !organisation.is_some_and(|org| org.state == OrganisationState::Active) {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_POLICY_DENIED,
+                    "This organisation cannot evaluate new mutations in its current state.",
+                    "Check the organisation's lifecycle state.",
+                ));
+            }
             let mut sess_state = session::replay_session_states(&guard.attempts, &guard.receipts)
                 .remove(&attempt.session_id)
                 .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
@@ -76,13 +86,19 @@ impl AppState {
             if let Some(storage) = &self.storage {
                 storage.record_decision_audit(&self.signing_key, &receipt)?;
             }
-            record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
-            self.persist_store(&guard)?;
+            record_attempt_and_receipt(
+                &mut guard,
+                attempt.clone(),
+                receipt.clone(),
+                now,
+                principal,
+            );
+            self.persist_store(&mut guard)?;
             receipt
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             "activity:read",
             "session.verdict",
             format!(
@@ -110,6 +126,18 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
+            let organisation = self.organisation_directory.get(self.org_id())?;
+            if !organisation.is_some_and(|org| match org.state {
+                OrganisationState::Active => true,
+                OrganisationState::Suspended => batch.attempts.is_empty(),
+                _ => false,
+            }) {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_POLICY_DENIED,
+                    "This organisation is currently refusing this telemetry batch.",
+                    "Retain the batch on the endpoint until intake resumes.",
+                ));
+            }
             let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             let device_id = endpoint.proof.device_id.as_str();
             if batch.device_id != device_id
@@ -264,6 +292,8 @@ impl AppState {
                     staged.approvals.insert(
                         0,
                         ApprovalRequest {
+                            organisation: None,
+                            requested_by: Some(device_id.into()),
                             id: format!("apr_{}", Uuid::now_v7().simple()),
                             receipt_id: receipt.receipt_id.clone(),
                             session_id: receipt.session_id.clone(),
@@ -298,6 +328,7 @@ impl AppState {
                     storage.claim_store_writer()?;
                 }
                 trim_retained(&mut staged);
+                staged.bind_organisation(self.org_id())?;
                 staged_dedup.commit(self)?;
                 if let Err(err) = self.persist_store_snapshot(&staged) {
                     self.rollback_ingest_store(&guard, &staged, &staged_dedup);
@@ -316,7 +347,7 @@ impl AppState {
 
         if committed_records > 0 {
             self.emit_live(
-                crate::auth::DEFAULT_TENANT,
+                self.org_id().as_str(),
                 "activity:read",
                 "uplink.batch",
                 format!("Ingested {committed_records} endpoint trace record(s)"),
@@ -342,14 +373,14 @@ impl AppState {
     pub async fn incidents(&self) -> Vec<Incident> {
         let guard = self.inner.read().await;
         let states = session::replay_session_states(&guard.attempts, &guard.receipts);
-        detect::correlate_incidents(&guard.findings, &states)
+        detect::correlate_incidents(self.org_id().as_str(), &guard.findings, &states)
     }
 
     pub async fn list_approvals(&self) -> Vec<ApprovalRequest> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         if expire_pending_approvals(&mut guard.approvals, now) {
-            let _ = self.persist_store(&guard);
+            let _ = self.persist_store(&mut guard);
         }
         guard.approvals.clone()
     }

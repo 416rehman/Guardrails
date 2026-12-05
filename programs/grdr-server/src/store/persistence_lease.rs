@@ -17,10 +17,9 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{FencingToken, JobPort, LeaseAcquireOutcome, LeaseState};
 
-use super::{EVENTS_STREAM, STORE_CONSUMER_GROUP, ServerBus};
+use super::{STORE_CONSUMER_GROUP, ServerBus};
 
 pub(crate) const CODE_STORE_WRITER_STANDBY: &str = "GRDR-STORE-0005";
-const STORE_LEASE_NAME: &str = grdr_server_config::state_layout::EVENT_STORE_LEASE;
 const REPLICA_NAME_VARS: [&str; 2] = ["HOSTNAME", "COMPUTERNAME"];
 const REPLICA_NAME_MAX: usize = 63;
 
@@ -45,10 +44,17 @@ pub(crate) struct LeaseConfig {
     pub(crate) renew: Duration,
 }
 
+/// Which lease one organisation's store writes under, and the event stream it consumes.
+pub(super) struct LeaseScope {
+    pub(super) name: String,
+    pub(super) stream: String,
+}
+
 pub(super) struct WriterLease {
     jobs: Arc<dyn JobPort + Send + Sync>,
     bus: Arc<ServerBus>,
     config: LeaseConfig,
+    scope: LeaseScope,
     state: Mutex<StoreWriter>,
     stopped: Mutex<bool>,
     wake: Condvar,
@@ -87,10 +93,12 @@ impl WriterLease {
         jobs: Arc<dyn JobPort + Send + Sync>,
         bus: Arc<ServerBus>,
         config: LeaseConfig,
+        scope: LeaseScope,
     ) -> Result<Arc<Self>, CodedError> {
         let lease = Arc::new(Self {
             jobs,
             bus,
+            scope,
             state: Mutex::new(StoreWriter::Standby),
             stopped: Mutex::new(false),
             wake: Condvar::new(),
@@ -124,7 +132,7 @@ impl WriterLease {
         let started = Instant::now();
         let ttl_ms = i64::try_from(self.config.ttl.as_millis()).unwrap_or(i64::MAX);
         let outcome = self.jobs.acquire_lease(
-            STORE_LEASE_NAME,
+            &self.scope.name,
             &self.config.holder,
             Timestamp::now().as_millisecond(),
             ttl_ms,
@@ -149,12 +157,12 @@ impl WriterLease {
             drop(state);
             let _ = self
                 .jobs
-                .release_lease(STORE_LEASE_NAME, &self.config.holder, fence);
+                .release_lease(&self.scope.name, &self.config.holder, fence);
             return Ok(());
         }
         self.bus.subscribe(
             STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
+            &self.scope.stream,
             0,
             &self.config.holder,
             fence,
@@ -203,7 +211,7 @@ impl WriterLease {
             // A failed release only delays the next writer until the lease lapses.
             let _ = self
                 .jobs
-                .release_lease(STORE_LEASE_NAME, &self.config.holder, fence);
+                .release_lease(&self.scope.name, &self.config.holder, fence);
         }
         *state = StoreWriter::Released;
     }

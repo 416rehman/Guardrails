@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use tokio::net::TcpListener;
 
 use super::{Poller, PollerKind, PollerSourceSpec};
-use crate::auth::DEFAULT_TENANT;
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
@@ -69,7 +69,7 @@ async fn serve(app: Router) -> std::net::SocketAddr {
 
 fn source(kind: PollerKind, endpoint_url: String) -> PollerSourceSpec {
     PollerSourceSpec {
-        organisation_id: DEFAULT_TENANT.to_owned(),
+        organisation_id: FIXTURE_ID.to_owned(),
         source_id: "vendor-feed".to_owned(),
         kind,
         endpoint_url,
@@ -88,7 +88,7 @@ async fn allow_loopback(state: &AppState) {
     state
         .apply_egress_declaration(
             vec![(
-                DEFAULT_TENANT,
+                FIXTURE_ID,
                 OrgEgressSettings {
                     allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
                     ..OrgEgressSettings::default()
@@ -103,7 +103,7 @@ async fn allow_loopback(state: &AppState) {
 async fn provision_key(state: &AppState) {
     allow_loopback(state).await;
     let worker = OutboxWorker::for_app_state(state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     worker
         .set_org_secret(&org, "vendor-key", "sk-vendor".to_owned())
         .expect("secret");
@@ -273,24 +273,25 @@ async fn registry_source_audits_only_new_server_versions() {
 #[test]
 fn declared_sources_are_validated_against_the_limits() {
     let limits = &tuning().expect("tuning").integrations;
+    let org = grdr_ports::OrgId::new(FIXTURE_ID).expect("org");
     let ok = r#"[{"organisation_id":"org-default","source_id":"anthropic","kind":"anthropic_compliance",
         "endpoint_url":"https://api.example.test/v1/compliance/activities",
         "secret_ref":{"key":"k","store":"keystore"},"interval_secs":300}]"#;
     assert_eq!(
-        super::declared::parse_sources(ok, limits)
+        super::declared::parse_sources(ok, limits, &org)
             .expect("ok")
             .len(),
         1
     );
 
     let no_secret = ok.replace(r#""secret_ref":{"key":"k","store":"keystore"},"#, "");
-    assert!(super::declared::parse_sources(&no_secret, limits).is_err());
+    assert!(super::declared::parse_sources(&no_secret, limits, &org).is_err());
     let too_fast = ok.replace("300", "1");
-    assert!(super::declared::parse_sources(&too_fast, limits).is_err());
+    assert!(super::declared::parse_sources(&too_fast, limits, &org).is_err());
     let unknown_field = ok.replace("\"interval_secs\"", "\"intervall\":1,\"interval_secs\"");
-    assert!(super::declared::parse_sources(&unknown_field, limits).is_err());
+    assert!(super::declared::parse_sources(&unknown_field, limits, &org).is_err());
     let registry_with_secret = ok.replace("anthropic_compliance", "mcp_registry");
-    assert!(super::declared::parse_sources(&registry_with_secret, limits).is_err());
+    assert!(super::declared::parse_sources(&registry_with_secret, limits, &org).is_err());
 }
 
 const RISKY_PAGE: &str = r#"{"data":[
@@ -383,7 +384,7 @@ async fn a_crash_between_recording_and_saving_the_cursor_adds_nothing_twice() {
     );
 
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     worker
         .store
         .save_cursor(
@@ -404,7 +405,8 @@ async fn a_crash_between_recording_and_saving_the_cursor_adds_nothing_twice() {
 #[test]
 fn only_the_console_tenant_can_own_a_source() {
     let limits = &tuning().expect("tuning").integrations;
+    let org = grdr_ports::OrgId::new(FIXTURE_ID).expect("org");
     let text = r#"[{"organisation_id":"org-other","source_id":"registry","kind":"mcp_registry",
         "endpoint_url":"https://registry.example.test","interval_secs":300}]"#;
-    assert!(super::declared::parse_sources(text, limits).is_err());
+    assert!(super::declared::parse_sources(text, limits, &org).is_err());
 }

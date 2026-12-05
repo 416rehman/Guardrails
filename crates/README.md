@@ -53,7 +53,6 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 | [`grdr-blob`](grdr-blob/), [`grdr-lake`](grdr-lake/), [`grdr-jobs`](grdr-jobs/) | Object storage, the event lake and durable jobs |
 | [`grdr-export`](grdr-export/), [`grdr-integrations`](grdr-integrations/) | Sending data to SIEMs (security log platforms) and other products |
 | [`grdr-comply`](grdr-comply/) | Compliance evidence and privacy documents |
-| [`grdr-saas`](grdr-saas/) | Building blocks for a hosted, multi-cell service |
 | [`grdr-ui-model`](grdr-ui-model/) | The data behind the desktop and tray screens |
 
 ## Tools for contributors

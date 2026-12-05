@@ -192,6 +192,7 @@ impl SigmaDetectionEngine {
         if queued_events > DEFAULT_DETECT_LAG_BACKLOG_EVENTS || lag_ms > DEFAULT_DETECT_LAG_MS {
             out.coverage_gaps.push("detect-lag".into());
             out.findings.push(Finding {
+                organisation: None,
                 id: format!(
                     "fnd_{}",
                     deterministic_id(
@@ -319,6 +320,7 @@ impl SigmaDetectionEngine {
         let rule = &compiled.rule;
         out.dedup_keys.push(dedup_key.to_owned());
         out.findings.push(Finding {
+            organisation: None,
             id: format!("fnd_{}", dedup_key.get(..24).unwrap_or(dedup_key)),
             session_id: ev.session_id.to_owned(),
             device_id: ev.device_id.to_owned(),

@@ -163,7 +163,7 @@ impl AppState {
             status: SuppressionStatus::Active,
         };
         guard.respond.suppressions.push(sup.clone());
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(sup)
     }
 
@@ -183,7 +183,7 @@ impl AppState {
                 expired = expired.saturating_add(1);
             }
         }
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(expired)
     }
 
@@ -215,7 +215,7 @@ impl AppState {
             req.now_sec,
         )?;
         guard.respond.playbook_promotions.insert(key, proof.clone());
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(proof)
     }
 
@@ -290,11 +290,11 @@ impl AppState {
                 .or_insert(req.now_sec);
         }
         upsert_playbook_run(&mut guard.respond.playbook_runs, &journal)?;
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         if apply_blast_radius_drop(&mut journal, &ctx, &mut guard.findings) {
             upsert_playbook_run(&mut guard.respond.playbook_runs, &journal)?;
-            self.persist_store(&guard)?;
+            self.persist_store(&mut guard)?;
             return Ok(journal);
         }
 
@@ -302,14 +302,14 @@ impl AppState {
             match advance_next_pending_step(&mut journal, &ctx)? {
                 StepAdvanceOutcome::Executed(step_idx) => {
                     upsert_playbook_run(&mut guard.respond.playbook_runs, &journal)?;
-                    self.persist_store(&guard)?;
+                    self.persist_store(&mut guard)?;
                     if req.pause_after_step_idx == Some(step_idx) {
                         return Ok(journal);
                     }
                 }
                 StepAdvanceOutcome::PausedForManual | StepAdvanceOutcome::Finished => {
                     upsert_playbook_run(&mut guard.respond.playbook_runs, &journal)?;
-                    self.persist_store(&guard)?;
+                    self.persist_store(&mut guard)?;
                     return Ok(journal);
                 }
             }

@@ -66,6 +66,16 @@ fn test_security_config() -> ServerSecurityConfig {
     sec
 }
 
+fn acme_router() -> (axum::Router, FederationState) {
+    let state = crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme");
+    let federation = FederationState::from_app(state.clone());
+    let mut security = test_security_config();
+    security.api_token = None;
+    let router =
+        routes::build_console_router_with_federation(state, None, security, federation.clone());
+    (router, federation)
+}
+
 async fn send_json(
     app: &axum::Router,
     method: &str,
@@ -634,8 +644,9 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         assert_eq!(st_ssrf_anchor, StatusCode::BAD_REQUEST);
     }
 
+    let (acme, _) = acme_router();
     let (st_reg_acme_inst, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
         Some("acme-admin"),
@@ -652,7 +663,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     let acme_idp_ring =
         TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("acme idp")));
     let (st_acme_anchor, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
         Some("acme-admin"),
@@ -677,7 +688,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         )
         .expect("cross forgery");
     let (st_cross_forge, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/oauth2/token",
         None,
@@ -740,7 +751,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         )
         .expect("acme jag");
     let (st_acme_jag_ok, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/oauth2/token",
         None,
@@ -1080,7 +1091,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         None,
     )
     .await;
-    assert_eq!(st_cross_tenant_read, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross_tenant_read, StatusCode::FORBIDDEN);
 
     {
         state.inner.write().await.privacy.identity_mode = IdentityMode::Pseudonymous;
@@ -1723,9 +1734,12 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         anchors[0]["issuer_url"],
         "https://token.actions.githubusercontent.com"
     );
-    let (status, other) = send_json(&app, "POST", list, Some("acme-admin"), &[], None).await;
+    let (status, _) = send_json(&app, "POST", list, Some("acme-admin"), &[], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (acme, _) = acme_router();
+    let (status, anchors) = send_json(&acme, "POST", list, Some("acme-admin"), &[], None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(other, serde_json::json!([]));
+    assert_eq!(anchors, serde_json::json!([]));
     for (principal, tenant) in [
         ("acme-admin", "org-default"),
         ("ordinary-caller", "org-default"),
@@ -2301,11 +2315,10 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
     use grdr_identity::standards_adapters::{TokenStatusList, TokenStatusListDocument};
 
     let state = AppState::init(StorageBackend::Memory, false).expect("init");
-    let fed = FederationState::from_app(state.clone());
     let sec = test_security_config();
-    let app =
-        routes::build_console_router_with_federation(state.clone(), None, sec.clone(), fed.clone());
+    let app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
     let operator = routes::build_operator_router_with_security(state, None, sec);
+    let (acme_router, fed) = acme_router();
     let now = Timestamp::now().as_second();
     let index = {
         let mut rt = fed.runtime.write().await;
@@ -2327,7 +2340,15 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
     let revoke = "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease";
     let list = "/oauth2/status-list?org_id=org-acme";
     let body = serde_json::json!({"scope":"session", "target_id":"ses-acme"});
-    let (status, _) = send_json(&app, "POST", revoke, Some("acme-admin"), &[], Some(body)).await;
+    let (status, _) = send_json(
+        &acme_router,
+        "POST",
+        revoke,
+        Some("acme-admin"),
+        &[],
+        Some(body),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     for credential in [None, Some("operator-secret")] {
         let (status, _) = send_json(&app, "GET", list, credential, &[], None).await;
@@ -2335,7 +2356,9 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
     }
     let (status, _) = send_json(&app, "GET", list, Some("console-secret"), &[], None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, doc) = send_json(&app, "GET", list, Some("acme-admin"), &[], None).await;
+    let (status, _) = send_json(&app, "GET", list, Some("acme-admin"), &[], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, doc) = send_json(&acme_router, "GET", list, Some("acme-admin"), &[], None).await;
     assert_eq!(status, StatusCode::OK);
     let acme: TokenStatusListDocument = serde_json::from_value(doc).expect("acme list");
     assert!(acme.sub.ends_with("?org_id=org-acme"));

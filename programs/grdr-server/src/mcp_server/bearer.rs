@@ -7,12 +7,12 @@
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig, bearer_token};
 use crate::federation::FederationState;
 
 use super::{
@@ -40,12 +40,6 @@ pub(super) fn canonical_resources(
         .collect()
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
-    let (scheme, token) = value.split_once(' ')?;
-    (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then(|| token.trim())
-}
-
 pub(super) async fn require_mcp_bearer(
     State(state): State<McpAuthState>,
     mut request: Request<Body>,
@@ -65,7 +59,19 @@ pub(super) async fn require_mcp_bearer(
         Ok(verified) => verified,
         Err(err) => return unauthorized_challenge(&origin, err.message()),
     };
+    if verified.tenant_id != state.federation.app.org_id().as_str() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "insufficient_scope"})),
+        )
+            .into_response();
+    }
     request.extensions_mut().insert(McpOrigin(origin));
+    request
+        .extensions_mut()
+        .insert(grdr_ports::TenantCtx::single(
+            state.federation.app.org_id().clone(),
+        ));
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,

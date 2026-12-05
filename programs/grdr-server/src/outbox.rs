@@ -105,6 +105,8 @@ pub struct OutboxWorker {
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
+    directory: Option<Arc<crate::store::organisation::OrganisationDirectory>>,
+    owner_org: Option<OrgId>,
 }
 
 impl OutboxWorker {
@@ -114,7 +116,14 @@ impl OutboxWorker {
                 bootstrap::check_shared_serving_config()?;
                 return Ok(DeclaredOutbox::default());
             }
-            declared_outbox()
+            let mut declared = declared_outbox()?;
+            declared
+                .organisations
+                .retain(|(org, _)| org == state.org_id());
+            declared
+                .destinations
+                .retain(|(org, _)| org == state.org_id());
+            Ok(declared)
         })
     }
 
@@ -178,6 +187,8 @@ impl OutboxWorker {
             egress_policy_for(settings)?;
         }
         built.declared_egress = declared.organisations;
+        built.directory = Some(Arc::clone(&state.organisation_directory));
+        built.owner_org = Some(state.org_id().clone());
         let worker = Arc::new(built);
         for (org_id, spec) in declared.destinations {
             worker.register_destination(&org_id, spec)?;
@@ -214,7 +225,26 @@ impl OutboxWorker {
             keystore_usable: AtomicBool::new(true),
             secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
+            directory: None,
+            owner_org: None,
         })
+    }
+
+    pub(crate) fn evict_organisation(&self, org_id: &OrgId) -> Result<(), CodedError> {
+        self.lock_engine()?.orgs.remove(org_id);
+        Ok(())
+    }
+
+    pub(crate) fn evict_organisation_workers(org_id: &OrgId) {
+        let Some(registry) = OUTBOX_WORKERS.get() else {
+            return;
+        };
+        if let Ok(mut guard) = registry.lock() {
+            guard.retain(|_, worker| {
+                let _ = worker.evict_organisation(org_id);
+                worker.owner_org.as_ref() != Some(org_id)
+            });
+        }
     }
 
     pub fn ensure_background_loop(self: &Arc<Self>, app_state: AppState) {
@@ -245,13 +275,35 @@ impl OutboxWorker {
                     _ = worker.wake_notify.notified() => {}
                     _ = tokio::time::sleep(interval) => {}
                 }
-                if let Err(err) = worker.drain_once().await {
+                let drain_result = if app_state.outbox_mode() == OutboxMode::Shared {
+                    worker.drain_once().await
+                } else {
+                    match app_state.organisation_directory.get(app_state.org_id()) {
+                        Ok(Some(org))
+                            if org.state
+                                == crate::store::organisation::OrganisationState::Active => {}
+                        Ok(Some(org))
+                            if org.state
+                                == crate::store::organisation::OrganisationState::Suspended =>
+                        {
+                            continue;
+                        }
+                        Ok(_) => break,
+                        Err(err) => {
+                            tracing::error!(code = %err.code, "outbox organisation state check failed");
+                            continue;
+                        }
+                    }
+                    worker.drain_once_for_org(Some(app_state.org_id())).await
+                };
+                if let Err(err) = drain_result {
                     tracing::error!(code = %err.code, "outbox background drain failed");
                 }
                 if app_state.outbox_mode().supports_live_feed() {
                     app_state.feed.flush(&app_state).await;
                 }
             }
+            worker.loop_started.store(false, Ordering::SeqCst);
         });
     }
 
@@ -347,6 +399,26 @@ impl OutboxWorker {
                 && filter_org != &org_id
             {
                 continue;
+            }
+            if let Some(dir) = &self.directory {
+                match dir.get(&org_id) {
+                    Ok(Some(org))
+                        if org.state == crate::store::organisation::OrganisationState::Active => {}
+                    Ok(Some(org))
+                        if org.state
+                            == crate::store::organisation::OrganisationState::Suspended =>
+                    {
+                        continue;
+                    }
+                    Ok(_) => {
+                        let _ = self.evict_organisation(&org_id);
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::error!(code = %err.code, "shared outbox directory check failed");
+                        continue;
+                    }
+                }
             }
             let org_secrets = secrets::resolve_destination_secrets(
                 self.secret_stores(),

@@ -321,12 +321,32 @@ fn serve_pg_session(
 }
 
 fn serve_pg_session_with_options(
+    tcp: TcpStream,
+    tls_mode: &ServerTlsMode,
+    leaf_der: Option<&[u8]>,
+    auth: ServerAuthMode<'_>,
+    query_log: Option<&Mutex<Vec<String>>>,
+    fail_discard: bool,
+) {
+    serve_pg_session_with_row(
+        tcp,
+        tls_mode,
+        leaf_der,
+        auth,
+        query_log,
+        fail_discard,
+        Some("{\"pooled\":true}"),
+    );
+}
+
+fn serve_pg_session_with_row(
     mut tcp: TcpStream,
     tls_mode: &ServerTlsMode,
     leaf_der: Option<&[u8]>,
     auth: ServerAuthMode<'_>,
     query_log: Option<&Mutex<Vec<String>>>,
     fail_discard: bool,
+    extended_row: Option<&str>,
 ) {
     let mut len_buf = [0u8; 4];
     if tcp.read_exact(&mut len_buf).is_err() {
@@ -525,12 +545,36 @@ fn serve_pg_session_with_options(
                 }
             }
             b'P' => {
+                if let Some(log) = query_log
+                    && let Some(sql_start) = body.iter().position(|b| *b == 0)
+                    && let Some(sql_bytes) = body.get(sql_start.saturating_add(1)..)
+                {
+                    let sql = sql_bytes
+                        .split(|b| *b == 0)
+                        .next()
+                        .map(|s| String::from_utf8_lossy(s).to_string())
+                        .unwrap_or_default();
+                    if !sql.is_empty()
+                        && let Ok(mut guard) = log.lock()
+                    {
+                        guard.push(sql);
+                    }
+                }
                 let _ = read_pg_frame_opt(stream.as_mut());
                 let _ = read_pg_frame_opt(stream.as_mut());
                 let _ = read_pg_frame_opt(stream.as_mut());
                 let _ = stream.write_all(&[b'1', 0, 0, 0, 4]);
                 let _ = stream.write_all(&[b'2', 0, 0, 0, 4]);
-                send_single_row(stream.as_mut(), "{\"pooled\":true}");
+                if let Some(val) = extended_row {
+                    send_single_row(stream.as_mut(), val);
+                } else {
+                    let t_len: u32 = 4 + 2 + 2 + 18;
+                    let _ = stream.write_all(b"T");
+                    let _ = stream.write_all(&t_len.to_be_bytes());
+                    let _ = stream.write_all(&1u16.to_be_bytes());
+                    let _ = stream.write_all(b"v\0");
+                    let _ = stream.write_all(&[0u8; 18]);
+                }
                 send_cmd_complete(stream.as_mut(), b"SELECT 1\0");
             }
             b'X' => break,
@@ -1031,8 +1075,8 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
                     let sql = std::str::from_utf8(&body).unwrap_or("");
                     if sql.contains("CREATE POLICY grdr_bus_message_select_rls") {
                         assert!(sql.contains("BEGIN;") && sql.contains("COMMIT;"));
-                        assert!(sql.contains("NULLIF(current_setting('app.org_id', true), '')"));
-                        assert!(sql.contains("app.org_ids"));
+                        assert!(sql.contains("NULLIF(current_setting('grdr.org', true), '')"));
+                        assert!(!sql.contains("app.org_ids"));
                         saw_atomic_ddl = true;
                     }
                     send_cmd_complete(&mut tls, b"OK\0");
@@ -1076,6 +1120,15 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
     .unwrap()
     .with_ca_cert_pem(pki.ca_pem);
     let bus = PostgresLogBus::connect(cfg).unwrap();
+    let snapshot =
+        grdr_ports::TenantCtx::set("snapshot", vec![grdr_ports::OrgId::new("org_bus").unwrap()])
+            .unwrap();
+    assert_eq!(
+        bus.fetch(&snapshot, "events", 0, None, 10)
+            .unwrap_err()
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
 
     // Fenced-out 0-row subscribe RETURNING MUST fail closed with CODE_BUS_STALE_FENCE.
     let sub_err = bus
@@ -1193,4 +1246,110 @@ fn postgres_pool_pins_search_path_resets_discard_all_and_evicts_failed_reset() {
     assert_eq!(stats.idle_connections, 0);
     drop(pool);
     srv.join().unwrap();
+}
+
+#[test]
+fn postgres_role_verification_and_wire_purge_cover_outbox_schedule_and_bus_message() {
+    use grdr_rel_postgres::PostgresOrganisationDirectory;
+
+    let ip: IpAddr = "127.0.0.1".parse().unwrap();
+    let pki = build_pki("pg.rolecheck.test", ip, false).unwrap();
+
+    // 1. Blocked row rejects both tenant verification and directory role isolation check.
+    for test_operator in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_cfg = Arc::clone(&pki.server_config);
+        let leaf = pki.leaf_der.clone();
+        let srv = thread::spawn(move || {
+            if let Ok((tcp, _)) = listener.accept() {
+                serve_pg_session_with_row(
+                    tcp,
+                    &ServerTlsMode::AcceptTls(srv_cfg),
+                    Some(&leaf),
+                    ServerAuthMode::Scram {
+                        password: "pw",
+                        iterations: 4_096,
+                        tamper_server_sig: false,
+                    },
+                    None,
+                    false,
+                    Some("blocked"),
+                );
+            }
+        });
+        let cfg = PostgresConfig::parse_dsn(&format!(
+            "postgres://grdr:pw@{addr}/guardrails?sslmode=verify-full&pool_size=1"
+        ))
+        .unwrap()
+        .with_ca_cert_pem(pki.ca_pem.clone());
+        let err = if test_operator {
+            PostgresOrganisationDirectory::connect(cfg)
+                .err()
+                .expect("operator role violation must fail")
+        } else {
+            PostgresRelationalStore::connect(cfg)
+                .unwrap()
+                .verify_tenant_role()
+                .unwrap_err()
+        };
+        assert_eq!(err.code, grdr_rel_postgres::CODE_PG_RLS);
+        srv.join().unwrap();
+    }
+
+    // 2. Empty role-check rows pass verify_tenant_role and purge_organisation derives its tables from the schema.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_cfg = Arc::clone(&pki.server_config);
+    let leaf = pki.leaf_der.clone();
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log_srv = Arc::clone(&log);
+    let srv = thread::spawn(move || {
+        if let Ok((tcp, _)) = listener.accept() {
+            serve_pg_session_with_row(
+                tcp,
+                &ServerTlsMode::AcceptTls(srv_cfg),
+                Some(&leaf),
+                ServerAuthMode::Scram {
+                    password: "pw",
+                    iterations: 4_096,
+                    tamper_server_sig: false,
+                },
+                Some(&log_srv),
+                false,
+                None,
+            );
+        }
+    });
+    let cfg = PostgresConfig::parse_dsn(&format!(
+        "postgres://grdr:pw@{addr}/guardrails?sslmode=verify-full&pool_size=1"
+    ))
+    .unwrap()
+    .with_ca_cert_pem(pki.ca_pem);
+    let store = PostgresRelationalStore::connect(cfg).unwrap();
+    store.verify_tenant_role().unwrap();
+    let org = OrgId::new("org_wire_purge").unwrap();
+    store.purge_organisation(&SingleCtx::new(org)).unwrap();
+    drop(store);
+    srv.join().unwrap();
+
+    let queries = log.lock().unwrap();
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("pg_has_role(oid, 'MEMBER')") && q.contains("outbox_schedule")),
+        "verify_tenant_role must exclude outbox_schedule using MEMBER check"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("pg_catalog.pg_constraint")
+                && q.contains("attname = 'organisation_id'")
+                && q.contains("relname <> 'organisation'")),
+        "purge_organisation must derive its tables from the schema"
+    );
+    assert!(
+        !queries.iter().any(|q| q.starts_with("DELETE")),
+        "a schema with no organisation-keyed tables deletes nothing"
+    );
 }

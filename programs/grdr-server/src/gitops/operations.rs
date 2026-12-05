@@ -27,7 +27,7 @@ impl GitopsStore {
         job_id: &str,
     ) -> Result<Option<Value>, ApiError> {
         let jobs = self.kv.jobs_journal();
-        let org = OrgId::new(safe_org(&auth.tenant_id)).map_err(ApiError::from_coded)?;
+        let org = OrgId::new(&auth.tenant_id).map_err(ApiError::from_coded)?;
         let ctx = TenantCtx::Single(SingleCtx::new(org));
         let Some(mut job) = jobs.get_job(&ctx, job_id).map_err(ApiError::from_coded)? else {
             return Ok(None);
@@ -58,7 +58,7 @@ impl GitopsStore {
             ));
         }
         let jobs = self.kv.jobs_journal();
-        let org = OrgId::new(safe_org(&auth.tenant_id)).map_err(ApiError::from_coded)?;
+        let org = OrgId::new(&auth.tenant_id).map_err(ApiError::from_coded)?;
         let single_ctx = SingleCtx::new(org);
         let tenant_ctx = TenantCtx::Single(single_ctx.clone());
         let _gate = self.kv.lock().await;
@@ -118,7 +118,7 @@ impl GitopsStore {
         summary: &FourBucketSummary,
     ) -> Result<Option<String>, ApiError> {
         let journal = self.kv.jobs_journal();
-        let org = OrgId::new(safe_org(tenant_id)).map_err(ApiError::from_coded)?;
+        let org = OrgId::new(tenant_id).map_err(ApiError::from_coded)?;
         let ctx = SingleCtx::new(org);
         let now_ms = Timestamp::now().as_millisecond();
         let payload_json = serde_json::to_string(summary)
@@ -159,14 +159,6 @@ impl GitopsStore {
                 .map_err(ApiError::from_coded)?;
         }
         Ok(Some(job_id))
-    }
-}
-
-fn safe_org(tenant_id: &str) -> &str {
-    if tenant_id.trim().is_empty() {
-        "org-default"
-    } else {
-        tenant_id
     }
 }
 

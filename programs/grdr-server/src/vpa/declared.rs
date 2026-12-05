@@ -11,7 +11,6 @@ use grdr_model::{CodedError, OnFailure};
 use grdr_schema::limits::ServerIntegrationsLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::bootstrap::read_trusted_file;
 use crate::store::outbox::tuning::tuning;
 
@@ -71,8 +70,12 @@ pub(crate) struct VpaInstance {
 }
 
 impl VpaInstanceSpec {
-    pub fn validate(&self, limits: &ServerIntegrationsLimits) -> Result<(), CodedError> {
-        let problem = if self.organisation_id != DEFAULT_TENANT {
+    pub fn validate(
+        &self,
+        limits: &ServerIntegrationsLimits,
+        org: &grdr_ports::OrgId,
+    ) -> Result<(), CodedError> {
+        let problem = if self.organisation_id != org.as_str() {
             Some("organisation_id must be the console tenant")
         } else if self.instance_id.is_empty()
             || self.instance_id.chars().count() > limits.identifier_max_chars
@@ -154,29 +157,60 @@ impl VpaInstanceSpec {
     }
 }
 
-pub fn declared_instances() -> Result<Vec<VpaInstanceSpec>, CodedError> {
+pub fn declared_instances_scoped(
+    org: &grdr_ports::OrgId,
+    filter_shared: bool,
+) -> Result<Vec<VpaInstanceSpec>, CodedError> {
     let Some(path) = std::env::var_os(INSTANCES_FILE_ENV) else {
         return Ok(Vec::new());
     };
     let limits = &tuning()?.integrations;
     let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-    parse_instances(&text, limits)
+    parse_instances_scoped(&text, limits, org, filter_shared)
 }
 
-pub(crate) fn parse_instances(
-    text: &str,
-    limits: &ServerIntegrationsLimits,
-) -> Result<Vec<VpaInstanceSpec>, CodedError> {
-    let instances: Vec<VpaInstanceSpec> = serde_json::from_str(text).map_err(|e| {
+pub fn declared_instance_orgs()
+-> Result<std::collections::BTreeMap<String, grdr_ports::OrgId>, CodedError> {
+    let Some(path) = std::env::var_os(INSTANCES_FILE_ENV) else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    let limits = &tuning()?.integrations;
+    let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
+    let instances: Vec<VpaInstanceSpec> = serde_json::from_str(&text).map_err(|e| {
         CodedError::new(
             CODE_INVALID_INPUT,
             format!("The VPA instances file is not valid: {e}"),
             "Fix the VPA instances file.",
         )
     })?;
+    let mut map = std::collections::BTreeMap::new();
+    for spec in instances {
+        if let Ok(org) = grdr_ports::OrgId::new(spec.organisation_id) {
+            map.insert(spec.instance_id, org);
+        }
+    }
+    Ok(map)
+}
+
+pub(crate) fn parse_instances_scoped(
+    text: &str,
+    limits: &ServerIntegrationsLimits,
+    org: &grdr_ports::OrgId,
+    filter_shared: bool,
+) -> Result<Vec<VpaInstanceSpec>, CodedError> {
+    let mut instances: Vec<VpaInstanceSpec> = serde_json::from_str(text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("The VPA instances file is not valid: {e}"),
+            "Fix the VPA instances file.",
+        )
+    })?;
+    if filter_shared {
+        instances.retain(|spec| spec.organisation_id == org.as_str());
+    }
     let mut seen = BTreeSet::new();
     for instance in &instances {
-        instance.validate(limits)?;
+        instance.validate(limits, org)?;
         if !seen.insert(instance.instance_id.clone()) {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,

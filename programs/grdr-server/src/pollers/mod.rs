@@ -168,7 +168,7 @@ impl Poller {
 impl AppState {
     /// Starts reading the sources named by the operator's poller sources file, if any.
     pub fn start_pollers(&self) -> Result<usize, CodedError> {
-        let sources = declared_sources()?;
+        let sources = declared_sources(self.org_id())?;
         let count = sources.len();
         if count > 0 {
             if self.outbox_mode() == crate::store::OutboxMode::Shared {

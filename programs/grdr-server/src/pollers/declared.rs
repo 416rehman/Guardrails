@@ -10,7 +10,6 @@ use grdr_ports::OrgId;
 use grdr_schema::limits::ServerIntegrationsLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::bootstrap::{read_trusted_file, resolve_org_id};
 use crate::store::outbox::tuning::tuning;
 
@@ -56,8 +55,12 @@ impl PollerSourceSpec {
         resolve_org_id(&self.organisation_id)
     }
 
-    pub fn validate(&self, limits: &ServerIntegrationsLimits) -> Result<(), CodedError> {
-        let problem = if self.organisation_id != DEFAULT_TENANT {
+    pub fn validate(
+        &self,
+        limits: &ServerIntegrationsLimits,
+        org: &OrgId,
+    ) -> Result<(), CodedError> {
+        let problem = if self.organisation_id != org.as_str() {
             Some(
                 "organisation_id must be the console tenant, the only organisation this server stores records for",
             )
@@ -100,18 +103,19 @@ fn default_cursor_param() -> String {
 }
 
 /// Reads the sources the operator declared, or none when no file is named.
-pub fn declared_sources() -> Result<Vec<PollerSourceSpec>, CodedError> {
+pub fn declared_sources(org: &OrgId) -> Result<Vec<PollerSourceSpec>, CodedError> {
     let Some(path) = std::env::var_os(SOURCES_FILE_ENV) else {
         return Ok(Vec::new());
     };
     let limits = &tuning()?.integrations;
     let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-    parse_sources(&text, limits)
+    parse_sources(&text, limits, org)
 }
 
 pub(crate) fn parse_sources(
     text: &str,
     limits: &ServerIntegrationsLimits,
+    org: &OrgId,
 ) -> Result<Vec<PollerSourceSpec>, CodedError> {
     let sources: Vec<PollerSourceSpec> = serde_json::from_str(text).map_err(|e| {
         CodedError::new(
@@ -121,7 +125,7 @@ pub(crate) fn parse_sources(
         )
     })?;
     for source in &sources {
-        source.validate(limits)?;
+        source.validate(limits, org)?;
         source.org()?;
     }
     Ok(sources)

@@ -267,6 +267,7 @@ pub(crate) async fn start_runtime_services(
         error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
         return Err(ExitCode::FAILURE);
     }
+    state.operator_plane.start_deletion_sweep();
     tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
         state.clone(),
     ));

@@ -92,6 +92,7 @@ pub async fn post_guard(
 
     run_guard(
         &state,
+        &auth.principal_id,
         DecideInput {
             session_id,
             device_id,
@@ -193,8 +194,8 @@ async fn ingest(state: &AppState, endpoint: &EndpointRequest, req: IngestBatchRe
     }
 }
 
-async fn run_guard(state: &AppState, input: DecideInput) -> Response {
-    match state.evaluate_and_record(input).await {
+async fn run_guard(state: &AppState, principal: &str, input: DecideInput) -> Response {
+    match state.evaluate_and_record(input, principal).await {
         Ok(receipt) => {
             let verdict_proto = verdict_to_proto(receipt.verdict);
             let verdict_str = match receipt.verdict {

@@ -142,6 +142,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.exclusion_recorded".to_owned(),
@@ -168,6 +169,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),
@@ -181,7 +183,7 @@ impl AppState {
             );
         }
 
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(exec)
     }
 
@@ -283,6 +285,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.dsar.erased".to_owned(),

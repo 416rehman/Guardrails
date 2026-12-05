@@ -21,9 +21,9 @@ use jiff::Timestamp;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
-use super::declared::{CalloutSpec, VpaInstanceSpec, VpaVendor, parse_instances};
-use crate::auth::DEFAULT_TENANT;
+use super::declared::{CalloutSpec, VpaInstanceSpec, VpaVendor, parse_instances_scoped};
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
@@ -59,7 +59,7 @@ fn secret(key: &str) -> SecretRef {
 
 fn spec(vendor: VpaVendor, callouts: Vec<CalloutSpec>) -> VpaInstanceSpec {
     VpaInstanceSpec {
-        organisation_id: DEFAULT_TENANT.to_owned(),
+        organisation_id: FIXTURE_ID.to_owned(),
         instance_id: "vendor-1".to_owned(),
         vendor,
         pseudonym_key: secret("pseudonym"),
@@ -74,7 +74,7 @@ async fn state_with(spec: VpaInstanceSpec) -> AppState {
     state
         .apply_egress_declaration(
             vec![(
-                DEFAULT_TENANT,
+                FIXTURE_ID,
                 OrgEgressSettings {
                     allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
                     ..OrgEgressSettings::default()
@@ -85,7 +85,7 @@ async fn state_with(spec: VpaInstanceSpec) -> AppState {
         .await
         .expect("egress");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     worker
         .set_org_secret(&org, "hook-key", SIGNING_SECRET.to_owned())
         .expect("secret");
@@ -340,8 +340,14 @@ async fn a_copilot_studio_call_with_an_entra_rs256_token_is_checked_and_the_toke
 #[test]
 fn instances_are_validated_when_the_file_is_read() {
     let limits = &tuning().expect("tuning").integrations;
+    let org = grdr_ports::OrgId::new(FIXTURE_ID).expect("org");
     let parse = |specs: Vec<VpaInstanceSpec>| {
-        parse_instances(&serde_json::to_string(&specs).expect("json"), limits)
+        parse_instances_scoped(
+            &serde_json::to_string(&specs).expect("json"),
+            limits,
+            &org,
+            false,
+        )
     };
     assert_eq!(
         parse(vec![spec(anthropic(), Vec::new())])

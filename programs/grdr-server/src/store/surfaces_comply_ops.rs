@@ -374,6 +374,7 @@ pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timesta
     guard.audit.insert(
         0,
         AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "compliance.capture.activated".to_owned(),
@@ -424,12 +425,14 @@ pub(crate) fn extend_pending_capture_for_works_council(
 }
 
 pub(crate) fn validate_live_incident_and_finding_refs(
+    organisation: &str,
     data: &StoreData,
     rec: &DrillDownAuditRecord,
 ) -> Result<(), CodedError> {
     if let Some(ref inc_id) = rec.incident_ref {
         let states = grdr_core::session::replay_session_states(&data.attempts, &data.receipts);
-        let incidents = grdr_core::detect::correlate_incidents(&data.findings, &states);
+        let incidents =
+            grdr_core::detect::correlate_incidents(organisation, &data.findings, &states);
         let valid_open = incidents
             .iter()
             .any(|inc| inc.id == *inc_id && inc.lifecycle != FindingLifecycle::Resolved);

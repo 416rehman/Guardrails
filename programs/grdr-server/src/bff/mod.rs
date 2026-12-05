@@ -25,7 +25,7 @@ use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, single_header};
 use crate::auth_principals::parse_confirm_assertion;
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
@@ -67,7 +67,8 @@ pub(super) enum BrowserPlane {
 }
 
 pub(crate) struct Bff {
-    app: AppState,
+    limits: Arc<grdr_schema::limits::LimitsConfig>,
+    console: Option<AppState>,
     kv: DurableKv,
     plane: BrowserPlane,
     origin: Url,
@@ -154,11 +155,24 @@ impl Bff {
         };
         let origin_text = origin.origin().ascii_serialization();
         let (_, authority) = origin_text.split_once("://").ok_or(Error::Invalid)?;
+        let (key, kv, console) = match plane {
+            BrowserPlane::Console => (
+                app.signing_key.derive_aead_key(realm),
+                app.kv.clone(),
+                Some(app.clone()),
+            ),
+            BrowserPlane::Operator => (
+                app.operator_plane.cookie_key.clone(),
+                app.operator_plane.kv.clone(),
+                None,
+            ),
+        };
         Ok(Self {
-            key: app.signing_key.derive_aead_key(realm),
-            kv: app.kv.clone(),
+            key,
+            kv,
             rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
-            app,
+            limits: app.limits,
+            console,
             plane,
             authority: authority.to_owned(),
             origin_text,
@@ -170,6 +184,39 @@ impl Bff {
             bootstrap_enabled: false,
             configured_origin: true,
         })
+    }
+
+    pub(crate) fn for_organisation(base: &Self, app: AppState) -> Result<Self, Error> {
+        if base.plane != BrowserPlane::Console {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            key: app.signing_key.derive_aead_key(base.realm),
+            kv: app.kv.clone(),
+            rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
+            limits: app.limits.clone(),
+            console: Some(app),
+            plane: BrowserPlane::Console,
+            authority: base.authority.clone(),
+            origin_text: base.origin_text.clone(),
+            origin: base.origin.clone(),
+            realm: base.realm,
+            cookie_name: base.cookie_name,
+            oidc: base.oidc.clone(),
+            saml: base.saml.clone(),
+            bootstrap_enabled: base.bootstrap_enabled,
+            configured_origin: base.configured_origin,
+        })
+    }
+
+    pub(crate) fn owns_session(&self, headers: &HeaderMap) -> bool {
+        let Ok(token) = self.session_token(headers) else {
+            return false;
+        };
+        let Ok(key) = self.open_session_key(token) else {
+            return false;
+        };
+        self.read_session(&key).is_ok()
     }
 
     pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
@@ -269,7 +316,10 @@ impl Bff {
 
     fn accepts_account(&self, account: &Account) -> bool {
         match self.plane {
-            BrowserPlane::Console => account.tenant == DEFAULT_TENANT,
+            BrowserPlane::Console => self
+                .console
+                .as_ref()
+                .is_some_and(|app| account.tenant == app.org_id().as_str()),
             BrowserPlane::Operator => account.tenant == OPERATOR_TENANT,
         }
     }

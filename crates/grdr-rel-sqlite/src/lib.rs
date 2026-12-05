@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod purge;
 mod repos_policy_user;
 mod schema;
 mod store;
 
+pub use purge::{count_organisation_rows, purge_organisation_file, purge_organisation_rows};
 pub use schema::{CODE_REL_CODEC, CODE_REL_IO, CODE_REL_MIGRATION, SQLITE_MIGRATIONS};
 pub use store::SqliteRelationalStore;
 
@@ -29,7 +31,11 @@ mod tests {
     #[test]
     fn sqlite_relational_passes_port_contract() {
         let store = SqliteRelationalStore::open_in_memory().unwrap();
-        grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
+        grdr_ports_testkit::contract_rel_bus::assert_single_organisation_relational_store_contract(
+            &store,
+        )
+        .unwrap();
+        let store = SqliteRelationalStore::open_in_memory().unwrap();
         grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
     }
 
@@ -67,6 +73,17 @@ mod tests {
         }
 
         let reopened = SqliteRelationalStore::open(&db_path).unwrap();
+        let other = OrgId::new("org-other").unwrap();
+        let delegated =
+            SingleCtx::with_delegation(ctx.organisation_id().clone(), "del_a", 1).unwrap();
+        assert_eq!(
+            reopened.bind_organisation(&other).unwrap_err().code,
+            grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+        );
+        assert_eq!(
+            reopened.upsert_device(&delegated, &dev).unwrap_err().code,
+            grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+        );
         let loaded = reopened
             .get_device(&read_ctx, "dev-wal-1")
             .unwrap()
@@ -124,6 +141,7 @@ mod tests {
             labels: Vec::new(),
         };
         let finding = Finding {
+            organisation: None,
             id: "fnd-wal-1".into(),
             session_id: "sess-wal-1".into(),
             device_id: "dev-wal-1".into(),
@@ -191,6 +209,52 @@ mod tests {
                 .is_empty()
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_organisation_blocks_when_entity_fts_holds_foreign_organisation() {
+        let dir = std::env::temp_dir().join(format!("grdr-rel-sqlite-fts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("relational.sqlite3");
+
+        let store = SqliteRelationalStore::open(&db_path).unwrap();
+        let org_a = OrgId::new("org_fts_a").unwrap();
+        let org_b = OrgId::new("org_fts_b").unwrap();
+        store
+            .upsert_finding(
+                &SingleCtx::new(org_a.clone()),
+                &Finding {
+                    organisation: None,
+                    id: "fnd-fts".into(),
+                    session_id: "sess-fts".into(),
+                    device_id: "dev-fts".into(),
+                    device_name: "host".into(),
+                    agent_name: "agent".into(),
+                    class: FindingClass::PolicyViolation,
+                    finding_class_other: None,
+                    severity: FindingSeverity::High,
+                    lifecycle: FindingLifecycle::Open,
+                    rule_id: None,
+                    title: "Foreign FTS".into(),
+                    summary: "sum".into(),
+                    target: "target".into(),
+                    detected_at: Timestamp::from_second(1_700_000_000).unwrap(),
+                },
+            )
+            .unwrap();
+        // Delete main row via raw sqlite leaving orphan entity_fts row, then bind to org_b.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "DELETE FROM finding WHERE organisation_id = ?1",
+                [org_a.as_str()],
+            )
+            .unwrap();
+        }
+        let reopened = SqliteRelationalStore::open(&db_path).unwrap();
+        let err = reopened.bind_organisation(&org_b).unwrap_err();
+        assert_eq!(err.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

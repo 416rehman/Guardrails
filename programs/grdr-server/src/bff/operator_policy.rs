@@ -44,6 +44,10 @@ pub(super) fn allows_browser_route(path: &str) -> bool {
                     | "StageConfigRevision"
             )
         )
+        || matches!(
+            path.strip_prefix("/grdr.operator.v1alpha1.OrganisationService/"),
+            Some("Create" | "Get" | "List" | "Suspend" | "Delete")
+        )
 }
 
 pub(super) fn authorize_revision(

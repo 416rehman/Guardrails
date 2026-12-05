@@ -8,8 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_blob::FilesystemBlobStore;
-use grdr_crypto::load_or_create_keypair;
-use grdr_lake::LakeStore;
+use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{CodedError, Device, summarize_sessions};
 use grdr_ports::{
@@ -33,10 +32,9 @@ mod lease;
 #[path = "persistence_open.rs"]
 mod open;
 
-use lease::WriterLease;
 pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
+use lease::{LeaseScope, WriterLease};
 
-const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 const EVENTS_STREAM: &str = "events";
@@ -46,6 +44,7 @@ pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
     pub(super) relational: ServerRelational,
     bus: Arc<ServerBus>,
+    events_stream: String,
     jobs: Arc<dyn JobPort + Send + Sync>,
     lake: LakeStore<FilesystemBlobStore>,
     lease: Arc<WriterLease>,
@@ -83,45 +82,48 @@ impl EmbeddedStorage {
         }
     }
 
+    /// Drops the organisation's lake key from memory and its lease; lake reads and writes fail
+    /// from then on.
+    pub(crate) fn retire_key(&self) {
+        self.lake.retire_key();
+    }
+
     fn open_with_adapters(
         dir_lock: DirLock,
         state_dir: &Path,
         blobs_dir: &Path,
         adapters: StoreAdapters,
         lease: LeaseConfig,
+        org: &OrgId,
     ) -> Result<Self, CodedError> {
         let StoreAdapters {
             relational,
             bus,
             jobs,
         } = adapters;
-        let org = OrgId::new(EMBEDDED_ORG_ID)?;
-        let org_ctx = SingleCtx::new(org);
-
-        let lake_kek = load_or_create_keypair(
-            &state_dir.join(grdr_server_config::state_layout::LAKE_KEK_FILE),
-        )
-        .map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Failed initializing lake KEK: {e}"),
-                "Verify write permissions in state directory.",
-            )
-        })?
-        .derive_aead_key("lake.kek.v1");
+        let org_ctx = SingleCtx::new(org.clone());
+        let events_stream = match &bus {
+            ServerBus::Nats(_) => format!("{EVENTS_STREAM}-{}", org.as_str()),
+            ServerBus::Log(_) => EVENTS_STREAM.into(),
+        };
         let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
-        let lake = LakeStore::open(
+        let lake = LakeStore::open_with_local_key(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
-            lake_kek,
+            &LocalLakeKek::open(state_dir)?,
         )?;
 
         let bus = Arc::new(bus);
-        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease)?;
+        let scope = LeaseScope {
+            name: grdr_server_config::state_layout::event_store_lease(org.as_str()),
+            stream: events_stream.clone(),
+        };
+        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease, scope)?;
         Ok(Self {
             org_ctx,
             relational,
             bus,
+            events_stream,
             jobs,
             lake,
             lease,

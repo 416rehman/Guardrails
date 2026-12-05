@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS tenant_kv (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (organisation_id, namespace, entry_key)
 );
+
+CREATE TABLE IF NOT EXISTS embedded_organisation (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    organisation_id TEXT NOT NULL
+);
 "#;
 
 pub const DEVICE_LAST_SEEN_INDEX_SQL: &str = r#"

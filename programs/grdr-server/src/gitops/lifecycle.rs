@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::error::CODE_POLICY_DENIED;
+use grdr_schema::cedar::{TenantAction, TenantCaller, tenant_allows};
 
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
@@ -98,7 +99,15 @@ fn authorize_approval(rec: &PolicyChangeRecord, auth: &AuthContext) -> Result<()
             "Authenticate with a principal carrying `policy:approve`.",
         ));
     }
-    if rec.proposer_id == auth.principal_id {
+    if !tenant_allows(
+        TenantCaller::Account,
+        TenantAction::Approve {
+            actor: &auth.principal_id,
+            initiator: &rec.proposer_id,
+        },
+        &auth.tenant_id,
+        &rec.tenant_id,
+    ) {
         return Err(permission_err(
             CODE_POLICY_DENIED,
             "PROPOSER_SELF_APPROVAL_FORBIDDEN",

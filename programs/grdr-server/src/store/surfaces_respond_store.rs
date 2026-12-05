@@ -67,16 +67,22 @@ const fn unix_o_nofollow_flag() -> Option<i32> {
     }
 }
 
-fn respond_state_dir(backend: &StorageBackend) -> Option<&Path> {
+use grdr_ports::OrgId;
+
+fn respond_state_dir(backend: &StorageBackend, org: &OrgId) -> Option<PathBuf> {
     match backend {
         StorageBackend::Memory => None,
-        StorageBackend::Disk(dir) => Some(dir.as_path()),
+        StorageBackend::Disk(dir) => Some(dir.clone()),
         StorageBackend::Ha {
             object_store_dir, ..
         }
         | StorageBackend::Distributed {
             object_store_dir, ..
-        } => Some(object_store_dir.as_path()),
+        } => Some(
+            object_store_dir
+                .join("respond-ops")
+                .join(format!("org={}", org.as_str())),
+        ),
     }
 }
 
@@ -133,8 +139,7 @@ fn open_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, CodedError> {
     #[cfg(unix)]
     {
         let nofollow = unix_o_nofollow_flag().ok_or_else(|| {
-            CodedError::new(
-                CODE_STORE_IO,
+            io_err(
                 "Unsupported Unix target lacks verified O_NOFOLLOW constant",
                 "Use supported Linux, macOS, FreeBSD, or OpenBSD target.",
             )
@@ -142,30 +147,26 @@ fn open_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, CodedError> {
         opts.custom_flags(nofollow);
     }
     let file: File = opts.open(path).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_IO,
+        io_err(
             format!("Open respond operations state failed: {e}"),
             "Check file permissions.",
         )
     })?;
     let opened_meta = file.metadata().map_err(|e| {
-        CodedError::new(
-            CODE_STORE_IO,
+        io_err(
             format!("Inspect opened respond operations state failed: {e}"),
             "Check file permissions.",
         )
     })?;
     if !opened_meta.is_file() {
-        return Err(CodedError::new(
-            CODE_STORE_IO,
+        return Err(io_err(
             "Opened respond operations state path is not a regular file",
             "Remove special file or symlink.",
         ));
     }
     #[cfg(unix)]
     if opened_meta.dev() != pre_meta.dev() || opened_meta.ino() != pre_meta.ino() {
-        return Err(CodedError::new(
-            CODE_STORE_IO,
+        return Err(io_err(
             "Respond operations state file changed during open",
             "Retry cleanly without concurrent file replacement.",
         ));
@@ -174,8 +175,7 @@ fn open_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, CodedError> {
     let mut raw = Vec::new();
     let limit = MAX_RESPOND_STATE_BYTES.saturating_add(1);
     file.take(limit).read_to_end(&mut raw).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_IO,
+        io_err(
             format!("Read respond operations state failed: {e}"),
             "Check disk permissions.",
         )
@@ -190,14 +190,22 @@ fn open_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, CodedError> {
     Ok(Some(raw))
 }
 
-pub(crate) fn load_persisted_respond(
+pub(crate) fn load_persisted_respond_for_org(
     backend: &StorageBackend,
+    org: &OrgId,
     signing_key: &SigningKeypair,
 ) -> Result<Option<RespondOperationsState>, CodedError> {
-    let Some(dir) = respond_state_dir(backend) else {
+    load_respond_impl(respond_state_dir(backend, org), signing_key)
+}
+
+fn load_respond_impl(
+    dir: Option<PathBuf>,
+    signing_key: &SigningKeypair,
+) -> Result<Option<RespondOperationsState>, CodedError> {
+    let Some(dir) = dir else {
         return Ok(None);
     };
-    ensure_safe_directory(dir)?;
+    ensure_safe_directory(&dir)?;
     let path = dir.join(RESPOND_STATE_FILENAME);
     let Some(raw) = open_regular_bounded(&path)? else {
         return Ok(None);
@@ -243,23 +251,76 @@ pub(crate) fn load_persisted_respond(
     Ok(Some(parsed))
 }
 
-pub(crate) fn save_persisted_respond(
+pub(crate) fn save_persisted_respond_for_org(
     backend: &StorageBackend,
+    org: &OrgId,
     signing_key: &SigningKeypair,
     respond: &RespondOperationsState,
 ) -> Result<(), CodedError> {
-    let Some(dir) = respond_state_dir(backend) else {
+    save_respond_impl(respond_state_dir(backend, org), signing_key, respond)
+}
+
+fn io_err(message: impl std::fmt::Display, fix: &str) -> CodedError {
+    CodedError::new(CODE_STORE_IO, message.to_string(), fix)
+}
+
+pub(crate) fn purge_persisted_respond_for_org(
+    backend: &StorageBackend,
+    org: &OrgId,
+) -> Result<(), CodedError> {
+    let Some(dir) = respond_state_dir(backend, org) else {
         return Ok(());
     };
-    ensure_safe_directory(dir)?;
-    fs::create_dir_all(dir).map_err(|e| {
+    ensure_safe_directory(&dir)?;
+    let path = dir.join(RESPOND_STATE_FILENAME);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io_err(
+                "Refusing symlink target when purging respond operations state",
+                "Remove symlink from respond state directory.",
+            ));
+        }
+        Ok(_) => fs::remove_file(&path).map_err(|e| {
+            io_err(
+                format!("Removing respond operations state failed: {e}"),
+                "Verify state directory permissions.",
+            )
+        })?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(io_err(
+                format!("Stat respond operations state failed: {err}"),
+                "Verify state directory permissions.",
+            ));
+        }
+    }
+    if matches!(
+        backend,
+        StorageBackend::Ha { .. } | StorageBackend::Distributed { .. }
+    ) && dir.exists()
+    {
+        let _ = fs::remove_dir(&dir);
+    }
+    Ok(())
+}
+
+fn save_respond_impl(
+    dir: Option<PathBuf>,
+    signing_key: &SigningKeypair,
+    respond: &RespondOperationsState,
+) -> Result<(), CodedError> {
+    let Some(dir) = dir else {
+        return Ok(());
+    };
+    ensure_safe_directory(&dir)?;
+    fs::create_dir_all(&dir).map_err(|e| {
         CodedError::new(
             CODE_STORE_IO,
             format!("Create state directory failed: {e}"),
             "Verify state directory permissions.",
         )
     })?;
-    ensure_safe_directory(dir)?;
+    ensure_safe_directory(&dir)?;
 
     let path: PathBuf = dir.join(RESPOND_STATE_FILENAME);
     if let Ok(meta) = fs::symlink_metadata(&path)

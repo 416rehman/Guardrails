@@ -21,7 +21,7 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT};
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
 };
 use crate::store::AppState;
 
@@ -75,7 +75,10 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
                 CollectionKind::Sessions,
                 &format!("session={}", req.id),
             );
-            let detail = state.session_detail(&req.id).await?;
+            let detail = state
+                .session_detail(&req.id)
+                .await
+                .map_err(crate::rpc::scoped_resource_error)?;
             Ok((
                 GetSessionResponse {
                     session: Some(session_to_proto(&detail.session)),
@@ -93,11 +96,11 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn get_query_schema(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
         state,
         request,
-        |state, _req: GetQuerySchemaRequest| async move {
+        |state, _auth, _req: GetQuerySchemaRequest| async move {
             let schemas = state.query_schema(false).await;
             Ok((
                 GetQuerySchemaResponse {
@@ -111,11 +114,11 @@ pub async fn get_query_schema(State(state): State<AppState>, request: Request<Bo
 }
 
 pub async fn get_query_entities(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
         state,
         request,
-        |state, _req: GetQueryEntitiesRequest| async move {
+        |state, _auth, _req: GetQueryEntitiesRequest| async move {
             let entities = state
                 .query_entities(false)
                 .await
@@ -136,11 +139,11 @@ pub async fn get_query_user_intent(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
         state,
         request,
-        |state, _req: GetQueryUserIntentRequest| async move {
+        |state, _auth, _req: GetQueryUserIntentRequest| async move {
             let desc = state.query_user_intent(false).await;
             Ok((
                 GetQueryUserIntentResponse {
@@ -154,11 +157,11 @@ pub async fn get_query_user_intent(
 }
 
 pub async fn sample_query(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
         state,
         request,
-        |state, req: SampleQueryRequest| async move {
+        |state, _auth, req: SampleQueryRequest| async move {
             let sample = state
                 .query_sample(
                     QueryRequest {

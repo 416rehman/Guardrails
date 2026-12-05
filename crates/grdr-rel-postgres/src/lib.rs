@@ -12,6 +12,7 @@ mod jobs;
 mod jobs_lease;
 mod jobs_transfer;
 pub mod migrations;
+mod organisations;
 mod outbox;
 mod outbox_metadata;
 pub mod pool;
@@ -37,6 +38,7 @@ pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
 };
 pub use migrations::POSTGRES_MIGRATIONS;
+pub use organisations::PostgresOrganisationDirectory;
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };
@@ -177,8 +179,9 @@ mod tests {
         assert_eq!(
             write_sql,
             vec![
-                "SET LOCAL app.org_id = 'org-pg-a'",
-                "SET LOCAL grdr.orgs = 'org-pg-a'"
+                "SET LOCAL grdr.org = 'org-pg-a'",
+                "SET LOCAL grdr.orgs = ''",
+                "SET LOCAL grdr.orgset = ''"
             ]
         );
 
@@ -187,6 +190,8 @@ mod tests {
         assert_eq!(
             read_sql,
             vec![
+                "SET TRANSACTION READ ONLY",
+                "SET LOCAL grdr.org = ''",
                 "SET LOCAL grdr.orgset = 'snap-pg-1'",
                 "SET LOCAL grdr.orgs = 'org-pg-a,org-pg-b'"
             ]
@@ -246,7 +251,7 @@ mod tests {
                 match tag {
                     b'Q' => {
                         let sql = String::from_utf8_lossy(&body);
-                        if sql.contains("SET LOCAL app.org_id = 'org-wire-kv'") {
+                        if sql.contains("SET LOCAL grdr.org = 'org-wire-kv'") {
                             send_cmd_complete(&mut sock, b"BEGIN\0");
                         } else if sql.contains("SELECT 1") {
                             send_cmd_complete(&mut sock, b"SELECT 1\0");

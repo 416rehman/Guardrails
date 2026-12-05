@@ -82,10 +82,11 @@ impl AppState {
             .filter(|f| f.lifecycle != FindingLifecycle::Resolved)
             .count();
         let session_states = session::replay_session_states(&guard.attempts, &guard.receipts);
-        let open_incidents = detect::correlate_incidents(&guard.findings, &session_states)
-            .into_iter()
-            .filter(|inc| inc.lifecycle != FindingLifecycle::Resolved)
-            .count();
+        let open_incidents =
+            detect::correlate_incidents(self.org_id().as_str(), &guard.findings, &session_states)
+                .into_iter()
+                .filter(|inc| inc.lifecycle != FindingLifecycle::Resolved)
+                .count();
 
         let watch_hits: u64 = guard
             .receipts

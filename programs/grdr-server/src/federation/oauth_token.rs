@@ -57,6 +57,7 @@ pub async fn post_oauth_token(
     Json(req): Json<OAuthTokenRequest>,
 ) -> Result<Json<OAuthTokenResponse>, FedError> {
     st.ensure_healthy()?;
+    st.ensure_org_active()?;
     let dpop_hdr = headers
         .get("DPoP")
         .and_then(|v| v.to_str().ok())

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 // Canonical Cedar 4.x schema for the Guardrails ADR Console API plane (v1alpha1).
 // Governing spec: docs/design/23-api-policy-as-code-and-mcp-server.md section 6.
 namespace Grdr::Console {
@@ -21,6 +24,20 @@ namespace Grdr::Console {
     token_scopes: Set<String>,
     person_proof_age_s: Long,
     lineage: Set<String>,
+  };
+
+  type TenantContext = { organisation: Organisation };
+
+  action "tenant.read", "tenant.propose", "tenant.change" appliesTo {
+    principal: [User, ServiceAccount, AgentSession],
+    resource: Organisation,
+    context: TenantContext,
+  };
+
+  action "tenant.approve" appliesTo {
+    principal: ServiceAccount,
+    resource: Organisation,
+    context: { organisation: Organisation, initiator: ServiceAccount },
   };
 
   action "policy.read" appliesTo {

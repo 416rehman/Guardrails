@@ -18,6 +18,43 @@ use crate::pool::{PgConnectionPool, PgPoolStats};
 use crate::schema_pg::migrate_offline;
 use crate::wire::WireStatement;
 
+/// Organisation-keyed tables in the current schema (the directory excluded), quoted, ordered so a
+/// table referencing another comes first.
+const ORGANISATION_TABLES_SQL: &str = "
+WITH RECURSIVE tenant_table AS (
+    SELECT relation.oid FROM pg_catalog.pg_class AS relation
+    WHERE relation.relkind IN ('r', 'p')
+      AND relation.relnamespace = to_regnamespace(current_schema())
+      AND relation.relname <> 'organisation'
+      AND EXISTS (
+          SELECT FROM pg_catalog.pg_attribute AS column_info
+          WHERE column_info.attrelid = relation.oid
+            AND column_info.attname = 'organisation_id'
+            AND NOT column_info.attisdropped
+      )
+), edge AS (
+    SELECT DISTINCT conrelid AS child, confrelid AS parent FROM pg_catalog.pg_constraint
+    WHERE contype = 'f' AND conrelid <> confrelid
+      AND conrelid IN (SELECT oid FROM tenant_table)
+      AND confrelid IN (SELECT oid FROM tenant_table)
+), level (oid, depth) AS (
+    SELECT oid, 0 FROM tenant_table
+    UNION ALL
+    SELECT edge.parent, level.depth + 1 FROM level JOIN edge ON edge.child = level.oid
+    WHERE level.depth < 32
+)
+SELECT format('%I.%I', namespace.nspname, relation.relname)
+FROM level
+JOIN pg_catalog.pg_class AS relation ON relation.oid = level.oid
+JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+GROUP BY namespace.nspname, relation.relname
+ORDER BY max(level.depth), relation.relname";
+
+const OFFLINE_ORGANISATION_TABLES_SQL: &str = "SELECT name FROM sqlite_master
+     WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'organisation'
+       AND EXISTS (SELECT 1 FROM pragma_table_info(sqlite_master.name) WHERE name = 'organisation_id')
+     ORDER BY name";
+
 #[derive(Debug)]
 pub(crate) enum StoreBackend {
     OfflineSqlite(Mutex<Connection>),
@@ -75,6 +112,66 @@ impl PostgresRelationalStore {
 
     pub fn rls_guard_sql_for_write(&self, ctx: &SingleCtx) -> Result<Vec<String>, CodedError> {
         rls_write_statements(ctx)
+    }
+
+    /// Deletes all tenant rows for `ctx` under the database session RLS guard, from every table
+    /// in the schema that carries an `organisation_id` column, children before parents.
+    pub fn purge_organisation(&self, ctx: &SingleCtx) -> Result<(), CodedError> {
+        let rls = self.rls_guard_sql_for_write(ctx)?;
+        let org = ctx.organisation_id().as_str().to_string();
+        if !matches!(self.backend, StoreBackend::WireTcp) {
+            let mut conn = self.lock_offline()?;
+            let tx = conn.transaction().map_err(pg_sql_err)?;
+            tx.execute_batch("PRAGMA defer_foreign_keys = ON;")
+                .map_err(pg_sql_err)?;
+            let tables: Vec<String> = {
+                let mut stmt = tx
+                    .prepare(OFFLINE_ORGANISATION_TABLES_SQL)
+                    .map_err(pg_sql_err)?;
+                stmt.query_map([], |row| row.get::<_, String>(0))
+                    .map_err(pg_sql_err)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(pg_sql_err)?
+            };
+            for table in tables {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM \"{}\" WHERE organisation_id = ?1",
+                        table.replace('"', "\"\"")
+                    ),
+                    rusqlite::params![&org],
+                )
+                .map_err(pg_sql_err)?;
+            }
+            tx.commit().map_err(pg_sql_err)?;
+            return Ok(());
+        }
+        let listed = self.execute_wire_statements(
+            &[],
+            &[WireStatement {
+                sql: ORGANISATION_TABLES_SQL,
+                params: vec![],
+            }],
+        )?;
+        let deletes: Vec<String> = listed
+            .first()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.first().cloned().flatten())
+            .map(|table| format!("DELETE FROM {table} WHERE organisation_id = $1"))
+            .collect();
+        if deletes.is_empty() {
+            return Ok(());
+        }
+        let statements: Vec<WireStatement<'_>> = deletes
+            .iter()
+            .map(|sql| WireStatement {
+                sql,
+                params: vec![Some(org.clone())],
+            })
+            .collect();
+        self.execute_wire_statements(&rls, &statements)?;
+        Ok(())
     }
 
     pub(crate) fn lock_offline(&self) -> Result<MutexGuard<'_, Connection>, CodedError> {

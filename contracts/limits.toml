@@ -194,6 +194,8 @@ confirm_interval_s = 300
 copy_life_days = 35
 pitr_window_days = 35
 erasure_cancel_window_days = 30
+# An organisation in `deleting` can be exported and cancelled for this long before it is shredded (design 21 s13).
+deletion_cancel_window_days = 30
 payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90

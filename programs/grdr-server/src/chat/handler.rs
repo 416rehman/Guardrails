@@ -16,10 +16,9 @@ use grdr_model::{
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::auth::DEFAULT_TENANT;
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
-use crate::store::outbox::bootstrap::resolve_org_id;
 
 const TIMESTAMP_HEADER: &str = "x-slack-request-timestamp";
 const SIGNATURE_HEADER: &str = "x-slack-signature";
@@ -114,9 +113,7 @@ pub(super) async fn callback(
     let Ok(worker) = OutboxWorker::for_app_state(&state) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok(org) = resolve_org_id(DEFAULT_TENANT) else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
+    let org = state.org_id().clone();
     let secret = match worker
         .resolve_secret_refs_cached(&org, &[&spec.signing_secret])
         .await
@@ -147,10 +144,24 @@ pub(super) async fn callback(
     else {
         return refused();
     };
-    let Some(principal) = spec.chat_users.get(chat_user) else {
+    let Some(principal) = spec
+        .chat_users
+        .get(chat_user)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    else {
         tracing::warn!(instance = %instance_id, "chat callback from an unmapped user refused");
         return refused();
     };
+    if !state
+        .organisation_directory
+        .get(state.org_id())
+        .is_ok_and(|org| {
+            org.is_some_and(|o| o.state == crate::store::organisation::OrganisationState::Active)
+        })
+    {
+        return refused();
+    }
     let (approval, author, packs) = {
         let guard = state.inner.read().await;
         let Some(approval) = guard
@@ -166,12 +177,26 @@ pub(super) async fn callback(
             .get(&approval.device_id)
             .filter(|owner| owner.bound_at <= approval.requested_at)
             .map(|owner| owner.user_id.clone());
+        let device_user = guard
+            .devices
+            .iter()
+            .find(|d| d.id == approval.device_id)
+            .and_then(|d| d.user_id.clone());
+        if device_user.as_deref() == Some(principal.as_str())
+            || approval.requested_by.as_deref() == Some(principal.as_str())
+        {
+            return refused();
+        }
         (approval, author, guard.packs.clone())
     };
     let Some(author) = author else {
         tracing::warn!(approval = %approval.id, "chat approval refused: no owner was bound before the Ask");
         return refused();
     };
+    if principal == author {
+        tracing::warn!(approval = %approval.id, "chat approval refused: mapped principal owns the device");
+        return refused();
+    }
     if !chat_may_decide(&packs, &approval.rule_id, now) {
         tracing::warn!(approval = %approval.id, "chat approval refused: the rule is not one chat may decide");
         return refused();
@@ -183,7 +208,7 @@ pub(super) async fn callback(
         signature,
         secret.as_bytes(),
         &body,
-        principal,
+        &principal,
     ) {
         tracing::warn!(error = %err, "chat callback refused");
         return refused();
@@ -192,9 +217,15 @@ pub(super) async fn callback(
         approve: true,
         scope: Some(GrantScope::Once),
         note: Some(APPROVAL_NOTE.to_owned()),
-        actor: Some(principal.clone()),
     };
-    match state.decide_approval(&approval.id, input).await {
+    let auth = AuthContext {
+        principal_id: principal.clone(),
+        tenant_id: state.org_id().to_string(),
+        plane: AuthPlane::Console,
+        scopes: vec!["response:write".to_owned()],
+        confirmation: ConfirmAssertion::ConfirmedIntent,
+    };
+    match state.decide_approval(&approval.id, input, &auth).await {
         Ok(_) => StatusCode::OK.into_response(),
         Err(err) => {
             tracing::warn!(code = %err.code, "chat approval could not be recorded");
