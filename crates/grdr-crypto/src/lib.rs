@@ -12,6 +12,7 @@ use subtle::ConstantTimeEq as _;
 use zeroize::Zeroize;
 
 mod aead;
+mod aes_gcm;
 mod asymmetric;
 mod fips;
 pub mod key_file_acl;
@@ -22,6 +23,7 @@ mod key_file_acl_win_sd;
 #[cfg(windows)]
 mod key_file_acl_win_sec;
 pub use aead::{AeadKey, open_token, seal_token};
+pub use aes_gcm::{AES_256_KEY_LEN, Aes256GcmKey};
 pub use asymmetric::{
     EcdsaCurve, RsaPadding, der_ecdsa_sig_to_fixed_rs, validate_ecdsa_public_key,
     validate_rsa_public_key, verify_ecdsa_jws, verify_rsa_sha256,

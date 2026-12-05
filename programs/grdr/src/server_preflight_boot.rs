@@ -15,8 +15,8 @@ use grdr_server_config::{
 use zeroize::Zeroizing;
 
 use crate::server_preflight::{
-    DiskHeadroomProbe, PgClockProbe, PreflightOptions, S3AddressingStyle, env_ssl_cert_file,
-    run_boot_config_failure, run_preflight,
+    DiskHeadroomProbe, ObjectStoreDataProbe, PgClockProbe, PreflightOptions, S3AddressingStyle,
+    env_ssl_cert_file, run_boot_config_failure, run_preflight,
 };
 
 #[derive(Debug, Args)]
@@ -76,6 +76,10 @@ pub struct PreflightArgs {
 
     #[arg(long, default_value_t = false)]
     check_disk: bool,
+
+    /// Write, read and delete scratch objects in the bucket to prove S3 conformance.
+    #[arg(long, default_value_t = false)]
+    check_object_store_data: bool,
 
     #[arg(long)]
     restore_drill_marker: Option<PathBuf>,
@@ -201,6 +205,11 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
         DiskHeadroomProbe::Enforce
     } else {
         DiskHeadroomProbe::Skip
+    };
+    opts.object_store_data_probe = if args.check_object_store_data {
+        ObjectStoreDataProbe::Run
+    } else {
+        ObjectStoreDataProbe::Skip
     };
     opts.restore_drill_marker = args.restore_drill_marker.as_deref();
     run_preflight(&opts, args.json, args.strict)

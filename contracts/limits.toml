@@ -180,6 +180,9 @@ migration_lock_wait_ms = 120000
 migration_lock_poll_ms = 250
 sqlite_busy_timeout_ms = 5000
 schema_health_interval_ms = 5000
+# `grdr server migrate`: bytes per streamed file read and bus messages per replay batch.
+migration_copy_chunk_bytes = 1048576
+migration_bus_batch = 1024
 
 [server.tenancy]
 confirm_interval_s = 300
@@ -206,6 +209,7 @@ synthetic_alarm_max_age_days = 7
 tcp_probe_timeout_ms = 1500
 pg_wire_timeout_ms = 1500
 probe_http_timeout_s = 3
+s3_data_probe_timeout_s = 60
 max_pg_wire_frame_bytes = 65536
 max_pg_frames = 64
 max_pg_query_rows = 4096
@@ -241,6 +245,29 @@ reload_interval_ms = 2000
 handshake_timeout_ms = 10000
 max_pending_handshakes = 128
 max_pending_handshakes_per_ip = 16
+
+[server.keys]
+# KEK cache lifetimes: operator_* for the operator's Keys back end, customer_* for a customer-managed key.
+# Each soft lifetime is spread between its min and max by a hash of organisation and version.
+operator_soft_ttl_min_s = 82800
+operator_soft_ttl_max_s = 86400
+operator_hard_ttl_s = 604800
+customer_soft_ttl_min_s = 3000
+customer_soft_ttl_max_s = 3540
+customer_hard_ttl_s = 3600
+revoked_to_deleting_days = 30
+max_root_key_versions = 64
+# Background refresh and sweep of cached KEKs.
+kek_cache_max_entries = 100000
+kek_maintenance_interval_s = 30
+kek_refresh_concurrency = 8
+# Per-process KMS client: token bucket (share of the account's regional quota) and worker threads.
+kms_calls_per_s = 100
+kms_burst = 200
+kms_client_threads = 2
+kms_connect_timeout_ms = 2000
+kms_request_timeout_ms = 5000
+kms_max_response_bytes = 65536
 
 [server.operator]
 settings_apply_timeout_s = 30

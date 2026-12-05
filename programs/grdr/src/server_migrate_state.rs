@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use grdr_crypto::{Sha256Hasher, Zeroizing};
+use grdr_model::CodedError;
+use grdr_server_config::state_layout::{EntryKind, LayoutEntry};
+use rusqlite::Connection;
+use serde::Serialize;
+
+use crate::fs_safe;
+use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly};
+use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_IO};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParityRecord {
+    pub item: String,
+    pub source_count: u64,
+    pub target_count: u64,
+    pub source_digest: String,
+    pub target_digest: String,
+}
+
+impl ParityRecord {
+    pub(super) fn matches(&self) -> bool {
+        self.source_count == self.target_count && self.source_digest == self.target_digest
+    }
+}
+
+/// Copies one layout entry to `dst` (or only counts and digests it when `dst` is `None`)
+/// and returns its parity record.
+pub(super) fn copy_entry(
+    entry: &LayoutEntry,
+    src: &Path,
+    dst: Option<&Path>,
+    chunk_bytes: usize,
+) -> Result<ParityRecord, CodedError> {
+    match entry.kind {
+        EntryKind::File => copy_file(src, dst, entry.name, chunk_bytes),
+        EntryKind::Sqlite => copy_sqlite(src, dst, entry.name),
+        EntryKind::Dir => copy_tree(src, dst, entry.name, chunk_bytes),
+    }
+}
+
+fn copy_file(
+    src: &Path,
+    dst: Option<&Path>,
+    name: &str,
+    chunk_bytes: usize,
+) -> Result<ParityRecord, CodedError> {
+    let Some(dst) = dst else {
+        let (count, digest) = hash_file(src, chunk_bytes).map_err(|e| source_err(src, &e))?;
+        return Ok(planned(name, count, digest));
+    };
+    let (source_count, source_digest) = stream_copy(src, dst, chunk_bytes)?;
+    let (target_count, target_digest) = hash_file(dst, chunk_bytes)
+        .map_err(|e| io_err(format!("Failed re-reading {name}: {e}")))?;
+    Ok(ParityRecord {
+        item: name.to_string(),
+        source_count,
+        target_count,
+        source_digest,
+        target_digest,
+    })
+}
+
+/// Copies `src` to a new owner-only file at `dst`, hashing what it read, and syncs it.
+fn stream_copy(src: &Path, dst: &Path, chunk_bytes: usize) -> Result<(u64, String), CodedError> {
+    let mut input = File::open(src).map_err(|e| source_err(src, &e))?;
+    let mut output = fs_safe::create_private_file(dst)
+        .map_err(|e| io_err(format!("Failed creating `{}`: {e}", dst.display())))?;
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = Zeroizing::new(vec![0u8; chunk_bytes.max(1)]);
+    let mut total = 0u64;
+    loop {
+        let read = input.read(&mut buf).map_err(|e| source_err(src, &e))?;
+        let Some(chunk) = buf.get(..read).filter(|c| !c.is_empty()) else {
+            break;
+        };
+        hasher.update(chunk);
+        output
+            .write_all(chunk)
+            .map_err(|e| io_err(format!("Failed writing `{}`: {e}", dst.display())))?;
+        total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+    }
+    output
+        .sync_all()
+        .map_err(|e| io_err(format!("Failed syncing `{}`: {e}", dst.display())))?;
+    Ok((total, hasher.finalize_hex()))
+}
+
+fn hash_file(path: &Path, chunk_bytes: usize) -> std::io::Result<(u64, String)> {
+    let mut input = File::open(path)?;
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = Zeroizing::new(vec![0u8; chunk_bytes.max(1)]);
+    let mut total = 0u64;
+    loop {
+        let read = input.read(&mut buf)?;
+        let Some(chunk) = buf.get(..read).filter(|c| !c.is_empty()) else {
+            return Ok((total, hasher.finalize_hex()));
+        };
+        hasher.update(chunk);
+        total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+    }
+}
+
+fn copy_sqlite(src: &Path, dst: Option<&Path>, name: &str) -> Result<ParityRecord, CodedError> {
+    let src_conn = open_sqlite_readonly(src)?;
+    let (source_count, source_digest) = sqlite_fingerprint(&src_conn)?;
+    let Some(dst) = dst else {
+        return Ok(planned(name, source_count, source_digest));
+    };
+    let dst_str = dst
+        .to_str()
+        .ok_or_else(|| io_err("Target paths must be valid UTF-8.".into()))?;
+    src_conn
+        .execute("VACUUM INTO ?1", rusqlite::params![dst_str])
+        .map_err(migrate_sql_err)?;
+    fs_safe::restrict_private_file(dst)
+        .map_err(|e| io_err(format!("Failed restricting `{}`: {e}", dst.display())))?;
+    let (target_count, target_digest) = sqlite_fingerprint(&open_sqlite_readonly(dst)?)?;
+    Ok(ParityRecord {
+        item: name.to_string(),
+        source_count,
+        target_count,
+        source_digest,
+        target_digest,
+    })
+}
+
+/// Row count and a digest over every table's rows, ordered by every column so equal
+/// databases always produce the same digest.
+pub(super) fn sqlite_fingerprint(conn: &Connection) -> Result<(u64, String), CodedError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map_err(migrate_sql_err)?;
+    let tables = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(migrate_sql_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(migrate_sql_err)?;
+    let mut rows_total = 0u64;
+    let mut hasher = Sha256Hasher::new();
+    for table in tables {
+        let quoted = table.replace('"', "\"\"");
+        let probe = conn
+            .prepare(&format!("SELECT * FROM \"{quoted}\" LIMIT 0"))
+            .map_err(migrate_sql_err)?;
+        let order: Vec<String> = (1..=probe.column_count()).map(|i| i.to_string()).collect();
+        let mut q = conn
+            .prepare(&format!(
+                "SELECT * FROM \"{quoted}\" ORDER BY {}",
+                order.join(", ")
+            ))
+            .map_err(migrate_sql_err)?;
+        let cols = q.column_count();
+        let mut rows = q.query([]).map_err(migrate_sql_err)?;
+        hasher.update(table.as_bytes());
+        hasher.update(&[0x1d]);
+        while let Some(row) = rows.next().map_err(migrate_sql_err)? {
+            rows_total = rows_total.saturating_add(1);
+            for idx in 0..cols {
+                let value = row.get_ref(idx).map_err(migrate_sql_err)?;
+                hasher.update(format!("{value:?}").as_bytes());
+                hasher.update(&[0x1f]);
+            }
+            hasher.update(&[0x1e]);
+        }
+    }
+    Ok((rows_total, hasher.finalize_hex()))
+}
+
+/// Copies a directory tree file by file, refusing links, and returns its parity record.
+fn copy_tree(
+    src: &Path,
+    dst: Option<&Path>,
+    item: &str,
+    chunk_bytes: usize,
+) -> Result<ParityRecord, CodedError> {
+    let mut files = Vec::new();
+    collect_files(src, Path::new(""), &mut files)?;
+    files.sort();
+    let mut source = Sha256Hasher::new();
+    let mut target = Sha256Hasher::new();
+    for rel in &files {
+        let from = src.join(rel);
+        let Some(root) = dst else {
+            let (_, digest) = hash_file(&from, chunk_bytes).map_err(|e| source_err(&from, &e))?;
+            push_entry(&mut source, rel, &digest);
+            continue;
+        };
+        let to = root.join(rel);
+        if let Some(parent) = to.parent() {
+            fs_safe::ensure_safe_dir_all(parent, true)
+                .map_err(|e| io_err(format!("Failed creating `{}`: {e}", parent.display())))?;
+        }
+        let (_, copied) = stream_copy(&from, &to, chunk_bytes)?;
+        push_entry(&mut source, rel, &copied);
+        let (_, reread) = hash_file(&to, chunk_bytes)
+            .map_err(|e| io_err(format!("Failed re-reading `{}`: {e}", rel.display())))?;
+        push_entry(&mut target, rel, &reread);
+    }
+    let count = u64::try_from(files.len()).unwrap_or(u64::MAX);
+    let source_digest = source.finalize_hex();
+    if dst.is_none() {
+        return Ok(planned(item, count, source_digest));
+    }
+    Ok(ParityRecord {
+        item: item.to_string(),
+        source_count: count,
+        target_count: count,
+        source_digest,
+        target_digest: target.finalize_hex(),
+    })
+}
+
+fn push_entry(transcript: &mut Sha256Hasher, rel: &Path, digest: &str) {
+    transcript.update(rel.to_string_lossy().as_bytes());
+    transcript.update(&[0]);
+    transcript.update(digest.as_bytes());
+    transcript.update(b"\n");
+}
+
+fn collect_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), CodedError> {
+    let dir = root.join(rel);
+    let entries = fs::read_dir(&dir).map_err(|e| source_err(&dir, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| source_err(&dir, &e))?;
+        let child = rel.join(entry.file_name());
+        let ft = entry.file_type().map_err(|e| source_err(&dir, &e))?;
+        if ft.is_symlink() {
+            return Err(CodedError::new(
+                CODE_MIGRATE_SOURCE_INVALID,
+                format!("Refused symlink `{}` in the source.", child.display()),
+                "Replace links in the embedded data directory with real files.",
+            ));
+        }
+        if ft.is_dir() {
+            collect_files(root, &child, out)?;
+        } else if ft.is_file() {
+            out.push(child);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn planned(item: &str, count: u64, digest: String) -> ParityRecord {
+    ParityRecord {
+        item: item.to_string(),
+        source_count: count,
+        target_count: 0,
+        source_digest: digest,
+        target_digest: String::new(),
+    }
+}
+
+fn source_err(path: &Path, err: &std::io::Error) -> CodedError {
+    CodedError::new(
+        CODE_MIGRATE_SOURCE_INVALID,
+        format!("Failed reading source `{}`: {err}", path.display()),
+        "Verify permissions on the embedded data directory.",
+    )
+}
+
+pub(super) fn io_err(detail: String) -> CodedError {
+    CodedError::new(
+        CODE_MIGRATE_TARGET_IO,
+        detail,
+        "Verify free space and write permissions on the target directories.",
+    )
+}

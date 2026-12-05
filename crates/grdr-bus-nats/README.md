@@ -13,7 +13,9 @@ The server in the `distributed` profile.
 - connection settings (`NatsConfig`) with plain or TLS transport and a listener policy;
 - authentication with NKey credential files;
 - stream creation with a size cap and a discard policy (`JetStreamStreamSpec`);
-- batched publishing, with subjects named per organisation, stream and partition.
+- batched publishing, with subjects named per organisation, stream and partition;
+- a readiness check (`NatsJetStreamBus::check_connectivity`) that completes a verified TLS handshake and asks JetStream for the account's limits (`JetStreamAccountReport`, which also carries the server's release from its INFO greeting), so `grdr server preflight` fails when JetStream is off or the release is untested;
+- `open_listener_ports`, which reports which of the given ports the NATS host answers on, so preflight can refuse a server with its leafnode or MQTT listener open.
 
 ## Use it
 
