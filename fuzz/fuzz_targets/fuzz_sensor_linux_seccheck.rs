@@ -2,21 +2,28 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![no_main]
 
-use grdr_sensor_linux::seccheck::{SeccheckLimits, parse_seccheck_json_line};
+use std::collections::BTreeMap;
+
+use grdr_sensor_linux::seccheck::{SeccheckNode, point_attempt};
+use grdr_sensor_linux::seccheck_wire::{decode_frame, decode_handshake};
 use libfuzzer_sys::fuzz_target;
 
-const MAX_INPUT: usize = 65_536;
-const LINE_LIMIT: usize = 32_768;
+const MAX_INPUT: usize = 1_048_576;
+const CONTAINER_ID_MAX: usize = 512;
 
 fuzz_target!(|data: &[u8]| {
     if data.len() > MAX_INPUT {
         return;
     }
-    let Ok(line) = std::str::from_utf8(data) else {
+    let _ = decode_handshake(data);
+    let Ok(frame) = decode_frame(data) else {
         return;
     };
-    let limits = SeccheckLimits {
-        max_line_bytes: LINE_LIMIT,
+    let node = SeccheckNode {
+        device_id: "dev_fuzz".into(),
+        device_name: "fuzz".into(),
+        cluster: "fuzz".into(),
+        node: "fuzz".into(),
     };
-    let _ = parse_seccheck_json_line(line, None, &limits);
+    let _ = point_attempt(&frame.point, &BTreeMap::new(), &node, CONTAINER_ID_MAX);
 });

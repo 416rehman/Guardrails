@@ -89,7 +89,10 @@
         "allowPtrace",
         "allowSysAdminFallback",
         "pinBpfMaps",
+        "hostNetwork",
+        "stateHostPath",
         "kernelObject",
+        "seccheck",
         "clusterName",
         "mountKernelFs",
         "priorityClassName",
@@ -110,6 +113,25 @@
         "allowPtrace": { "type": "boolean" },
         "allowSysAdminFallback": { "type": "boolean" },
         "pinBpfMaps": { "type": "boolean" },
+        "hostNetwork": { "type": "boolean" },
+        "stateHostPath": {
+          "type": "string",
+          "pattern": "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$",
+          "not": { "pattern": "(?:^|/)\\.\\.(?:/|$)" }
+        },
+        "seccheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "hostDir"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "hostDir": {
+              "type": "string",
+              "pattern": "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$",
+              "not": { "pattern": "(?:^|/)\\.\\.(?:/|$)" }
+            }
+          }
+        },
         "kernelObject": {
           "type": "object",
           "additionalProperties": false,

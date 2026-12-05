@@ -428,6 +428,10 @@ dns_peers_max = 1024
 dns_listen_poll_ms = 200
 dns_failure_backoff_ms = 250
 seccomp_send_max_bytes = 65536
+seccheck_frame_max_bytes = 1048576
+seccheck_connections_max = 256
+seccheck_accept_poll_ms = 100
+seccheck_queue_max = 4096
 
 [endpoint.macos_sensor]
 max_queued_events = 8192

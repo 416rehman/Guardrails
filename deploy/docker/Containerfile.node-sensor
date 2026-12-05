@@ -4,12 +4,17 @@
 # Multi-arch Kubernetes and container node sensor image (docs/design/10, 24).
 # Static musl binaries on distroless static; DaemonSet grants BPF/PERFMON/SYS_RESOURCE,
 # while container sidecar mode stays unprivileged as UID 65532.
+# The signed kernel object comes from the release `kernel-object` job: put its
+# grdr-kernel-object-<version>-<arch>.o, .manifest.json and .manifest.sig files for every
+# target arch in KERNEL_OBJECT_DIR (relative to the build context). The image refuses to build
+# without them, and the daemon verifies the manifest again when it loads the object.
 
 ARG RUST_IMAGE=docker.io/library/rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
 ARG DISTROLESS_STATIC=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 FROM ${RUST_IMAGE} AS rust-builder
 ARG TARGETARCH
+ARG KERNEL_OBJECT_DIR=kernel-object-out
 WORKDIR /src
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -23,12 +28,18 @@ COPY crates ./crates
 COPY programs ./programs
 COPY contracts ./contracts
 COPY bpf ./bpf
+COPY ${KERNEL_OBJECT_DIR} /kernel-object
 
 RUN case "${TARGETARCH}" in \
-      amd64) MUSL_TARGET="x86_64-unknown-linux-musl" ;; \
-      arm64) MUSL_TARGET="aarch64-unknown-linux-musl" ;; \
+      amd64) MUSL_TARGET="x86_64-unknown-linux-musl"; KERNEL_ARCH="x86_64" ;; \
+      arm64) MUSL_TARGET="aarch64-unknown-linux-musl"; KERNEL_ARCH="aarch64" ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
+    && set -- /kernel-object/grdr-kernel-object-*-"${KERNEL_ARCH}".o \
+    && if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ ! -f "$1.manifest.json" ] || [ ! -f "$1.manifest.sig" ]; then \
+         echo "KERNEL_OBJECT_DIR needs exactly one signed grdr-kernel-object-*-${KERNEL_ARCH}.o with its manifest" >&2; exit 1; \
+       fi \
+    && KERNEL_OBJECT="$1" \
     && rustup target add "${MUSL_TARGET}" \
     && cargo build --release --locked --target "${MUSL_TARGET}" \
          -p grdr-daemon \
@@ -41,10 +52,10 @@ RUN case "${TARGETARCH}" in \
          -p grdr-run \
          -p grdr-mcp \
          -p grdr-acp \
-    && cargo build --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --release --locked --target "${MUSL_TARGET}" \
     && mkdir -p \
          /rootfs/usr/local/bin \
          /rootfs/usr/libexec/grdr \
+         /rootfs/usr/lib/grdr \
          /rootfs/etc/ssl/certs \
          /rootfs/var/lib/grdr/data \
          /rootfs/var/lib/grdr/state \
@@ -62,6 +73,9 @@ RUN case "${TARGETARCH}" in \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-run" /rootfs/usr/local/bin/grdr-run \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-mcp" /rootfs/usr/local/bin/grdr-mcp \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-acp" /rootfs/usr/local/bin/grdr-acp \
+    && install -m 0644 "${KERNEL_OBJECT}" /rootfs/usr/lib/grdr/grdr-kernel-object.o \
+    && install -m 0644 "${KERNEL_OBJECT}.manifest.json" /rootfs/usr/lib/grdr/grdr-kernel-object.o.manifest.json \
+    && install -m 0644 "${KERNEL_OBJECT}.manifest.sig" /rootfs/usr/lib/grdr/grdr-kernel-object.o.manifest.sig \
     && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
     && chown -R 65532:65532 /rootfs/var/lib/grdr \
     && chown 0:0 /rootfs/run/guardrails \
@@ -78,6 +92,7 @@ LABEL org.opencontainers.image.title="grdr-node-sensor" \
 
 COPY --from=rust-builder /rootfs/usr/local/bin /usr/local/bin
 COPY --from=rust-builder /rootfs/usr/libexec/grdr /usr/libexec/grdr
+COPY --from=rust-builder /rootfs/usr/lib/grdr /usr/lib/grdr
 COPY --from=rust-builder /rootfs/etc/ssl/certs /etc/ssl/certs
 COPY --from=rust-builder --chown=65532:65532 /rootfs/var/lib/grdr /var/lib/grdr
 COPY --from=rust-builder --chown=0:0 /rootfs/run/guardrails /run/guardrails

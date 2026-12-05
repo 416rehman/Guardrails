@@ -31,7 +31,10 @@ spec:
       serviceAccountName: {{ include "grdr-node-sensor.serviceAccountName" . }}
       automountServiceAccountToken: true
       hostPID: {{ .Values.daemonset.hostPID }}
-      hostNetwork: false
+      hostNetwork: {{ .Values.daemonset.hostNetwork }}
+      {{- if .Values.daemonset.hostNetwork }}
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
       {{- if .Values.daemonset.priorityClassName }}
       priorityClassName: {{ .Values.daemonset.priorityClassName | quote }}
       {{- end }}
@@ -109,6 +112,10 @@ spec:
             - name: GRDR_CRI_SOCKET
               value: {{ .Values.daemonset.criSocketPath | quote }}
             {{- end }}
+            {{- if .Values.daemonset.seccheck.enabled }}
+            - name: GRDR_SECCHECK_SOCKET
+              value: {{ include "grdr-node-sensor.seccheckSocket" . | quote }}
+            {{- end }}
             {{- if .Values.daemonset.clusterName }}
             - name: GRDR_CLUSTER_NAME
               value: {{ .Values.daemonset.clusterName | quote }}
@@ -163,6 +170,10 @@ spec:
             {{- end }}
             - name: state
               mountPath: /var/lib/grdr
+            {{- if .Values.daemonset.seccheck.enabled }}
+            - name: seccheck
+              mountPath: {{ .Values.daemonset.seccheck.hostDir | quote }}
+            {{- end }}
             - name: run
               mountPath: /run/guardrails
             - name: tmp
@@ -204,9 +215,18 @@ spec:
             path: {{ .Values.daemonset.criSocketPath | quote }}
             type: Socket
         {{- end }}
-        # Use persistent storage here when kernel-object.sequence anti-rollback must survive Pod recreation.
+        # The node's device identity, epoch, spool and kernel-object anti-rollback floor live here,
+        # so they survive Pod restarts and image updates.
         - name: state
-          emptyDir: {}
+          hostPath:
+            path: {{ .Values.daemonset.stateHostPath | quote }}
+            type: DirectoryOrCreate
+        {{- if .Values.daemonset.seccheck.enabled }}
+        - name: seccheck
+          hostPath:
+            path: {{ .Values.daemonset.seccheck.hostDir | quote }}
+            type: DirectoryOrCreate
+        {{- end }}
         - name: run
           emptyDir: {}
         - name: tmp

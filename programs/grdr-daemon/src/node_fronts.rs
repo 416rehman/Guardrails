@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The two optional fronts of the kernel node, each on its own thread so neither waits for the
-//! daemon tick: the fanotify hold, whose deadlines run from the moment an open is read, and the
-//! DNS interposer for one cgroup. A front that cannot start costs only its own coverage.
+//! The optional fronts of the kernel node, each on its own thread so none waits for the daemon
+//! tick: the fanotify hold, whose deadlines run from the moment an open is read, the DNS
+//! interposer for one cgroup, and the gVisor `seccheck` consumer (`node_seccheck`). A front that
+//! cannot start costs only its own coverage.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -97,13 +98,17 @@ fn classify_owner(
 }
 
 impl FrontThread {
-    fn spawn(body: impl FnOnce(&AtomicBool) + Send + 'static) -> Self {
+    pub(crate) fn spawn(body: impl FnOnce(&AtomicBool) + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         Self {
             stop,
             thread: Some(std::thread::spawn(move || body(&thread_stop))),
         }
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 }
 

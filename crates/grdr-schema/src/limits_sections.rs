@@ -162,6 +162,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "dns_listen_poll_ms",
             "dns_failure_backoff_ms",
             "seccomp_send_max_bytes",
+            "seccheck_frame_max_bytes",
+            "seccheck_connections_max",
+            "seccheck_accept_poll_ms",
+            "seccheck_queue_max",
         ],
     ),
     (

@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! What the environment says about the kernel side of the Linux sensor: the signed object, the
-//! container runtime socket, the fanotify paths and the DNS front. A kernel object that is named
+//! container runtime socket, the node name, the fanotify paths, the DNS front and the gVisor
+//! `seccheck` socket. A kernel object that is named
 //! or a DNS front with a missing part, is a configuration error. The release key of kernel
 //! objects is not here: it comes from the daemon's trusted-key store.
 
@@ -12,6 +13,8 @@ use std::path::PathBuf;
 const OBJECT_ENV: &str = "GRDR_KERNEL_OBJECT";
 const CRI_SOCKET_ENV: &str = "GRDR_CRI_SOCKET";
 const CLUSTER_ENV: &str = "GRDR_CLUSTER_NAME";
+const NODE_NAME_ENV: &str = "GRDR_NODE_NAME";
+const SECCHECK_SOCKET_ENV: &str = "GRDR_SECCHECK_SOCKET";
 const FANOTIFY_PATHS_ENV: &str = "GRDR_FANOTIFY_PATHS";
 const DNS_LISTEN_ENV: &str = "GRDR_DNS_LISTEN";
 const DNS_UPSTREAM_ENV: &str = "GRDR_DNS_UPSTREAM";
@@ -26,7 +29,10 @@ pub(crate) struct NodeSensorSettings {
     pub(crate) cri_socket: Option<PathBuf>,
     pub(crate) fanotify_paths: Vec<PathBuf>,
     pub(crate) cluster: String,
+    /// The Kubernetes node this daemon runs on; empty outside Kubernetes.
+    pub(crate) node: String,
     pub(crate) dns: Option<DnsFrontSettings>,
+    pub(crate) seccheck_socket: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +104,9 @@ impl NodeSensorSettings {
                 .map(|list| std::env::split_paths(&list).collect())
                 .unwrap_or_default(),
             cluster: env_value(CLUSTER_ENV).unwrap_or_default(),
+            node: env_value(NODE_NAME_ENV).unwrap_or_default(),
             dns: dns_settings_from_env()?,
+            seccheck_socket: env_value(SECCHECK_SOCKET_ENV).map(PathBuf::from),
         }))
     }
 }

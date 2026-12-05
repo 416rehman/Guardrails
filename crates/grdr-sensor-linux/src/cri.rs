@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use grdr_model::Workload;
 use serde::{Deserialize, Serialize};
 
 use crate::SensorError;
@@ -65,8 +66,20 @@ pub struct CriWorkloadIdentity {
 }
 
 impl CriWorkloadIdentity {
-    pub fn canonical_device_id(&self) -> String {
-        format!("{}/{}/{}", self.cluster, self.namespace, self.pod)
+    /// The pod as a workload on `node`: events keep the node's device id and carry this beside it.
+    pub fn workload(&self, node: &str) -> Workload {
+        Workload {
+            cluster: self.cluster.clone(),
+            node: node.to_string(),
+            namespace: self.namespace.clone(),
+            pod: self.pod.clone(),
+            container_name: self.container.clone(),
+            container_id: self.container_id.clone(),
+            image_digest: self.image_digest.clone(),
+            runtime_class: self.runtime_class.clone(),
+            spiffe_id: self.spiffe_id.clone(),
+            exec_id: self.exec_id.clone(),
+        }
     }
 
     pub fn canonical_session_id(&self) -> String {
@@ -254,9 +267,17 @@ mod tests {
             max_annotations: 128,
         };
         let norm = normalize_cri_metadata(&raw, &limits).unwrap();
+        let workload = norm.workload("node-a");
+        assert_eq!(workload.node, "node-a");
+        assert_eq!(workload.cluster, "us-east-1");
+        assert_eq!(workload.namespace, "agent-prod");
+        assert_eq!(workload.pod, "coder-pod-7");
+        assert_eq!(workload.container_name, "runner");
+        assert_eq!(workload.runtime_class, "gvisor");
+        assert_eq!(workload.exec_id.as_deref(), Some("exec-99"));
         assert_eq!(
-            norm.canonical_device_id(),
-            "us-east-1/agent-prod/coder-pod-7"
+            workload.spiffe_id.as_deref(),
+            Some("spiffe://cluster.local/ns/agent-prod/sa/runner")
         );
         assert_eq!(norm.canonical_session_id(), "sess-k8s-42:exec:exec-99");
         assert_eq!(norm.agent_name, "codex-runner");

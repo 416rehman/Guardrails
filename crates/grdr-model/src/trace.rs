@@ -36,6 +36,24 @@ pub enum ProvenanceSource {
     Unverified,
 }
 
+/// The Kubernetes identity of a container-origin action. The node
+/// that observed it is the device; the pod is a workload on that device, never a device itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workload {
+    pub cluster: String,
+    pub node: String,
+    pub namespace: String,
+    pub pod: String,
+    pub container_name: String,
+    pub container_id: String,
+    pub image_digest: String,
+    pub runtime_class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spiffe_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecondaryAction {
     pub command: String,
@@ -77,6 +95,8 @@ pub struct ActionAttempt {
     pub skill_used: Option<String>,
     #[serde(default)]
     pub compaction: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<Box<Workload>>,
 }
 
 impl ProvenanceSource {
@@ -135,6 +155,7 @@ impl Default for ActionAttempt {
             secondary_actions: Vec::new(),
             skill_used: None,
             compaction: false,
+            workload: None,
         }
     }
 }

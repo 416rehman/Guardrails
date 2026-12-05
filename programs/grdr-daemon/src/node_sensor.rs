@@ -3,9 +3,10 @@
 
 //! The Linux sensor of the daemon. [`linux_setup`] picks the signed kernel object when one is
 //! configured and falls back to the procfs sensor, reporting the cause as a coverage gap.
-//! [`KernelNode`] loads and attaches the object, drains its rings and ties CRI containers to
-//! session cgroups; the fanotify hold and the DNS interposer run beside it on their own threads
-//! (`node_fronts`). Kernel enforcement stays off: every family runs in observe mode until the D-63
+//! [`KernelNode`] loads and attaches the object, drains its rings, ties CRI containers to
+//! session cgroups and attaches each pod to its events (`node_workloads`); the fanotify hold, the
+//! DNS interposer and the gVisor `seccheck` consumer run beside it on their own threads
+//! (`node_fronts`, `node_seccheck`). Kernel enforcement stays off: every family runs in observe mode until the D-63
 //! review passes.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,16 +16,15 @@ use std::time::{Duration, Instant};
 
 use grdr_model::{ActionAttempt, CodedError, KeyPurpose, keys_for};
 use grdr_ports::SensorPort;
-use grdr_sensor_linux::SensorError;
 use grdr_sensor_linux::catalogue::HarnessCatalogue;
-use grdr_sensor_linux::cgroup_lookup::cgroup_id_of_container;
 use grdr_sensor_linux::cri::CriLimits;
 use grdr_sensor_linux::cri_client::CriClient;
-use grdr_sensor_linux::kernel_abi::{NetScopePolicyValue, RING_CHANNEL_COUNT};
+use grdr_sensor_linux::kernel_abi::RING_CHANNEL_COUNT;
 use grdr_sensor_linux::kernel_maps::{KernelRings, PolicyMaps};
 use grdr_sensor_linux::kernel_object::{KernelObject, KernelObjectConfig};
 use grdr_sensor_linux::kernel_trust::ObjectTrust;
 use grdr_sensor_linux::limits::{linux_sensor, sensor_limit, sensor_limit_usize};
+use grdr_sensor_linux::seccheck::SeccheckNode;
 use grdr_sensor_linux::{LinuxProcSensor, LinuxSensor};
 use grdr_wire::limits::embedded_limits;
 
@@ -32,11 +32,13 @@ use crate::catalogue_guard::build_linux_harness_catalogue;
 use crate::node_fronts::{
     FanotifyFrontSettings, FrontThread, SessionLookup, start_dns_front, start_fanotify_front,
 };
+use crate::node_seccheck::{SeccheckBounds, SeccheckFeed, seccheck_loss, start_seccheck_front};
 use crate::node_sensor_sync::{
     bpf_lsm_active, check_ring_drop_delta, kernel_coverage, protected_tgid,
-    reconcile_session_cgroups, sync_watched_agent_stores, unexpected_skipped_programs,
+    sync_watched_agent_stores, unexpected_skipped_programs,
 };
 use crate::node_settings::{KERNEL_OBJECT_KEY_ID, NodeSensorSettings};
+use crate::node_workloads::{ContainerWorkloads, NodeWorkloads};
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::sensor_loop::OsSensorSetup;
 use crate::state::DaemonState;
@@ -50,6 +52,7 @@ const SELF_PROTECTION_SOURCE: &str = "linux-self-protection";
 const FANOTIFY_SOURCE: &str = "linux-fanotify";
 const DNS_SOURCE: &str = "linux-dns";
 const CRI_SOURCE: &str = "linux-cri";
+const SECCHECK_SOURCE: &str = "linux-seccheck";
 const STORE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What `PlatformSensor` polls on Linux.
@@ -80,13 +83,12 @@ pub(crate) struct KernelNode {
     sensor: LinuxSensor<KernelRings>,
     maps: Arc<Mutex<PolicyMaps>>,
     state: DaemonState,
-    cri: Option<CriClient>,
-    cri_every: Duration,
-    next_cri: Instant,
-    cri_fault: Option<SensorReason>,
+    workloads: Option<NodeWorkloads>,
+    seccheck: Option<SeccheckFeed>,
+    seccheck_lost: u64,
+    seccheck_fault: Option<SensorReason>,
     next_store_sync: Instant,
     watched_store_inodes: BTreeSet<(u64, u64)>,
-    marked_cgroups: BTreeSet<u64>,
     drain_max: usize,
     last_ring_drops: [u64; RING_CHANNEL_COUNT],
     ring_drop_fault: Option<SensorReason>,
@@ -245,9 +247,15 @@ impl LinuxOsSensor {
             Self::Proc(_) => Vec::new(),
             Self::Kernel(node) => {
                 let mut reports = Vec::new();
-                if let Some(fault) = &node.cri_fault {
+                if let Some(fault) = node.workloads.as_ref().and_then(NodeWorkloads::fault) {
                     reports.push(SensorReport::new(
                         CRI_SOURCE,
+                        SensorCoverage::Reduced(fault.clone()),
+                    ));
+                }
+                if let Some(fault) = &node.seccheck_fault {
+                    reports.push(SensorReport::new(
+                        SECCHECK_SOURCE,
                         SensorCoverage::Reduced(fault.clone()),
                     ));
                 }
@@ -366,6 +374,41 @@ impl KernelNode {
             fronts.extend(front);
             reports.push(report);
         }
+        let node_name = if settings.node.is_empty() {
+            identity.device_name.to_string()
+        } else {
+            settings.node.clone()
+        };
+        let containers = ContainerWorkloads::default();
+        let mut seccheck = None;
+        if let Some(socket) = &settings.seccheck_socket {
+            let feed =
+                SeccheckFeed::new(usize::try_from(limits.seccheck_queue_max).unwrap_or(usize::MAX));
+            let started = start_seccheck_front(
+                socket,
+                SeccheckNode {
+                    device_id: identity.device_id.to_string(),
+                    device_name: identity.device_name.to_string(),
+                    cluster: settings.cluster.clone(),
+                    node: node_name.clone(),
+                },
+                Arc::clone(&containers),
+                feed.clone(),
+                SeccheckBounds::from_limits(limits),
+            )
+            .map(|front| vec![front]);
+            let (front, report) = front_outcome(
+                SECCHECK_SOURCE,
+                started,
+                SensorReasonCode::SeccheckFrontFailed,
+                None,
+            );
+            if !front.is_empty() {
+                seccheck = Some(feed);
+            }
+            fronts.extend(front);
+            reports.push(report);
+        }
         let mut sensor = LinuxSensor::new(
             rings,
             identity.catalogue,
@@ -384,22 +427,26 @@ impl KernelNode {
             sensor,
             maps,
             state: state.clone(),
-            cri: settings.cri_socket.clone().map(|path| {
-                CriClient::new(
-                    path,
-                    settings.cluster.clone(),
-                    CriLimits {
-                        max_field_bytes: sensor_limit_usize(|l| l.cri_field_max_bytes),
-                        max_annotations: sensor_limit_usize(|l| l.cri_annotations_max),
-                    },
+            workloads: settings.cri_socket.clone().map(|path| {
+                NodeWorkloads::new(
+                    CriClient::new(
+                        path,
+                        settings.cluster.clone(),
+                        CriLimits {
+                            max_field_bytes: sensor_limit_usize(|l| l.cri_field_max_bytes),
+                            max_annotations: sensor_limit_usize(|l| l.cri_annotations_max),
+                        },
+                    ),
+                    Duration::from_secs(u64::from(sensor_limit(|l| l.cri_poll_interval_s))),
+                    node_name,
+                    containers,
                 )
             }),
-            cri_every: Duration::from_secs(u64::from(sensor_limit(|l| l.cri_poll_interval_s))),
-            next_cri: Instant::now(),
-            cri_fault: None,
+            seccheck,
+            seccheck_lost: 0,
+            seccheck_fault: None,
             next_store_sync,
             watched_store_inodes,
-            marked_cgroups: BTreeSet::new(),
             drain_max: sensor_limit_usize(|l| {
                 l.ring_drain_frames_max.try_into().unwrap_or(usize::MAX)
             }),
@@ -417,7 +464,9 @@ impl KernelNode {
         if max_events == 0 {
             return Ok(Vec::new());
         }
-        self.mark_agent_workloads();
+        if let Some(workloads) = &mut self.workloads {
+            workloads.refresh(Path::new(CGROUP_ROOT), &self.maps);
+        }
         self.refresh_watched_stores();
         let mut attempts = Vec::new();
         let mut poll_err = None;
@@ -437,6 +486,15 @@ impl KernelNode {
                 }
                 Err(_) => break,
             }
+        }
+        if let Some(workloads) = &self.workloads {
+            workloads.attach(&mut attempts);
+        }
+        if let Some(feed) = &self.seccheck {
+            if poll_err.is_none() {
+                attempts.extend(feed.drain(self.drain_max.saturating_sub(attempts.len())));
+            }
+            self.seccheck_fault = seccheck_loss(&mut self.seccheck_lost, feed.lost());
         }
         let findings = self.sensor.drain_findings();
         self.state.record_sensor_findings(&findings);
@@ -471,63 +529,6 @@ impl KernelNode {
             }
         }
     }
-
-    fn mark_agent_workloads(&mut self) {
-        let Some(client) = &self.cri else { return };
-        if Instant::now() < self.next_cri {
-            return;
-        }
-        self.next_cri = Instant::now()
-            .checked_add(self.cri_every)
-            .unwrap_or_else(Instant::now);
-        let listed = client.list_containers_sync();
-        self.cri_fault = cri_fault(&listed);
-        let identities = match listed {
-            Ok(identities) => identities,
-            Err(err) => {
-                tracing::warn!(error = %err, "CRI listing failed");
-                return;
-            }
-        };
-        let scan_max = sensor_limit_usize(|l| l.cgroup_scan_entries_max as usize);
-        let mut live_cgroups = BTreeSet::new();
-        for identity in identities
-            .iter()
-            .filter(|identity| !identity.agent_session_id.is_empty())
-        {
-            if let Ok(Some(cgroup_id)) =
-                cgroup_id_of_container(Path::new(CGROUP_ROOT), &identity.container_id, scan_max)
-            {
-                live_cgroups.insert(cgroup_id);
-            }
-        }
-        let Ok(mut maps) = self.maps.lock() else {
-            return;
-        };
-        let marker = NetScopePolicyValue {
-            verdict_flags: 0,
-            audit_only: 1,
-            _pad: [0; 2],
-            reserved: 0,
-            expires_ns: 0,
-        };
-        self.cri_fault = reconcile_session_cgroups(
-            &mut self.marked_cgroups,
-            &live_cgroups,
-            &mut *maps,
-            PolicyMaps::unmark_session_cgroup,
-            |maps, cgroup_id| maps.mark_session_cgroup(cgroup_id, marker),
-        );
-    }
-}
-
-/// A CRI runtime that cannot be listed, or names itself as one this sensor does not know, leaves
-/// containers unmarked, so the sensor reports the gap until a listing succeeds again.
-fn cri_fault<T>(listed: &Result<T, SensorError>) -> Option<SensorReason> {
-    listed
-        .as_ref()
-        .err()
-        .map(|err| SensorReason::with_detail(SensorReasonCode::CriListingFailed, &err.to_string()))
 }
 
 fn take_maps_and_rings(
@@ -744,29 +745,6 @@ mod tests {
         assert_eq!(other.purposes, [KeyPurpose::Receipt, KeyPurpose::OrgIntel]);
         drop(data);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_cri_listing_that_fails_is_a_coverage_gap_until_one_succeeds() {
-        assert_eq!(cri_fault(&Ok::<(), SensorError>(())), None);
-        let refused = Err::<(), _>(SensorError::CriNormalize {
-            detail: "CRI runtime `x` is not one this sensor knows".to_string(),
-        });
-        let fault = cri_fault(&refused).expect("a refused runtime is a gap");
-        assert_eq!(fault.code, SensorReasonCode::CriListingFailed);
-        assert!(fault.detail.contains("not one this sensor knows"));
-
-        let report = SensorReport::new(CRI_SOURCE, SensorCoverage::Reduced(fault));
-        assert_eq!(
-            crate::sensor_health::degraded_reason(std::slice::from_ref(&report)).as_deref(),
-            Some("sensor-reduced:linux-cri:cri_listing_failed")
-        );
-        let finding = report
-            .coverage_finding("dev-node", "node-1", jiff::Timestamp::UNIX_EPOCH)
-            .expect("CRI fault produces a coverage gap finding");
-        assert_eq!(finding.class, grdr_model::FindingClass::CoverageGap);
-        assert!(finding.summary.starts_with("cri_listing_failed:"));
-        assert!(finding.summary.contains("not one this sensor knows"));
     }
 
     #[test]

@@ -2,7 +2,10 @@ Guardrails ADR Node Sensor ({{ .Values.mode }} mode) deployed in namespace {{ .R
 
 Dedicated namespace recommendation: deploy grdr-node-sensor in its own namespace (for example grdr-sensor), separate from grdr-server.
 {{- if and .Values.daemonset.enabled (or (eq .Values.mode "daemonset") (eq .Values.mode "hybrid")) }}
-- DaemonSet active on Linux nodes with hostPID and scoped capabilities (BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE).
+- DaemonSet active on Linux nodes with scoped capabilities; node state persists in {{ .Values.daemonset.stateHostPath }}.
+{{- if .Values.daemonset.seccheck.enabled }}
+- gVisor seccheck socket on each node: {{ include "grdr-node-sensor.seccheckSocket" . }}
+{{- end }}
 {{- end }}
 {{- if .Values.sidecar.enabled }}
 - Sidecar template ConfigMap: {{ include "grdr-node-sensor.fullname" . }}-sandbox-template

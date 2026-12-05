@@ -41,6 +41,10 @@ pub(crate) enum SensorReasonCode {
     CriListingFailed,
     #[cfg(target_os = "linux")]
     SessionCgroupMarkFailed,
+    #[cfg(target_os = "linux")]
+    SeccheckFrontFailed,
+    #[cfg(target_os = "linux")]
+    SeccheckDrops,
     #[cfg(target_os = "macos")]
     EndpointSecurityNotAttached,
     #[cfg(target_os = "windows")]
@@ -106,6 +110,10 @@ impl SensorReasonCode {
             Self::CriListingFailed => "cri_listing_failed",
             #[cfg(target_os = "linux")]
             Self::SessionCgroupMarkFailed => "session_cgroup_mark_failed",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckFrontFailed => "seccheck_front_failed",
+            #[cfg(target_os = "linux")]
+            Self::SeccheckDrops => "seccheck_drops",
             #[cfg(target_os = "macos")]
             Self::EndpointSecurityNotAttached => "endpoint_security_not_attached",
             #[cfg(target_os = "windows")]

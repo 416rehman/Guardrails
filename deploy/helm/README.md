@@ -24,6 +24,11 @@ Platform teams who run the server or the Linux node sensor in a cluster.
 
   For an authenticated NATS cluster, set `storage.nats.existingSecret` to a Secret with a `nats.creds` key. The server and preflight read this file and use the same TLS settings.
 - [`grdr-node-sensor`](grdr-node-sensor/): the Linux node sensor, as a DaemonSet, as a sidecar for agent pods, or both (`mode`: `daemonset`, `sidecar` or `hybrid`). It includes admission policy templates and network policies.
+  - The DaemonSet runs in node-sensor mode by default: host process ids, the containerd socket (`daemonset.criSocketPath` for another runtime) and a writable `/sys/fs/bpf`. Its state (device identity, epoch, spool and the kernel object's anti-rollback floor) is kept on the node at `daemonset.stateHostPath` (`/var/lib/grdr`), so a restarted pod is the same device.
+  - To load the kernel sensor, set `daemonset.kernelObject.path=/usr/lib/grdr/grdr-kernel-object.o` and `daemonset.kernelObject.manifestPublicKey` to the release key that signed it.
+  - Set `daemonset.hostNetwork=true` to see the traffic of host-network pods. Network policies do not apply to a host-network pod.
+  - For `runsc` (gVisor) nodes, set `daemonset.seccheck.enabled=true`. The socket is `<daemonset.seccheck.hostDir>/seccheck/seccheck.sock` on each node (`/run/grdr/seccheck/seccheck.sock` by default); name it as the `remote` sink endpoint in the runsc pod-init config, with the `container/start`, `sentry/execve`, `syscall/openat` and `syscall/connect` points and at least the `container_id`, `time`, `thread_id`, `thread_group_id`, `cwd` and `process_name` context fields (a point without its container id is dropped).
+  - The sidecar template adds the sensor as a native sidecar (an init container with `restartPolicy: Always`), so it starts before the agent container and stops after it.
 
 ## Use it
 

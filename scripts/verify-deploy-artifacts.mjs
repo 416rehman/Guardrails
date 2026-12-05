@@ -629,7 +629,10 @@ function checkHelmCharts(errors) {
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={127.0.0.1/32}"], "sensor loopback egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={\"\"}"], "sensor empty egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.serverNamespace=", "--set", "networkPolicy.allowEgressCidrs={}"], "sensor empty networkPolicy targets", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.pinBpfMaps=false", "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.seccheck.enabled=true"], "sensor seccheck without a kernel object", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.stateHostPath=/var/lib/../etc"], "sensor stateHostPath traversal", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.stateHostPath=relative/state"], "sensor relative stateHostPath", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.mountCriSocket=true", "--set", "daemonset.criSocketPath=/run/../etc/passwd"], "sensor criSocketPath traversal", errors);
 
   const kernelSensorOut = mustCommand("helm", [
@@ -648,7 +651,7 @@ function checkHelmCharts(errors) {
   if (!kernelSensorOut.includes("mountPath: /sys/fs/cgroup") || !kernelSensorOut.includes("path: /sys/fs/cgroup")) {
     errors.push("grdr-node-sensor with mountKernelFs must mount host /sys/fs/cgroup");
   }
-  if (!kernelSensorOut.includes("mountPath: /sys/fs/bpf") || kernelSensorOut.includes("mountPath: /sys/fs/bpf/grdr") || kernelSensorOut.includes("DirectoryOrCreate")) {
+  if (!kernelSensorOut.includes("mountPath: /sys/fs/bpf") || kernelSensorOut.includes("mountPath: /sys/fs/bpf/grdr") || /path: \/sys\/fs\/bpf\s+type: DirectoryOrCreate/.test(kernelSensorOut)) {
     errors.push("grdr-node-sensor with pinBpfMaps=true must mount host /sys/fs/bpf directly without DirectoryOrCreate sub-mount");
   }
   if (!kernelSensorOut.includes('mountPath: "/run/crio/crio.sock"') || !kernelSensorOut.includes('path: "/run/crio/crio.sock"')) {
@@ -656,6 +659,31 @@ function checkHelmCharts(errors) {
   }
   if (!kernelSensorOut.includes("checkin-reply:fleet-key=") || !kernelSensorOut.includes("kernel-object:grdr-kernel-object-manifest=")) {
     errors.push("grdr-node-sensor must pass server.pinnedKeys alongside kernel-object pinned key");
+  }
+  if (!/- name: state\s+hostPath:\s+path: "\/var\/lib\/grdr"\s+type: DirectoryOrCreate/.test(kernelSensorOut) || /- name: state\s+emptyDir/.test(kernelSensorOut)) {
+    errors.push("grdr-node-sensor must keep /var/lib/grdr on node storage so identity, epoch and spool survive Pod restarts");
+  }
+  if (!kernelSensorOut.includes("hostPID: true") || !kernelSensorOut.includes("hostNetwork: false") || !kernelSensorOut.includes("name: cri-socket")) {
+    errors.push("grdr-node-sensor defaults must run in node-sensor mode: hostPID, CRI socket, own network namespace");
+  }
+
+  const hostNetSensorOut = mustCommand("helm", [
+    "template", "seccheck-sensor", "deploy/helm/grdr-node-sensor",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "daemonset.hostNetwork=true",
+    "--set", "daemonset.kernelObject.path=/usr/lib/grdr/grdr-kernel-object.o",
+    "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "--set", "daemonset.seccheck.enabled=true",
+    "--set", "mode=hybrid", "--set", "sidecar.enabled=true",
+  ]);
+  if (!hostNetSensorOut.includes("hostNetwork: true") || !hostNetSensorOut.includes("dnsPolicy: ClusterFirstWithHostNet")) {
+    errors.push("grdr-node-sensor daemonset.hostNetwork must join the host network and keep cluster DNS");
+  }
+  if (!hostNetSensorOut.includes('value: "/run/grdr/seccheck/seccheck.sock"') || !/- name: seccheck\s+hostPath:\s+path: "\/run\/grdr"/.test(hostNetSensorOut)) {
+    errors.push("grdr-node-sensor seccheck must name its socket under the node directory it mounts");
+  }
+  if (!/initContainers:\s+- name: grdr-node-sensor[\s\S]*?restartPolicy: Always/.test(hostNetSensorOut)) {
+    errors.push("grdr-node-sensor sandbox template must declare the sensor as a native sidecar initContainer");
   }
 }
 

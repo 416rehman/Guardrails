@@ -1,581 +1,233 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+//! The node consumer of the gVisor `seccheck` remote sink. Each `runsc` sandbox
+//! connects once to `seccheck_listener` and streams points for its life; [`point_attempt`] turns
+//! a point into an action of the node, with the pod attached as its workload. The sink is
+//! asynchronous, so everything here observes and nothing decides.
+
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 
 use grdr_model::log_safe::sanitize_log_fragment;
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, SpanKind, Workload};
 
-use crate::SensorError;
 use crate::cri::CriWorkloadIdentity;
-use crate::fs_safe::verify_non_symlink_dir;
-#[cfg(unix)]
-use crate::fs_safe::{
-    current_euid, verify_ancestor_chain_non_symlink, verify_unix_owner_and_mode,
-    verify_unix_stream_peer_owner,
-};
-use crate::limits::{sensor_limit, sensor_limit_usize};
+use crate::seccheck_wire::{ContextData, Exit, SeccheckPoint};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SeccheckLimits {
-    pub max_line_bytes: usize,
+const TARGET_MAX_CHARS: usize = 512;
+const SUMMARY_MAX_CHARS: usize = 256;
+const NAME_MAX_CHARS: usize = 64;
+const O_ACCMODE: u32 = 0o3;
+const O_CREAT: u32 = 0o100;
+const O_TRUNC: u32 = 0o1000;
+const AF_UNIX: u16 = 1;
+const AF_INET: u16 = 2;
+const AF_INET6: u16 = 10;
+
+/// The node the sandboxes run on: the device of every action, and the `node` of every workload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeccheckNode {
+    pub device_id: String,
+    pub device_name: String,
+    pub cluster: String,
+    pub node: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SeccheckEventKind {
-    Execve,
-    Open,
-    Connect,
-    ContainerStart,
-    ContainerExit,
-    Syscall,
+/// What one point says, before it is tied to a pod.
+struct PointAction<'a> {
+    context: &'a ContextData,
+    class: ActionClass,
+    target: String,
+    what: &'static str,
+    exit: Option<&'a Exit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeccheckRawEvent {
-    pub seq: u64,
-    pub timestamp_ns: u64,
-    pub container_id: String,
-    pub kind: SeccheckEventKind,
-    #[serde(default)]
-    pub is_exec_session: bool,
-    #[serde(default)]
-    pub exec_id: Option<String>,
-    #[serde(default)]
-    pub pid: u32,
-    #[serde(default)]
-    pub target: String,
-    #[serde(default)]
-    pub argv: Vec<String>,
-    #[serde(default)]
-    pub write_intent: bool,
-}
-
-#[cfg(unix)]
-#[derive(Debug)]
-pub struct SeccheckSocketServer {
-    socket_path: PathBuf,
-    listener: std::os::unix::net::UnixListener,
-    limits: SeccheckLimits,
-    workloads: BTreeMap<String, CriWorkloadIdentity>,
-}
-
-#[cfg(not(unix))]
-#[derive(Debug)]
-pub struct SeccheckSocketServer {
-    socket_path: PathBuf,
-    limits: SeccheckLimits,
-    workloads: BTreeMap<String, CriWorkloadIdentity>,
-}
-
-impl SeccheckLimits {
-    pub fn from_embedded_limits() -> Self {
-        Self {
-            max_line_bytes: sensor_limit_usize(|limits| limits.seccheck_line_max_bytes),
-        }
-    }
-}
-
-fn seccheck_read_timeout() -> Duration {
-    Duration::from_millis(u64::from(sensor_limit(|limits| {
-        limits.seccheck_read_timeout_ms
-    })))
-}
-
-fn max_exec_id_bytes() -> usize {
-    sensor_limit_usize(|limits| limits.cri_field_max_bytes)
-}
-
-pub fn parse_seccheck_json_line(
-    line: &str,
-    workload: Option<&CriWorkloadIdentity>,
-    limits: &SeccheckLimits,
-) -> Result<ActionAttempt, SensorError> {
-    if limits.max_line_bytes == 0 {
-        return Err(SensorError::SeccheckParse {
-            detail: "seccheck max_line_bytes limit must be > 0".into(),
-        });
-    }
-    if line.len() > limits.max_line_bytes {
-        return Err(SensorError::SeccheckParse {
-            detail: format!("seccheck line exceeds {} byte limit", limits.max_line_bytes),
-        });
-    }
-    let raw: SeccheckRawEvent =
-        serde_json::from_str(line).map_err(|err| SensorError::SeccheckParse {
-            detail: err.to_string(),
-        })?;
-    let cid = raw.container_id.trim();
-    if cid.is_empty()
-        || cid.chars().any(char::is_control)
-        || cid.contains('/')
-        || cid.contains(':')
-        || cid.contains('\\')
-    {
-        return Err(SensorError::SeccheckParse {
-            detail: "seccheck container_id invalid".into(),
-        });
-    }
-    if let Some(eid) = raw.exec_id.as_deref()
-        && (eid.len() > max_exec_id_bytes()
-            || eid.chars().any(char::is_control)
-            || eid.contains('/')
-            || eid.contains(':')
-            || eid.contains('\\'))
-    {
-        return Err(SensorError::SeccheckParse {
-            detail: "seccheck exec_id invalid or exceeds bounded size".into(),
-        });
-    }
-
-    let action_class = match raw.kind {
-        SeccheckEventKind::Execve
-        | SeccheckEventKind::ContainerStart
-        | SeccheckEventKind::ContainerExit
-        | SeccheckEventKind::Syscall => ActionClass::Exec,
-        SeccheckEventKind::Open => {
-            if raw.write_intent {
-                ActionClass::FileWrite
-            } else {
-                ActionClass::FileRead
-            }
-        }
-        SeccheckEventKind::Connect => ActionClass::NetConnect,
-    };
-
-    let (base_session, device_id, device_name, agent_name) = match workload {
-        Some(meta) => (
-            meta.agent_session_id.clone(),
-            meta.canonical_device_id(),
-            meta.pod.clone(),
-            meta.agent_name.clone(),
-        ),
-        None => {
-            let short: String = cid.chars().take(12).collect();
-            (
-                format!("gvisor-{short}"),
-                format!("gvisor/{short}"),
-                short,
-                "gvisor-workload".into(),
-            )
-        }
-    };
-
-    let session_id = if raw.is_exec_session {
-        let exec_suffix = raw
-            .exec_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .unwrap_or("interactive");
-        format!("{base_session}:exec:{exec_suffix}")
+/// Turns a point into an action of `node`. A point without context, with a container id that is
+/// not a single path segment, or of a type that is not an action yields nothing. The pod comes
+/// from `workloads` by container id; a container the CRI has not listed yet still carries its id.
+pub fn point_attempt(
+    point: &SeccheckPoint,
+    workloads: &BTreeMap<String, CriWorkloadIdentity>,
+    node: &SeccheckNode,
+    container_id_max_bytes: usize,
+) -> Option<ActionAttempt> {
+    let action = point_action(point)?;
+    let context = action.context;
+    let container_id = valid_container_id(&context.container_id, container_id_max_bytes)?;
+    let identity = workloads.get(container_id);
+    let workload = identity.map_or_else(
+        || Workload {
+            cluster: node.cluster.clone(),
+            node: node.node.clone(),
+            container_id: container_id.to_string(),
+            ..Workload::default()
+        },
+        |identity| identity.workload(&node.node),
+    );
+    let base_session = identity.map_or_else(
+        || format!("gvisor-{}", short_id(container_id)),
+        CriWorkloadIdentity::canonical_session_id,
+    );
+    // `kubectl exec` runs beside the workload's own processes; gVisor marks it so a person at a
+    // shell is never folded into the agent's session.
+    let session_id = if context.is_exec_session {
+        format!("{base_session}:exec")
     } else {
         base_session
     };
-
-    let target_raw = if raw.argv.is_empty() {
-        raw.target.clone()
-    } else {
-        raw.argv.join(" ")
-    };
-    let target = sanitize_log_fragment(&target_raw, 512);
-
-    let summary_raw = format!(
-        "gVisor seccheck kind={:?} pid={} exec_session={}",
-        raw.kind, raw.pid, raw.is_exec_session
+    let agent_name = identity.map_or_else(
+        || sanitize_log_fragment(&context.process_name, NAME_MAX_CHARS),
+        |identity| identity.agent_name.clone(),
     );
-    let summary = sanitize_log_fragment(&summary_raw, 256);
-    let ts = i64::try_from(raw.timestamp_ns)
-        .ok()
-        .and_then(|ns| Timestamp::from_nanosecond(i128::from(ns)).ok())
-        .unwrap_or_else(Timestamp::now);
-
-    Ok(ActionAttempt {
-        id: format!("att-gvisor-{}", raw.seq),
+    let outcome = match action.exit {
+        Some(exit) if exit.result < 0 => format!(" failed errno={}", exit.errorno),
+        _ => String::new(),
+    };
+    let summary = format!(
+        "gVisor {} pid={}{outcome}",
+        action.what, context.thread_group_id
+    );
+    Some(ActionAttempt {
+        id: format!(
+            "att-seccheck-{}-{}-{}",
+            short_id(container_id),
+            context.thread_id,
+            context.time_ns
+        ),
         session_id,
-        device_id,
-        device_name,
+        device_id: node.device_id.clone(),
+        device_name: node.device_name.clone(),
         agent_name,
-        action_class,
+        action_class: action.class,
         control_point: ControlPoint::Sensor,
-        target,
-        summary,
-        timestamp: ts,
-        ..Default::default()
+        target: sanitize_log_fragment(&action.target, TARGET_MAX_CHARS),
+        summary: sanitize_log_fragment(&summary, SUMMARY_MAX_CHARS),
+        timestamp: Timestamp::from_nanosecond(i128::from(context.time_ns))
+            .unwrap_or(Timestamp::UNIX_EPOCH),
+        span_kind: SpanKind::OsEffect,
+        provenance: ProvenanceSource::Observed,
+        workload: Some(Box::new(workload)),
+        ..ActionAttempt::default()
     })
 }
 
-pub fn parse_seccheck_stream<R: Read>(
-    reader: R,
-    workloads: &BTreeMap<String, CriWorkloadIdentity>,
-    limits: &SeccheckLimits,
-    max_events: usize,
-) -> Result<Vec<ActionAttempt>, SensorError> {
-    let mut attempts = Vec::new();
-    let mut buf = BufReader::new(reader);
-    let mut line = String::new();
-    let cap = limits.max_line_bytes.saturating_add(2);
-    let max_raw_lines = max_events.saturating_mul(4).max(64);
-    let mut raw_lines = 0usize;
-    while attempts.len() < max_events && raw_lines < max_raw_lines {
-        line.clear();
-        let mut limited = (&mut buf).take(u64::try_from(cap).unwrap_or(u64::MAX));
-        let n = limited
-            .read_line(&mut line)
-            .map_err(|err| SensorError::SeccheckParse {
-                detail: format!("read seccheck stream: {err}"),
-            })?;
-        if n == 0 {
-            break;
-        }
-        raw_lines = raw_lines.saturating_add(1);
-        let truncated = n >= cap && !line.ends_with('\n');
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if truncated || trimmed.len() > limits.max_line_bytes {
-            return Err(SensorError::SeccheckParse {
-                detail: format!("seccheck line exceeds {} byte limit", limits.max_line_bytes),
-            });
-        }
-        if trimmed.is_empty() {
-            continue;
-        }
-        let cid_hint = serde_json::from_str::<serde_json::Value>(trimmed)
-            .ok()
-            .and_then(|v| {
-                v.get("container_id")
-                    .and_then(|c| c.as_str())
-                    .map(str::to_string)
-            });
-        let workload = cid_hint.as_deref().and_then(|cid| workloads.get(cid));
-        attempts.push(parse_seccheck_json_line(trimmed, workload, limits)?);
-    }
-    Ok(attempts)
-}
-
-#[cfg(unix)]
-fn prepare_private_socket_parent(parent: &Path) -> Result<(), SensorError> {
-    use std::os::unix::fs::DirBuilderExt;
-    verify_ancestor_chain_non_symlink(parent, true, "seccheck socket parent")?;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    if let Err(err) = builder.create(parent)
-        && err.kind() != std::io::ErrorKind::AlreadyExists
-    {
-        return Err(SensorError::SeccheckParse {
-            detail: format!("create seccheck socket parent: {err}"),
-        });
-    }
-    let _ = verify_non_symlink_dir(parent, "seccheck socket dir")?;
-    let meta = std::fs::symlink_metadata(parent).map_err(|err| SensorError::SeccheckParse {
-        detail: format!("stat seccheck socket parent: {err}"),
-    })?;
-    verify_unix_owner_and_mode(
-        &meta,
-        current_euid(),
-        0o077,
-        parent,
-        "seccheck socket parent",
-    )?;
-    Ok(())
-}
-
-impl SeccheckSocketServer {
-    pub fn bind(socket_path: &Path, limits: SeccheckLimits) -> Result<Self, SensorError> {
-        let Some(parent) = socket_path.parent() else {
-            return Err(SensorError::SeccheckParse {
-                detail: "seccheck socket path requires parent dir".into(),
-            });
-        };
-        #[cfg(unix)]
-        {
-            prepare_private_socket_parent(parent)?;
-            use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-            if let Ok(meta) = std::fs::symlink_metadata(socket_path) {
-                if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
-                    return Err(SensorError::SeccheckParse {
-                        detail: format!(
-                            "refusing to unlink non-socket seccheck path `{}`",
-                            socket_path.display()
-                        ),
-                    });
-                }
-                std::fs::remove_file(socket_path).map_err(|err| SensorError::SeccheckParse {
-                    detail: format!(
-                        "unlink stale seccheck socket `{}`: {err}",
-                        socket_path.display()
-                    ),
-                })?;
-            }
-            let listener = std::os::unix::net::UnixListener::bind(socket_path).map_err(|err| {
-                SensorError::SeccheckParse {
-                    detail: format!(
-                        "bind seccheck unix socket `{}`: {err}",
-                        socket_path.display()
-                    ),
-                }
-            })?;
-            listener
-                .set_nonblocking(true)
-                .map_err(|err| SensorError::SeccheckParse {
-                    detail: format!("set seccheck listener nonblocking: {err}"),
-                })?;
-            std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600)).map_err(
-                |err| SensorError::SeccheckParse {
-                    detail: format!("chmod seccheck socket: {err}"),
+fn point_action(point: &SeccheckPoint) -> Option<PointAction<'_>> {
+    let action = match point {
+        SeccheckPoint::ContainerStart(start) => PointAction {
+            context: start.context_data.as_ref()?,
+            class: ActionClass::Exec,
+            target: start.args.join(" "),
+            what: "container start",
+            exit: None,
+        },
+        SeccheckPoint::SentryExec(exec) => PointAction {
+            context: exec.context_data.as_ref()?,
+            class: ActionClass::Exec,
+            target: command_line(&exec.argv, &exec.binary_path),
+            what: "exec",
+            exit: None,
+        },
+        SeccheckPoint::Execve(exec) => PointAction {
+            context: exec.context_data.as_ref()?,
+            class: ActionClass::Exec,
+            target: command_line(&exec.argv, &exec.pathname),
+            what: "execve",
+            exit: exec.exit.as_ref(),
+        },
+        SeccheckPoint::Open(open) => {
+            let context = open.context_data.as_ref()?;
+            PointAction {
+                context,
+                class: if writes(open.flags) {
+                    ActionClass::FileWrite
+                } else {
+                    ActionClass::FileRead
                 },
-            )?;
-            Ok(Self {
-                socket_path: socket_path.to_path_buf(),
-                listener,
-                limits,
-                workloads: BTreeMap::new(),
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = verify_non_symlink_dir(parent, "seccheck socket dir");
-            let _ = (limits, seccheck_read_timeout);
-            Err(SensorError::SeccheckParse {
-                detail: format!(
-                    "seccheck UNIX socket server unsupported on non-Unix host (`{}`)",
-                    socket_path.display()
-                ),
-            })
-        }
-    }
-
-    pub fn upsert_workload(&mut self, identity: CriWorkloadIdentity) {
-        self.workloads
-            .insert(identity.container_id.clone(), identity);
-    }
-
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
-    }
-
-    #[cfg(unix)]
-    fn read_verified_client(
-        &self,
-        stream: std::os::unix::net::UnixStream,
-        timeout: Duration,
-        remaining: usize,
-    ) -> Result<Vec<ActionAttempt>, SensorError> {
-        verify_unix_stream_peer_owner(&stream, "seccheck client")?;
-        stream
-            .set_read_timeout(Some(timeout))
-            .map_err(|err| SensorError::SeccheckParse {
-                detail: format!("set seccheck client timeout: {err}"),
-            })?;
-        parse_seccheck_stream(stream, &self.workloads, &self.limits, remaining)
-    }
-
-    #[cfg(unix)]
-    pub fn accept_batch(&self, max_events: usize) -> Result<Vec<ActionAttempt>, SensorError> {
-        if max_events == 0 {
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::new();
-        let timeout = seccheck_read_timeout();
-        let max_attempts = max_events.max(1);
-        for _ in 0..max_attempts {
-            if out.len() >= max_events {
-                break;
-            }
-            let (stream, _) = match self.listener.accept() {
-                Ok(pair) => pair,
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(err) => {
-                    return Err(SensorError::SeccheckParse {
-                        detail: format!("accept seccheck unix client: {err}"),
-                    });
-                }
-            };
-            let remaining = max_events.saturating_sub(out.len());
-            if let Ok(mut parsed) = self.read_verified_client(stream, timeout, remaining) {
-                out.append(&mut parsed);
+                target: absolute_path(&open.pathname, &open.fd_path, &context.cwd),
+                what: "open",
+                exit: open.exit.as_ref(),
             }
         }
-        Ok(out)
-    }
+        SeccheckPoint::Connect(connect) => PointAction {
+            context: connect.context_data.as_ref()?,
+            class: ActionClass::NetConnect,
+            target: socket_address(&connect.address)?,
+            what: "connect",
+            exit: connect.exit.as_ref(),
+        },
+        SeccheckPoint::Skipped(_) => return None,
+    };
+    Some(action)
+}
 
-    #[cfg(not(unix))]
-    pub fn accept_batch(&self, _max_events: usize) -> Result<Vec<ActionAttempt>, SensorError> {
-        let _ = (&self.socket_path, &self.limits, &self.workloads);
-        Ok(Vec::new())
+fn valid_container_id(raw: &str, max_bytes: usize) -> Option<&str> {
+    let id = raw.trim();
+    let valid = !id.is_empty()
+        && id.len() <= max_bytes
+        && !id
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | ':' | '\\'));
+    valid.then_some(id)
+}
+
+fn short_id(container_id: &str) -> String {
+    container_id.chars().take(12).collect()
+}
+
+fn command_line(argv: &[String], path: &str) -> String {
+    if argv.is_empty() {
+        path.to_string()
+    } else {
+        argv.join(" ")
+    }
+}
+
+fn writes(flags: u32) -> bool {
+    flags & O_ACCMODE != 0 || flags & (O_CREAT | O_TRUNC) != 0
+}
+
+/// `openat` names a path relative to its directory fd, or to the working directory when the fd
+/// is `AT_FDCWD`, which gVisor reports with an empty `fd_path`.
+fn absolute_path(pathname: &str, fd_path: &str, cwd: &str) -> String {
+    if pathname.starts_with('/') {
+        return pathname.to_string();
+    }
+    let base = if fd_path.is_empty() { cwd } else { fd_path };
+    format!("{}/{pathname}", base.trim_end_matches('/'))
+}
+
+/// Renders a raw `sockaddr`: IPv4 and IPv6 as `address:port`, a UNIX socket as `unix:path`.
+/// Other families are not network actions.
+fn socket_address(raw: &[u8]) -> Option<String> {
+    let family = u16::from_le_bytes(raw.get(0..2)?.try_into().ok()?);
+    let port = || {
+        raw.get(2..4)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u16::from_be_bytes)
+    };
+    match family {
+        AF_INET => {
+            let ip: [u8; 4] = raw.get(4..8)?.try_into().ok()?;
+            Some(std::net::SocketAddr::from((ip, port()?)).to_string())
+        }
+        AF_INET6 => {
+            let ip: [u8; 16] = raw.get(8..24)?.try_into().ok()?;
+            Some(std::net::SocketAddr::from((ip, port()?)).to_string())
+        }
+        AF_UNIX => {
+            let path = raw.get(2..)?;
+            let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
+            let name = String::from_utf8_lossy(path.get(..end)?);
+            Some(format!("unix:{name}"))
+        }
+        _ => None,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-    use crate::cri::{CriLimits, CriRawContainerMeta, CriRuntimeKind, normalize_cri_metadata};
-
-    #[test]
-    fn keeps_kubectl_exec_session_separate_from_pod_entrypoint_session() {
-        let mut labels = BTreeMap::new();
-        labels.insert("io.kubernetes.pod.namespace".into(), "agents".into());
-        labels.insert("io.kubernetes.pod.name".into(), "worker-0".into());
-        labels.insert("io.kubernetes.container.name".into(), "agent".into());
-        let mut annotations = BTreeMap::new();
-        annotations.insert("agents.x-k8s.io/session-id".into(), "sess-pod-1".into());
-        annotations.insert("agents.x-k8s.io/agent-name".into(), "runner".into());
-
-        let cri_limits = CriLimits {
-            max_field_bytes: 512,
-            max_annotations: 128,
-        };
-        let sec_limits = SeccheckLimits {
-            max_line_bytes: 32_768,
-        };
-        let meta = normalize_cri_metadata(
-            &CriRawContainerMeta {
-                runtime: CriRuntimeKind::Containerd,
-                cluster: "prod".into(),
-                container_id: "abcdef123456".into(),
-                image_digest: "sha256:abc".into(),
-                runtime_class: "gvisor".into(),
-                cgroup_path: "/kubepods".into(),
-                cgroup_inode: 55,
-                labels,
-                annotations,
-            },
-            &cri_limits,
-        )
-        .unwrap();
-
-        let root_line = r#"{"seq":1,"timestamp_ns":1700000000000000000,"container_id":"abcdef123456","kind":"execve","is_exec_session":false,"pid":1,"target":"/usr/bin/python3","argv":["python3","main.py"]}"#;
-        let exec_line = r#"{"seq":2,"timestamp_ns":1700000001000000000,"container_id":"abcdef123456","kind":"execve","is_exec_session":true,"exec_id":"kubectl-77","pid":9,"target":"/bin/sh","argv":["sh","-c","env"]}"#;
-
-        let root_attempt = parse_seccheck_json_line(root_line, Some(&meta), &sec_limits).unwrap();
-        let exec_attempt = parse_seccheck_json_line(exec_line, Some(&meta), &sec_limits).unwrap();
-
-        assert_eq!(root_attempt.session_id, "sess-pod-1");
-        assert_eq!(exec_attempt.session_id, "sess-pod-1:exec:kubectl-77");
-        assert_ne!(root_attempt.session_id, exec_attempt.session_id);
-        assert_eq!(exec_attempt.action_class, ActionClass::Exec);
-    }
-
-    #[test]
-    fn rejects_oversized_seccheck_line_and_bad_container_id() {
-        let sec_limits = SeccheckLimits::from_embedded_limits();
-        assert_eq!(sec_limits.max_line_bytes, 32_768);
-        let oversized = "x".repeat(sec_limits.max_line_bytes + 1);
-        assert!(matches!(
-            parse_seccheck_json_line(&oversized, None, &sec_limits),
-            Err(SensorError::SeccheckParse { .. })
-        ));
-        let bad_cid = r#"{"seq":3,"timestamp_ns":1,"container_id":"abc/evil:x","kind":"execve"}"#;
-        assert!(matches!(
-            parse_seccheck_json_line(bad_cid, None, &sec_limits),
-            Err(SensorError::SeccheckParse { .. })
-        ));
-    }
-
-    #[test]
-    fn parses_newline_delimited_seccheck_stream_with_workload_map() {
-        let mut labels = BTreeMap::new();
-        labels.insert("io.kubernetes.pod.namespace".into(), "agents".into());
-        labels.insert("io.kubernetes.pod.name".into(), "gvisor-pod".into());
-        labels.insert("io.kubernetes.container.name".into(), "agent".into());
-        let meta = crate::cri::normalize_cri_metadata(
-            &crate::cri::CriRawContainerMeta {
-                runtime: crate::cri::CriRuntimeKind::Containerd,
-                cluster: "prod".into(),
-                container_id: "gvisor-cid-99".into(),
-                image_digest: "sha256:abc".into(),
-                runtime_class: "gvisor".into(),
-                cgroup_path: "/kubepods".into(),
-                cgroup_inode: 88,
-                labels,
-                annotations: BTreeMap::new(),
-            },
-            &crate::cri::CriLimits {
-                max_field_bytes: 512,
-                max_annotations: 128,
-            },
-        )
-        .unwrap();
-        let mut workloads = BTreeMap::new();
-        workloads.insert(meta.container_id.clone(), meta);
-        let stream_data = concat!(
-            r#"{"seq":10,"timestamp_ns":1700000000000000000,"container_id":"gvisor-cid-99","kind":"open","write_intent":true,"target":"/etc/shadow"}"#,
-            "\n",
-            r#"{"seq":11,"timestamp_ns":1700000001000000000,"container_id":"gvisor-cid-99","kind":"connect","target":"1.2.3.4:443"}"#,
-            "\n"
-        );
-        let attempts = parse_seccheck_stream(
-            stream_data.as_bytes(),
-            &workloads,
-            &SeccheckLimits {
-                max_line_bytes: 32_768,
-            },
-            8,
-        )
-        .unwrap();
-        assert_eq!(attempts.len(), 2);
-        assert_eq!(attempts[0].action_class, ActionClass::FileWrite);
-        assert_eq!(attempts[1].action_class, ActionClass::NetConnect);
-        assert_eq!(attempts[0].device_id, "prod/agents/gvisor-pod");
-
-        let flood = "\n".repeat(256);
-        let flood_out = parse_seccheck_stream(
-            flood.as_bytes(),
-            &workloads,
-            &SeccheckLimits::from_embedded_limits(),
-            8,
-        )
-        .unwrap();
-        assert!(flood_out.is_empty());
-
-        let trunc = format!("{{\"target\":\"{}\"}}", "a".repeat(2048));
-        assert!(
-            parse_seccheck_stream(
-                trunc.as_bytes(),
-                &workloads,
-                &SeccheckLimits {
-                    max_line_bytes: 1024,
-                },
-                4,
-            )
-            .is_err()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn accept_batch_caps_total_connection_attempts_for_empty_peers() {
-        use std::os::unix::net::UnixStream;
-
-        let base = std::fs::canonicalize(std::env::temp_dir()).expect("canonical temp dir");
-        let dir = base.join(format!("grdr-seccheck-bound-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let sock = dir.join("seccheck.sock");
-        let receiver = SeccheckSocketServer::bind(&sock, SeccheckLimits::from_embedded_limits())
-            .expect("bind");
-
-        for _ in 0..8 {
-            let stream = UnixStream::connect(&sock).expect("connect empty peer");
-            drop(stream);
-        }
-
-        let first = receiver.accept_batch(3).expect("bounded first batch");
-        assert!(first.is_empty());
-        assert!(
-            receiver.listener.accept().is_ok(),
-            "connections beyond max_attempts must remain queued rather than spinning accept_batch"
-        );
-        assert!(receiver.accept_batch(0).expect("zero cap").is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "seccheck_tests.rs"]
+mod tests;

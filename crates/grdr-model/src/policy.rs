@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-pub use crate::trace::{ActionAttempt, ProvenanceSource, SecondaryAction, SpanKind};
+pub use crate::trace::{ActionAttempt, ProvenanceSource, SecondaryAction, SpanKind, Workload};
 
 use crate::domain::{
     ActionClass, ApprovalGrade, ApprovalState, ControlPoint, FindingClass, FindingLifecycle,

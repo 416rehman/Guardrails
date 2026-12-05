@@ -197,6 +197,10 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             dns_listen_poll_ms: req_u32(sections, ls, "dns_listen_poll_ms")?,
             dns_failure_backoff_ms: req_u32(sections, ls, "dns_failure_backoff_ms")?,
             seccomp_send_max_bytes: req_u32(sections, ls, "seccomp_send_max_bytes")?,
+            seccheck_frame_max_bytes: req_u32(sections, ls, "seccheck_frame_max_bytes")?,
+            seccheck_connections_max: req_u32(sections, ls, "seccheck_connections_max")?,
+            seccheck_accept_poll_ms: req_u32(sections, ls, "seccheck_accept_poll_ms")?,
+            seccheck_queue_max: req_u32(sections, ls, "seccheck_queue_max")?,
         },
         macos_sensor: EndpointMacOsSensorLimits {
             max_queued_events: req_usize(sections, ms, "max_queued_events")?,

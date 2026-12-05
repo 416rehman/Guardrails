@@ -173,14 +173,13 @@ pub(crate) fn current_euid() -> u32 {
     reason = "query UNIX socket peer credentials via SO_PEERCRED"
 )]
 pub(crate) fn verify_unix_stream_peer_owner(
-    stream: &std::os::unix::net::UnixStream,
+    stream: &impl std::os::unix::io::AsRawFd,
     context: &str,
 ) -> Result<(), SensorError> {
-    use std::os::unix::io::AsRawFd;
     // SAFETY: libc::ucred is zero-initialized POD overwritten by getsockopt(SO_PEERCRED).
     let mut cred: libc::ucred = unsafe { core::mem::zeroed() };
     let mut len = libc::socklen_t::try_from(core::mem::size_of::<libc::ucred>()).unwrap_or(0);
-    // SAFETY: valid owned UnixStream fd and stack ucred buffer of exact socklen_t.
+    // SAFETY: a valid fd borrowed from an owned socket and a stack ucred buffer of exact socklen_t.
     let rc = unsafe {
         libc::getsockopt(
             stream.as_raw_fd(),
@@ -233,7 +232,7 @@ pub(crate) fn kernel_error(path: &str, err: impl std::error::Error) -> SensorErr
 
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn verify_unix_stream_peer_owner(
-    _stream: &std::os::unix::net::UnixStream,
+    _stream: &impl std::os::unix::io::AsRawFd,
     context: &str,
 ) -> Result<(), SensorError> {
     Err(SensorError::KernelProbe {

@@ -117,6 +117,10 @@ pub struct EndpointLinuxSensorLimits {
     pub dns_listen_poll_ms: u32,
     pub dns_failure_backoff_ms: u32,
     pub seccomp_send_max_bytes: u32,
+    pub seccheck_frame_max_bytes: u32,
+    pub seccheck_connections_max: u32,
+    pub seccheck_accept_poll_ms: u32,
+    pub seccheck_queue_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

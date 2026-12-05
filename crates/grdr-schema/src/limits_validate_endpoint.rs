@@ -398,6 +398,22 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             u64::from(ep.linux_sensor.seccomp_send_max_bytes),
         ),
         (
+            "endpoint.linux_sensor.seccheck_frame_max_bytes",
+            u64::from(ep.linux_sensor.seccheck_frame_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_connections_max",
+            u64::from(ep.linux_sensor.seccheck_connections_max),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_accept_poll_ms",
+            u64::from(ep.linux_sensor.seccheck_accept_poll_ms),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_queue_max",
+            u64::from(ep.linux_sensor.seccheck_queue_max),
+        ),
+        (
             "endpoint.macos_sensor.max_queued_events",
             ep.macos_sensor.max_queued_events as u64,
         ),

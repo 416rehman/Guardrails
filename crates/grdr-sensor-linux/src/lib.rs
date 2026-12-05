@@ -42,6 +42,9 @@ pub mod probe_profile;
 mod probe_syscalls;
 mod proc_identity;
 pub mod seccheck;
+#[cfg(target_os = "linux")]
+pub mod seccheck_listener;
+pub mod seccheck_wire;
 pub mod seccomp_broker;
 #[cfg(target_os = "linux")]
 pub mod seccomp_connect;

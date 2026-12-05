@@ -19,10 +19,13 @@ data:
     spec:
       runtimeClassName: {{ .Values.sidecar.sandboxTemplateConfigMap.runtimeClassName | quote }}
       automountServiceAccountToken: false
-      containers:
+      # A native sidecar (Kubernetes 1.29+): it starts before the agent container, runs beside it
+      # and stops after it, so no agent action happens before the sensor is up.
+      initContainers:
         - name: grdr-node-sensor
           image: {{ include "grdr-node-sensor.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          restartPolicy: Always
           args:
             - "--profile"
             - "user"

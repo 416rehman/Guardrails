@@ -11,7 +11,8 @@ This crate is internal. It ships inside the Guardrails daemon and is not a libra
 - **Blocks what policy denies, where the host can.** On a host with the BPF LSM it denies file, exec, socket and signal actions synchronously. Without the BPF LSM it still controls network connects through cgroup programs and holds opens of protected files through fanotify. It tells you which of these it could turn on (`grdr doctor`).
 - **Holds an action for approval only inside an agent session.** A file open outside a session is never delayed.
 - **Keeps agent traffic on named destinations.** An agent connects only to the addresses its policy allows, either listed directly or reached through a domain name your policy allows for that session.
-- **Reads container identity.** On Kubernetes nodes it asks the container runtime which pods run and ties each agent container to its session.
+- **Reads container identity.** On Kubernetes nodes it asks the container runtime which pods run and ties each agent container to its session. The node is the device; each event of a pod's process carries the pod (cluster, node, namespace, pod, container, image digest, runtime class) as its workload.
+- **Sees inside gVisor sandboxes.** Kernel programs on the host cannot see into a `runsc` sandbox, so the node takes the sandbox's own `seccheck` stream instead: process starts, file opens and network connects, with `kubectl exec` sessions kept apart from the workload's. The stream is asynchronous, so these actions are observed, never held.
 
 ## What it needs
 

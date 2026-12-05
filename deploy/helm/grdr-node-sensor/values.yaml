@@ -32,20 +32,35 @@ server:
 
 daemonset:
   enabled: true
-  hostPID: false
+  # Node-sensor mode (docs/design/10 section 7): host pids for process lineage, the container
+  # runtime socket to tie containers to pods, and a writable /sys/fs/bpf for /sys/fs/bpf/grdr.
+  hostPID: true
+  # The host network namespace, for eBPF network visibility of host-network pods. Network
+  # policies do not apply to host-network pods.
+  hostNetwork: false
   criSocketPath: "/run/containerd/containerd.sock"
-  mountCriSocket: false
+  mountCriSocket: true
   allowPtrace: false
   allowSysAdminFallback: false
-  pinBpfMaps: false
+  pinBpfMaps: true
+  # The node directory that keeps the device identity, epoch, spool and kernel-object
+  # anti-rollback floor across Pod restarts. It is mounted at /var/lib/grdr.
+  stateHostPath: "/var/lib/grdr"
   # The signed kernel object in the image and the release key that verifies its manifest. The
   # chart pins the key in the daemon's trusted-key store as `grdr-kernel-object-manifest`, trusted
   # for the kernel object and for nothing else. With an empty path the node runs without the
-  # kernel sensor. Mount durable storage at /var/lib/grdr/state if Pod restarts must
-  # preserve the kernel-object.sequence anti-rollback floor across container lifecycles.
+  # kernel sensor. The node image carries the signed object at
+  # /usr/lib/grdr/grdr-kernel-object.o.
   kernelObject:
     path: ""
     manifestPublicKey: ""
+  # Consumes the gVisor `seccheck` remote sink of `runsc` sandboxes on the node, so their
+  # processes, opens and connects reach events with their pod. The socket is
+  # <hostDir>/seccheck/seccheck.sock on the node: name it as the `remote` sink endpoint in the
+  # runsc pod-init config. Needs kernelObject.path.
+  seccheck:
+    enabled: false
+    hostDir: "/run/grdr"
   # Directories the node holds open-permission events on, for sessions only. Needs
   # allowSysAdminFallback (fanotify permission classes need CAP_SYS_ADMIN) and hostPID (fanotify
   # reports host pids); the chart fails to render without both.

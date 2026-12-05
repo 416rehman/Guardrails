@@ -258,6 +258,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
             secondary_actions: spec.secondary_actions,
             skill_used: spec.skill_used.map(str::to_string),
             compaction: spec.compaction,
+            workload: None,
         };
         let receipt = policy::evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, ts);
         if receipt.verdict == Verdict::StepUp {
