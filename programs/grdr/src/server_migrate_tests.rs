@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use grdr_blob::FilesystemBlobStore;
+use grdr_bus_log::SqliteLogBus;
+use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
+use grdr_model::{Device, InstallProfile};
+use grdr_ports::{
+    BlobPort, BusAppendMessage, BusPort, DeviceRepo, FencingToken, KvSnapshotRepo, LeaseState,
+    OrgId, SingleCtx, TenantCtx, TenantPath,
+};
+use grdr_ports_testkit::MemoryJobJournal;
+use grdr_rel_postgres::PostgresRelationalStore;
+use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_server_config::state_layout::{
+    CODE_IMPORT_UNFINISHED, IMPORT_LEASE, refuse_unfinished_import,
+};
+use jiff::Timestamp;
+
+use super::*;
+
+const ORG: &str = "org-embedded";
+const STATE_FILES: &[(&str, &[u8])] = &[
+    ("signing.key", b"signing-key-bytes"),
+    ("lake.kek", b"lake-kek-bytes"),
+    ("deployment.id", b"dep-0001"),
+    ("federation.json", b"{\"sealed\":\"federation\"}"),
+];
+const DELEGATION: &str = "dlg-7";
+
+struct Fixture {
+    base: PathBuf,
+    src: PathBuf,
+    bucket: PathBuf,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let base = std::env::temp_dir().join(format!(
+            "grdr-migrate-{label}-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let src = base.join("embedded");
+        std::fs::create_dir_all(&src).unwrap();
+        seed_source(&src);
+        Self {
+            bucket: base.join("cluster-bucket"),
+            src,
+            base,
+        }
+    }
+
+    fn opts<'a>(&'a self, to: &'a str) -> MigrateOptions<'a> {
+        MigrateOptions {
+            to_profile: Some(to),
+            from_data_dir: &self.src,
+            target_data_dir: None,
+            target_object_store_dir: Some(&self.bucket),
+            postgres_dsn: Some("postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full"),
+            nats_url: Some("tls://127.0.0.1:1"),
+            nats_credentials: None,
+            ca_pem: None,
+            dry_run: false,
+            resume: false,
+        }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.base.join("cluster-bucket-state")
+    }
+
+    fn leftovers(&self) -> usize {
+        std::fs::read_dir(&self.base)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+            .count()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn ctx() -> SingleCtx {
+    SingleCtx::new(OrgId::new(ORG).unwrap())
+}
+
+fn device(id: &str) -> Device {
+    Device {
+        id: id.into(),
+        hostname: "mig-host".into(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        install_profile: InstallProfile::Protected,
+        daemon_version: "0.1.0".into(),
+        online: true,
+        hook_effective: true,
+        agents: Vec::new(),
+        mcp_servers: Vec::new(),
+        artifacts: Vec::new(),
+        user_id: None,
+        user_display: None,
+        last_seen: Timestamp::from_second(1_700_000_000).unwrap(),
+        public_key: None,
+        last_refusal: None,
+    }
+}
+
+fn messages(n: usize) -> Vec<BusAppendMessage> {
+    (0..n)
+        .map(|idx| BusAppendMessage {
+            key: format!("dev-{idx}"),
+            headers: BTreeMap::from([("kind".to_string(), "event".to_string())]),
+            payload: format!("payload-{idx}").into_bytes(),
+        })
+        .collect()
+}
+
+fn seed_source(src: &Path) {
+    let ctx = ctx();
+    let rel = SqliteRelationalStore::open(&src.join("relational.sqlite3")).unwrap();
+    rel.upsert_device(&ctx, &device("dev-1")).unwrap();
+    rel.upsert_device(&ctx, &device("dev-2")).unwrap();
+    rel.put_kv(&ctx, "settings", "retention", "{\"days\":30}")
+        .unwrap();
+
+    let bus = SqliteLogBus::open(&src.join("bus.sqlite3")).unwrap();
+    let msgs = messages(1_030);
+    bus.append(&ctx, "events", 0, &msgs, 1_000).unwrap();
+    bus.append(&ctx, "decision", 1, &msgs[..5], 2_000).unwrap();
+    let delegated = SingleCtx::with_delegation(OrgId::new(ORG).unwrap(), DELEGATION, 3).unwrap();
+    bus.append(&delegated, "decision", 1, &msgs[..2], 2_500)
+        .unwrap();
+    let other = SingleCtx::new(OrgId::new("org-other").unwrap());
+    bus.append(&other, "events", 0, &msgs[..3], 3_000).unwrap();
+
+    let blobs = FilesystemBlobStore::open(&src.join("blobs")).unwrap();
+    let path = TenantPath::parse(&ctx, "class=decision/day=2026-11-24/seg-1.json").unwrap();
+    blobs.put(&ctx, &path, b"{\"ok\":true}").unwrap();
+
+    for (name, bytes) in STATE_FILES {
+        std::fs::write(src.join(name), bytes).unwrap();
+    }
+    std::fs::write(src.join("respond-ops.json"), b"{\"respond\":1}").unwrap();
+    for db in ["lake-catalogue.sqlite3", "jobs.sqlite3"] {
+        let conn = rusqlite::Connection::open(src.join(db)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE rows (id TEXT PRIMARY KEY, v BLOB);
+             INSERT INTO rows VALUES ('a', x'01'), ('b', x'02');",
+        )
+        .unwrap();
+    }
+}
+
+fn offline_with(bus: Option<NatsJetStreamBus>) -> Targets {
+    offline_targets(
+        PostgresRelationalStore::open_offline().unwrap(),
+        Arc::new(MemoryJobJournal::default()),
+        bus,
+    )
+}
+
+fn offline() -> Targets {
+    offline_with(None)
+}
+
+fn import_lease_state(t: &Targets) -> LeaseState {
+    t.leases
+        .inspect_lease(IMPORT_LEASE, Timestamp::now().as_millisecond())
+        .unwrap()
+        .state
+}
+
+fn unfinished(t: &Targets) -> Result<(), CodedError> {
+    refuse_unfinished_import(t.leases.as_ref(), Timestamp::now().as_millisecond())
+}
+
+#[test]
+fn migrate_refuses_missing_or_unsupported_targets_before_touching_anything() {
+    let fx = Fixture::new("args");
+    let mut opts = fx.opts("ha");
+    opts.postgres_dsn = None;
+    assert_eq!(
+        migrate_embedded(&opts).unwrap_err().code,
+        CODE_MIGRATE_INVALID_TARGET
+    );
+    assert_eq!(
+        migrate_embedded(&fx.opts("embedded")).unwrap_err().code,
+        CODE_MIGRATE_INVALID_TARGET
+    );
+    let mut no_profile = fx.opts("ha");
+    no_profile.to_profile = None;
+    assert_eq!(
+        migrate_embedded(&no_profile).unwrap_err().code,
+        CODE_MIGRATE_INVALID_TARGET
+    );
+    let mut dist = fx.opts("distributed");
+    dist.nats_url = None;
+    assert_eq!(
+        migrate_embedded(&dist).unwrap_err().code,
+        CODE_MIGRATE_INVALID_TARGET
+    );
+    let inside = fx.src.join("nested-bucket");
+    let mut overlap = fx.opts("ha");
+    overlap.target_object_store_dir = Some(&inside);
+    assert_eq!(
+        migrate_embedded(&overlap).unwrap_err().code,
+        CODE_MIGRATE_INVALID_TARGET
+    );
+    assert!(!fx.bucket.exists());
+    assert!(!inside.exists());
+}
+
+#[test]
+fn migrate_fails_preflight_on_unreachable_database_without_writing() {
+    let fx = Fixture::new("unreachable");
+    for to in ["ha", "distributed"] {
+        let err = migrate_embedded(&fx.opts(to)).unwrap_err();
+        assert_eq!(err.code, CODE_MIGRATE_TARGET_UNREADY, "{err:?}");
+    }
+    let mut dry = fx.opts("ha");
+    dry.dry_run = true;
+    assert_eq!(
+        migrate_embedded(&dry).unwrap_err().code,
+        CODE_MIGRATE_TARGET_UNREADY
+    );
+    assert!(!fx.bucket.exists());
+    assert!(!fx.state().exists());
+}
+
+#[test]
+fn migrate_refuses_unknown_entries_a_running_server_and_outbox_state() {
+    let fx = Fixture::new("source");
+    std::fs::write(fx.src.join("notes.txt"), b"mine").unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID);
+    assert!(err.message.contains("notes.txt"), "{err:?}");
+    std::fs::remove_file(fx.src.join("notes.txt")).unwrap();
+
+    let jobs = rusqlite::Connection::open(fx.src.join("jobs.sqlite3")).unwrap();
+    jobs.execute_batch(
+        "CREATE TABLE lease (name TEXT PRIMARY KEY, holder TEXT, fence INTEGER NOT NULL,
+             expiry_ms INTEGER NOT NULL, state_json TEXT NOT NULL);",
+    )
+    .unwrap();
+    jobs.execute(
+        "INSERT INTO lease VALUES ('embedded-store', 'grdr-server:42', 1, ?1, '{}')",
+        [Timestamp::now().as_millisecond() + 60_000],
+    )
+    .unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_RUNNING, "{err:?}");
+    jobs.execute("UPDATE lease SET expiry_ms = 1", []).unwrap();
+    drop(jobs);
+
+    let outbox = rusqlite::Connection::open(fx.src.join("outbox-jobs.sqlite3")).unwrap();
+    outbox
+        .execute_batch(
+            "CREATE TABLE outbox_destination (id TEXT PRIMARY KEY);
+             INSERT INTO outbox_destination VALUES ('splunk');",
+        )
+        .unwrap();
+    drop(outbox);
+    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_OUTBOX_NOT_EMPTY, "{err:?}");
+    assert!(!fx.bucket.exists());
+}
+
+#[test]
+fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
+    let fx = Fixture::new("ha");
+    let targets = offline();
+    let report = migrate_with_targets(&fx.opts("ha"), &targets).unwrap();
+    assert!(
+        report.verification.iter().all(ParityRecord::matches),
+        "{report:?}"
+    );
+    let count = |item: &str| {
+        report
+            .verification
+            .iter()
+            .find(|r| r.item == item)
+            .map(|r| r.target_count)
+    };
+    assert_eq!(count("device"), Some(2));
+    assert_eq!(count("kv:settings"), Some(1));
+    assert_eq!(count("blobs"), Some(1));
+    assert_eq!(count("jobs.sqlite3"), Some(2));
+    assert_eq!(count("bus.sqlite3").map(|n| n > 1_000), Some(true));
+    assert_eq!(report.state_dir, fx.state().display().to_string());
+
+    let state = fx.state();
+    for (name, bytes) in STATE_FILES {
+        assert_eq!(std::fs::read(state.join(name)).unwrap(), *bytes, "{name}");
+    }
+    assert!(state.join("lake-catalogue.sqlite3").is_file());
+    assert!(state.join("jobs.sqlite3").is_file());
+    assert!(fx.bucket.join("respond-ops.json").is_file());
+    assert!(!fx.bucket.join(".grdr-migrate.json").exists());
+    assert!(!state.join(".grdr-migrate.json").exists());
+    assert_eq!(fx.leftovers(), 0);
+    let migrated_bus = SqliteLogBus::open(&state.join("bus.sqlite3")).unwrap();
+    let read = TenantCtx::Single(ctx());
+    assert_eq!(
+        migrated_bus
+            .fetch(&read, "events", 0, None, 2_000)
+            .unwrap()
+            .len(),
+        1_030
+    );
+
+    let pg = &targets.relational;
+    assert_eq!(pg.list_devices(&read).unwrap().len(), 2);
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+    unfinished(&targets).unwrap();
+    let blobs = FilesystemBlobStore::open(&fx.bucket).unwrap();
+    let path = TenantPath::parse(&ctx(), "class=decision/day=2026-11-24/seg-1.json").unwrap();
+    assert_eq!(
+        blobs.get(&read, &path).unwrap().unwrap().bytes,
+        b"{\"ok\":true}"
+    );
+
+    assert_eq!(
+        migrate_with_targets(&fx.opts("ha"), &targets)
+            .unwrap_err()
+            .code,
+        CODE_MIGRATE_BUCKET_NOT_EMPTY
+    );
+    let other_bucket = fx.base.join("second-bucket");
+    let mut again = fx.opts("ha");
+    again.target_object_store_dir = Some(&other_bucket);
+    again.resume = true;
+    assert_eq!(
+        migrate_with_targets(&again, &targets).unwrap_err().code,
+        CODE_MIGRATE_TARGET_NOT_EMPTY
+    );
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
+fn migrate_writes_state_into_the_configured_data_dir() {
+    let fx = Fixture::new("data-dir");
+    let data_dir = fx.base.join("cluster-data");
+    let mut opts = fx.opts("ha");
+    opts.target_data_dir = Some(&data_dir);
+    let report = migrate_with_targets(&opts, &offline()).unwrap();
+    assert_eq!(report.state_dir, data_dir.display().to_string());
+    assert!(data_dir.join("signing.key").is_file());
+    assert!(!fx.state().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn migrated_key_material_is_private_whatever_the_source_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new("modes");
+    for name in ["signing.key", "lake.kek"] {
+        std::fs::set_permissions(fx.src.join(name), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+    }
+    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
+    for name in ["signing.key", "lake.kek", "jobs.sqlite3"] {
+        let mode = std::fs::metadata(fx.state().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{name} is {mode:o}");
+    }
+}
+
+#[test]
+fn migrate_refuses_a_database_that_already_holds_rows() {
+    let fx = Fixture::new("occupied");
+    let targets = offline();
+    targets
+        .relational
+        .upsert_device(&ctx(), &device("dev-live"))
+        .unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY);
+    assert!(!fx.bucket.exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
+fn migrate_failure_mid_copy_leaves_directories_clean_and_blocks_the_cluster_until_resumed() {
+    let fx = Fixture::new("partial");
+    let catalogue = fx.src.join("lake-catalogue.sqlite3");
+    let good = std::fs::read(&catalogue).unwrap();
+    std::fs::write(&catalogue, vec![0x5a; 8_192]).unwrap();
+    let targets = offline();
+
+    let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_INCOMPLETE, "{err:?}");
+    assert!(!fx.bucket.exists());
+    assert!(!fx.state().exists());
+    assert_eq!(fx.leftovers(), 0);
+    assert!(matches!(
+        import_lease_state(&targets),
+        LeaseState::Held { .. }
+    ));
+    assert_eq!(
+        unfinished(&targets).unwrap_err().code,
+        CODE_IMPORT_UNFINISHED
+    );
+
+    std::fs::write(&catalogue, good).unwrap();
+    assert_eq!(
+        migrate_with_targets(&fx.opts("ha"), &targets)
+            .unwrap_err()
+            .code,
+        CODE_MIGRATE_TARGET_NOT_EMPTY
+    );
+    let mut resume = fx.opts("ha");
+    resume.resume = true;
+    let report = migrate_with_targets(&resume, &targets).unwrap();
+    assert!(report.verification.iter().all(ParityRecord::matches));
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
+fn migrate_interrupted_after_the_database_is_marked_resumes_only_from_the_same_install() {
+    let fx = Fixture::new("resume");
+    let targets = offline();
+    let plan = plan(&fx.opts("ha")).unwrap();
+    let fingerprint = plan.inventory.fingerprint.clone();
+    let lease = target::take_import_lease(targets.leases.as_ref(), &fingerprint).unwrap();
+    assert!(lease.fresh);
+    target::write_marker(
+        &targets.relational,
+        &ctx(),
+        MarkerState::InProgress,
+        "elsewhere",
+        &fingerprint,
+    )
+    .unwrap();
+    let err = unfinished(&targets).unwrap_err();
+    assert_eq!(err.code, CODE_IMPORT_UNFINISHED);
+
+    assert_eq!(
+        migrate_with_targets(&fx.opts("ha"), &targets)
+            .unwrap_err()
+            .code,
+        CODE_MIGRATE_TARGET_NOT_EMPTY
+    );
+
+    let stranger = Fixture::new("stranger");
+    std::fs::write(stranger.src.join("deployment.id"), b"dep-other").unwrap();
+    let mut foreign = stranger.opts("ha");
+    foreign.resume = true;
+    let err = migrate_with_targets(&foreign, &targets).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY, "{err:?}");
+    assert!(!stranger.bucket.exists());
+
+    let mut resume = fx.opts("ha");
+    resume.resume = true;
+    let report = migrate_with_targets(&resume, &targets).unwrap();
+    assert!(report.verification.iter().all(ParityRecord::matches));
+    unfinished(&targets).unwrap();
+}
+
+#[test]
+fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
+    let fx = Fixture::new("commit");
+    let earlier = fx.bucket.join("earlier.json");
+    std::fs::create_dir_all(&fx.bucket).unwrap();
+    std::fs::write(&earlier, b"kept").unwrap();
+    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp").unwrap();
+    std::fs::write(pair.objects.staging.join("new.json"), b"new").unwrap();
+    std::fs::remove_dir_all(&pair.state.staging).unwrap();
+    assert!(pair.commit().is_err());
+    assert_eq!(std::fs::read(&earlier).unwrap(), b"kept");
+    assert!(!fx.bucket.join("new.json").exists());
+    assert!(!fx.state().exists());
+    assert_eq!(fx.leftovers(), 0);
+}
+
+#[test]
+fn staged_target_dirs_are_reused_only_by_the_same_resumed_migration() {
+    let fx = Fixture::new("stamps");
+    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp-a").unwrap();
+    pair.commit().unwrap();
+    for (resume, fp, ok) in [
+        (false, "fp-a", false),
+        (true, "fp-b", false),
+        (true, "fp-a", true),
+    ] {
+        let got = stage::target_dir_state(&fx.bucket, "object-store directory", resume, fp);
+        assert_eq!(got.is_ok(), ok, "resume={resume} fp={fp}");
+        if let Err(err) = got {
+            assert_eq!(err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
+        }
+    }
+}
+
+fn subscribe_and_commit(src: &Path) {
+    let src_bus = SqliteLogBus::open(&src.join("bus.sqlite3")).unwrap();
+    let sub = src_bus
+        .subscribe(
+            "store",
+            "events",
+            0,
+            "grdr-server",
+            FencingToken::new(1),
+            i64::MAX,
+        )
+        .unwrap();
+    src_bus
+        .commit("store", "events", 0, 999, None, sub.fence)
+        .unwrap();
+}
+
+#[test]
+fn migrate_to_distributed_replays_only_the_unconsumed_bus_tail() {
+    let fx = Fixture::new("distributed");
+    subscribe_and_commit(&fx.src);
+
+    let nats = NatsJetStreamBus::connect(NatsConfig::embedded_default()).unwrap();
+    let targets = offline_with(Some(nats));
+    let report = migrate_with_targets(&fx.opts("distributed"), &targets).unwrap();
+    assert!(
+        report.verification.iter().all(ParityRecord::matches),
+        "{report:?}"
+    );
+    let tail = report
+        .verification
+        .iter()
+        .find(|r| r.item == "bus_tail")
+        .unwrap();
+    // events/0 committed through 999 leaves ORG's last 30 and org-other's 3 (offsets after
+    // the floor); the uncommitted decision stream moves whole: 5 plain and 2 delegated.
+    assert_eq!(tail.target_count, 30 + 3 + 5 + 2);
+    assert!(!fx.state().join("bus.sqlite3").exists());
+    assert!(fx.state().join("signing.key").is_file());
+
+    let bus = targets.bus.as_ref().unwrap();
+    let decisions = bus
+        .fetch(&TenantCtx::Single(ctx()), "decision", 1, None, 100)
+        .unwrap();
+    let delegated: Vec<_> = decisions
+        .iter()
+        .filter(|m| m.delegation_id.as_deref() == Some(DELEGATION))
+        .collect();
+    assert_eq!(delegated.len(), 2);
+    assert!(delegated.iter().all(|m| m.delegation_epoch == Some(3)));
+    assert!(decisions.iter().all(|m| m.headers.contains_key("kind")));
+}
+
+#[test]
+fn bus_replay_resumes_without_duplicating_what_already_landed() {
+    let fx = Fixture::new("replay");
+    let bus_path = fx.src.join("bus.sqlite3");
+    let nats = NatsJetStreamBus::connect(NatsConfig::embedded_default()).unwrap();
+    let partitions = bus::source_partitions(&bus_path).unwrap();
+    let first = bus::replay_unconsumed_tail(&bus_path, &partitions, Some(&nats), 64).unwrap();
+    assert!(first.matches(), "{first:?}");
+    assert!(bus::ensure_target_empty(&nats, &partitions).is_err());
+    let second = bus::replay_unconsumed_tail(&bus_path, &partitions, Some(&nats), 64).unwrap();
+    assert_eq!(first, second);
+    let dry = bus::replay_unconsumed_tail(&bus_path, &partitions, None, 64).unwrap();
+    assert_eq!(dry.source_digest, first.target_digest);
+}
+
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
+fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
+    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
+    let config = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn).unwrap();
+    let pg = Arc::new(PostgresRelationalStore::connect(config).unwrap());
+    pg.check_runtime_schema().unwrap();
+    let targets = Targets {
+        leases: pg.clone(),
+        relational: pg,
+        bus: None,
+    };
+    let fx = Fixture::new("live");
+    let catalogue = fx.src.join("lake-catalogue.sqlite3");
+    let good = std::fs::read(&catalogue).unwrap();
+    std::fs::write(&catalogue, vec![0x5a; 8_192]).unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_INCOMPLETE, "{err:?}");
+    assert_eq!(
+        unfinished(&targets).unwrap_err().code,
+        CODE_IMPORT_UNFINISHED
+    );
+
+    std::fs::write(&catalogue, good).unwrap();
+    let mut resume = fx.opts("ha");
+    resume.resume = true;
+    let report = migrate_with_targets(&resume, &targets).unwrap();
+    assert!(
+        report.verification.iter().all(ParityRecord::matches),
+        "{report:?}"
+    );
+    unfinished(&targets).unwrap();
+    let read = TenantCtx::Single(ctx());
+    assert_eq!(targets.relational.list_devices(&read).unwrap().len(), 2);
+}

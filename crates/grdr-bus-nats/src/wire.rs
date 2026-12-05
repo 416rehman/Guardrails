@@ -104,6 +104,10 @@ impl NatsWireConnection {
         Ok(conn)
     }
 
+    pub(crate) fn server_version(&self) -> Option<&str> {
+        self.info.version.as_deref()
+    }
+
     pub(crate) fn is_jetstream(&self) -> bool {
         self.info.jetstream == Some(true)
     }

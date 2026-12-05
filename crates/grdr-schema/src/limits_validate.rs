@@ -121,6 +121,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
     crate::limits_tls::validate_tls(&s.tls)?;
+    crate::limits_keys::validate_keys(&s.keys)?;
     if !(1..=60_000).contains(&s.enrolment.verify_rate_per_min_per_ip) {
         return Err(bound_err(
             "server.enrolment.verify_rate_per_min_per_ip",
@@ -257,6 +258,12 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             300,
         ),
         (
+            "server.preflight.s3_data_probe_timeout_s",
+            s.preflight.s3_data_probe_timeout_s,
+            1,
+            600,
+        ),
+        (
             "server.preflight.max_pg_wire_frame_bytes",
             u64::try_from(s.preflight.max_pg_wire_frame_bytes).unwrap_or(u64::MAX),
             4,
@@ -279,6 +286,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             s.relational.sqlite_busy_timeout_ms,
             100,
             300_000,
+        ),
+        (
+            "server.relational.migration_copy_chunk_bytes",
+            u64::try_from(s.relational.migration_copy_chunk_bytes).unwrap_or(u64::MAX),
+            4_096,
+            67_108_864,
+        ),
+        (
+            "server.relational.migration_bus_batch",
+            u64::try_from(s.relational.migration_bus_batch).unwrap_or(u64::MAX),
+            1,
+            65_536,
         ),
         (
             "server.preflight.max_ca_chain_depth",
