@@ -15,7 +15,7 @@ use grdr_peer_os::fs_open::{
     verify_open_file_trust,
 };
 use grdr_wire::floor_bin::{
-    FloorRuleRecord, FloorTableFreshness, MAX_FLOOR_BYTES, floor_verdict_rank,
+    EngineReach, FloorTableFreshness, MAX_FLOOR_BYTES, strictest_floor_match,
     verify_and_decode_floor_table,
 };
 use grdr_wire::messages::WireVerdict;
@@ -115,11 +115,12 @@ pub fn evaluate_signed_floor_fallback(
     } else {
         ""
     };
-    let matched = highest_severity_match(
+    let matched = strictest_floor_match(
         &doc.document.rules,
         input.action_class,
         input.dialect.as_agent_str(),
-        &input.target,
+        &[&input.target],
+        EngineReach::Unavailable,
     );
     if let Some(rule) = matched {
         let product = &crate::brand::HookBrandConfig::embedded().product_name;
@@ -179,28 +180,6 @@ pub fn evaluate_signed_floor_fallback(
             run_provider_ids: Vec::new(),
         }
     }
-}
-
-fn highest_severity_match<'a>(
-    rules: &'a [FloorRuleRecord],
-    action: grdr_fastpath::FastActionClass,
-    agent: &str,
-    target: &str,
-) -> Option<&'a FloorRuleRecord> {
-    let mut best: Option<&FloorRuleRecord> = None;
-    for rule in rules {
-        if !rule.matches(action, agent, target) {
-            continue;
-        }
-        let replace = match best {
-            None => true,
-            Some(prev) => floor_verdict_rank(rule.verdict) > floor_verdict_rank(prev.verdict),
-        };
-        if replace {
-            best = Some(rule);
-        }
-    }
-    best
 }
 
 fn validate_floor_dir_trust(state_dir: &Path, protected: bool) -> Result<(), String> {

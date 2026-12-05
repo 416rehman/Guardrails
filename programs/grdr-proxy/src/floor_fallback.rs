@@ -13,7 +13,7 @@ use grdr_peer_os::fs_open::{
     verify_open_file_trust,
 };
 use grdr_wire::floor_bin::{
-    FloorRuleRecord, FloorTableFreshness, MAX_FLOOR_BYTES, floor_verdict_rank,
+    EngineReach, FloorRuleRecord, FloorTableFreshness, MAX_FLOOR_BYTES, strictest_floor_match,
     verify_and_decode_floor_table,
 };
 use jiff::Timestamp;
@@ -59,11 +59,12 @@ pub(crate) fn evaluate_signed_floor(
         ""
     };
     let fast_action = model_to_fast_action(attempt.action_class);
-    let matched = highest_severity_match(
+    let matched = strictest_floor_match(
         &verified.document.rules,
         fast_action,
         &attempt.agent_name,
-        &attempt.target,
+        &[&attempt.target],
+        EngineReach::Unavailable,
     );
     match matched {
         Some(rule) => Some(rule_to_receipt(attempt, rule, stale_tag, now)),
@@ -125,23 +126,6 @@ fn model_to_fast_action(class: ActionClass) -> FastActionClass {
         ActionClass::UiAct => FastActionClass::UiAct,
         ActionClass::DataFlow => FastActionClass::DataFlow,
     }
-}
-
-fn highest_severity_match<'a>(
-    rules: &'a [FloorRuleRecord],
-    action: FastActionClass,
-    agent: &str,
-    target: &str,
-) -> Option<&'a FloorRuleRecord> {
-    let mut best: Option<&'a FloorRuleRecord> = None;
-    for rule in rules {
-        if rule.matches(action, agent, target)
-            && best.is_none_or(|b| floor_verdict_rank(rule.verdict) > floor_verdict_rank(b.verdict))
-        {
-            best = Some(rule);
-        }
-    }
-    best
 }
 
 fn rule_to_receipt(

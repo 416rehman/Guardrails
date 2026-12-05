@@ -50,6 +50,9 @@ child_queue_max = 64
 child_hang_factor = 3
 # Flow-control frames the daemon skips while it waits for one helper reply.
 child_credit_skip_max = 16
+# Largest single decision field (target, command line, working directory, summary, tool name).
+# A larger field is refused with a coded Block, never shortened; four whole fields fit one frame.
+decide_field_max_bytes = 262144
 
 [endpoint.enrolment]
 record_max_bytes = 65536

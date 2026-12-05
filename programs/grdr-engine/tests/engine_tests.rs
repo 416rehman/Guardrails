@@ -1438,9 +1438,6 @@ fn run_cwd_context_checks() -> Result<(), Box<dyn Error>> {
         tool_name: "Read".to_string(),
         device_id: "dev-cwd".to_string(),
         cwd: cwd.to_string(),
-        raw_payload: br#"{"tool_name":"Read","tool_input":{"file_path":"../vault/key.pem"}}"#
-            .to_vec(),
-        sha256: "ab".repeat(32),
         ..EngineForwardFrame::default()
     };
 
@@ -1466,6 +1463,105 @@ fn run_cwd_context_checks() -> Result<(), Box<dyn Error>> {
         return Err(
             format!("a bare relative path cannot resolve into the vault: {without_cwd:?}").into(),
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn engine_refuses_a_reply_too_large_for_one_frame_and_stays_up() {
+    let res = run_field_budget_checks(WireActionClass::FileRead);
+    assert!(res.is_ok(), "{res:?}");
+}
+
+/// The analyzer's cost grows with the command line, and only an optimised engine meets the
+/// daemon's hang budget for every field at its limit: `cargo test --release -p grdr-engine`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the hang budget is a property of the release engine; run with --release"
+)]
+fn engine_answers_worst_case_command_fields_within_the_hang_budget() {
+    let res = run_field_budget_checks(WireActionClass::Exec);
+    assert!(res.is_ok(), "{res:?}");
+}
+
+/// Fields at `decide_field_max_bytes` made of control bytes, which grow six times when the
+/// engine writes its records as JSON. The engine must answer within the daemon's hang budget,
+/// with a coded Block when the records cannot fit one frame, and keep serving afterwards.
+fn run_field_budget_checks(class: WireActionClass) -> Result<(), Box<dyn Error>> {
+    let exe = env!("CARGO_BIN_EXE_grdr-engine");
+    let limits = grdr_wire::limits::embedded_limits()?;
+    let hang_budget = Duration::from_millis(
+        limits
+            .read_timeout_ms
+            .saturating_mul(u64::from(limits.child_hang_factor)),
+    );
+    let field = char::from(1u8)
+        .to_string()
+        .repeat(limits.decide_field_max_bytes);
+    let (_child, mut chan) = spawn_authenticated_engine(exe, "dev-worst", "8")?;
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        1,
+        WirePayload::BundleLoad(BundleLoadFrame {
+            epoch: 3,
+            pack_blobs: Vec::new(),
+            grant_blobs: Vec::new(),
+            kill_switch_active: false,
+            kill_switch_reason: String::new(),
+            device_max_grade: 0,
+        }),
+    ))?;
+    let forward = |seq: u64, class: WireActionClass, target: &str, cwd: &str| {
+        let exec = class == WireActionClass::Exec;
+        EngineForwardFrame {
+            request_id: format!("req-worst-{seq}"),
+            attempt_id: format!("att-worst-{seq}"),
+            agent: "claude-code".to_string(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: class as i32,
+            session_id: "sess-worst".to_string(),
+            target: target.to_string(),
+            command_line: if exec {
+                target.to_string()
+            } else {
+                String::new()
+            },
+            summary: if exec { "Bash" } else { "Read" }.to_string(),
+            received_mono_ms: seq,
+            epoch: 3,
+            tool_name: if exec { "Bash" } else { "Read" }.to_string(),
+            device_id: "dev-worst".to_string(),
+            cwd: cwd.to_string(),
+            ..EngineForwardFrame::default()
+        }
+    };
+    let started = std::time::Instant::now();
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        2,
+        WirePayload::EngineForward(forward(1, class, &format!("/{field}"), &field)),
+    ))?;
+    let worst = recv_engine_result(&mut chan)?;
+    let elapsed = started.elapsed();
+    if elapsed >= hang_budget {
+        return Err(format!("evaluation took {elapsed:?}, budget {hang_budget:?}").into());
+    }
+    if worst.request_id != "req-worst-1"
+        || worst.verdict != WireVerdict::Block as i32
+        || worst.rule_id != "system.request-too-large"
+        || !worst.authored_records.is_empty()
+    {
+        return Err(format!("expected a coded Block for an unsendable reply: {worst:?}").into());
+    }
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        3,
+        WirePayload::EngineForward(forward(2, WireActionClass::Exec, "ls -la", "/work/repo")),
+    ))?;
+    let next = recv_engine_result(&mut chan)?;
+    if next.request_id != "req-worst-2" || next.authored_records.is_empty() {
+        return Err(format!("the engine must keep serving after a refused reply: {next:?}").into());
     }
     Ok(())
 }

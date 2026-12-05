@@ -248,14 +248,14 @@ fn split_lexical_root(slash: &str) -> Option<(String, &str)> {
 
 /// Resolves a relative path `target` against the caller's absolute working directory, keeping
 /// the directory's separator style. `None` when `target` is already rooted or `cwd` is not
-/// absolute, so the caller keeps the target as given.
+/// absolute, so the caller keeps the target as given. Neither value is trimmed: a file name may
+/// start or end with a space, and the tool opens it as written.
 pub fn resolve_against_cwd(cwd: &str, target: &str) -> Option<String> {
-    let target_slash = target.trim().replace('\\', "/");
+    let target_slash = target.replace('\\', "/");
     let (target_root, _) = split_lexical_root(&target_slash)?;
     if target_slash.is_empty() || !target_root.is_empty() {
         return None;
     }
-    let cwd = cwd.trim();
     let cwd_slash = cwd.replace('\\', "/");
     let (cwd_root, _) = split_lexical_root(&cwd_slash)?;
     // `~` is not a resolved directory and `C:` alone is drive-relative.
@@ -439,5 +439,10 @@ mod tests {
         assert_eq!(resolve_against_cwd("~/repo", "src/main.rs"), None);
         assert_eq!(resolve_against_cwd("C:", "src/main.rs"), None);
         assert_eq!(resolve_against_cwd("/", "../../etc/passwd"), None);
+        assert_eq!(
+            resolve_against_cwd("/work/repo", "notes.txt ").as_deref(),
+            Some("/work/repo/notes.txt ")
+        );
+        assert_eq!(resolve_against_cwd(" /work/repo", "notes.txt"), None);
     }
 }

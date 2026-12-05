@@ -100,6 +100,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             child_queue_max: req_u32(sections, i, "child_queue_max")?,
             child_hang_factor: req_u32(sections, i, "child_hang_factor")?,
             child_credit_skip_max: req_u32(sections, i, "child_credit_skip_max")?,
+            decide_field_max_bytes: req_usize(sections, i, "decide_field_max_bytes")?,
         },
         enrolment: EndpointEnrolmentLimits {
             record_max_bytes: req_u64(sections, en, "record_max_bytes")?,

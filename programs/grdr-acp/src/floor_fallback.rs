@@ -11,7 +11,7 @@ use grdr_peer_os::fs_open::{
     verify_open_file_trust,
 };
 use grdr_wire::floor_bin::{
-    FloorRuleRecord, FloorTableFreshness, MAX_FLOOR_BYTES, floor_verdict_rank,
+    EngineReach, FloorRuleRecord, FloorTableFreshness, MAX_FLOOR_BYTES, strictest_floor_match,
     verify_and_decode_floor_table,
 };
 use jiff::Timestamp;
@@ -102,11 +102,12 @@ pub(crate) fn evaluate_signed_floor(
         ""
     };
     let fast_action = model_to_fast_action(attempt.action_class);
-    let matched = highest_severity_match(
+    let matched = strictest_floor_match(
         &verified.document.rules,
         fast_action,
         &attempt.agent_name,
-        &attempt.target,
+        &[&attempt.target],
+        EngineReach::Unavailable,
     );
     match matched {
         Some(rule) => build_floor_receipt(attempt, rule, stale_tag, now),
@@ -140,18 +141,6 @@ fn read_trusted_bounded_file(
         return Err("file grew past size bound".to_string());
     }
     Ok(out)
-}
-
-fn highest_severity_match<'a>(
-    rules: &'a [FloorRuleRecord],
-    action: FastActionClass,
-    agent: &str,
-    target: &str,
-) -> Option<&'a FloorRuleRecord> {
-    rules
-        .iter()
-        .filter(|rule| rule.matches(action, agent, target))
-        .max_by_key(|rule| floor_verdict_rank(rule.verdict))
 }
 
 fn build_floor_receipt(

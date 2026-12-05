@@ -20,6 +20,11 @@ pub(crate) fn brand_identity() -> Result<BrandIdentity, String> {
     })
 }
 
+/// The protocol namespace (`grdr`) that names the package worker directory.
+pub(crate) fn namespace() -> Result<&'static str, String> {
+    require_toml_value("identity", "namespace")
+}
+
 pub(crate) fn platform_hostname() -> String {
     for var in ["COMPUTERNAME", "HOSTNAME", "HOST"] {
         if let Ok(val) = std::env::var(var) {

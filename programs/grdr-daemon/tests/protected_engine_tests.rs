@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! A Protected daemon refuses to start without a verified policy engine beside it.
+//! A Protected daemon refuses to start without a verified policy engine in its worker
+//! directories (beside it, or the package `libexec` directory).
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,11 @@ fn engine_file_name() -> &'static str {
     }
 }
 
-fn assert_refuses_without_engine(daemon: &Path, dir: &Path) -> Result<(), Box<dyn Error>> {
+fn assert_refuses_without_engine(
+    daemon: &Path,
+    dir: &Path,
+    expected_reason: &str,
+) -> Result<(), Box<dyn Error>> {
     let output = Command::new(daemon)
         .args(["--profile", "protected", "--data-dir"])
         .arg(dir.join("data"))
@@ -37,8 +42,14 @@ fn assert_refuses_without_engine(daemon: &Path, dir: &Path) -> Result<(), Box<dy
         .arg(dir.join("state"))
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if output.status.success() || !stderr.contains("GRDR-DAEM-0017") {
-        return Err(format!("expected GRDR-DAEM-0017 refusal, got: {stderr}").into());
+    if output.status.success()
+        || !stderr.contains("GRDR-DAEM-0017")
+        || !stderr.contains(expected_reason)
+    {
+        return Err(format!(
+            "expected a GRDR-DAEM-0017 refusal naming `{expected_reason}`, got: {stderr}"
+        )
+        .into());
     }
     if dir.join("state").exists() || dir.join("data").exists() {
         return Err("refused start must not create daemon state".into());
@@ -49,7 +60,7 @@ fn assert_refuses_without_engine(daemon: &Path, dir: &Path) -> Result<(), Box<dy
 #[test]
 fn protected_daemon_without_engine_exits_with_coded_error() -> Result<(), Box<dyn Error>> {
     let (dir, daemon) = staged_daemon("absent")?;
-    let result = assert_refuses_without_engine(&daemon, &dir);
+    let result = assert_refuses_without_engine(&daemon, &dir, "not found");
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
@@ -57,8 +68,16 @@ fn protected_daemon_without_engine_exits_with_coded_error() -> Result<(), Box<dy
 #[test]
 fn protected_daemon_with_unverified_engine_exits_with_coded_error() -> Result<(), Box<dyn Error>> {
     let (dir, daemon) = staged_daemon("unverified")?;
-    std::fs::write(dir.join(engine_file_name()), b"not a trusted engine")?;
-    let result = assert_refuses_without_engine(&daemon, &dir);
+    let engine = dir.join(engine_file_name());
+    std::fs::write(&engine, b"not a trusted engine")?;
+    // World-writable, so the file itself fails verification even where the test runs as root
+    // under a root-owned directory; elsewhere its ancestors fail first. Both are `untrusted`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o666))?;
+    }
+    let result = assert_refuses_without_engine(&daemon, &dir, "untrusted");
     let _ = std::fs::remove_dir_all(&dir);
     result
 }

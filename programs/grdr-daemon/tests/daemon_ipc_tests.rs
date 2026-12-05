@@ -27,8 +27,8 @@ use grdr_store_local::{LocalStore, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERS
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
     AnswerApprovalFrame, ApprovalAnswer, ChannelProfileKind, DecideRequestFrame,
-    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, SetRuleModeFrame,
-    WireActionClass, WireControlPoint, WireVerdict,
+    DecideVerdictFrame, EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame,
+    SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, open};
 use jiff::Timestamp;
@@ -318,6 +318,179 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
     }
     drop(daemon);
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn approved_relative_read_is_allowed_on_retry_through_the_engine() {
+    let result = run_relative_approval_retry();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// The daemon resolves `../vault/release-notes.txt` against the caller's directory once, so the
+/// engine rule, the approval's Grant fingerprint and the daemon's Grant check all see
+/// `/srv/vault/release-notes.txt`, and an approved read goes through on retry.
+fn run_relative_approval_retry() -> Result<(), Box<dyn Error>> {
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let Some(engine_exe) = daemon_exe
+        .parent()
+        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("grdr-engine is not built beside grdr-daemon; relative approval retry skipped");
+        return Ok(());
+    };
+    let pid = std::process::id().saturating_add(563_000);
+    let root = test_root_dir(pid);
+    let _ = std::fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let staged_engine = stage_trusted_test_bin(&root.join("bin"), &engine_exe)?;
+    let pack_key = SigningKeypair::generate()?;
+    let mut pack = PolicyPack {
+        id: "local.vault".into(),
+        name: "Vault review".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "local".into(),
+        rules: vec![PolicyRule {
+            id: "local.vault-read".into(),
+            title: "Review vault reads".into(),
+            description: String::new(),
+            mode: Mode::Ask,
+            min_grade: ApprovalGrade::G0,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: vec!["/srv/vault/".into()],
+                target_contains: vec![],
+                agents: vec![],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Vault reads need approval".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    pack_key.sign_pack(&mut pack)?;
+    let store = open_daemon_sealed_snapshot_store(&data_dir)?;
+    store.save_snapshot(&PersistedDaemonSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        device_id: "test-device-relative".into(),
+        hostname: "local-workstation".into(),
+        packs: vec![pack],
+        grants: vec![],
+        approvals: vec![],
+        approval_streaks: Default::default(),
+        revoked_grant_ids: vec![],
+        trusted_keys: vec![grdr_model::TrustedKeyInfo::new(
+            pack_key.key_id(),
+            pack_key.public_key_b64(),
+            &[grdr_model::KeyPurpose::PolicyBundle],
+        )],
+        operator_pins: vec![],
+        kill_switch: KillSwitchState::Inactive,
+        attempts: vec![],
+        receipts: vec![],
+        pending_attempts: vec![],
+        pending_receipts: vec![],
+        last_checkin_server_s: None,
+    })?;
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
+    let stderr_log = root.join("daemon.stderr");
+    let daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .arg("--engine-bin")
+            .arg(&staged_engine)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
+            .spawn()?,
+    );
+    let local_addr = endpoint_to_addr(&local_ep);
+    let mut local_status =
+        connect_and_open(&local_addr, EndpointServiceKind::Local).map_err(|err| {
+            let daemon_stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+            format!("connect local: {err}; daemon stderr: {daemon_stderr}")
+        })?;
+    let can_answer = daemon_reports_privileged_caller(&mut local_status, 1)?;
+    drop(local_status);
+    let read = |id: &str| -> Result<DecideVerdictFrame, Box<dyn Error>> {
+        let mut decide =
+            connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
+        decide.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: id.into(),
+                session_id: "relative-session".into(),
+                agent: "test-agent".into(),
+                target: "../vault/release-notes.txt".into(),
+                cwd: "/srv/app".into(),
+                tool_name: "Read".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::FileRead as i32,
+                ..DecideRequestFrame::default()
+            }),
+        ))?;
+        if !matches!(
+            decide.recv_frame()?.payload,
+            Some(WirePayload::DecideAck(_))
+        ) {
+            return Err("expected DecideAck".into());
+        }
+        match decide.recv_frame()?.payload {
+            Some(WirePayload::DecideVerdict(verdict)) => Ok(verdict),
+            other => Err(format!("expected DecideVerdict, got {other:?}").into()),
+        }
+    };
+    let first = read("relative-read-1")?;
+    if first.verdict != WireVerdict::Ask as i32
+        || first.floor_fallback
+        || first.rule_id != "local.vault-read"
+    {
+        return Err(format!("the engine must ask for the resolved vault path: {first:?}").into());
+    }
+    let Some(approval_id) = first.approval_request_id else {
+        return Err("the Ask carried no approval reference".into());
+    };
+    if !can_answer {
+        note_unprivileged_test_caller("relative approval retry");
+        drop(daemon);
+        let _ = std::fs::remove_dir_all(&root);
+        return Ok(());
+    }
+    let mut local = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+    local.send_frame(WireFrame::with_payload(
+        1,
+        1,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            kind: LocalCommandKind::AnswerApproval as i32,
+            payload: AnswerApprovalFrame::request_payload(approval_id, ApprovalAnswer::ApproveOnce),
+            ..LocalRequestFrame::default()
+        }),
+    ))?;
+    match local.recv_frame()?.payload {
+        Some(WirePayload::LocalResponse(response)) if response.ok => {}
+        other => return Err(format!("approval was not recorded: {other:?}").into()),
+    }
+    drop(local);
+    let retry = read("relative-read-2")?;
+    if retry.verdict != WireVerdict::Allow as i32 || retry.floor_fallback {
+        return Err(format!("the approved read must be allowed on retry: {retry:?}").into());
+    }
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

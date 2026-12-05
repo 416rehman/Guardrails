@@ -12,17 +12,21 @@ use jiff::Timestamp;
 use crate::approval_ops::available_step_up;
 use crate::decision::{ApprovalRequirement, DecisionFreeze};
 use crate::dir_guard::scrub_p8_text;
-use crate::floor_compiler::EngineAnswer;
 use crate::grant_ops::verify_matching_active_grant;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
 use crate::types::DecisionOrigin;
 
+/// Rule id of a decision refused because the request is larger than one message may be.
+pub(crate) const RULE_REQUEST_TOO_LARGE: &str = "system.request-too-large";
+
 /// Why the engine gave no result for a decision.
 pub(crate) enum EngineMiss {
-    /// No engine is deployed on this install.
-    NotDeployed,
-    /// The deployed engine is down, restarting, over its queue cap or bypassed.
-    Lost(String),
+    /// No engine verdict: none runs here, or it is down, restarting, over its queue cap or
+    /// bypassed. The floor decides.
+    Unavailable(String),
+    /// The request does not fit one message to the engine (`GRDR-DAEM-0018`). It is blocked
+    /// whole, never shortened, and the engine and the device's health are untouched.
+    TooLarge(String),
 }
 
 pub(crate) struct EngineOutcome {
@@ -159,17 +163,24 @@ pub(crate) fn resolve_outcome(
                 approval: approval.filter(|_| verdict == WireVerdict::Ask),
             }
         }
-        Err(miss) => {
-            let (engine, err_reason) = match miss {
-                EngineMiss::NotDeployed => (EngineAnswer::NotDeployed, "no engine deployed".into()),
-                EngineMiss::Lost(reason) => (EngineAnswer::Lost, reason),
-            };
+        Err(EngineMiss::TooLarge(reason)) => EngineOutcome {
+            verdict: WireVerdict::Block,
+            rule_id: RULE_REQUEST_TOO_LARGE.to_owned(),
+            reason,
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: guard.lifecycle.recovery_reason_string().unwrap_or_default(),
+            consumed_grant_ids: Vec::new(),
+            authored_records: Vec::new(),
+            approval: None,
+        },
+        Err(EngineMiss::Unavailable(err_reason)) => {
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
+                req.control_point,
                 &req.agent,
                 &req.target,
                 &req.command_line,
-                engine,
             );
             let verdict = match fast_v {
                 FastVerdict::Allow => WireVerdict::Allow,

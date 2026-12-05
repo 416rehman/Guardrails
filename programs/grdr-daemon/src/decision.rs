@@ -16,6 +16,7 @@ use crate::receipt_audit::{
     kill_switch_block_reason, now_wall_checked, persist_snapshot, record_decision_audit_with_id,
 };
 use crate::state::{CallerPrincipal, ChildSlot, DaemonData, DaemonState, DecisionOrigin};
+use crate::supervisor::{ChildRole, SupervisorError};
 
 pub(crate) enum DecisionFreeze {
     KillSwitch(String),
@@ -84,6 +85,9 @@ impl DaemonState {
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
     ) -> Result<DecideVerdictFrame, String> {
+        // Every step below (engine, Grants, approvals, floor, Receipt) judges this one target.
+        let resolved = req.with_resolved_target();
+        let req: &DecideRequestFrame = &resolved;
         if origin == DecisionOrigin::Interactive
             && req.control_point == WireControlPoint::Sensor as i32
         {
@@ -126,7 +130,9 @@ impl DaemonState {
             .iter()
             .any(|id| id.starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX));
         let engine_outcome = if pre_kill_reason.is_some() || pre_frozen {
-            Err(EngineMiss::Lost("kill-switch".to_string()))
+            Err(EngineMiss::Unavailable("kill-switch".to_string()))
+        } else if let Some(reason) = oversized_field(req) {
+            Err(EngineMiss::TooLarge(reason))
         } else {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
             let fwd = EngineForwardFrame {
@@ -145,8 +151,6 @@ impl DaemonState {
                 device_id,
                 eligible_grant_ids,
                 cwd: req.cwd.clone(),
-                raw_payload: req.raw_payload.clone(),
-                sha256: req.sha256.clone(),
             };
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -168,7 +172,10 @@ impl DaemonState {
                 || engine_outcome
                     .as_ref()
                     .is_ok_and(|result| result.epoch != epoch)
-                || (approval_retry && engine_outcome.is_err() && live_ks.is_none() && !pre_frozen)
+                || (approval_retry
+                    && matches!(engine_outcome, Err(EngineMiss::Unavailable(_)))
+                    && live_ks.is_none()
+                    && !pre_frozen)
             {
                 return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
             }
@@ -320,21 +327,42 @@ fn forward_to_engine_slot(
     slot_mutex: &Mutex<ChildSlot>,
     fwd: EngineForwardFrame,
 ) -> Result<EngineResultFrame, EngineMiss> {
-    let link = {
-        let slot = slot_mutex
-            .lock()
-            .map_err(|_| EngineMiss::Lost("engine slot lock poisoned".to_string()))?;
-        if slot.spec.is_none() && slot.child.is_none() {
-            return Err(EngineMiss::NotDeployed);
-        }
-        slot.child
-            .as_ref()
-            .filter(|child| child.is_healthy())
-            .map(|child| child.link().clone())
-    };
-    link.ok_or_else(|| EngineMiss::Lost("overload".to_string()))?
+    crate::child_loop::live_link(slot_mutex)
+        .ok_or_else(|| EngineMiss::Unavailable("overload".to_string()))?
         .forward_to_engine(fwd)
-        .map_err(|e| EngineMiss::Lost(e.to_string()))
+        .map_err(|err| match err {
+            SupervisorError::TooLarge { .. } => EngineMiss::TooLarge(err.to_string()),
+            other => EngineMiss::Unavailable(other.to_string()),
+        })
+}
+
+/// The first decision field over `decide_field_max_bytes`, named with its size only. Checked
+/// for every caller, not only the hook, so no request reaches the engine larger than the
+/// budget the engine is sized for (`contracts/limits.toml`).
+fn oversized_field(req: &DecideRequestFrame) -> Option<String> {
+    let field_max = match grdr_wire::limits::embedded_limits() {
+        Ok(limits) => limits.decide_field_max_bytes,
+        Err(err) => return Some(format!("decision limits unavailable: {err}")),
+    };
+    [
+        ("target", &req.target),
+        ("command line", &req.command_line),
+        ("working directory", &req.cwd),
+        ("summary", &req.summary),
+        ("tool name", &req.tool_name),
+    ]
+    .into_iter()
+    .find(|(_, value)| value.len() > field_max)
+    .map(|(field, value)| {
+        SupervisorError::TooLarge {
+            role: ChildRole::Engine.name(),
+            detail: format!(
+                "the {field} is {} bytes, over the {field_max}-byte field limit",
+                value.len()
+            ),
+        }
+        .to_string()
+    })
 }
 
 #[cfg(test)]
@@ -365,51 +393,157 @@ mod tests {
     use grdr_model::InstallProfile;
     use grdr_wire::messages::WireActionClass;
 
-    #[test]
-    fn decide_uses_class_verdict_only_when_a_deployed_engine_is_lost() {
+    fn engine_loss_state(
+        tag: &str,
+        engine_required: bool,
+        packs: Vec<grdr_model::PolicyPack>,
+    ) -> DaemonState {
         let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
-            "grdr-decision-engine-loss-{}",
+            "grdr-decision-{tag}-{}",
             uuid::Uuid::now_v7().simple()
         ));
         let state =
             DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
                 .unwrap();
-        let req = DecideRequestFrame {
-            request_id: "engine-loss-1".to_owned(),
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.packs.extend(packs);
+            let floor = crate::floor_compiler::CompiledFloorCache::compile_and_write(
+                &guard.packs,
+                &[],
+                &guard.forced_deny_rule_ids,
+                engine_required,
+                guard.epoch,
+                1_900_000_000,
+                &guard.state_dir,
+                &guard.signing_key,
+            )
+            .unwrap();
+            guard.floor = floor;
+        }
+        state
+    }
+
+    fn request(id: &str, class: WireActionClass, target: &str) -> DecideRequestFrame {
+        DecideRequestFrame {
+            request_id: id.to_owned(),
             agent: "claude-code".to_owned(),
             session_id: "sess-engine-loss".to_owned(),
             control_point: WireControlPoint::Hook as i32,
-            action_class: WireActionClass::Exec as i32,
-            target: "ls -la".to_owned(),
-            command_line: "ls -la".to_owned(),
+            action_class: class as i32,
+            target: target.to_owned(),
+            command_line: if class == WireActionClass::Exec {
+                target.to_owned()
+            } else {
+                String::new()
+            },
             ..Default::default()
-        };
-        let not_deployed = state.decide_request(&req, None).unwrap();
-        assert_eq!(not_deployed.verdict, WireVerdict::Allow as i32);
-        assert_eq!(not_deployed.rule_id, "FLOOR-OVERLOAD-ALLOW");
+        }
+    }
 
-        state.engine.lock().unwrap().spec = Some(crate::supervisor::RestartSpec {
-            role: crate::supervisor::ChildRole::Engine,
-            bin_path: base.join("grdr-engine"),
-            extra_args: Vec::new(),
-            work_dir: base.join("engine-work"),
-            ladder_path: base.join("engine-ladder.bin"),
-            protected_profile: false,
-            uplink_origin: None,
-        });
+    #[test]
+    fn without_an_engine_verdict_block_enforced_classes_are_denied_at_agent_control_points() {
+        let state = engine_loss_state("engine-loss", true, Vec::new());
         let lost = state
+            .decide_request(&request("loss-1", WireActionClass::Exec, "ls -la"), None)
+            .unwrap();
+        assert_eq!(lost.verdict, WireVerdict::Block as i32);
+        assert_eq!(lost.rule_id, "system.engine-unavailable.exec");
+        assert!(lost.reason.starts_with("GRDR-DAEM-0019"), "{}", lost.reason);
+        assert!(lost.floor_fallback);
+
+        let ask_only = state
             .decide_request(
-                &DecideRequestFrame {
-                    request_id: "engine-loss-2".to_owned(),
-                    ..req
-                },
+                &request("loss-2", WireActionClass::FileRead, "/work/README.md"),
                 None,
             )
             .unwrap();
-        assert_eq!(lost.verdict, WireVerdict::Block as i32);
-        assert_eq!(lost.rule_id, "essentials.hook-bypass");
-        assert!(lost.floor_fallback);
-        assert_eq!(lost.degraded_reason, "overload");
+        assert_eq!(
+            (ask_only.verdict, ask_only.rule_id.as_str()),
+            (WireVerdict::Allow as i32, "FLOOR-OVERLOAD-ALLOW"),
+            "an Ask-only class has no approver without the engine and stays allowed"
+        );
+
+        let sensor = DecideRequestFrame {
+            control_point: WireControlPoint::Sensor as i32,
+            ..request("loss-3", WireActionClass::Exec, "ls -la")
+        };
+        let person = state.decide_sensor_request(&sensor).unwrap();
+        assert_eq!(
+            (person.verdict, person.rule_id.as_str()),
+            (WireVerdict::Allow as i32, "FLOOR-OVERLOAD-ALLOW"),
+            "the OS sensor also sees a person's own shell"
+        );
+    }
+
+    #[test]
+    fn an_install_without_a_required_engine_has_no_engine_unavailable_rows() {
+        let state = engine_loss_state("no-engine", false, Vec::new());
+        let verdict = state
+            .decide_request(&request("none-1", WireActionClass::Exec, "ls -la"), None)
+            .unwrap();
+        assert_eq!(
+            (verdict.verdict, verdict.rule_id.as_str()),
+            (WireVerdict::Allow as i32, "FLOOR-OVERLOAD-ALLOW")
+        );
+    }
+
+    #[test]
+    fn a_field_over_the_decision_budget_is_blocked_whole_without_degrading() {
+        let state = engine_loss_state("too-large", true, Vec::new());
+        let field_max = grdr_wire::limits::embedded_limits()
+            .unwrap()
+            .decide_field_max_bytes;
+        let huge = format!("echo {}", "a".repeat(field_max));
+        let verdict = state
+            .decide_request(&request("big-1", WireActionClass::Exec, &huge), None)
+            .unwrap();
+        assert_eq!(verdict.verdict, WireVerdict::Block as i32);
+        assert_eq!(
+            verdict.rule_id,
+            crate::decision_outcome::RULE_REQUEST_TOO_LARGE
+        );
+        assert!(
+            verdict.reason.contains("GRDR-DAEM-0018"),
+            "{}",
+            verdict.reason
+        );
+        assert!(!verdict.reason.contains("aaaa"));
+        assert!(!verdict.floor_fallback);
+        assert!(verdict.degraded_reason.is_empty());
+    }
+
+    #[test]
+    fn a_relative_file_target_is_judged_and_recorded_as_the_resolved_path() {
+        let mut vault = grdr_model::eval::essentials_pack();
+        vault.id = "pack.vault".to_owned();
+        vault.rules.truncate(1);
+        if let Some(rule) = vault.rules.first_mut() {
+            rule.id = "vault.read".to_owned();
+            rule.mode = grdr_model::Mode::Block;
+            rule.matcher.action_classes = vec![grdr_model::ActionClass::FileRead];
+            rule.matcher.target_prefixes = vec!["/srv/vault/".to_owned()];
+            rule.matcher.target_contains = Vec::new();
+            rule.matcher.agents = Vec::new();
+        }
+        let state = engine_loss_state("resolve", false, vec![vault]);
+        let req = DecideRequestFrame {
+            cwd: "/srv/app".to_owned(),
+            ..request("rel-1", WireActionClass::FileRead, "../vault/key.pem")
+        };
+        let verdict = state.decide_request(&req, None).unwrap();
+        assert_eq!(
+            (verdict.verdict, verdict.rule_id.as_str()),
+            (WireVerdict::Block as i32, "vault.read"),
+            "the floor must judge /srv/vault/key.pem, not the relative text"
+        );
+        let unresolved = state
+            .decide_request(
+                &request("rel-2", WireActionClass::FileRead, "../vault/key.pem"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(unresolved.verdict, WireVerdict::Allow as i32);
     }
 
     #[test]

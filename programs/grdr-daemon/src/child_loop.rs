@@ -14,7 +14,6 @@ use grdr_os_service::ladder::{LadderAction, LadderRung};
 use grdr_peer_os::fs_open::create_private_dir_all;
 use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
 use grdr_store_local::fs_hardening::redact_path_label;
-use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
@@ -299,17 +298,22 @@ pub(crate) fn retire_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
     kill_slot_inner(slot_mutex, true);
 }
 
-/// The Protected profile never serves without a verified engine (D-15).
+/// Whether an install must run the policy engine. The one answer for startup (a Protected
+/// daemon never serves without one) and for the floor's engine-unavailable rows (D-15).
+pub(crate) const fn engine_required(profile: InstallProfile) -> bool {
+    matches!(profile, InstallProfile::Protected)
+}
+
 pub(crate) fn resolve_engine_bin(
     cli_engine_bin: Option<PathBuf>,
-    profile: Profile,
+    profile: InstallProfile,
 ) -> Result<Option<PathBuf>, DaemonError> {
-    if profile != Profile::Protected {
+    if !engine_required(profile) {
         return Ok(cli_engine_bin);
     }
-    crate::runtime_loops::discover_trusted_sibling("grdr-engine", true)
+    crate::worker_discovery::discover_trusted_worker("grdr-engine", true)
         .map(Some)
-        .ok_or(DaemonError::EngineMissing)
+        .map_err(DaemonError::EngineMissing)
 }
 
 pub(crate) fn build_engine_args(

@@ -109,6 +109,14 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             "must be in [1024, 67108864]",
         ));
     }
+    if ep.ipc.decide_field_max_bytes == 0
+        || ep.ipc.decide_field_max_bytes > ep.ipc.max_frame_bytes.saturating_div(4)
+    {
+        return Err(bound_err(
+            "endpoint.ipc.decide_field_max_bytes",
+            "must be in [1, max_frame_bytes / 4] so a whole decision request fits one frame",
+        ));
+    }
     ensure_positive_u64("endpoint.ipc.connect_timeout_ms", ep.ipc.connect_timeout_ms)?;
     ensure_positive_u64("endpoint.ipc.read_timeout_ms", ep.ipc.read_timeout_ms)?;
     ensure_positive_u64(
