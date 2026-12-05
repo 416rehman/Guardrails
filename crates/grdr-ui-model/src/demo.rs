@@ -318,6 +318,7 @@ impl AppVm {
                 }],
                 pending_widening: None,
                 pause_state: PauseState::Active,
+                pause_confirm_from: None,
                 last_sync_label: "demo fixture".to_owned(),
             },
         }

@@ -32,6 +32,7 @@ function spanKindLabel(kind: SpanKind | undefined): string {
 }
 
 function barToneVar(verdict: string | undefined, isWatchHit: boolean): string {
+  if (verdict === undefined) return "var(--tone-neutral)";
   if (verdict === "deny") return "var(--tone-block)";
   if (verdict === "step_up") return "var(--tone-ask)";
   if (isWatchHit) return "var(--tone-watch)";
@@ -113,6 +114,7 @@ export function TraceWaterfall({
           <StatusInline dot dotColor="var(--tone-watch)" tone="watch" label="Watch" />
           <StatusInline dot dotColor="var(--tone-ask)" tone="ask" label="Ask" />
           <StatusInline dot dotColor="var(--tone-block)" tone="block" label="Deny" />
+          <StatusInline dot dotColor="var(--tone-neutral)" tone="neutral" label="No receipt" />
         </HStack>
         <span className="mono tabular" style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
           {`Scale: 0 ms to ${maxDurationMs} ms`}
@@ -122,8 +124,7 @@ export function TraceWaterfall({
       <div className="trace-waterfall">
         {visibleAttempts.map((attempt, index) => {
           const receipt = receipts.find((r) => r.attempt_id === attempt.id);
-          const verdict = receipt?.verdict ?? "allow";
-          const isWatchHit = Boolean(verdict === "allow" && receipt?.rule_id);
+          const isWatchHit = Boolean(receipt?.verdict === "allow" && receipt.rule_id);
           const duration = attempt.duration_ms ?? 120;
           const pct = Math.max(8, Math.min(100, Math.round((duration / maxDurationMs) * 100)));
           const offsetPct = Math.min(72, index * 9);
@@ -152,7 +153,13 @@ export function TraceWaterfall({
                     {isWatchHit ? (
                       <Badge variant="info" icon={<GrdrIcon name="eye" size={11} />} label="Watch" />
                     ) : (
-                      receipt && <VerdictBadge verdict={receipt.verdict} />
+                      <>
+                        {receipt ? (
+                          <VerdictBadge verdict={receipt.verdict} />
+                        ) : (
+                          <Badge variant="neutral" label="No receipt" />
+                        )}
+                      </>
                     )}
                     {showExtraCompaction && (
                       <Badge variant="info" icon={<GrdrIcon name="layers" size={11} />} label="Compaction" />

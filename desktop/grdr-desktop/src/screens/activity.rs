@@ -54,7 +54,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             )
         } else {
             status_pill_with_icon(
-                &format!("{} waiting", sess.ask_count),
+                &format!("{} asked", sess.ask_count),
                 Some(&icons::HAND),
                 t.c.ask_bg,
                 t.c.ask,

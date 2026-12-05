@@ -15,7 +15,6 @@ const BUCKETS = ["trust-core-security", "architecture-review", "ui-visual-sweep"
 
 export function resolveAuditStateDir(env = process.env) {
   if (env.GRDR_SHIP_STATE_DIR && env.GRDR_SHIP_STATE_DIR.trim()) return resolve(env.GRDR_SHIP_STATE_DIR.trim());
-  if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-state";
   return resolve(homedir(), ".cache", "guardrails-state");
 }
 

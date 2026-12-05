@@ -17,7 +17,7 @@ You are the implementer or orchestrator. Ship working, production-quality change
 - Confirm locally with `node .claude/hooks/branch-check.mjs` when needed (CI also checks on every PR).
 
 ## 0. Pick next issue (when none named)
-- Inspect `git worktree list` and `GRDR_WT_ROOT` (`F:\guardrails-wt\`) first to resume and batch-finish any incomplete bottom-up issue worktrees/branches (skipping worktrees held by active running agents).
+- Inspect `git worktree list` and `GRDR_WT_ROOT` (`E:\guardrails-wt\`) first to resume and batch-finish any incomplete bottom-up issue worktrees/branches (skipping worktrees held by active running agents).
 - `gh issue list --state open --limit 300 --json number,title,labels`, skip `good-first-issue`, `extractive`, or issues with an open PR/branch; sort bottom-up foundations / smallest scope / oldest priority first; pick issues with 0 open `blocked_by` dependencies. (Dev-meta issues matching `dev_meta_paths` skip PRs and land straight to `main`.)
 
 ## 1. Classify verification & batch bucket (`scripts/dev/risk-lane.mjs`)
