@@ -351,11 +351,7 @@ impl DaemonState {
     }
 
     pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
-        let mut slot = self
-            .engine
-            .lock()
-            .map_err(|_| "engine slot lock poisoned".to_string())?;
-        let Some(child) = slot.child.as_mut() else {
+        let Some(child) = crate::child_loop::live_link(&self.engine) else {
             return Ok(());
         };
         let (bundle, data_dir, state_dir, signing_key, device_id, epoch, in_recovery) = {
@@ -378,7 +374,7 @@ impl DaemonState {
             return Ok(());
         }
         crate::engine_snapshot::export_and_persist_child_snapshot(
-            child,
+            &child,
             &data_dir,
             &state_dir,
             &signing_key,

@@ -129,7 +129,7 @@ fn configure_uplink(
     payload: Vec<u8>,
 ) -> Result<(), SupervisorError> {
     let command_id = uuid::Uuid::now_v7().to_string();
-    let response = child.send_uplink_command(UplinkCommandFrame {
+    let response = child.link().send_uplink_command(UplinkCommandFrame {
         command_id: command_id.clone(),
         action: action.into(),
         payload,

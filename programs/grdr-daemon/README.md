@@ -34,6 +34,8 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
 - Signs Receipts, owns the event spool and the local flight recorder ([`grdr-store-local`](../../crates/grdr-store-local/)).
 - Compiles and signs the floor file that the hook falls back to.
 - Restarts crashed helpers with back-off, and quarantines one that keeps failing.
+- Starts each helper from the file it checked: on Linux through the open file itself, on Windows while holding the file locked against changes, and on macOS only if the file at the path is still the one it checked.
+- Checks every helper once a second, even while a request to that helper is still waiting. A helper that stops answering is restarted within a few seconds, and decisions queued behind it fall back to the floor instead of waiting.
 
 ## Connect a separate sensor
 
