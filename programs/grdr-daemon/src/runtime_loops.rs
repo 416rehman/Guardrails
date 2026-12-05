@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Trusted sibling binary discovery, `grdr-proxy` supervision, and jittered
+//! `grdr-proxy` supervision, and jittered
 //! scheduler ticks for discovery, uplink check-in, spool flush, and updater handover.
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
-use grdr_store_local::fs_hardening::{atomic_write_private_in_verified_dir, redact_path_label};
+use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
 use grdr_wire::messages::{UpdaterCommandFrame, UplinkCommandFrame};
@@ -165,29 +165,6 @@ impl SchedulerCadence {
             }
         }
     }
-}
-
-pub(crate) fn discover_trusted_sibling(base_name: &str, protected: bool) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
-    let filename = if cfg!(windows) && !base_name.ends_with(".exe") {
-        format!("{base_name}.exe")
-    } else {
-        base_name.to_owned()
-    };
-    let candidate = parent.join(filename);
-    if !candidate.is_file() {
-        return None;
-    }
-    if let Err(reason) = verify_binary_ancestors_and_file(&candidate, protected) {
-        tracing::warn!(
-            path = %redact_path_label(&candidate),
-            detail = %reason,
-            "refusing untrusted sibling binary"
-        );
-        return None;
-    }
-    Some(candidate)
 }
 
 fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {

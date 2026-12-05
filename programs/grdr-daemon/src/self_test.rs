@@ -106,6 +106,7 @@ pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Resul
     let req = self_test_decide_request();
     let (v, _, _) = cache.evaluate_overload_fallback(
         req.action_class,
+        req.control_point,
         &req.agent,
         &req.target,
         &req.command_line,

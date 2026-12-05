@@ -40,6 +40,9 @@ pub struct EngineForwardFrame {
     pub device_id: String,
     #[prost(string, repeated, tag = "14")]
     pub eligible_grant_ids: Vec<String>,
+    /// `Restricted`: caller working directory, used to resolve relative targets.
+    #[prost(string, tag = "15")]
+    pub cwd: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

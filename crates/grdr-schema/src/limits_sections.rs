@@ -68,6 +68,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "child_queue_max",
             "child_hang_factor",
             "child_credit_skip_max",
+            "decide_field_max_bytes",
         ],
     ),
     (

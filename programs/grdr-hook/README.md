@@ -26,6 +26,7 @@ Other options: `--event`, `--session-id`, `--socket` (the daemon endpoint), `--s
 
 - Works out which agent's event format it was given from data in [`packs/catalogue/hook-dialects.yaml`](../../packs/catalogue/hook-dialects.yaml), so a new format needs data, not code.
 - Asks the daemon for a decision over a local socket or named pipe, within a time limit.
+- Sends the target, command line and working directory whole. A field longer than `endpoint.ipc.decide_field_max_bytes`, or a request too large for the daemon's frame limit (`max_frame_bytes`), both in [`contracts/limits.toml`](../../contracts/limits.toml), is blocked with `GRDR-HOOK-0006` before the hook connects, rather than shortened. The block is spooled like any other, names the field and its size but not its content, and does not fall back to the floor file.
 - If the daemon is slow or unreachable, decides from the signed floor file with [`grdr-fastpath`](../../crates/grdr-fastpath/).
 - Hands the request to any configured third-party providers and merges their answers.
 - Fails closed: input it cannot read is rejected with exit code 2.

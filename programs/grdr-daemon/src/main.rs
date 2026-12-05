@@ -59,6 +59,7 @@ mod unix_endpoint;
 mod uplink;
 mod uplink_launch;
 mod uplink_transport;
+mod worker_discovery;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -80,20 +81,19 @@ use thiserror::Error;
 
 use crate::brand::{BrandIdentity, brand_identity};
 use crate::child_loop::{
-    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
-    supervise_children,
+    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, resolve_engine_bin,
+    retire_slot, supervise_children,
 };
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
-use crate::runtime_loops::{
-    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
-};
+use crate::runtime_loops::{ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence};
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
 use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_launch::UplinkLauncher;
+use crate::worker_discovery::discover_trusted_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DaemonError {
@@ -101,6 +101,10 @@ pub(crate) enum DaemonError {
     InitFailed(String),
     #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
     RuntimeFailed(String),
+    #[error(
+        "GRDR-DAEM-0017: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
+    )]
+    EngineMissing(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -253,6 +257,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
     let cli_pinned_keys =
         pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
+    let engine_bin = resolve_engine_bin(args.engine_bin.clone(), install_profile)?;
 
     let defaults = data_dirs(profile).ok_or_else(|| {
         DaemonError::InitFailed("brand manifest names no data directory".to_string())
@@ -287,7 +292,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let is_protected = profile == Profile::Protected;
     let uplink_bin = args.uplink_bin.clone().or_else(|| {
         is_protected
-            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
+            .then(|| discover_trusted_worker("grdr-uplink", is_protected).ok())
             .flatten()
     });
     let mut uplink = UplinkLauncher::new(
@@ -312,22 +317,17 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
 
     let infer_bin = args.infer_bin.clone().or_else(|| {
         is_protected
-            .then(|| discover_trusted_sibling("grdr-infer", is_protected))
-            .flatten()
-    });
-    let engine_bin = args.engine_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-engine", is_protected))
+            .then(|| discover_trusted_worker("grdr-infer", is_protected).ok())
             .flatten()
     });
     let updater_bin = args.updater_bin.clone().or_else(|| {
         is_protected
-            .then(|| discover_trusted_sibling("grdr-updater", is_protected))
+            .then(|| discover_trusted_worker("grdr-updater", is_protected).ok())
             .flatten()
     });
     let proxy_bin = args.proxy_bin.clone().or_else(|| {
         is_protected
-            .then(|| discover_trusted_sibling("grdr-proxy", is_protected))
+            .then(|| discover_trusted_worker("grdr-proxy", is_protected).ok())
             .flatten()
     });
 

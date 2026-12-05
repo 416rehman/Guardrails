@@ -4,7 +4,7 @@
 
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -296,6 +296,24 @@ pub(crate) fn kill_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
 
 pub(crate) fn retire_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
     kill_slot_inner(slot_mutex, true);
+}
+
+/// Whether an install must run the policy engine. The one answer for startup (a Protected
+/// daemon never serves without one) and for the floor's engine-unavailable rows (D-15).
+pub(crate) const fn engine_required(profile: InstallProfile) -> bool {
+    matches!(profile, InstallProfile::Protected)
+}
+
+pub(crate) fn resolve_engine_bin(
+    cli_engine_bin: Option<PathBuf>,
+    profile: InstallProfile,
+) -> Result<Option<PathBuf>, DaemonError> {
+    if !engine_required(profile) {
+        return Ok(cli_engine_bin);
+    }
+    crate::worker_discovery::discover_trusted_worker("grdr-engine", true)
+        .map(Some)
+        .map_err(DaemonError::EngineMissing)
 }
 
 pub(crate) fn build_engine_args(

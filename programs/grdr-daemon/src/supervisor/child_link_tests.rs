@@ -463,6 +463,37 @@ fn heartbeats_jump_a_queue_longer_than_the_queue_wait() {
 }
 
 #[test]
+fn a_forward_just_over_the_frame_limit_is_refused_without_faulting_the_link() {
+    let budget = budget(Duration::from_secs(2));
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        budget.frame_io,
+    );
+    let link = ChildLink::start(ChildRole::Engine, channel, budget).expect("link");
+    let oversized = EngineForwardFrame {
+        target: "a".repeat(budget.frame_max.saturating_sub(1)),
+        ..forward(1)
+    };
+    let err = link
+        .forward_to_engine(oversized)
+        .expect_err("a frame over the limit must not be sent");
+    assert!(err.to_string().starts_with("GRDR-DAEM-0018"), "{err}");
+    assert!(matches!(
+        link.health(Instant::now()),
+        LinkHealth::Live { .. }
+    ));
+    assert_eq!(link.pending(), 0);
+    let answered = link
+        .forward_to_engine(forward(2))
+        .expect("the link still serves");
+    assert_eq!(answered.request_id, "fwd-2");
+    let _ = engine.release.try_send(());
+    engine.thread.join().expect("engine thread");
+}
+
+#[test]
 fn a_child_that_stops_answering_faults_the_link_and_frees_callers() {
     let budget = budget(Duration::from_millis(200));
     let (channel, engine) = connect_fake_engine(EngineBehaviour::StallOnForward, budget.frame_io);

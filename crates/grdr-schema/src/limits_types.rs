@@ -229,6 +229,7 @@ pub struct EndpointIpcLimits {
     pub child_queue_max: u32,
     pub child_hang_factor: u32,
     pub child_credit_skip_max: u32,
+    pub decide_field_max_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

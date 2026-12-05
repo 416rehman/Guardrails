@@ -1057,6 +1057,148 @@ mod tests {
     }
 
     #[test]
+    fn an_approved_relative_read_matches_its_resolved_retry() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-approval-relative-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state =
+            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
+                .unwrap();
+        let principal = CallerPrincipal {
+            uid: Some(101),
+            windows_sid: None,
+        };
+        let resolved_target = "/srv/vault/release-notes.txt";
+        let relative = DecideRequestFrame {
+            request_id: "relative-read".into(),
+            agent: "test-agent".into(),
+            session_id: "session-relative".into(),
+            target: "../vault/release-notes.txt".into(),
+            cwd: "/srv/app".into(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            ..DecideRequestFrame::default()
+        };
+        let rule_id = "local.vault-read";
+        {
+            let mut data = state.inner.lock().unwrap();
+            data.floor.doc.rules.push(FloorRuleRecord {
+                action_class: FastActionClass::FileRead,
+                verdict: FastVerdict::StepUp,
+                match_kind: FloorMatchKind::Prefix,
+                rule_id: rule_id.into(),
+                pattern: "/srv/vault/".into(),
+                agents: vec![],
+            });
+            data.packs.push(PolicyPack {
+                id: "local.vault".into(),
+                name: "Vault review".into(),
+                description: String::new(),
+                version: "1".into(),
+                channel: "local".into(),
+                rules: vec![PolicyRule {
+                    id: rule_id.into(),
+                    title: "Review vault reads".into(),
+                    description: String::new(),
+                    mode: Mode::Ask,
+                    min_grade: ApprovalGrade::G0,
+                    enabled: true,
+                    locked: false,
+                    matcher: RuleMatch {
+                        action_classes: vec![ActionClass::FileRead],
+                        target_prefixes: vec!["/srv/vault/".into()],
+                        target_contains: vec![],
+                        agents: vec![],
+                    },
+                    hits: 0,
+                    would_ask_hits: 0,
+                    would_block_hits: 0,
+                    reason_template: String::new(),
+                    cedar: None,
+                }],
+                key_id: None,
+                signature: None,
+            });
+        }
+        let first = state.decide_request(&relative, Some(&principal)).unwrap();
+        assert_eq!(
+            (first.verdict, first.rule_id.as_str()),
+            (WireVerdict::Ask as i32, rule_id)
+        );
+        let mut data = state.inner.lock().unwrap();
+        let shown = data
+            .approvals
+            .iter()
+            .find(|entry| Some(&entry.approval.request.id) == first.approval_request_id.as_ref())
+            .unwrap();
+        assert_eq!(shown.approval.request.target, resolved_target);
+
+        let resolved = relative.with_resolved_target().into_owned();
+        assert_eq!(resolved.target, resolved_target);
+        let key = crate::approval_ops::tests::install_approver(&mut data, ApprovalGrade::G1);
+        let now = now_wall_checked().unwrap();
+        let eligible = queue(
+            &mut data,
+            &resolved,
+            &DecideVerdictFrame {
+                verdict: WireVerdict::Ask as i32,
+                rule_id: rule_id.into(),
+                receipt_id: "rcp-relative".into(),
+                ..DecideVerdictFrame::default()
+            },
+            &principal,
+            ApprovalRequirement {
+                min_grade: Some(ApprovalGrade::G0),
+                policy_context: Some("b".repeat(64)),
+                ..ApprovalRequirement::default()
+            },
+            now,
+        )
+        .unwrap();
+        let id = eligible.request.id;
+        let proof = prove(&mut data, &id, &principal, resolved_target, &key, now);
+        let index = data
+            .approvals
+            .iter()
+            .position(|entry| entry.approval.request.id == id)
+            .unwrap();
+        answer(
+            &mut data,
+            index,
+            ApprovalAnswer::ApproveOnce,
+            Some(proof),
+            &principal,
+            now,
+        )
+        .unwrap();
+
+        let retry = DecideRequestFrame {
+            request_id: "relative-read-retry".into(),
+            ..relative.clone()
+        };
+        let resolved_retry = retry.with_resolved_target();
+        assert_eq!(
+            eligible_grants(
+                &data,
+                &resolved_retry,
+                &principal,
+                now,
+                DecisionOrigin::Interactive
+            ),
+            vec![id.clone()],
+            "the Grant from approving the resolved path covers the retried relative read"
+        );
+        assert!(
+            eligible_grants(&data, &retry, &principal, now, DecisionOrigin::Interactive).is_empty(),
+            "the unresolved text alone is a different action"
+        );
+        drop(data);
+        drop(state);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn all_grants_for_one_action_are_spent_before_return_and_ownership_survives_restart() {
         let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
             "grdr-approval-spend-{}",
