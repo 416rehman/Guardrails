@@ -14,13 +14,17 @@ mod kit_widgets;
 mod scenes;
 mod screens;
 mod theme;
+mod tokens;
 mod viz;
+mod words;
 
-use grdr_ui_model::{AppVm, Intent, Screen, ThemeChoice, ViewState};
+use grdr_strings::MessageKey;
+use grdr_ui_model::{AppVm, Intent, Screen, ThemeChoice, ViewState, detect_locale};
 use kit::DesktopApp;
 
 pub type SceneSpec = (&'static str, fn(&mut DesktopApp));
-use crate::theme::space;
+use crate::theme::{radius, space};
+use crate::words::{tr, tr_with};
 use rune::{AppSpec, Cx, El, Tx, Waker, col, el, row, text};
 
 const MIN_WINDOW_SIZE: (f32, f32) = (390.0, 640.0);
@@ -99,12 +103,15 @@ fn active_status_detail(vm: &AppVm) -> Option<&str> {
 
 fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme, compact: bool) -> Option<El> {
     let state = active_view_state(vm);
-    let summary = state.banner_summary()?;
+    let summary = state.banner_summary(detect_locale())?;
     let detail = active_status_detail(vm).filter(|d| !d.trim().is_empty());
     let banner_text = if let Some(info) = detail {
-        format!("{summary} ({info})")
+        tr_with(
+            MessageKey::DesktopKitBannerWithDetail,
+            &[("summary", &summary), ("detail", info)],
+        )
     } else {
-        summary.to_owned()
+        summary
     };
     let dot_color = match state {
         ViewState::Ready | ViewState::Empty => t.c.allow,
@@ -118,7 +125,7 @@ fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme, compact: bool) -> Optio
         .px(space::md())
         .pt(space::sm())
         .pb(space::sm())
-        .radius(8.0)
+        .radius(radius::md())
         .gap(space::sm())
         .fill(t.c.recessed)
         .border(1.0, t.c.border_subtle)
@@ -128,7 +135,11 @@ fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme, compact: bool) -> Optio
                 .min_w(0.0)
                 .gap(space::sm())
                 .center_y()
-                .child(el().size(7.0, 7.0).radius(4.0).fill(dot_color))
+                .child(
+                    el().size(space::sm(), space::sm())
+                        .radius(radius::pill())
+                        .fill(dot_color),
+                )
                 .child(
                     text(banner_text)
                         .font(t.caption)
@@ -138,14 +149,19 @@ fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme, compact: bool) -> Optio
         );
 
     if state.is_attention() && vm.screen != Screen::Settings {
-        let diagnostics = kit::secondary_button("banner-diag-btn", "Run diagnostics", t, |s| {
-            s.dispatch(Intent::TriggerDiagnostics);
-        });
+        let diagnostics = kit::secondary_button(
+            "banner-diag-btn",
+            &tr(MessageKey::DesktopActionRunDiagnostics),
+            t,
+            |s| {
+                s.dispatch(Intent::TriggerDiagnostics);
+            },
+        );
         let mut actions = row().flex_wrap().gap(space::sm()).child(diagnostics);
         if state == ViewState::ReadOnlyAgent {
             actions = actions.child(kit::secondary_button(
                 "banner-web-btn",
-                "Open web console",
+                &tr(MessageKey::DesktopActionOpenWebConsole),
                 t,
                 |s| {
                     s.dispatch(Intent::OpenWebConsole {
@@ -195,7 +211,7 @@ fn view(app: &DesktopApp, cx: &mut Cx<DesktopApp>) -> El {
                 .px(space::md())
                 .pt(space::sm())
                 .pb(space::sm())
-                .radius(8.0)
+                .radius(radius::md())
                 .fill(t.c.accent_soft)
                 .border(1.0, t.c.accent)
                 .child(

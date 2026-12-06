@@ -10,7 +10,7 @@ use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::dir_guard::scrub_p8_text;
+use crate::p8_scrub::scrub_p8_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +53,8 @@ pub(crate) enum SensorReasonCode {
     EtwStartFailed,
     PollFailed,
     DispatchFailed,
+    #[cfg(unix)]
+    AdoptedListenerPathMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,6 +118,8 @@ impl SensorReasonCode {
             Self::EtwStartFailed => "etw_start_failed",
             Self::PollFailed => "poll_failed",
             Self::DispatchFailed => "dispatch_failed",
+            #[cfg(unix)]
+            Self::AdoptedListenerPathMismatch => "adopted_listener_path_mismatch",
         }
     }
 }

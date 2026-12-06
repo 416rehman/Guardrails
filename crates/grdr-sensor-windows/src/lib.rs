@@ -102,10 +102,14 @@ pub use dev_drive::{
     probe_dev_drive_coverage,
 };
 pub use driver_seam::{
-    DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX, DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN,
+    BootGuardPhase, BootLoadAction, DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX,
+    DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN, DRIVER_FLOOR_TABLE_MAGIC, DRIVER_FLOOR_TABLE_VERSION,
     DRIVER_PROTOCOL_MAGIC, DRIVER_PROTOCOL_VERSION, DriverAttachmentKind, DriverBootGuard,
-    DriverConnectionState, DriverFloorVerdict, DriverProtocolHeader, LiveOptionalDriverSeam,
-    WindowsDriverBackend, validate_driver_altitude,
+    DriverConnectionState, DriverEventMessage, DriverFileSetInfoOp, DriverFloorVerdict,
+    DriverMessageKind, DriverProcessKey, DriverProtocolHeader, DriverTrackedPidOp,
+    DriverVerdictReply, DriverWireVerdict, FloorPatternWire, FloorTableSyncMessage, IpcFaultPolicy,
+    LiveOptionalDriverSeam, TrackedPidSyncMessage, WindowsDriverBackend, new_driver_header,
+    validate_driver_altitude, validate_driver_header,
 };
 pub use etw::{
     ClaimedPid, ETW_SESSION_NAME, EtwDegradation, EtwLossMetrics, EtwNormalizationOutcome,

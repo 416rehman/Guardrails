@@ -9,8 +9,8 @@ use grdr_model::{APPROVAL_STREAK_LIMIT, ApprovalState, Grant, LocalClickApproval
 use grdr_store_local::{StoredApprovalStreak, StoredLocalApproval};
 use jiff::Timestamp;
 
-use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::MAX_ACTIVE_GRANTS;
+use crate::p8_scrub::scrub_p8_text;
 use crate::receipt_audit::persist_snapshot;
 use crate::state::{CallerPrincipal, DaemonData};
 

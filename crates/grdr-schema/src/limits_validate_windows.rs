@@ -99,6 +99,30 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
             u64::from(ws.driver_reply_deadline_max_ms),
         ),
         (
+            "endpoint.windows_sensor.driver_clean_uptime_reset_s",
+            ws.driver_clean_uptime_reset_s,
+        ),
+        (
+            "endpoint.windows_sensor.driver_max_early_bugchecks",
+            u64::from(ws.driver_max_early_bugchecks),
+        ),
+        (
+            "endpoint.windows_sensor.driver_tracked_pids_max",
+            ws.driver_tracked_pids_max as u64,
+        ),
+        (
+            "endpoint.windows_sensor.driver_floor_patterns_max",
+            ws.driver_floor_patterns_max as u64,
+        ),
+        (
+            "endpoint.windows_sensor.driver_floor_pattern_max_chars",
+            ws.driver_floor_pattern_max_chars as u64,
+        ),
+        (
+            "endpoint.windows_sensor.driver_max_payload_bytes",
+            u64::from(ws.driver_max_payload_bytes),
+        ),
+        (
             "endpoint.windows_sensor.wfp_weight_allow_proxy",
             ws.wfp_weight_allow_proxy,
         ),

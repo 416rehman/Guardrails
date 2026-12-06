@@ -13,6 +13,26 @@ use grdr_wire::messages::{DaemonHealthSummary, WireEnforcementMode};
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::SupervisedChild;
 
+/// Where the daemon cannot judge local callers as configured: refused session claims, Microsoft
+/// signatures trusted without a revocation check, or no answer about Administrator accounts.
+fn local_identity_degraded_reason(refused_session_claims: u64) -> Option<String> {
+    #[cfg(windows)]
+    let revocation_downgrades = grdr_peer_os::tcb_revocation_downgrades();
+    #[cfg(not(windows))]
+    let revocation_downgrades = 0_u64;
+    let mut parts = Vec::new();
+    if refused_session_claims > 0 {
+        parts.push(format!("session-owners-full:{refused_session_claims}"));
+    }
+    if revocation_downgrades > 0 {
+        parts.push(format!("tcb-revocation-unchecked:{revocation_downgrades}"));
+    }
+    if crate::admin_accounts::administrator_sids_unavailable() {
+        parts.push("administrator-accounts-unavailable".to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 impl DaemonState {
     #[must_use]
     pub fn health_summary(&self) -> DaemonHealthSummary {
@@ -59,6 +79,10 @@ impl DaemonState {
             format!("overload:ipc-drops={drops}")
         } else if guard.persistence_errors > 0 {
             format!("audit-persistence-fault:{}", guard.persistence_errors)
+        } else if let Some(reason) =
+            local_identity_degraded_reason(guard.session_owners.refused_claims())
+        {
+            reason
         } else if let Some(reason) = crate::sensor_health::degraded_reason(&guard.sensors) {
             reason
         } else if !guard.org_intel_degraded_reason.is_empty() {
@@ -92,6 +116,8 @@ impl DaemonState {
             tracing::error!("daemon state lock poisoned; sensor coverage not published");
             return;
         };
+        let mut reports = reports;
+        reports.extend(guard.endpoint_gaps.iter().cloned());
         let now = now_wall();
         let pending: Vec<_> =
             crate::sensor_health::unrecorded_gaps(&guard.recorded_sensor_gaps, &reports)
@@ -102,7 +128,11 @@ impl DaemonState {
             let written = gap
                 .coverage_finding(&guard.device_id, &guard.hostname, now)
                 .map(|finding| {
-                    crate::engine_snapshot::append_daemon_finding(&guard.state_dir, &finding)
+                    crate::engine_snapshot::append_daemon_finding(
+                        &guard.state_dir,
+                        guard.dir_trust,
+                        &finding,
+                    )
                 });
             match written {
                 Some(Ok(())) => {
@@ -124,6 +154,30 @@ impl DaemonState {
         guard.sensors = reports;
     }
 
+    /// Keep a listener-setup gap in Status for the life of the daemon: later sensor ticks replace
+    /// the sensor reports but not this one.
+    #[cfg(unix)]
+    pub(crate) fn report_endpoint_gap(&self, gap: crate::sensor_health::SensorReport) {
+        let sensors = {
+            let Ok(mut guard) = self.inner.lock() else {
+                tracing::error!("daemon state lock poisoned; endpoint gap not published");
+                return;
+            };
+            guard
+                .endpoint_gaps
+                .retain(|known| known.source != gap.source);
+            guard.endpoint_gaps.push(gap);
+            let endpoint_gaps = &guard.endpoint_gaps;
+            guard
+                .sensors
+                .iter()
+                .filter(|report| endpoint_gaps.iter().all(|g| g.source != report.source))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        self.publish_sensor_reports(sensors);
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn record_sensor_findings(&self, findings: &[grdr_model::Finding]) {
         if findings.is_empty() {
@@ -134,9 +188,11 @@ impl DaemonState {
             return;
         };
         for finding in findings {
-            if let Err(err) =
-                crate::engine_snapshot::append_daemon_finding(&guard.state_dir, finding)
-            {
+            if let Err(err) = crate::engine_snapshot::append_daemon_finding(
+                &guard.state_dir,
+                guard.dir_trust,
+                finding,
+            ) {
                 guard.persistence_errors = guard.persistence_errors.saturating_add(1);
                 tracing::warn!(
                     error = %err,
@@ -145,5 +201,16 @@ impl DaemonState {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_session_claims_degrade_health() {
+        let reason = local_identity_degraded_reason(2).unwrap_or_default();
+        assert!(reason.contains("session-owners-full:2"), "{reason}");
     }
 }

@@ -81,6 +81,12 @@ impl BootConfig {
                     .into(),
             ));
         }
+        if self.tls.next_server.is_enabled() && !self.tls.server.is_enabled() {
+            return Err(invalid(
+                "`tls.next_cert_file` and `tls.next_key_file` require `tls.cert_file` and `tls.key_file`"
+                    .into(),
+            ));
+        }
         if self.tls.operator_client_ca_file.is_some() && !self.tls.operator.is_enabled() {
             return Err(invalid(
                 "`tls.operator_client_ca_file` requires `tls.operator_cert_file` and `tls.operator_key_file`"
@@ -378,6 +384,16 @@ fn resolve_tls(
     let base = |k: &str| file_paths.contains(k).then_some(config_dir).flatten();
     let cert_file = clean_optional_path("tls.cert_file", tls.cert_file, base("tls.cert_file"))?;
     let key_file = clean_optional_path("tls.key_file", tls.key_file, base("tls.key_file"))?;
+    let next_cert_file = clean_optional_path(
+        "tls.next_cert_file",
+        tls.next_cert_file,
+        base("tls.next_cert_file"),
+    )?;
+    let next_key_file = clean_optional_path(
+        "tls.next_key_file",
+        tls.next_key_file,
+        base("tls.next_key_file"),
+    )?;
     let operator_cert_file = clean_optional_path(
         "tls.operator_cert_file",
         tls.operator_cert_file,
@@ -390,6 +406,12 @@ fn resolve_tls(
     )?;
     Ok(TlsConfig {
         server: resolve_keypair(cert_file, key_file, "tls.cert_file", "tls.key_file")?,
+        next_server: resolve_keypair(
+            next_cert_file,
+            next_key_file,
+            "tls.next_cert_file",
+            "tls.next_key_file",
+        )?,
         operator: resolve_keypair(
             operator_cert_file,
             operator_key_file,
