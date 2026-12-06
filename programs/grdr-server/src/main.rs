@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[cfg(all(feature = "demo-seed", not(debug_assertions)))]
+compile_error!(
+    "The `demo-seed` feature is for development builds and cannot be enabled in a release build."
+);
+
 mod aip;
 mod auth;
 mod auth_principals;
@@ -12,7 +17,9 @@ mod connect_error;
 #[cfg(test)]
 mod connect_tests;
 mod console_launch;
+#[cfg(any(test, feature = "demo-seed"))]
 mod demo;
+#[cfg(any(test, feature = "demo-seed"))]
 mod demo_devices;
 mod device_auth;
 #[cfg(test)]
@@ -64,7 +71,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::auth::{AuthPlane, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 
 pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
@@ -110,6 +117,8 @@ struct Args {
     #[arg(long)]
     ephemeral_outbox: bool,
 
+    /// Seed sample devices, integrations and browser policies. Development builds only.
+    #[cfg(feature = "demo-seed")]
     #[arg(long, default_value_t = false)]
     demo_seed: bool,
 
@@ -233,10 +242,21 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    #[cfg(feature = "demo-seed")]
+    let seed_mode = if args.demo_seed {
+        tracing::warn!(
+            "Seeding sample data for local development; do not use this server for real traffic"
+        );
+        SeedMode::Demo
+    } else {
+        SeedMode::Empty
+    };
+    #[cfg(not(feature = "demo-seed"))]
+    let seed_mode = SeedMode::Empty;
     let mut state = match AppState::init_with_boot_trust(
         profile,
         backend,
-        args.demo_seed,
+        seed_mode,
         ca_pem.as_deref(),
         bus_credentials.as_deref().map(String::as_str),
     ) {
@@ -516,7 +536,6 @@ async fn main() -> ExitCode {
         outbox = state.outbox_mode().status(),
         web_dir = ?boot.api.web_dir,
         operator_web_dir = ?boot.operator.web_dir,
-        demo_seed = args.demo_seed,
         "Guardrails ADR Console and isolated Operator Plane listeners ready"
     );
     if let Some(notice) = bootstrap_notice {
@@ -557,4 +576,58 @@ async fn main() -> ExitCode {
     }
     info!("Server stopped");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::Args;
+    use crate::store::{AppState, SeedMode, StorageBackend};
+
+    #[cfg(not(feature = "demo-seed"))]
+    #[test]
+    fn release_flags_refuse_demo_seed() {
+        assert!(Args::try_parse_from(["grdr-server", "--demo-seed"]).is_err());
+    }
+
+    #[cfg(feature = "demo-seed")]
+    #[test]
+    fn development_flags_accept_demo_seed() {
+        let args = Args::try_parse_from(["grdr-server", "--demo-seed"]).expect("flags");
+        assert!(args.demo_seed);
+    }
+
+    #[test]
+    fn empty_seed_leaves_the_store_without_sample_data() {
+        let state = AppState::init_with_boot_trust(
+            grdr_ports::ProfileKind::Embedded,
+            StorageBackend::Memory,
+            SeedMode::Empty,
+            None,
+            None,
+        )
+        .expect("state");
+        let data = state.inner.blocking_read();
+        assert!(data.devices.is_empty());
+        assert!(data.attempts.is_empty());
+        assert!(data.integrations.is_empty());
+        assert!(data.browser_policies.is_empty());
+    }
+
+    #[test]
+    fn demo_seed_populates_sample_data() {
+        let state = AppState::init_with_boot_trust(
+            grdr_ports::ProfileKind::Embedded,
+            StorageBackend::Memory,
+            SeedMode::Demo,
+            None,
+            None,
+        )
+        .expect("state");
+        let data = state.inner.blocking_read();
+        assert!(!data.devices.is_empty());
+        assert!(!data.integrations.is_empty());
+        assert!(!data.browser_policies.is_empty());
+    }
 }

@@ -162,7 +162,7 @@ export default function Home(): React.JSX.Element {
             </div>
             <code className="grdr-command-code">
               {[
-                'cargo run -p grdr-server -- --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788 --web-dir web/dist --operator-web-dir web/dist-operator --demo-seed --data-dir ./grdr-data',
+                'cargo run -p grdr-server --features demo-seed -- --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788 --web-dir web/dist --operator-web-dir web/dist-operator --demo-seed --data-dir ./grdr-data',
                 'cargo run -p grdr-daemon -- --self-test',
               ].join('\n')}
             </code>

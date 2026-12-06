@@ -1,0 +1,23 @@
+format: grdr.sandbox-worker-profiles.v1
+pack_id: grdr.lists.sandbox-worker-profiles
+# The system-call filter of each worker Guardrails starts itself (docs/design/11 section 2). A
+# profile starts from the syscalls seccomp-syscalls.yaml denies by default, then
+#   deny  - adds syscalls the worker never makes; a notify or argument syscall (socket, connect,
+#           bind) named here fails with EPERM on every call
+#   allow - takes default denials the worker needs
+# Naming `clone` adds the CLONE_NEW* namespace guard: threads and processes are still created.
+#   match - for a wrapped MCP server, substrings of its command line that select the profile.
+#           The first profile that matches wins, and `mcp-server` applies when none does.
+profiles:
+  # The engine parses untrusted input and talks to the daemon over inherited pipes only: no
+  # sockets of any family, no performance counters (which could sample other processes), and no
+  # anonymous executable memory files.
+  - name: engine
+    deny: [clone, perf_event_open, memfd_create, socket, socketpair, connect, bind, listen, accept, accept4]
+  # A wrapped MCP server keeps its network and file access but builds no namespaces.
+  - name: mcp-server
+    deny: [clone]
+  # Browser automation servers start Chromium, whose own sandbox builds user and PID namespaces.
+  - name: mcp-server-browser
+    match: ["@playwright/mcp", "puppeteer", "chrome-devtools-mcp", "@browsermcp/mcp"]
+    allow: [unshare]

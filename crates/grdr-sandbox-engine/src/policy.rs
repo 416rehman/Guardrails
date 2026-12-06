@@ -36,6 +36,7 @@ pub enum EnforcedMechanism {
     EnvSanitized,
     WorkdirScoped,
     NoNewPrivs,
+    CapabilitiesDropped,
     LandlockRuleset,
     LandlockNetPort,
     LandlockUnixScope,

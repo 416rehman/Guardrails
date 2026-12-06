@@ -83,9 +83,11 @@ pub fn build_seccomp_denylist_bpf(
     build_seccomp_filter(denied_syscalls, &[], arch, max_rules)
 }
 
-/// Denied syscalls fail with the errno their catalogue entry names. `notify_syscalls` return
-/// `SECCOMP_RET_USER_NOTIF`, which only works when the launch installs the filter with a listener
-/// descriptor; installed any other way the kernel answers those calls with ENOSYS.
+/// Denied syscalls fail with the errno their catalogue entry names; a notify or argument syscall
+/// in the denied list fails with EPERM on every call, and `clone` (`namespace_flags`) fails only
+/// when it carries a `CLONE_NEW*` flag. `notify_syscalls` return `SECCOMP_RET_USER_NOTIF`, which
+/// only works when the launch installs the filter with a listener descriptor; installed any other
+/// way the kernel answers those calls with ENOSYS.
 pub fn build_seccomp_filter(
     denied_syscalls: &[String],
     notify_syscalls: &[String],
@@ -104,6 +106,7 @@ pub fn build_seccomp_filter(
     }
     let catalogue = SeccompCatalogue::embedded()?;
     let mut rules: Vec<(u32, SeccompAction)> = Vec::new();
+    let mut clone_guard = false;
     for (names, notify) in [(denied_syscalls, false), (notify_syscalls, true)] {
         for name in names {
             let Some(syscall) = catalogue.lookup(name) else {
@@ -111,30 +114,36 @@ pub fn build_seccomp_filter(
                     "unknown seccomp syscall `{name}` for {arch:?}"
                 )));
             };
-            if syscall.action == SeccompAction::Argument
-                || (syscall.action == SeccompAction::Notify) != notify
-            {
-                return Err(SandboxError::InvalidPolicy(format!(
-                    "seccomp syscall `{name}` is {:?}, which does not fit this list",
-                    syscall.action
-                )));
-            }
+            let action = match (syscall.action, notify) {
+                (SeccompAction::NamespaceFlags, false) => {
+                    clone_guard = true;
+                    continue;
+                }
+                (SeccompAction::Notify, true) => SeccompAction::Notify,
+                (SeccompAction::Notify | SeccompAction::Argument, false) => SeccompAction::Eperm,
+                (action @ (SeccompAction::Eperm | SeccompAction::Enosys), false) => action,
+                (action, true) => {
+                    return Err(SandboxError::InvalidPolicy(format!(
+                        "seccomp syscall `{name}` is {action:?}, which cannot go to the supervisor"
+                    )));
+                }
+            };
             let Some(nr) = syscall.number(arch) else {
                 return Err(SandboxError::InvalidPolicy(format!(
                     "unknown seccomp syscall `{name}` for {arch:?}"
                 )));
             };
             if !rules.iter().any(|(known, _)| *known == nr) {
-                rules.push((nr, syscall.action));
+                rules.push((nr, action));
             }
         }
     }
-    if rules.is_empty() {
+    if rules.is_empty() && !clone_guard {
         return Err(SandboxError::InvalidPolicy(
             "seccomp syscall list cannot be empty when filter is required".into(),
         ));
     }
-    emit_filter(&rules, arch)
+    emit_filter(&rules, clone_guard, arch)
 }
 
 /// Offset in `seccomp_data` of the low word of argument `index`.
@@ -216,7 +225,7 @@ pub fn build_seccomp_notify_filter(
     if layout.x32_guard == 1 {
         insns.push(insn(
             BPF_JMP_JGE_K,
-            jump_to(insns.len(), layout.eperm_at)?,
+            jump_to(insns.len(), layout.kill_at)?,
             0,
             X32_SYSCALL_BIT,
         ));
@@ -242,11 +251,15 @@ pub fn build_seccomp_notify_filter(
     insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW_VAL));
     insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO_EPERM));
     insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_USER_NOTIF));
+    if layout.x32_guard == 1 {
+        insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS_VAL));
+    }
     Ok(insns)
 }
 
-/// Where each block of the notify filter starts. Jumps only go forward, so the three returns the
-/// blocks end in come last and every block jumps to them.
+/// Where each block of the notify filter starts. Jumps only go forward, so the returns the blocks
+/// end in come last and every block jumps to them. An x32 call kills the process, as it does in
+/// the denylist filter.
 struct NotifyLayout {
     x32_guard: usize,
     sendto_at: usize,
@@ -256,6 +269,7 @@ struct NotifyLayout {
     allow_at: usize,
     eperm_at: usize,
     notify_at: usize,
+    kill_at: usize,
 }
 
 impl NotifyLayout {
@@ -283,6 +297,7 @@ impl NotifyLayout {
             allow_at,
             eperm_at: allow_at.saturating_add(1),
             notify_at: allow_at.saturating_add(2),
+            kill_at: allow_at.saturating_add(3),
         }
     }
 
@@ -341,26 +356,33 @@ pub(crate) fn jump_to(from: usize, to: usize) -> Result<u8, SandboxError> {
 }
 
 /// Layout: arch check, syscall number, x32 refusal (x86_64), one compare per rule, the
-/// `CLONE_NEW*` guard, then the return instructions each jump lands on.
+/// `CLONE_NEW*` guard when the list names `clone`, then the return instructions each jump lands
+/// on. An x32 call kills the process: an x86_64 program has no reason to make one, and its numbers
+/// would slip past every compare that follows.
 fn emit_filter(
     rules: &[(u32, SeccompAction)],
+    clone_guard: bool,
     arch: SeccompTargetArch,
 ) -> Result<Vec<BpfFilterInsn>, SandboxError> {
+    const CLONE_GUARD_LEN: usize = 3;
     let has = |wanted: SeccompAction| rules.iter().any(|(_, action)| *action == wanted);
     let x32_guard = usize::from(arch == SeccompTargetArch::X86_64);
     let rules_start = 4usize.saturating_add(x32_guard);
     let guard_start = rules_start.saturating_add(rules.len());
-    let allow_at = guard_start.saturating_add(3);
+    let allow_at = guard_start.saturating_add(if clone_guard { CLONE_GUARD_LEN } else { 0 });
     let eperm_at = allow_at.saturating_add(1);
     let enosys_at = eperm_at.saturating_add(1);
     let notify_at = enosys_at.saturating_add(usize::from(has(SeccompAction::Enosys)));
+    let kill_at = notify_at.saturating_add(usize::from(has(SeccompAction::Notify)));
     let target = |action: SeccompAction| match action {
         SeccompAction::Eperm => eperm_at,
         SeccompAction::Enosys => enosys_at,
-        SeccompAction::Notify | SeccompAction::Argument => notify_at,
+        SeccompAction::Notify | SeccompAction::Argument | SeccompAction::NamespaceFlags => {
+            notify_at
+        }
     };
 
-    let mut insns = Vec::with_capacity(notify_at.saturating_add(1));
+    let mut insns = Vec::with_capacity(kill_at.saturating_add(1));
     insns.push(insn(BPF_LD_W_ABS, 0, 0, 4));
     insns.push(insn(BPF_JMP_JEQ_K, 1, 0, arch.audit_arch()));
     insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS_VAL));
@@ -368,7 +390,7 @@ fn emit_filter(
     if x32_guard == 1 {
         insns.push(insn(
             BPF_JMP_JGE_K,
-            jump_to(insns.len(), eperm_at)?,
+            jump_to(insns.len(), kill_at)?,
             0,
             X32_SYSCALL_BIT,
         ));
@@ -381,10 +403,12 @@ fn emit_filter(
             *nr,
         ));
     }
-    // A clone with any CLONE_NEW* flag creates a namespace, so it fails like the denied calls.
-    insns.push(insn(BPF_JMP_JEQ_K, 0, 2, arch.clone_nr()));
-    insns.push(insn(BPF_LD_W_ABS, 0, 0, 16));
-    insns.push(insn(BPF_JMP_JSET_K, 1, 0, CLONE_NEW_FLAGS_MASK));
+    if clone_guard {
+        // A clone with any CLONE_NEW* flag creates a namespace, so it fails like the denied calls.
+        insns.push(insn(BPF_JMP_JEQ_K, 0, 2, arch.clone_nr()));
+        insns.push(insn(BPF_LD_W_ABS, 0, 0, arg_word(0)));
+        insns.push(insn(BPF_JMP_JSET_K, 1, 0, CLONE_NEW_FLAGS_MASK));
+    }
     insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW_VAL));
     insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO_EPERM));
     if has(SeccompAction::Enosys) {
@@ -392,6 +416,9 @@ fn emit_filter(
     }
     if has(SeccompAction::Notify) {
         insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_USER_NOTIF));
+    }
+    if x32_guard == 1 {
+        insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS_VAL));
     }
     Ok(insns)
 }
@@ -454,6 +481,7 @@ mod tests {
     #[test]
     fn builds_valid_seccomp_bpf_filter_rejects_unknown_and_includes_hardening_syscalls() {
         let denied = vec![
+            "clone".into(),
             "ptrace".into(),
             "mount".into(),
             "kexec_load".into(),
@@ -468,7 +496,7 @@ mod tests {
             "keyctl".into(),
         ];
         let x86_prog = build_seccomp_denylist_bpf(&denied, SeccompTargetArch::X86_64, 64).unwrap();
-        assert_eq!(x86_prog.len(), 23);
+        assert_eq!(x86_prog.len(), 24);
         assert_eq!(
             eval_seccomp_bpf(&x86_prog, AUDIT_ARCH_X86_64, 435, 0),
             SECCOMP_RET_ERRNO_ENOSYS
@@ -479,7 +507,7 @@ mod tests {
         );
         assert_eq!(
             eval_seccomp_bpf(&x86_prog, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | 0x3b, 0),
-            SECCOMP_RET_ERRNO_EPERM
+            SECCOMP_RET_KILL_PROCESS_VAL
         );
         assert_eq!(
             eval_seccomp_bpf(&x86_prog, AUDIT_ARCH_X86_64, 56, 0x1000_0000),
@@ -516,6 +544,75 @@ mod tests {
             build_seccomp_denylist_bpf(&["unknown_sys".into()], SeccompTargetArch::X86_64, 64),
             Err(SandboxError::InvalidPolicy(_))
         ));
+    }
+
+    #[test]
+    fn the_default_denylist_refuses_x32_calls_the_new_mount_api_and_namespace_clones() {
+        let catalogue = SeccompCatalogue::embedded().unwrap();
+        let denied: Vec<String> = catalogue.default_denied().map(str::to_string).collect();
+        let mut guarded = denied.clone();
+        guarded.push("clone".into());
+        for arch in [SeccompTargetArch::X86_64, SeccompTargetArch::Aarch64] {
+            let prog = build_seccomp_denylist_bpf(&denied, arch, 64).unwrap();
+            let guarded_prog = build_seccomp_denylist_bpf(&guarded, arch, 64).unwrap();
+            let audit = arch.audit_arch();
+            for name in [
+                "open_tree",
+                "move_mount",
+                "fsopen",
+                "fsconfig",
+                "fsmount",
+                "fspick",
+                "mount_setattr",
+                "userfaultfd",
+                "mount",
+                "unshare",
+                "setns",
+            ] {
+                let nr = lookup_seccomp_syscall_nr(name, arch).unwrap();
+                assert_eq!(
+                    eval_seccomp_bpf(&prog, audit, nr, 0),
+                    SECCOMP_RET_ERRNO_EPERM,
+                    "{name} on {arch:?}"
+                );
+            }
+            let memfd = lookup_seccomp_syscall_nr("memfd_create", arch).unwrap();
+            assert_eq!(
+                eval_seccomp_bpf(&prog, audit, memfd, 0),
+                SECCOMP_RET_ALLOW_VAL,
+                "runtimes of agent launches use memfd_create; the engine profile denies it"
+            );
+            for flag in [
+                0x0002_0000,
+                0x1000_0000,
+                0x2000_0000,
+                0x4000_0000,
+                0x0800_0000,
+            ] {
+                assert_eq!(
+                    eval_seccomp_bpf(&guarded_prog, audit, arch.clone_nr(), flag),
+                    SECCOMP_RET_ERRNO_EPERM,
+                    "clone flag {flag:#x} on {arch:?}"
+                );
+                assert_eq!(
+                    eval_seccomp_bpf(&prog, audit, arch.clone_nr(), flag),
+                    SECCOMP_RET_ALLOW_VAL,
+                    "agent launches carry no clone guard"
+                );
+            }
+            assert_eq!(
+                eval_seccomp_bpf(&guarded_prog, audit, arch.clone_nr(), 0x003d_0f00),
+                SECCOMP_RET_ALLOW_VAL
+            );
+        }
+        let x86 = build_seccomp_denylist_bpf(&denied, SeccompTargetArch::X86_64, 64).unwrap();
+        for nr in [0x3b, 428, 430, 56, 0] {
+            assert_eq!(
+                eval_seccomp_bpf(&x86, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | nr, 0),
+                SECCOMP_RET_KILL_PROCESS_VAL,
+                "x32 call {nr}"
+            );
+        }
     }
 
     #[test]
@@ -583,7 +680,7 @@ mod tests {
             build_seccomp_notify_filter(&["connect".into()], SeccompTargetArch::X86_64, 8).unwrap();
         assert_eq!(
             eval_seccomp_bpf(&x86, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | 42, 0),
-            SECCOMP_RET_ERRNO_EPERM
+            SECCOMP_RET_KILL_PROCESS_VAL
         );
         assert_eq!(
             eval_seccomp_bpf(&x86, AUDIT_ARCH_AARCH64, 42, 0),
@@ -731,8 +828,46 @@ mod tests {
     #[test]
     fn a_syscall_is_refused_in_the_list_its_action_does_not_fit() {
         let arch = SeccompTargetArch::X86_64;
-        assert!(build_seccomp_filter(&["connect".into()], &[], arch, 64).is_err());
         assert!(build_seccomp_filter(&["ptrace".into()], &["ptrace".into()], arch, 64).is_err());
+        assert!(build_seccomp_filter(&[], &["socket".into()], arch, 64).is_err());
+        assert!(build_seccomp_filter(&[], &["clone".into()], arch, 64).is_err());
         assert!(build_seccomp_filter(&["ptrace".into()], &["connect".into()], arch, 1).is_err());
+    }
+
+    #[test]
+    fn a_denylist_refuses_socket_calls_outright_and_guards_clone_only_when_named() {
+        for (arch, audit, socket, connect, clone) in [
+            (SeccompTargetArch::X86_64, AUDIT_ARCH_X86_64, 41, 42, 56),
+            (
+                SeccompTargetArch::Aarch64,
+                AUDIT_ARCH_AARCH64,
+                198,
+                203,
+                220,
+            ),
+        ] {
+            let denied = vec!["socket".into(), "connect".into(), "ptrace".into()];
+            let prog = build_seccomp_denylist_bpf(&denied, arch, 64).unwrap();
+            for nr in [socket, connect] {
+                assert_eq!(
+                    eval_seccomp_bpf(&prog, audit, nr, 1),
+                    SECCOMP_RET_ERRNO_EPERM
+                );
+            }
+            assert_eq!(
+                eval_seccomp_bpf(&prog, audit, clone, 0x1000_0000),
+                SECCOMP_RET_ALLOW_VAL,
+                "no clone guard unless the list names clone"
+            );
+            let guard_only = build_seccomp_denylist_bpf(&["clone".into()], arch, 64).unwrap();
+            assert_eq!(
+                eval_seccomp_bpf(&guard_only, audit, clone, 0x1000_0000),
+                SECCOMP_RET_ERRNO_EPERM
+            );
+            assert_eq!(
+                eval_seccomp_bpf(&guard_only, audit, clone, 0x003d_0f00),
+                SECCOMP_RET_ALLOW_VAL
+            );
+        }
     }
 }
