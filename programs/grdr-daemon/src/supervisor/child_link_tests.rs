@@ -1118,10 +1118,10 @@ fn hold_a_decision(link: &ChildLink, epoch: u64) -> JoinHandle<()> {
             let _ = link.forward_to_engine(forward(epoch));
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let started = Instant::now();
     while !matches!(link.shared.status().phase, LinkPhase::InFlight { .. }) {
         assert!(
-            Instant::now() < deadline,
+            started.elapsed() < Duration::from_secs(5),
             "the decision must reach the engine"
         );
         std::thread::sleep(Duration::from_millis(5));
@@ -1131,9 +1131,12 @@ fn hold_a_decision(link: &ChildLink, epoch: u64) -> JoinHandle<()> {
 
 /// Waits until `link` holds `count` requests, queued or in flight.
 fn wait_for_pending(link: &ChildLink, count: u32) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let started = Instant::now();
     while link.pending() < count {
-        assert!(Instant::now() < deadline, "{count} requests must be queued");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{count} requests must be queued"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -1141,10 +1144,10 @@ fn wait_for_pending(link: &ChildLink, count: u32) {
 /// Runs a supervision tick and waits for the engine to answer its heartbeat.
 fn ack_a_heartbeat(state: &DaemonState, link: &ChildLink, clock: &SystemClock) {
     supervise_children(state, clock, 1);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let started = Instant::now();
     while link.shared.status().acked.is_none() {
         assert!(
-            Instant::now() < deadline,
+            started.elapsed() < Duration::from_secs(5),
             "the engine must answer a heartbeat"
         );
         std::thread::sleep(Duration::from_millis(5));
