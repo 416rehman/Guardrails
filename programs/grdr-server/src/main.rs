@@ -416,10 +416,6 @@ async fn main() -> ExitCode {
     if let Err(code) = startup::set_console_url(&state, feed_console_url) {
         return code;
     }
-    let integrations = match startup::prepare_integrations(&state) {
-        Ok(integrations) => integrations,
-        Err(code) => return code,
-    };
     let launch_code = if needs_launch_link {
         match console_launch::LaunchCode::new(&state.limits.server.rest) {
             Some(code) => Some(code),
@@ -433,6 +429,11 @@ async fn main() -> ExitCode {
         }
     } else {
         None
+    };
+    // Opening the delivery store writes, so it comes after every step that only checks.
+    let integrations = match startup::prepare_integrations(&state, browser.operator.as_deref()) {
+        Ok(integrations) => integrations,
+        Err(code) => return code,
     };
 
     let bound = match listeners::bind(&planned).await {

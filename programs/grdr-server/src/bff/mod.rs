@@ -213,6 +213,10 @@ impl Bff {
         bootstrap::initialize(self)
     }
 
+    pub(crate) fn check_bootstrap_record(&self) -> Result<(), Error> {
+        bootstrap::check_readable(self)
+    }
+
     pub(crate) async fn auth(
         &self,
         request: &mut Request,

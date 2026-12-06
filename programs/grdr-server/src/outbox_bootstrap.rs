@@ -119,9 +119,10 @@ impl OutboxInputs {
 }
 
 impl OpenedOutbox {
-    /// Refuses a destinations file that names organisations the opened store cannot serve,
-    /// before bind, so the worker built after bind does not save one and then refuse the next.
-    pub fn check_declared_organisations(&self) -> Result<(), CodedError> {
+    /// Refuses, before bind, organisations the opened store cannot serve: those the
+    /// destinations file names and `pollers`, whose sources save cursors in it. Otherwise the
+    /// worker or a poller would save for one after bind and refuse the next.
+    pub fn check_declared_organisations(&self, pollers: &[OrgId]) -> Result<(), CodedError> {
         let DeclaredOutbox {
             organisations,
             destinations,
@@ -130,7 +131,8 @@ impl OpenedOutbox {
             organisations
                 .iter()
                 .map(|(org, _)| org)
-                .chain(destinations.iter().map(|(org, _)| org)),
+                .chain(destinations.iter().map(|(org, _)| org))
+                .chain(pollers),
         )
     }
 }

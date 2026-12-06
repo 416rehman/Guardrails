@@ -605,3 +605,36 @@ fn an_embedded_queue_refuses_declared_organisations_it_cannot_serve_without_bind
     drop(store);
     std::fs::remove_dir_all(dir).expect("remove");
 }
+
+#[test]
+fn an_embedded_queue_refuses_poller_organisations_it_cannot_serve() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-poller-scope-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let (journal, store) =
+        open_journal_and_store(&StorageBackend::Disk(dir.clone())).expect("open");
+    let org_a = OrgId::new("org_alpha").expect("org a");
+    let org_b = OrgId::new("org_beta").expect("org b");
+    let opened = super::bootstrap::OpenedOutbox {
+        journal,
+        store,
+        openbao: None,
+        declared: super::bootstrap::DeclaredOutbox {
+            organisations: vec![(org_a.clone(), Default::default())],
+            destinations: Vec::new(),
+        },
+    };
+
+    for pollers in [vec![org_b.clone()], vec![org_a.clone(), org_b]] {
+        let refused = opened
+            .check_declared_organisations(&pollers)
+            .expect_err("a poller organisation the queue cannot serve");
+        assert_eq!(refused.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
+    }
+    opened
+        .check_declared_organisations(&[org_a])
+        .expect("the destinations' organisation");
+    drop(opened);
+    std::fs::remove_dir_all(dir).expect("remove");
+}

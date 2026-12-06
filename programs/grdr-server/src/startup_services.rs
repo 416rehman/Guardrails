@@ -9,21 +9,19 @@ use tracing::{error, info};
 
 use crate::CODE_STARTUP_AUTH;
 use crate::bff::{Bff, Notice};
-use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::chat::declared_callbacks;
 use crate::pollers::{Poller, PollerSourceSpec};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::OpenedOutbox;
-use crate::vpa::{VpaInstanceSpec, declared_instances};
+use crate::vpa::declared_instances;
 
-/// The operator's integration files, read and checked, and the delivery store opened, before
-/// any port opens, so a malformed file, organisations the embedded store cannot serve, a store
-/// that cannot open or a shared outbox key that differs from the cluster's refuses the start
-/// without listening.
+/// The operator's integration files, read, checked and, for vendor hooks and chat callbacks,
+/// loaded into memory, and the delivery store opened, before any port opens, so a malformed
+/// file, organisations the embedded store cannot serve, a store that cannot open or a shared
+/// outbox key that differs from the cluster's refuses the start without listening.
 pub(crate) struct Integrations {
     outbox: Option<OpenedOutbox>,
-    vpa_hooks: Vec<VpaInstanceSpec>,
-    chat_callbacks: Vec<ChatCallbackSpec>,
     pub(super) poller_sources: Vec<PollerSourceSpec>,
 }
 
@@ -32,7 +30,7 @@ pub(crate) struct Integrations {
 pub(crate) struct RuntimeServices {
     outbox: Option<Arc<OutboxWorker>>,
     pollers: Option<Poller>,
-    bootstrap_notice: Option<Notice>,
+    pub(super) bootstrap_notice: Option<Notice>,
 }
 
 /// Logs why `step` failed and fails the start.
@@ -43,13 +41,38 @@ fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
     }
 }
 
-pub(crate) fn prepare_integrations(state: &AppState) -> Result<Integrations, ExitCode> {
+pub(crate) fn prepare_integrations(
+    state: &AppState,
+    operator: Option<&Bff>,
+) -> Result<Integrations, ExitCode> {
+    if let Some(operator) = operator
+        && operator.check_bootstrap_record().is_err()
+    {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "The stored Operator bootstrap credential cannot be read"
+        );
+        return Err(ExitCode::FAILURE);
+    }
     let poller_sources = state
         .declared_poller_sources()
+        .map_err(failed("Invalid poller sources file"))?;
+    let poller_orgs = poller_sources
+        .iter()
+        .map(PollerSourceSpec::org)
+        .collect::<Result<Vec<_>, _>>()
         .map_err(failed("Invalid poller sources file"))?;
     let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
     let chat_callbacks =
         declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    let count = state
+        .start_vpa_hooks(vpa_hooks)
+        .map_err(failed("Failed loading the vendor hook instances"))?;
+    info!(count, "Vendor hook instances loaded");
+    let count = state
+        .start_chat_callbacks(chat_callbacks)
+        .map_err(failed("Failed loading the chat callback instances"))?;
+    info!(count, "Chat callback instances loaded");
     let inputs = state
         .outbox_inputs(!poller_sources.is_empty())
         .map_err(failed("Invalid outbox delivery settings"))?;
@@ -60,13 +83,11 @@ pub(crate) fn prepare_integrations(state: &AppState) -> Result<Integrations, Exi
         .map_err(failed("Failed opening the outbox delivery store"))?;
     if let Some(opened) = &outbox {
         opened
-            .check_declared_organisations()
+            .check_declared_organisations(&poller_orgs)
             .map_err(failed("Invalid outbox delivery settings"))?;
     }
     Ok(Integrations {
         outbox,
-        vpa_hooks,
-        chat_callbacks,
         poller_sources,
     })
 }
@@ -94,14 +115,6 @@ pub(crate) async fn prepare_runtime_services(
         .install_outbox_delivery(integrations.outbox)
         .await
         .map_err(failed("Failed starting outbox delivery worker"))?;
-    let count = state
-        .start_vpa_hooks(integrations.vpa_hooks)
-        .map_err(failed("Failed loading the vendor hook instances"))?;
-    info!(count, "Vendor hook instances loaded");
-    let count = state
-        .start_chat_callbacks(integrations.chat_callbacks)
-        .map_err(failed("Failed loading the chat callback instances"))?;
-    info!(count, "Chat callback instances loaded");
     let count = integrations.poller_sources.len();
     let pollers = state
         .build_pollers(outbox.clone(), integrations.poller_sources)

@@ -260,20 +260,16 @@ fn a_listen_name_bound_on_a_later_address_moves_its_issuer_and_launch_link_there
     );
 }
 
-#[tokio::test]
-async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart() {
-    let dir = crate::boot_config::private_test_base_dir().join(format!(
-        "grdr-startup-bootstrap-{}",
-        uuid::Uuid::now_v7().simple()
-    ));
-    crate::boot_config::create_private_scratch_dir(&dir);
+/// Opens the server state kept in `dir` with an Operator listener that issues the bootstrap
+/// credential, as each start of the same server does.
+fn open_bootstrap_server(dir: &std::path::Path) -> (AppState, crate::bff::config::Listeners) {
     let auth_path = dir.join("browser-auth.json");
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &auth_path,
         br#"{"operator":{"origin":"https://operator.localhost","bootstrap":true}}"#,
     )
     .unwrap();
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Disk(dir.join("state")), false).unwrap();
     let browser = crate::bff::config::load(
         &state,
         Some(&auth_path),
@@ -283,8 +279,19 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         false,
     )
     .unwrap();
-    let operator = browser.operator.as_deref();
+    (state, browser)
+}
+
+#[tokio::test]
+async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-bootstrap-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
     let (credentials, tenant) = ("device_credentials", crate::auth::DEFAULT_TENANT);
+    let (state, browser) = open_bootstrap_server(&dir);
+    let operator = browser.operator.as_deref();
     state
         .kv
         .put(credentials, tenant, Expect::Absent, &"unreadable")
@@ -294,7 +301,7 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         &state,
         operator,
         Some("enrol-token-878"),
-        prepare_integrations(&state).unwrap(),
+        prepare_integrations(&state, operator).unwrap(),
     )
     .await;
     assert!(failed.is_err());
@@ -305,19 +312,25 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
             .unwrap()
             .is_none()
     );
-
     state.kv.delete(credentials, tenant).unwrap();
-    let Some(crate::bff::Notice::Terminal { token, .. }) = prepare_runtime_services(
+    drop(browser);
+    drop(state);
+
+    let (state, browser) = open_bootstrap_server(&dir);
+    let operator = browser.operator.as_deref();
+    let Some(crate::bff::Notice::File { path, .. }) = prepare_runtime_services(
         &state,
         operator,
         Some("enrol-token-878"),
-        prepare_integrations(&state).unwrap(),
+        prepare_integrations(&state, operator).unwrap(),
     )
     .await
     .unwrap()
-    .start(&state) else {
-        panic!("the restarted start shows the token on its terminal");
+    .bootstrap_notice
+    else {
+        panic!("the restarted start writes the token to its file");
     };
+    let token = std::fs::read_to_string(path).unwrap();
     let stored = state
         .operator_kv
         .get::<serde_json::Value>(BFF_OPERATOR_REALM, "bootstrap")
@@ -329,6 +342,45 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         grdr_crypto::sha256_hex(token.as_bytes())
     );
     assert_eq!(state.deployment_keys().unwrap().len(), 1);
+    drop(browser);
+    drop(state);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn an_unreadable_bootstrap_record_refuses_the_start_before_bind_writing_nothing() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-bootstrap-record-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let (state, browser) = open_bootstrap_server(&dir);
+    let operator = browser.operator.as_deref();
+    state
+        .operator_kv
+        .put(
+            BFF_OPERATOR_REALM,
+            "bootstrap",
+            Expect::Absent,
+            &"unreadable",
+        )
+        .unwrap();
+
+    let outbox_db = dir
+        .join("state")
+        .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    assert!(prepare_integrations(&state, operator).is_err());
+    assert!(!outbox_db.exists());
+
+    state
+        .operator_kv
+        .delete(BFF_OPERATOR_REALM, "bootstrap")
+        .unwrap();
+    // The refused start loaded no hook, so the next attempt can still load them.
+    prepare_integrations(&state, operator).unwrap();
+    assert!(outbox_db.exists());
+    drop(browser);
+    drop(state);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -377,6 +429,8 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
         false,
     )
     .unwrap();
+    let mut integrations = prepare_integrations(&state, browser.operator.as_deref()).unwrap();
+    // A record that becomes unreadable after the check before bind refuses the start after it.
     if !bootstrap_readable {
         state
             .operator_kv
@@ -388,7 +442,6 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
             )
             .unwrap();
     }
-    let mut integrations = prepare_integrations(&state).unwrap();
     integrations.poller_sources.push(declared_poller());
     let idle = running_tasks();
 
