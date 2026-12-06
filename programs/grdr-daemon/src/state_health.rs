@@ -12,6 +12,7 @@ use grdr_wire::messages::{DaemonHealthSummary, WireEnforcementMode};
 
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::SupervisedChild;
+use crate::supervisor::bundle_delivery::ENGINE_POLICY_BEHIND;
 
 /// Where the daemon cannot judge local callers as configured: refused session claims, Microsoft
 /// signatures trusted without a revocation check, or no answer about Administrator accounts.
@@ -36,7 +37,9 @@ fn local_identity_degraded_reason(refused_session_claims: u64) -> Option<String>
 impl DaemonState {
     #[must_use]
     pub fn health_summary(&self) -> DaemonHealthSummary {
-        let (engine_alive, rss_bytes, engine_partial) = self
+        let daemon_epoch = self.inner.lock().map_or(0, |g| g.epoch);
+        let push_in_progress = self.bundle_push_in_progress();
+        let (engine_alive, rss_bytes, engine_partial, engine_behind) = self
             .engine
             .lock()
             .ok()
@@ -46,10 +49,11 @@ impl DaemonState {
                         c.is_healthy(),
                         c.last_rss_bytes,
                         c.sandbox_partial_reason.clone(),
+                        !push_in_progress && c.is_healthy() && c.owes_bundle(daemon_epoch),
                     )
                 })
             })
-            .unwrap_or((false, 0, None));
+            .unwrap_or((false, 0, None, false));
         let uplink_child_alive = self
             .uplink_child
             .lock()
@@ -75,6 +79,8 @@ impl DaemonState {
             }
         } else if !guard.degraded_reason.is_empty() {
             guard.degraded_reason.clone()
+        } else if engine_behind {
+            ENGINE_POLICY_BEHIND.to_string()
         } else if drops > 0 {
             format!("overload:ipc-drops={drops}")
         } else if guard.persistence_errors > 0 {
