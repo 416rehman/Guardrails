@@ -15,6 +15,7 @@ import {
   normalizeSubprocessStatus,
   releaseSlot,
   resolveBuildRoot,
+  resolveRustSlotCount,
 } from "./build-pool.mjs";
 import { buildRustVerifyBatches } from "./verify-plan.mjs";
 
@@ -77,4 +78,13 @@ test("buildRustVerifyBatches cleans workspace crates before clippy and test and 
   assert.equal(normalizeSubprocessStatus({ status: 0, error: undefined, signal: null }), 0);
   assert.equal(normalizeSubprocessStatus({ status: null, error: undefined, signal: "SIGTERM" }), 1);
   assert.equal(normalizeSubprocessStatus({ status: null, error: new Error("ENOENT"), signal: null }), 1);
+});
+
+test("resolveRustSlotCount scales on 16+ thread hosts and clamps GRDR_RUST_SLOTS", () => {
+  assert.equal(resolveRustSlotCount({}, 32), 5);
+  assert.equal(resolveRustSlotCount({}, 16), 5);
+  assert.equal(resolveRustSlotCount({}, 8), 3);
+  assert.equal(resolveRustSlotCount({ GRDR_RUST_SLOTS: "6" }, 8), 6);
+  assert.equal(resolveRustSlotCount({ GRDR_RUST_SLOTS: "99" }, 32), 8);
+  assert.equal(resolveRustSlotCount({ GRDR_RUST_SLOTS: "invalid" }, 32), 5);
 });

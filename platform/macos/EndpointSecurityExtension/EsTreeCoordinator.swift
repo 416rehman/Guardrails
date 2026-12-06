@@ -344,9 +344,7 @@ public final class GrdrEsTreeCoordinator: @unchecked Sendable {
         let startMach = mach_absolute_time()
         es_retain_message(message)
         guard let queue = dispatchQueues[concern] else {
-            if message.pointee.action_type == ES_ACTION_TYPE_AUTH {
-                _ = es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false)
-            }
+            GrdrEsResponder.respond(client: client, message: message, allow: true, cache: false)
             es_release_message(message)
             return
         }
@@ -362,9 +360,7 @@ public final class GrdrEsTreeCoordinator: @unchecked Sendable {
             self.stateLock.unlock()
 
             guard activeClient == client, let f = f else {
-                if message.pointee.action_type == ES_ACTION_TYPE_AUTH {
-                    _ = es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false)
-                }
+                GrdrEsResponder.respond(client: client, message: message, allow: true, cache: false)
                 return
             }
 
@@ -423,13 +419,12 @@ public final class GrdrEsTreeCoordinator: @unchecked Sendable {
                 }
             }
 
-            if message.pointee.action_type == ES_ACTION_TYPE_AUTH {
-                let authRes: es_auth_result_t = (eval.verdict.verdict_code == UInt8(GRDR_MAC_VERDICT_ALLOW.rawValue))
-                    ? ES_AUTH_RESULT_ALLOW
-                    : ES_AUTH_RESULT_DENY
-                let cacheFlag = (authRes == ES_AUTH_RESULT_ALLOW) && (eval.verdict.should_cache != 0)
-                _ = es_respond_auth_result(client, message, authRes, cacheFlag)
-            }
+            GrdrEsResponder.respond(
+                client: client,
+                message: message,
+                allow: eval.verdict.verdict_code == UInt8(GRDR_MAC_VERDICT_ALLOW.rawValue),
+                cache: eval.verdict.should_cache != 0
+            )
 
             if let delta = eval.treeDeltaRecord {
                 self.onTreeDeltaEmitted?(delta)
@@ -444,7 +439,8 @@ public final class GrdrEsTreeCoordinator: @unchecked Sendable {
                     kindCode: eval.kindCode,
                     message: message,
                     targetPath: eval.targetPath,
-                    verdict: eval.verdict
+                    verdict: eval.verdict,
+                    execDetail: eval.execDetail
                 )
             }
         }
@@ -455,7 +451,8 @@ public final class GrdrEsTreeCoordinator: @unchecked Sendable {
         kindCode: UInt8,
         message: UnsafePointer<es_message_t>,
         targetPath: String,
-        verdict: GrdrMacEsVerdictC
+        verdict: GrdrMacEsVerdictC,
+        execDetail: GrdrEsExecDetail?
     ) {
         let rec = GrdrEsClientConfigurator.buildTelemetryEvent(
             seqNum: nextSequenceNumber(),
@@ -463,7 +460,8 @@ public final class GrdrEsTreeCoordinator: @unchecked Sendable {
             kindCode: kindCode,
             message: message,
             targetPath: targetPath,
-            verdict: verdict
+            verdict: verdict,
+            execDetail: execDetail
         )
         stateLock.lock()
         if telemetryQueue.count >= Self.maxTelemetryQueue {

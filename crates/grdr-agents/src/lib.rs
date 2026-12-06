@@ -95,7 +95,7 @@ pub use install::{
     uninstall_hook_in_state_dir, uninstall_hook_with_catalogue,
 };
 pub use install_entries::HookTimeoutRounding;
-pub use install_journal::detect_state_dir;
+pub use install_journal::{detect_state_dir, state_dir_for_home};
 pub use mdm_render::{MdmTemplateFormat, render_mdm_snippet};
 pub use triage::{
     TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,

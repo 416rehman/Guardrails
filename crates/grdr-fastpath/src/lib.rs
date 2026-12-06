@@ -118,13 +118,37 @@ pub fn evaluate_floor_entries<'a>(
     agent: &str,
     target: &str,
 ) -> Option<FloorHit<'a>> {
+    evaluate_entries_in_scope(entries, action, Some(agent), target)
+}
+
+/// The strictest verdict any agent could get for `target`; see
+/// [`BinaryFloorTable::evaluate_any_scope`].
+pub fn evaluate_floor_entries_any_scope<'a>(
+    entries: &[FloorRuleRef<'a>],
+    action: FastActionClass,
+    target: &str,
+) -> Option<FloorHit<'a>> {
+    evaluate_entries_in_scope(entries, action, None, target)
+}
+
+fn evaluate_entries_in_scope<'a>(
+    entries: &[FloorRuleRef<'a>],
+    action: FastActionClass,
+    agent: Option<&str>,
+    target: &str,
+) -> Option<FloorHit<'a>> {
     let action_bit = action.bit();
     let mut best: Option<FloorHit<'a>> = None;
     for entry in entries {
         if entry.action_mask != 0 && (entry.action_mask & action_bit) == 0 {
             continue;
         }
-        if !entry.agents.is_empty() && !entry.agents.iter().any(|a| agent_matches(a, agent)) {
+        if let Some(agent) = agent
+            && !entry.agents.is_empty()
+            && !entry.agents.iter().any(|a| agent_matches(a, agent))
+        {
+            continue;
+        }
             continue;
         }
         let matched = if entry.prefixes.is_empty() && entry.contains.is_empty() {
@@ -262,6 +286,81 @@ mod tests {
             BinaryFloorTable::parse(&corrupt[..len]).err(),
             Some(FastpathError::ChecksumMismatch)
         );
+    }
+
+    #[test]
+    fn any_scope_evaluation_sees_agent_and_label_scoped_restrictions() {
+        let entries = [
+            FloorRuleRef {
+                rule_id: "allow.git",
+                action_mask: FastActionClass::Exec.bit(),
+                prefixes: &["/usr/bin/git"],
+                contains: &[],
+                agents: &[],
+                verdict: FastVerdict::Allow,
+            },
+            FloorRuleRef {
+                rule_id: "codex.no-git",
+                action_mask: FastActionClass::Exec.bit(),
+                prefixes: &["/usr/bin/git"],
+                contains: &[],
+                agents: &["codex"],
+                verdict: FastVerdict::StepUp,
+            },
+        ];
+        let target = "/usr/bin/git";
+        assert_eq!(
+            evaluate_floor_entries(&entries, FastActionClass::Exec, "", target).map(|h| h.verdict),
+            Some(FastVerdict::Allow)
+        );
+        assert_eq!(
+            evaluate_floor_entries_any_scope(&entries, FastActionClass::Exec, target)
+                .map(|h| h.verdict),
+            Some(FastVerdict::StepUp)
+        );
+        assert_eq!(
+            evaluate_floor_entries_any_scope(&entries, FastActionClass::Exec, "/bin/ls"),
+            None
+        );
+
+        let mut buf = [0u8; 2048];
+        let rules = [
+            BinaryRuleInput {
+                rule_id: "allow.git",
+                reason: "Allowed",
+                action_mask: FastActionClass::Exec.bit(),
+                principal_mask: 0,
+                label_mask: 0,
+                verdict: FastVerdict::Allow,
+                agents: &[],
+                prefixes: &["/usr/bin/git"],
+                contains: &[],
+            },
+            BinaryRuleInput {
+                rule_id: "tainted.no-git",
+                reason: "Tainted sessions may not run git",
+                action_mask: FastActionClass::Exec.bit(),
+                principal_mask: PRINCIPAL_SESSION,
+                label_mask: LABEL_TAINTED_EXFIL,
+                verdict: FastVerdict::Deny,
+                agents: &["claude-code"],
+                prefixes: &["/usr/bin/git"],
+                contains: &[],
+            },
+        ];
+        let len = encode_binary_floor(&rules, &mut buf).unwrap();
+        let table = BinaryFloorTable::parse(&buf[..len]).unwrap();
+        assert_eq!(
+            table
+                .evaluate(FastActionClass::Exec, PRINCIPAL_SESSION, 0, "", target)
+                .map(|h| h.verdict),
+            Some(FastVerdict::Allow)
+        );
+        let any = table
+            .evaluate_any_scope(FastActionClass::Exec, target)
+            .unwrap();
+        assert_eq!(any.rule_id, "tainted.no-git");
+        assert_eq!(any.verdict, FastVerdict::Deny);
     }
 
     #[test]

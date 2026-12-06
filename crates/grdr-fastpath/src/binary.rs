@@ -70,6 +70,13 @@ pub struct BinaryFloorTable<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct RuleScope<'s> {
+    principal_mask: u16,
+    active_labels_mask: u16,
+    agent: &'s str,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct DecodedRule {
     action_mask: u32,
     principal_mask: u16,
@@ -168,6 +175,34 @@ impl<'a> BinaryFloorTable<'a> {
         agent: &str,
         target: &str,
     ) -> Option<BinaryFloorHit<'a>> {
+        self.evaluate_in_scope(
+            action,
+            Some(RuleScope {
+                principal_mask,
+                active_labels_mask,
+                agent,
+            }),
+            target,
+        )
+    }
+
+    /// The strictest verdict any principal, label set or agent could get for
+    /// `target`. A caller that shares one decision across every agent (such as a
+    /// kernel decision cache) may only share it when this is `Allow`.
+    pub fn evaluate_any_scope(
+        &self,
+        action: FastActionClass,
+        target: &str,
+    ) -> Option<BinaryFloorHit<'a>> {
+        self.evaluate_in_scope(action, None, target)
+    }
+
+    fn evaluate_in_scope(
+        &self,
+        action: FastActionClass,
+        scope: Option<RuleScope<'_>>,
+        target: &str,
+    ) -> Option<BinaryFloorHit<'a>> {
         let action_bit = action.bit();
         let mut best: Option<BinaryFloorHit<'a>> = None;
         for idx in 0..usize::from(self.rule_count) {
@@ -177,13 +212,9 @@ impl<'a> BinaryFloorTable<'a> {
             if rule.action_mask != 0 && (rule.action_mask & action_bit) == 0 {
                 continue;
             }
-            if rule.principal_mask != 0 && (rule.principal_mask & principal_mask) == 0 {
-                continue;
-            }
-            if rule.label_mask != 0 && (active_labels_mask & rule.label_mask) != rule.label_mask {
-                continue;
-            }
-            if !self.matches_agents(&rule, agent) {
+            if let Some(scope) = &scope
+                && !self.rule_in_scope(&rule, scope)
+            {
                 continue;
             }
             let total_matchers =
@@ -302,6 +333,13 @@ impl<'a> BinaryFloorTable<'a> {
             .get(start..end)
             .ok_or(FastpathError::InvalidTableBounds)?;
         str::from_utf8(raw).map_err(|_| FastpathError::InvalidUtf8)
+    }
+
+    fn rule_in_scope(&self, rule: &DecodedRule, scope: &RuleScope<'_>) -> bool {
+        (rule.principal_mask == 0 || (rule.principal_mask & scope.principal_mask) != 0)
+            && (rule.label_mask == 0
+                || (scope.active_labels_mask & rule.label_mask) == rule.label_mask)
+            && self.matches_agents(rule, scope.agent)
     }
 
     fn matches_agents(&self, rule: &DecodedRule, agent: &str) -> bool {
