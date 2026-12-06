@@ -37,6 +37,7 @@ use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
 use super::ledger_tests::{TempDirGuard, federation_replica, setup_tenant_fixtures};
+use super::runtime::test_limits;
 use super::tests::{dpop_header, send_json, test_security_config};
 
 const CONSOLE: Option<&str> = Some("console-secret");
@@ -313,7 +314,7 @@ impl Harness {
         let mut fed = FederationState::try_new(
             state.clone(),
             FederationState::TEST_PUBLIC_URL.to_owned(),
-            None,
+            test_limits(),
         )
         .expect("federation state");
         fed.ledger = TokenUseLedger::with_ports(
@@ -1145,7 +1146,7 @@ async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_devic
     let mut fed = FederationState::try_new(
         state.clone(),
         FederationState::TEST_PUBLIC_URL.to_owned(),
-        None,
+        test_limits(),
     )
     .expect("federation state");
     fed.ledger =

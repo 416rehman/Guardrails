@@ -27,6 +27,7 @@ use crate::federation::types::FEDERATION_STATE_FILENAME;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
+use super::runtime::test_limits;
 use super::tests::{dpop_header, send_json, test_security_config};
 
 pub(super) struct TempDirGuard(pub(super) PathBuf);
@@ -49,7 +50,7 @@ pub(super) fn federation_replica(state: &AppState) -> (FederationState, axum::Ro
     let fed = FederationState::try_new(
         state.clone(),
         FederationState::TEST_PUBLIC_URL.to_owned(),
-        None,
+        test_limits(),
     )
     .expect("federation state");
     let app = routes::build_console_router_with_federation(
@@ -746,7 +747,7 @@ async fn single_federation_state_per_server_wiring_and_no_prod_from_app() {
     let fed = FederationState::try_new(
         state.clone(),
         FederationState::TEST_PUBLIC_URL.to_owned(),
-        None,
+        test_limits(),
     )
     .expect("single fed");
     assert!(fed.ledger.holder_id().starts_with("fed-"));

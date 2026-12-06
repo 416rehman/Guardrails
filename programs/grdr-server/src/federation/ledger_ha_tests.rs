@@ -24,7 +24,8 @@ use crate::federation::mcp_access::ResourceTokenError;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
-use super::ledger_tests::{TempDirGuard, make_jag, setup_tenant_fixtures};
+use super::ledger_tests::{TempDirGuard, setup_tenant_fixtures};
+use super::runtime::test_limits;
 use super::tests::{send_json, test_security_config};
 
 const MCP_RESOURCE: &str = "https://mcp.vendor.example/api";
@@ -41,7 +42,7 @@ fn replica(state_dir: &Path, ledger_db: &Path) -> Replica {
     let mut fed = FederationState::try_new(
         state.clone(),
         FederationState::TEST_PUBLIC_URL.to_owned(),
-        None,
+        test_limits(),
     )
     .expect("federation state");
     let shared: Arc<dyn TokenUseRepo + Send + Sync> =
