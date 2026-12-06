@@ -22,6 +22,9 @@ serde_json = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+grdr-sensor-macos = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 grdr-sensor-windows = { workspace = true }
 windows-sys = { workspace = true, features = [

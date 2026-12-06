@@ -185,6 +185,7 @@ pub struct EndpointSandboxLimits {
     pub bridge_io_timeout_s: u32,
     pub bridge_accept_poll_ms: u32,
     pub bridge_connections_max: u32,
+    pub helper_exec_wait_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
