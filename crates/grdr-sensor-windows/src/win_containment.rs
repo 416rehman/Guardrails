@@ -109,6 +109,22 @@ impl WinJobObjectHandle {
     }
 }
 
+/// Resumes the threads of `pid`, a process its caller started suspended and holds, once its
+/// containment is in place.
+pub fn resume_suspended_process(pid: u32) -> Result<(), WindowsSensorError> {
+    #[cfg(windows)]
+    {
+        crate::win_thread_sys::resume_process_threads(pid).map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Err(WindowsSensorError::Containment(
+            "resuming a suspended process is unavailable on non-Windows host".to_string(),
+        ))
+    }
+}
+
 impl WinRestrictedTokenHandle {
     pub fn from_plan(plan: &WriteRestrictedTokenPlan) -> Result<Self, WindowsSensorError> {
         #[cfg(windows)]

@@ -13,6 +13,8 @@ renders = "none"
 [features]
 default = []
 fips = ["grdr-crypto/fips"]
+# Seeds sample devices, integrations and browser policies for local development; refused in release builds.
+demo-seed = []
 
 [dependencies]
 axum = { workspace = true, features = ["http2"] }

@@ -11,30 +11,11 @@ use crate::policy::{
     OsContainmentSpec, check_deny_paths_against_allowed, normalize_lexical_or_canon, paths_overlap,
 };
 
-pub const LANDLOCK_ACCESS_FS_EXECUTE: u64 = 1 << 0;
-pub const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
-pub const LANDLOCK_ACCESS_FS_READ_FILE: u64 = 1 << 2;
-pub const LANDLOCK_ACCESS_FS_READ_DIR: u64 = 1 << 3;
-pub const LANDLOCK_ACCESS_FS_REMOVE_DIR: u64 = 1 << 4;
-pub const LANDLOCK_ACCESS_FS_REMOVE_FILE: u64 = 1 << 5;
-pub const LANDLOCK_ACCESS_FS_MAKE_DIR: u64 = 1 << 7;
-pub const LANDLOCK_ACCESS_FS_MAKE_REG: u64 = 1 << 8;
-pub const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
-pub const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CgroupV2Plan {
     pub dir: PathBuf,
     pub memory_max_bytes: Option<u64>,
     pub pids_max: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlannedLandlockRule {
-    pub path: PathBuf,
-    pub access: u64,
-    pub nofollow: bool,
-    pub required: bool,
 }
 
 pub fn build_cgroup_plan(spec: &OsContainmentSpec) -> Option<CgroupV2Plan> {
@@ -231,96 +212,6 @@ pub fn build_systemd_scope_args(
     out.push(program.to_string());
     out.extend(args.iter().cloned());
     out
-}
-
-pub fn plan_landlock_rules(
-    spec: &OsContainmentSpec,
-) -> Result<Vec<PlannedLandlockRule>, SandboxError> {
-    let ro_access =
-        LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    let rw_access = ro_access
-        | LANDLOCK_ACCESS_FS_WRITE_FILE
-        | LANDLOCK_ACCESS_FS_REMOVE_DIR
-        | LANDLOCK_ACCESS_FS_REMOVE_FILE
-        | LANDLOCK_ACCESS_FS_MAKE_DIR
-        | LANDLOCK_ACCESS_FS_MAKE_REG
-        | LANDLOCK_ACCESS_FS_MAKE_SYM
-        | LANDLOCK_ACCESS_FS_TRUNCATE;
-
-    let mut rules = Vec::new();
-    for sys_ro in ["/usr", "/bin", "/lib", "/lib64", "/proc"] {
-        let p = Path::new(sys_ro);
-        if let Some(deny) = spec.deny_paths.iter().find(|d| paths_overlap(p, d)) {
-            return Err(SandboxError::InvalidPolicy(format!(
-                "landlock: deny_path `{}` overlaps required system RO directory `{sys_ro}`",
-                deny.display()
-            )));
-        }
-        push_ll_rule(&mut rules, p.to_path_buf(), ro_access, false, false);
-    }
-
-    let etc_path = Path::new("/etc");
-    if spec.deny_paths.iter().any(|d| paths_overlap(etc_path, d)) {
-        for sub in [
-            "/etc/ld.so.cache",
-            "/etc/ssl",
-            "/etc/ca-certificates",
-            "/etc/resolv.conf",
-            "/etc/hosts",
-        ] {
-            let p = Path::new(sub);
-            if !spec.deny_paths.iter().any(|d| paths_overlap(p, d)) {
-                push_ll_rule(&mut rules, p.to_path_buf(), ro_access, false, false);
-            }
-        }
-    } else {
-        push_ll_rule(&mut rules, etc_path.to_path_buf(), ro_access, false, false);
-    }
-
-    let dev_null = Path::new("/dev/null");
-    if spec.deny_paths.iter().any(|d| paths_overlap(dev_null, d)) {
-        return Err(SandboxError::InvalidPolicy(
-            "landlock: deny_paths cannot block /dev/null".into(),
-        ));
-    }
-    push_ll_rule(
-        &mut rules,
-        dev_null.to_path_buf(),
-        LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
-        false,
-        false,
-    );
-
-    let mut user_allowed: Vec<&Path> = Vec::new();
-    for ro in &spec.read_only_paths {
-        user_allowed.push(ro.as_path());
-        push_ll_rule(&mut rules, ro.clone(), ro_access, true, true);
-    }
-    if let Some(dir) = &spec.workdir {
-        user_allowed.push(dir.as_path());
-        push_ll_rule(&mut rules, dir.clone(), rw_access, true, true);
-    }
-    for rw in &spec.writable_paths {
-        user_allowed.push(rw.as_path());
-        push_ll_rule(&mut rules, rw.clone(), rw_access, true, true);
-    }
-    check_deny_paths_against_allowed(&spec.deny_paths, &user_allowed, "landlock")?;
-    Ok(rules)
-}
-
-fn push_ll_rule(
-    rules: &mut Vec<PlannedLandlockRule>,
-    path: PathBuf,
-    access: u64,
-    nofollow: bool,
-    required: bool,
-) {
-    rules.push(PlannedLandlockRule {
-        path,
-        access,
-        nofollow,
-        required,
-    });
 }
 
 pub(crate) fn verify_no_symlink_chain(path: &Path, context: &str) -> Result<(), SandboxError> {
