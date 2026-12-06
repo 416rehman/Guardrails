@@ -1252,7 +1252,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:80d7a3854fb030bbd45b162cbb0a106b86624cdde7f3fd7d254f8f83a480e46c -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:dd093a0177f42c2a06c936eac39856ddcb9db5e02699d81d41d7fca0638b3642 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1274,7 +1274,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (654 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (655 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1516,6 +1516,7 @@ Generated automatically from `contracts/codes/registry.toml` (654 registered cod
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0006` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |

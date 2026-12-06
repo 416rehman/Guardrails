@@ -16,6 +16,7 @@ import { resolveBuildRoot } from "./build-pool.mjs";
 const FETCH_THROTTLE_MS = 60_000;
 const LOCK_STALE_MS = 120_000;
 const BUILD_SLOT_STALE_MS = 5_000;
+const PRUNE_GIT_TIMEOUT_MS = 60_000;
 const GIT_LOCK_ERROR_RE = /Unable to create '.*\.lock': File exists|cannot lock ref/i;
 const WIN_GIT_PROC_RE = /^"(?:git|git-[^"]+)\.exe",/im;
 const POSIX_GIT_PROC_RE = /^git(-|$)/;
@@ -392,12 +393,18 @@ export function pruneWorktree({ repoRoot, dir, env = process.env }) {
     try {
       execFileSync("git", ["-C", resolve(repoRoot), "worktree", "remove", "--force", target], {
         stdio: ["ignore", "pipe", "pipe"],
+        timeout: PRUNE_GIT_TIMEOUT_MS,
       });
     } catch {
-      rmSync(target, { recursive: true, force: true });
-      execFileSync("git", ["-C", resolve(repoRoot), "worktree", "prune"], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      try {
+        rmSync(target, { recursive: true, force: true });
+        execFileSync("git", ["-C", resolve(repoRoot), "worktree", "prune"], {
+          stdio: ["ignore", "pipe", "pipe"],
+          timeout: PRUNE_GIT_TIMEOUT_MS,
+        });
+      } catch {
+        return false;
+      }
     }
     return true;
   });
