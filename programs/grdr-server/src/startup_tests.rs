@@ -7,9 +7,13 @@ use zeroize::Zeroizing;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::listeners::ListenAddress;
+use crate::store::kv::Expect;
 use crate::store::{AppState, StorageBackend};
 
-use super::{SignIn, check_credentials, console_origin, follow_bound_console, has_credential};
+use super::{
+    SignIn, check_credentials, console_origin, follow_bound_console, has_credential,
+    read_integrations, start_runtime_services,
+};
 
 const LOOPBACK: &str = "127.0.0.1:8443";
 const NETWORK: &str = "192.0.2.1:8443";
@@ -253,4 +257,49 @@ fn a_listen_name_bound_on_a_later_address_moves_its_issuer_and_launch_link_there
         follow_bound_console(&mut browser, &boot, true, fallback, fallback).unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn an_operator_bootstrap_failure_registers_no_enrolment_key() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-bootstrap-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &auth_path,
+        br#"{"operator":{"origin":"https://operator.localhost","bootstrap":true}}"#,
+    )
+    .unwrap();
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let browser = crate::bff::config::load(
+        &state,
+        Some(&auth_path),
+        grdr_ports::ProfileKind::Embedded,
+        LOOPBACK.parse().unwrap(),
+        "127.0.0.1:44444".parse().unwrap(),
+        false,
+    )
+    .unwrap();
+    state
+        .kv
+        .put(
+            "bff.operator.v1",
+            "bootstrap",
+            Expect::Absent,
+            &"unreadable",
+        )
+        .unwrap();
+
+    let started = start_runtime_services(
+        &state,
+        browser.operator.as_deref(),
+        Some("enrol-token-878"),
+        read_integrations(&state).unwrap(),
+    )
+    .await;
+    assert!(started.is_err());
+    assert!(state.deployment_keys().unwrap().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -460,12 +460,17 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    if let Err(code) =
-        startup::start_runtime_services(&state, security.enroll_token.as_deref(), integrations)
-            .await
+    let bootstrap_token = match startup::start_runtime_services(
+        &state,
+        browser.operator.as_deref(),
+        security.enroll_token.as_deref(),
+        integrations,
+    )
+    .await
     {
-        return code;
-    }
+        Ok(token) => token,
+        Err(code) => return code,
+    };
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
@@ -478,21 +483,6 @@ async fn main() -> ExitCode {
         },
         federation,
     );
-    let bootstrap_token = match browser
-        .operator
-        .as_deref()
-        .map(bff::Bff::bootstrap_token)
-        .transpose()
-    {
-        Ok(token) => token.flatten(),
-        Err(_) => {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Failed initializing the Operator bootstrap credential"
-            );
-            return ExitCode::FAILURE;
-        }
-    };
     security.bff = browser.operator;
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),
