@@ -31,7 +31,9 @@ use std::sync::Arc;
 
 use grdr_crypto::AeadKey;
 use grdr_model::CodedError;
-use grdr_ports::{BusPort, OutboxDeliverySigner, OutboxImportPort, ProfileKind, SingleCtx};
+use grdr_ports::{
+    BusPort, OutboxDeliveryKey, OutboxDeliverySigner, OutboxImportPort, ProfileKind, SingleCtx,
+};
 use grdr_rel_postgres::{OutboxSeal, SealedOutboxImport};
 use grdr_rel_sqlite::SqliteRelationalStore;
 use grdr_server_config::state_layout::{
@@ -78,8 +80,10 @@ struct Plan {
     profile: ProfileKind,
     inventory: SourceInventory,
     outbox: outbox::SourceOutbox,
-    /// Read only when the source outbox holds something to seal, and handed to the outbox
-    /// import when the run connects.
+    /// From [`outbox::SourceOutbox::needs_import`].
+    outbox_import: bool,
+    /// Read when `outbox_import` is set, and handed to the outbox import when the run
+    /// connects.
     outbox_key: Option<AeadKey>,
     dirs: ClusterDirs,
     chunk_bytes: usize,
@@ -173,22 +177,20 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
         )
     })?;
     let outbox = outbox::read_source(&inventory)?;
-    let outbox_key = if outbox.is_empty() {
-        None
-    } else {
-        let path = opts.outbox_key_file.ok_or_else(|| {
-            CodedError::new(
-                CODE_MIGRATE_INVALID_TARGET,
-                "The embedded server has export destinations, dead letters or egress settings, and the migration needs the cluster's outbox key to seal them.",
-                "Pass --config with storage.outbox.key_file, or --outbox-key-file.",
-            )
-        })?;
+    let outbox_import = outbox.needs_import(opts.resume);
+    let outbox_key = if outbox_import {
+        let path = opts
+            .outbox_key_file
+            .ok_or_else(|| outbox::missing_key(&outbox))?;
         Some(crate::server_preflight::boot::read_outbox_key(path)?)
+    } else {
+        None
     };
     let plan = Plan {
         profile,
         inventory,
         outbox,
+        outbox_import,
         outbox_key,
         dirs,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
@@ -229,6 +231,7 @@ fn execute(
         object_store_dir: plan.dirs.object_store_dir.display().to_string(),
         verification,
         delivery_signing,
+        internal_egress: plan.outbox.internal_egress(),
     })
 }
 
@@ -314,16 +317,14 @@ fn delivery_signer(t: &Targets) -> Result<Option<OutboxDeliverySigner>, CodedErr
     let Some(port) = t.outbox.as_deref() else {
         return Ok(None);
     };
-    port.delivery_signer().map(Some).map_err(|err| {
-        CodedError::new(
+    match port.delivery_signer()? {
+        OutboxDeliveryKey::Opened(signer) => Ok(Some(signer)),
+        OutboxDeliveryKey::SealedByAnotherKey => Err(CodedError::new(
             CODE_MIGRATE_OUTBOX_KEY,
-            format!(
-                "The outbox key file is not the key this cluster's servers use: {}",
-                err.message
-            ),
+            "The outbox key file is not the key this cluster's servers use: it does not open the database's delivery signing key.",
             "Pass the cluster's storage.outbox.key_file with --config or --outbox-key-file, then retry.",
-        )
-    })
+        )),
+    }
 }
 
 /// Refuses an organisation, operator realm or bus partition the target already holds, unless
@@ -351,7 +352,7 @@ fn admit(
             org,
             || {
                 copy::ensure_target_org_empty(&t.relational, rel_path, org)?;
-                outbox::ensure_org_empty(&plan.outbox, t.outbox.as_deref(), org)
+                outbox::ensure_org_empty(t.outbox.as_deref(), org)
             },
         )?;
     }
@@ -400,9 +401,11 @@ fn copy_everything(
             (Migration::Outbox, _) => {
                 verification.push(match targets {
                     None => outbox::plan_outbox(&plan.outbox)?,
-                    Some(t) => {
-                        outbox::copy_outbox(&plan.outbox, outbox::target_port(t, &plan.outbox)?)?
-                    }
+                    Some(t) => outbox::copy_outbox(
+                        &plan.outbox,
+                        outbox::target_port(t, plan.outbox_import)?,
+                        orgs,
+                    )?,
                 });
                 continue;
             }

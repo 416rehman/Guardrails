@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::fs::File;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
 use grdr_model::CodedError;
+use grdr_server_config::outbox_key::OutboxKeyError;
 use grdr_server_config::{
     BOOT_CONFIG_PATH_ENV, BootConfig, BootFileKind, BootSettings, CODE_BOOT_CONFIG_INVALID,
     CODE_BOOT_CONFIG_UNREADABLE,
@@ -237,9 +237,8 @@ pub(crate) fn verify_boot_file_trust(
     })
 }
 
-/// The cluster's shared outbox key: a private file of exactly 32 raw bytes.
+/// The cluster's shared outbox key, read as cluster servers read it.
 pub(crate) fn read_outbox_key(path: &Path) -> Result<grdr_crypto::AeadKey, CodedError> {
-    const OUTBOX_KEY_LEN_BYTES: usize = 32;
     let file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|err| {
         CodedError::new(
             CODE_BOOT_CONFIG_UNREADABLE,
@@ -247,31 +246,17 @@ pub(crate) fn read_outbox_key(path: &Path) -> Result<grdr_crypto::AeadKey, Coded
             "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private regular 32-byte key file.",
         )
     })?;
-    let mut raw = Zeroizing::new(Vec::new());
-    let limit = u64::try_from(OUTBOX_KEY_LEN_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
-    file.take(limit).read_to_end(&mut raw).map_err(|err| {
-        CodedError::new(
+    grdr_server_config::outbox_key::read_outbox_key(file).map_err(|err| match err {
+        OutboxKeyError::Unreadable(_) => CodedError::new(
             CODE_BOOT_CONFIG_UNREADABLE,
-            format!("cannot read {}: {err}", path.display()),
+            format!("storage.outbox.key_file {}: {err}", path.display()),
             "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private regular 32-byte key file.",
-        )
-    })?;
-    if raw.len() != OUTBOX_KEY_LEN_BYTES {
-        return Err(CodedError::new(
-            CODE_BOOT_CONFIG_INVALID,
-            format!(
-                "storage.outbox.key_file {} must be {OUTBOX_KEY_LEN_BYTES} raw bytes",
-                path.display()
-            ),
-            "Provision a 32-byte shared outbox key file on every replica.",
-        ));
-    }
-    grdr_crypto::AeadKey::try_from_slice(&raw).map_err(|err| {
-        CodedError::new(
+        ),
+        OutboxKeyError::WrongLength => CodedError::new(
             CODE_BOOT_CONFIG_INVALID,
             format!("storage.outbox.key_file {}: {err}", path.display()),
             "Provision a 32-byte shared outbox key file on every replica.",
-        )
+        ),
     })
 }
 

@@ -9,17 +9,22 @@
 use std::collections::BTreeMap;
 
 use grdr_crypto::{fill_random, hmac_sha256_hex, sha256_hex};
+use grdr_egress::OrgEgressSettings;
 use grdr_integrations::manifest::SecretRef;
 use grdr_model::CodedError;
-use grdr_ports::{OrgId, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort};
+use grdr_ports::{
+    OUTBOX_EGRESS_TABLE, OrgId, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort,
+};
 use grdr_ports::{OutboxSnapshot, SingleCtx};
 use grdr_rel_postgres::OUTBOX_JOB_KIND;
 use grdr_server_config::outbox_keystore::KEYSTORE_REF_STORE;
+use grdr_server_config::outbox_sink::{SIGNED_WEBHOOK_SINK_KIND, SINK_KIND_POINTER};
 use grdr_server_config::state_layout::OUTBOX_JOBS_FILE;
 use rusqlite::Connection;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::server_migrate::report::InternalEgressReport;
 use crate::server_migrate::source::{
     SourceInventory, migrate_sql_err, open_sqlite_readonly, table_exists,
 };
@@ -30,12 +35,12 @@ use crate::server_migrate::{
     CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT_EMPTY,
 };
 
-/// The sink a server signs with its delivery key, which a cluster replaces with its own.
-const SIGNED_WEBHOOK_SINK: &str = "webhook_ed25519";
 const PARITY_KEY_BYTES: usize = 32;
 
 /// The embedded outbox's operator state, read and checked before anything moves.
 pub(super) struct SourceOutbox {
+    /// The source has an outbox file, so an earlier run may have imported from it.
+    present: bool,
     orgs: BTreeMap<OrgId, OutboxSnapshot>,
     /// Keys this run's digests, so a printed digest says nothing about endpoint tokens.
     parity_key: Zeroizing<[u8; PARITY_KEY_BYTES]>,
@@ -46,6 +51,28 @@ impl SourceOutbox {
         self.orgs.values().all(OutboxSnapshot::is_empty)
     }
 
+    /// The run must reach the target outbox: to seal rows, or on `--resume` to remove what an
+    /// earlier attempt imported and the source no longer holds.
+    pub(super) fn needs_import(&self, resume: bool) -> bool {
+        !self.is_empty() || (resume && self.present)
+    }
+
+    /// Organisations whose egress settings let destinations reach internal ranges.
+    pub(super) fn internal_egress(&self) -> Vec<InternalEgressReport> {
+        self.orgs
+            .iter()
+            .filter_map(|(org, snapshot)| {
+                let egress =
+                    serde_json::from_str::<OrgEgressSettings>(snapshot.egress_json.as_deref()?)
+                        .ok()?;
+                (!egress.allowed_internal_ranges.is_empty()).then(|| InternalEgressReport {
+                    organisation: org.as_str().to_owned(),
+                    ranges: egress.allowed_internal_ranges,
+                })
+            })
+            .collect()
+    }
+
     /// Signed-webhook destinations, as `organisation/destination`.
     pub(super) fn signed_webhooks(&self) -> Vec<String> {
         let mut found = Vec::new();
@@ -54,11 +81,11 @@ impl SourceOutbox {
                 let kind = serde_json::from_str::<Value>(&row.spec_json)
                     .ok()
                     .and_then(|spec| {
-                        spec.pointer("/sink_kind/kind")
+                        spec.pointer(SINK_KIND_POINTER)
                             .and_then(Value::as_str)
                             .map(str::to_owned)
                     });
-                if kind.as_deref() == Some(SIGNED_WEBHOOK_SINK) {
+                if kind.as_deref() == Some(SIGNED_WEBHOOK_SINK_KIND) {
                     found.push(format!("{org}/{}", row.destination_id));
                 }
             }
@@ -68,13 +95,15 @@ impl SourceOutbox {
 }
 
 /// Reads destinations, dead letters and egress settings. Refuses queued exports, a row the
-/// cluster could not read, and a destination naming a `keystore` secret.
+/// import cannot take, egress settings a server cannot read, and a destination naming a
+/// `keystore` secret.
 pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, CodedError> {
     let mut parity_key = Zeroizing::new([0_u8; PARITY_KEY_BYTES]);
     fill_random(parity_key.as_mut())
         .map_err(|e| io_err(format!("Could not generate a digest key: {e}")))?;
     let Some(path) = inventory.path_of(OUTBOX_JOBS_FILE) else {
         return Ok(SourceOutbox {
+            present: false,
             orgs: BTreeMap::new(),
             parity_key,
         });
@@ -115,9 +144,17 @@ pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, C
         snapshot
             .validate()
             .map_err(|row| source_row(row.table, &format!("{org}/{}", row.id)))?;
+        if let Some(egress) = &snapshot.egress_json {
+            serde_json::from_str::<OrgEgressSettings>(egress)
+                .map_err(|_| source_row(OUTBOX_EGRESS_TABLE, org.as_str()))?;
+        }
         refuse_keystore_refs(snapshot)?;
     }
-    Ok(SourceOutbox { orgs, parity_key })
+    Ok(SourceOutbox {
+        present: true,
+        orgs,
+        parity_key,
+    })
 }
 
 /// A queued export lives in the embedded job journal, which a cluster does not read, so it
@@ -237,15 +274,29 @@ pub(super) fn check_organisations(
     Ok(())
 }
 
-/// The target's outbox import, required once the source outbox holds anything.
-pub(super) fn target_port<'a>(
-    targets: &'a Targets,
-    source: &SourceOutbox,
-) -> Result<Option<&'a dyn OutboxImportPort>, CodedError> {
-    match (targets.outbox.as_deref(), source.is_empty()) {
+/// The run needs the cluster's outbox key and was not given it.
+pub(super) fn missing_key(source: &SourceOutbox) -> CodedError {
+    let message = if source.is_empty() {
+        "A resumed migration removes export settings an earlier attempt imported and the embedded server no longer holds, and needs the cluster's outbox key to reach them."
+    } else {
+        "The embedded server has export destinations, dead letters or egress settings, and the migration needs the cluster's outbox key to seal them."
+    };
+    CodedError::new(
+        CODE_MIGRATE_INVALID_TARGET,
+        message,
+        "Pass --config with storage.outbox.key_file, or --outbox-key-file.",
+    )
+}
+
+/// The target's outbox import, which a `required` run cannot do without.
+pub(super) fn target_port(
+    targets: &Targets,
+    required: bool,
+) -> Result<Option<&dyn OutboxImportPort>, CodedError> {
+    match (targets.outbox.as_deref(), required) {
         (Some(port), _) => Ok(Some(port)),
-        (None, true) => Ok(None),
-        (None, false) => Err(CodedError::new(
+        (None, false) => Ok(None),
+        (None, true) => Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
             "The target has no outbox import for the embedded server's export settings.",
             "Pass --config with storage.outbox.key_file, or --outbox-key-file.",
@@ -253,16 +304,17 @@ pub(super) fn target_port<'a>(
     }
 }
 
-/// Refuses a target that already holds outbox rows for `org`, counted without the key.
+/// Refuses a target that already holds outbox rows for `org`, counted without the key. The
+/// import makes every migrated organisation's outbox equal the source, so it would replace
+/// them.
 pub(super) fn ensure_org_empty(
-    source: &SourceOutbox,
     port: Option<&dyn OutboxImportPort>,
     org: &SingleCtx,
 ) -> Result<(), CodedError> {
     let Some(port) = port else {
         return Ok(());
     };
-    if !source.orgs.contains_key(org.organisation_id()) || port.count_rows(org)? == 0 {
+    if port.count_rows(org)? == 0 {
         return Ok(());
     }
     Err(CodedError::new(
@@ -284,17 +336,21 @@ pub(super) fn plan_outbox(source: &SourceOutbox) -> Result<ParityRecord, CodedEr
     ))
 }
 
-/// Moves the outbox through `port`, which [`target_port`] leaves out only for an empty one.
+/// Makes every migrated organisation's outbox equal the source through `port`, empty for an
+/// organisation the source holds nothing for, so a resumed run also removes what an earlier
+/// attempt imported. Parity reads every organisation back.
 pub(super) fn copy_outbox(
     source: &SourceOutbox,
     port: Option<&dyn OutboxImportPort>,
+    orgs: &[SingleCtx],
 ) -> Result<ParityRecord, CodedError> {
     let mut copied = BTreeMap::new();
     if let Some(port) = port {
-        for (org, snapshot) in &source.orgs {
-            let ctx = SingleCtx::new(org.clone());
-            port.import_outbox(&ctx, snapshot)?;
-            copied.insert(org.clone(), port.export_outbox(&ctx)?);
+        let empty = OutboxSnapshot::default();
+        for ctx in orgs {
+            let org = ctx.organisation_id();
+            port.import_outbox(ctx, source.orgs.get(org).unwrap_or(&empty))?;
+            copied.insert(org.clone(), port.export_outbox(ctx)?);
         }
     }
     Ok(ParityRecord {

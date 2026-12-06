@@ -364,7 +364,7 @@ Organisations can migrate between hosted cells or export cleanly to self-hosted 
 - Billing reconciliation blocks invoice issuance (`GRDR-SAAS-0007`) whenever any billed metric deviates beyond policy tolerance (`0%` exact line check or `10 bps` drift tolerance) or fails price/subtotal validation.
 - Local endpoint enforcement remains active throughout `14`-day payment retry, past-due, and `60`-day suspended dunning states so endpoints never lose local protection while billing resolves.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:e7f37f37cb44c320f754ee9d4ea05664e4540de0f31c836c8f7d3b393f3eb6e6 -->
+<!-- source: docs/product/operate/server-profiles.md sha256:ea37d37f670bd1e58348b7933a761697b73c30bba8cf6841f092550b5a9c4a7b -->
 ---
 id: server-profiles
 type: how-to
@@ -423,6 +423,10 @@ Export destinations, dead letters and egress settings move too. The migration se
 - Point every destination secret at OpenBao (`openbao`) or the environment (`env`). A `keystore` secret is sealed to this host and user, so no cluster server can read it, and the migration refuses it, naming the destination and secret (`GRDR-MIGRATE-0012`). Give the cluster servers the same OpenBao settings or environment variables.
 
 Signed webhook destinations (`webhook_ed25519`) are signed with the cluster's delivery key from then on. The migration prints its key identifier and public key with the destinations it affects (`delivery_signing` in `--json`); add it to every receiver that pins the embedded server's key.
+
+Egress settings move as they are. If an organisation lets destinations reach internal ranges (`allowed_internal_ranges`), the migration lists them (`internal_egress` in `--json`): those ranges were chosen for the embedded server's network, so check that none covers the cluster's own services, such as PostgreSQL, NATS, OpenBao or a cloud metadata endpoint.
+
+A resumed migration needs the outbox key even when the embedded server no longer holds any export settings, because it removes what an earlier attempt imported and the embedded server has since deleted.
 
 ```powershell
 cargo run -p grdr -- server migrate --config ./grdr-server.toml --from-data-dir ./grdr-data --dry-run

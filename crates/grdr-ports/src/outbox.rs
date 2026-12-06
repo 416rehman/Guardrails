@@ -59,6 +59,14 @@ pub struct OutboxDeliverySigner {
     pub public_key_b64: String,
 }
 
+/// What an outbox import's key makes of the outbox's delivery signing key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutboxDeliveryKey {
+    Opened(OutboxDeliverySigner),
+    /// The outbox holds a signing key sealed under another outbox key.
+    SealedByAnotherKey,
+}
+
 impl OutboxSnapshot {
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -74,9 +82,10 @@ impl OutboxSnapshot {
             .saturating_add(usize::from(self.egress_json.is_some()))
     }
 
-    /// Checks every row the way a server reads it: JSON that parses, a destination with its
-    /// own identifier and a string endpoint, a dead letter with its own item and a
-    /// destination, and egress settings that parse.
+    /// Checks what the import itself relies on: JSON that parses, a destination with its own
+    /// identifier and a string endpoint, a dead letter with its own item and a destination,
+    /// and egress settings that parse. It does not decode a row as a server's settings
+    /// types; a server quarantines a row it cannot decode, as it does with its own rows.
     pub fn validate(&self) -> Result<(), InvalidOutboxRow> {
         for row in &self.destinations {
             let invalid = || InvalidOutboxRow {
@@ -164,8 +173,10 @@ pub trait OutboxImportPort: Send + Sync {
     fn count_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError>;
 
     /// Opens the outbox's delivery signing key with this import's key, creating it when the
-    /// outbox has none. Fails when the outbox holds a key this import's key cannot open.
-    fn delivery_signer(&self) -> Result<OutboxDeliverySigner, CodedError>;
+    /// outbox has none. A key this import's key cannot open is
+    /// [`OutboxDeliveryKey::SealedByAnotherKey`]; an error means the outbox could not be
+    /// read or written.
+    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError>;
 }
 
 #[cfg(test)]

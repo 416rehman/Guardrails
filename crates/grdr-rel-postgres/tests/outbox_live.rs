@@ -369,8 +369,9 @@ fn sealed_outbox_import_keeps_the_port_contract() {
 }
 
 #[test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
-fn the_delivery_signer_opens_under_one_outbox_key_only() {
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database no server has started on"]
+fn the_delivery_signer_opens_under_exactly_one_outbox_key() {
+    use grdr_ports::{OutboxDeliveryKey, OutboxImportPort as _};
     let db = std::sync::Arc::new(runtime_store().unwrap());
     let import = |byte| {
         grdr_rel_postgres::SealedOutboxImport::new(
@@ -378,13 +379,15 @@ fn the_delivery_signer_opens_under_one_outbox_key_only() {
             grdr_rel_postgres::OutboxSeal::new(grdr_crypto::AeadKey::from_bytes([byte; 32])),
         )
     };
-    use grdr_ports::OutboxImportPort as _;
-    let (a, b) = (import(3).delivery_signer(), import(4).delivery_signer());
-    assert!(
-        a.is_err() || b.is_err(),
-        "two outbox keys opened one signer"
+    let OutboxDeliveryKey::Opened(first) = import(3).delivery_signer().unwrap() else {
+        panic!("the database already holds a delivery signing key; use a fresh database");
+    };
+    assert_eq!(
+        import(4).delivery_signer().unwrap(),
+        OutboxDeliveryKey::SealedByAnotherKey
     );
-    if let Ok(first) = a {
-        assert_eq!(import(3).delivery_signer().unwrap(), first);
-    }
+    assert_eq!(
+        import(3).delivery_signer().unwrap(),
+        OutboxDeliveryKey::Opened(first)
+    );
 }

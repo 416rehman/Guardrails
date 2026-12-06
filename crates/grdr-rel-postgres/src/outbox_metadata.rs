@@ -102,7 +102,9 @@ impl PostgresRelationalStore {
         seal.open_signer(&self.outbox_signing_seed(&seal.seal_new_signer()?)?)
     }
 
-    fn outbox_signing_seed(&self, sealed: &str) -> Result<String, CodedError> {
+    /// Stores `sealed` as the delivery signing key unless one is stored, and returns the
+    /// stored one.
+    pub(crate) fn outbox_signing_seed(&self, sealed: &str) -> Result<String, CodedError> {
         self.execute_wire_statements(
             &[],
             &[

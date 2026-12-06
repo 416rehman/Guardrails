@@ -13,7 +13,6 @@ use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 use grdr_ports::{JobPort, OrgId};
 use serde::Deserialize;
-use zeroize::Zeroizing;
 
 use super::dispatch::OutboxDestinationSpec;
 use super::engine::egress_policy_for;
@@ -111,13 +110,8 @@ pub(super) fn read_shared_key(configured: Option<&Path>) -> Result<AeadKey, Code
     let path = configured
         .or(env_path.as_deref().map(Path::new))
         .ok_or_else(invalid)?;
-    let mut file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| invalid())?;
-    let mut key = Zeroizing::new([0_u8; 32]);
-    file.read_exact(key.as_mut()).map_err(|_| invalid())?;
-    if file.read(&mut [0_u8; 1]).map_err(|_| invalid())? != 0 {
-        return Err(invalid());
-    }
-    Ok(AeadKey::from_bytes(*key))
+    let file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| invalid())?;
+    grdr_server_config::outbox_key::read_outbox_key(file).map_err(|_| invalid())
 }
 
 pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {

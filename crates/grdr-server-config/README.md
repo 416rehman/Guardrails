@@ -8,7 +8,8 @@ It also holds the data-directory layout (`state_layout`): every file and
 directory an embedded server keeps, and where a cluster keeps it. The server
 opens its files by these names and `grdr server migrate` moves them by the
 same list, so a new kind of state is declared once. `outbox_keystore` names
-where export secrets live in the OS keystore, for the same reason. A cluster server refuses
+where export secrets live in the OS keystore, `outbox_key` reads the shared outbox key
+file and `outbox_sink` names the signed-webhook sink, for the same reason. A cluster server refuses
 a database an embedded import has not finished (`GRDR-STORE-0004`).
 
 The boot file holds paths to credentials. Keep credential values in protected

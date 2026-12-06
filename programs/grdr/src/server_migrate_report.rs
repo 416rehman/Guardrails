@@ -19,6 +19,17 @@ pub struct MigrationReport {
     /// delivery key, so receivers that pin the embedded server's key must add this one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_signing: Option<DeliverySigningReport>,
+    /// Organisations whose moved egress settings let destinations reach internal ranges, which
+    /// were chosen for the embedded host's network, for the operator to review.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub internal_egress: Vec<InternalEgressReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InternalEgressReport {
+    pub organisation: String,
+    /// `allowed_internal_ranges`, as CIDR.
+    pub ranges: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -78,6 +89,17 @@ fn print_human(report: &MigrationReport) {
         println!(
             "Signed webhooks are signed with {key} from now on; receivers that pin the embedded server's key must trust it: {}.",
             signing.destinations.join(", ")
+        );
+    }
+    if !report.internal_egress.is_empty() {
+        let orgs: Vec<String> = report
+            .internal_egress
+            .iter()
+            .map(|egress| format!("{} ({})", egress.organisation, egress.ranges.join(", ")))
+            .collect();
+        println!(
+            "Export destinations may reach these internal ranges, chosen for the embedded server's network; check they do not cover the cluster's own services (PostgreSQL, NATS, OpenBao, cloud metadata): {}.",
+            orgs.join("; ")
         );
     }
 }

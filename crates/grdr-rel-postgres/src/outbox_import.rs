@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use grdr_model::CodedError;
 use grdr_ports::{
-    InvalidOutboxRow, OutboxDeadLetterRow, OutboxDeliverySigner, OutboxDestinationRow,
-    OutboxImportPort, OutboxSnapshot, SingleCtx, dead_letter_destination,
+    InvalidOutboxRow, OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDeliverySigner,
+    OutboxDestinationRow, OutboxImportPort, OutboxSnapshot, SingleCtx, dead_letter_destination,
 };
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -209,11 +209,16 @@ impl OutboxImportPort for SealedOutboxImport {
         count.parse().map_err(|_| protected_data_error())
     }
 
-    fn delivery_signer(&self) -> Result<OutboxDeliverySigner, CodedError> {
-        let signer = self.store.outbox_delivery_signer(&self.seal)?;
-        Ok(OutboxDeliverySigner {
-            key_id: signer.key_id().to_owned(),
-            public_key_b64: signer.public_key_b64(),
+    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
+        let sealed = self
+            .store
+            .outbox_signing_seed(&self.seal.seal_new_signer()?)?;
+        Ok(match self.seal.open_signer(&sealed) {
+            Ok(signer) => OutboxDeliveryKey::Opened(OutboxDeliverySigner {
+                key_id: signer.key_id().to_owned(),
+                public_key_b64: signer.public_key_b64(),
+            }),
+            Err(_) => OutboxDeliveryKey::SealedByAnotherKey,
         })
     }
 }

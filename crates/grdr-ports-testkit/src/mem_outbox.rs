@@ -6,7 +6,9 @@ use std::sync::Mutex;
 
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::{OrgId, OutboxDeliverySigner, OutboxImportPort, OutboxSnapshot, SingleCtx};
+use grdr_ports::{
+    OrgId, OutboxDeliveryKey, OutboxDeliverySigner, OutboxImportPort, OutboxSnapshot, SingleCtx,
+};
 
 const DEFAULT_KEY_LABEL: &str = "memory";
 
@@ -69,20 +71,16 @@ impl OutboxImportPort for MemoryOutboxImport {
         Ok(self.export_outbox(ctx)?.row_count())
     }
 
-    fn delivery_signer(&self) -> Result<OutboxDeliverySigner, CodedError> {
+    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
         let mut held = self.delivery_key_label.lock().map_err(|_| poisoned())?;
         let label = held.get_or_insert_with(|| self.key_label.clone());
         if *label != self.key_label {
-            return Err(CodedError::new(
-                CODE_STORE_IO,
-                "The outbox key does not open the delivery signing key.",
-                "Use the outbox key the outbox was created with.",
-            ));
+            return Ok(OutboxDeliveryKey::SealedByAnotherKey);
         }
-        Ok(OutboxDeliverySigner {
+        Ok(OutboxDeliveryKey::Opened(OutboxDeliverySigner {
             key_id: format!("{label}-delivery"),
             public_key_b64: format!("{label}-public"),
-        })
+        }))
     }
 }
 
