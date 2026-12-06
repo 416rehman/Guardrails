@@ -3,14 +3,14 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{WebPkiServerVerifier, verify_server_cert_signed_by_trust_anchor};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, RootCertStore,
@@ -34,6 +34,15 @@ const OID_ECDSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04
 const OID_RSASSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
 const OID_SHA384_DIGEST: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
 const OID_SHA512_DIGEST: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+
+static BUNDLED_ROOT_ANCHORS: LazyLock<Result<Vec<TrustAnchor<'static>>, String>> =
+    LazyLock::new(|| {
+        let mut store = RootCertStore::empty();
+        for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+            store.add(cert.clone()).map_err(|e| e.to_string())?;
+        }
+        Ok(store.roots)
+    });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TlsVerificationPolicy {
@@ -429,7 +438,7 @@ pub(crate) fn validate_ca_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>,
     Ok(out)
 }
 
-fn load_root_store(ca_cert_pem: Option<&str>) -> Result<RootCertStore, CodedError> {
+pub(crate) fn load_root_store(ca_cert_pem: Option<&str>) -> Result<RootCertStore, CodedError> {
     let mut store = RootCertStore::empty();
     if let Some(pem) = ca_cert_pem {
         let certs = validate_ca_pem(pem)?;
@@ -445,15 +454,14 @@ fn load_root_store(ca_cert_pem: Option<&str>) -> Result<RootCertStore, CodedErro
         return Ok(store);
     }
 
-    for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-        store.add(cert.clone()).map_err(|e| {
-            CodedError::new(
-                CODE_PG_CONFIG,
-                format!("Failed loading built-in PostgreSQL CA certificate: {e}"),
-                "Verify built-in CA certificate store.",
-            )
-        })?;
-    }
+    let bundled = BUNDLED_ROOT_ANCHORS.as_ref().map_err(|e| {
+        CodedError::new(
+            CODE_PG_CONFIG,
+            format!("Failed loading built-in PostgreSQL CA certificate: {e}"),
+            "Verify built-in CA certificate store.",
+        )
+    })?;
+    store.extend(bundled.iter().cloned());
     let native = rustls_native_certs::load_native_certs();
     let (_native_added, _native_ignored) = store.add_parsable_certificates(native.certs);
     if store.is_empty() {

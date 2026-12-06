@@ -13,7 +13,6 @@ use super::{CompatEntry, CompatMatrix, ProtocolCapability, SemVer, VersionRange}
 
 pub const EMBEDDED_SUPPORT_TOML: &str = include_str!("../../../contracts/support.toml");
 const EXPECTED_SUPPORT_SCHEMA: &str = "grdr.support.v1alpha1";
-pub(crate) const CANONICAL_PROFILES: [&str; 3] = ["embedded", "ha", "distributed"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleasePolicy {
@@ -467,24 +466,15 @@ fn req_field<T>(opt: Option<T>, name: &str) -> Result<T, CompatError> {
 fn profile_tls(
     profiles: BTreeMap<String, Option<bool>>,
 ) -> Result<BTreeMap<String, bool>, CompatError> {
-    if let Some(unknown) = profiles
-        .keys()
-        .find(|name| !CANONICAL_PROFILES.contains(&name.as_str()))
-    {
-        return Err(CompatError::InvalidSupportContract(format!(
-            "unknown profile `[profiles.{unknown}]`; profiles are {}",
-            CANONICAL_PROFILES.join(", ")
-        )));
-    }
-    CANONICAL_PROFILES
-        .iter()
-        .map(|&profile| {
-            let required = profiles.get(profile).copied().flatten().ok_or_else(|| {
+    profiles
+        .into_iter()
+        .map(|(profile, required)| {
+            let required = required.ok_or_else(|| {
                 CompatError::InvalidSupportContract(format!(
                     "missing required field `profiles.{profile}.require_verified_tls`"
                 ))
             })?;
-            Ok((profile.to_owned(), required))
+            Ok((profile, required))
         })
         .collect()
 }

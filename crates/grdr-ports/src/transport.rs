@@ -52,7 +52,10 @@ impl BackendTransportPolicy {
         required: impl FnOnce(&SupportContract) -> Result<bool, CompatError>,
     ) -> Result<Self, CodedError> {
         let required = load_embedded_support_contract()
-            .and_then(|contract| required(&contract))
+            .and_then(|contract| {
+                validate_contract_profiles(&contract)?;
+                required(&contract)
+            })
             .map_err(|err| {
                 CodedError::new(
                     CODE_BACKEND_TLS,
@@ -98,6 +101,25 @@ impl BackendTransportPolicy {
     }
 }
 
+/// Verifies that the support contract's `[profiles.*]` keys match `ProfileKind` exactly.
+pub fn validate_contract_profiles(contract: &SupportContract) -> Result<(), CompatError> {
+    if let Some(unknown) = contract
+        .profile_tls
+        .keys()
+        .find(|name| !ProfileKind::ALL.iter().any(|p| p.as_str() == name.as_str()))
+    {
+        let known: Vec<&str> = ProfileKind::ALL.iter().map(|p| p.as_str()).collect();
+        return Err(CompatError::InvalidSupportContract(format!(
+            "unknown profile `[profiles.{unknown}]`; profiles are {}",
+            known.join(", ")
+        )));
+    }
+    for profile in ProfileKind::ALL {
+        let _ = contract.requires_verified_tls(profile.as_str())?;
+    }
+    Ok(())
+}
+
 /// Classifies an S3 endpoint URL: only `https://` verifies the peer.
 pub fn s3_endpoint_verification(endpoint: &str) -> PeerVerification {
     let scheme = endpoint.trim().split_once("://").map(|(scheme, _)| scheme);
@@ -110,6 +132,8 @@ pub fn s3_endpoint_verification(endpoint: &str) -> PeerVerification {
 
 #[cfg(test)]
 mod tests {
+    use grdr_compat::{CODE_COMPAT_INVALID_CONTRACT, EMBEDDED_SUPPORT_TOML, parse_support_toml};
+
     use super::*;
 
     #[test]
@@ -128,23 +152,51 @@ mod tests {
 
     #[test]
     fn support_contract_declares_exactly_the_profile_kinds() {
-        let all = [
-            ProfileKind::Embedded,
-            ProfileKind::Ha,
-            ProfileKind::Distributed,
-        ];
-        // A new variant fails to compile here until it joins `all` above.
-        for profile in all {
+        // A new variant fails to compile here until it joins `ProfileKind::ALL`.
+        for profile in ProfileKind::ALL {
             match profile {
                 ProfileKind::Embedded | ProfileKind::Ha | ProfileKind::Distributed => {}
             }
             assert_eq!(ProfileKind::parse(profile.as_str()).unwrap(), profile);
         }
         let contract = load_embedded_support_contract().unwrap();
+        validate_contract_profiles(&contract).unwrap();
         let declared: Vec<&str> = contract.profile_tls.keys().map(String::as_str).collect();
-        let mut kinds: Vec<&str> = all.iter().map(|profile| profile.as_str()).collect();
+        let mut kinds: Vec<&str> = ProfileKind::ALL
+            .iter()
+            .map(|profile| profile.as_str())
+            .collect();
         kinds.sort_unstable();
         assert_eq!(declared, kinds);
+    }
+
+    #[test]
+    fn contract_profile_validation_rejects_unknown_and_missing_profiles() {
+        for extra in [
+            "[profiles.hah]\nrequire_verified_tls = true\n",
+            "[profiles.HA]\nrequire_verified_tls = true\n",
+        ] {
+            let raw = format!("{EMBEDDED_SUPPORT_TOML}\n{extra}");
+            let contract = parse_support_toml(&raw).unwrap();
+            assert_eq!(
+                validate_contract_profiles(&contract)
+                    .expect_err("unknown profile must fail")
+                    .code(),
+                CODE_COMPAT_INVALID_CONTRACT
+            );
+        }
+
+        let omitted_dist = EMBEDDED_SUPPORT_TOML
+            .replace("[profiles.distributed]\nrequire_verified_tls = true", "")
+            .replace("[profiles.distributed]\r\nrequire_verified_tls = true", "");
+        assert_ne!(omitted_dist, EMBEDDED_SUPPORT_TOML);
+        let contract = parse_support_toml(&omitted_dist).unwrap();
+        assert_eq!(
+            validate_contract_profiles(&contract)
+                .expect_err("missing profile must fail")
+                .code(),
+            CODE_COMPAT_INVALID_CONTRACT
+        );
     }
 
     #[test]

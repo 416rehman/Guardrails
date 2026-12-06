@@ -468,14 +468,11 @@ fn support_toml_profile_tls_parsing_fails_closed() {
         CODE_COMPAT_INVALID_CONTRACT
     );
 
-    let unknown_profile =
-        format!("{EMBEDDED_SUPPORT_TOML}\n[profiles.hah]\nrequire_verified_tls = true\n");
-    assert_eq!(
-        parse_support_toml(&unknown_profile)
-            .expect_err("unknown [profiles.*] section must fail")
-            .code(),
-        CODE_COMPAT_INVALID_CONTRACT
-    );
+    let custom_profile =
+        format!("{EMBEDDED_SUPPORT_TOML}\n[profiles.custom]\nrequire_verified_tls = true\n");
+    let custom = parse_support_toml(&custom_profile)
+        .expect("grdr-compat accepts arbitrary [profiles.*] sections with require_verified_tls");
+    assert!(custom.requires_verified_tls("custom").unwrap());
 
     let empty_ha = EMBEDDED_SUPPORT_TOML
         .replace(
@@ -489,16 +486,6 @@ fn support_toml_profile_tls_parsing_fails_closed() {
     assert_eq!(
         parse_support_toml(&empty_ha)
             .expect_err("empty [profiles.ha] section must fail")
-            .code(),
-        CODE_COMPAT_INVALID_CONTRACT
-    );
-
-    let omitted_dist = EMBEDDED_SUPPORT_TOML
-        .replace("[profiles.distributed]\nrequire_verified_tls = true", "")
-        .replace("[profiles.distributed]\r\nrequire_verified_tls = true", "");
-    assert_eq!(
-        parse_support_toml(&omitted_dist)
-            .expect_err("omitted [profiles.distributed] section must fail")
             .code(),
         CODE_COMPAT_INVALID_CONTRACT
     );

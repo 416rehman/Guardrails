@@ -4,12 +4,13 @@
 use grdr_model::CodedError;
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, PeerVerification};
 use grdr_wire::x509_ca::{X509BasicRole, parse_x509_der_meta, parse_x509_sig_parts};
+use rustls::RootCertStore;
 use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::CertificateDer;
+use rustls::pki_types::{CertificateDer, TrustAnchor};
 use serde::Deserialize;
 
 use crate::config::{PostgresConfig, PostgresSslMode, PostgresTransport};
-use crate::tls::validate_ca_pem;
+use crate::tls::{load_root_store, validate_ca_pem};
 
 /// Where the pinned CA roots in `ca_cert_pem` came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -91,13 +92,25 @@ impl PostgresConfig {
     }
 
     fn pins_one_private_ca(&self) -> bool {
-        let Some(pem) = self.ca_cert_pem.as_deref() else {
+        let Some(anchor) = self.single_pinned_root_anchor() else {
             return false;
         };
-        match validate_ca_pem(pem).as_deref() {
-            Ok([ca]) => !webpki_root_certs::TLS_SERVER_ROOT_CERTS.contains(ca) && is_root_ca(ca),
-            _ => false,
+        let Ok(platform_roots) = load_root_store(None) else {
+            return false;
+        };
+        !store_shares_anchor(&platform_roots, &anchor)
+    }
+
+    fn single_pinned_root_anchor(&self) -> Option<TrustAnchor<'static>> {
+        let pem = self.ca_cert_pem.as_deref()?;
+        let certs = validate_ca_pem(pem).ok()?;
+        let [ca] = certs.as_slice() else {
+            return None;
+        };
+        if !is_root_ca(ca) {
+            return None;
         }
+        anchor_for_cert(ca)
     }
 }
 
@@ -125,10 +138,37 @@ fn is_root_ca(cert: &CertificateDer<'_>) -> bool {
 }
 
 fn shares_a_certificate(a_pem: &str, b_pem: &str) -> bool {
-    match (validate_ca_pem(a_pem), validate_ca_pem(b_pem)) {
-        (Ok(a), Ok(b)) => a.iter().any(|cert| b.contains(cert)),
-        _ => false,
+    let (Ok(a), Ok(b)) = (validate_ca_pem(a_pem), validate_ca_pem(b_pem)) else {
+        return false;
+    };
+    if a.iter().any(|cert| b.contains(cert)) {
+        return true;
     }
+    let a_roots = parsable_anchors(&a);
+    let b_roots = parsable_anchors(&b);
+    a_roots
+        .roots
+        .iter()
+        .any(|anchor| store_shares_anchor(&b_roots, anchor))
+}
+
+fn anchor_for_cert(cert: &CertificateDer<'_>) -> Option<TrustAnchor<'static>> {
+    let mut store = RootCertStore::empty();
+    store.add(cert.clone()).ok()?;
+    store.roots.into_iter().next()
+}
+
+fn parsable_anchors(certs: &[CertificateDer<'static>]) -> RootCertStore {
+    let mut store = RootCertStore::empty();
+    let _ = store.add_parsable_certificates(certs.iter().cloned());
+    store
+}
+
+fn store_shares_anchor(store: &RootCertStore, candidate: &TrustAnchor<'_>) -> bool {
+    store.roots.iter().any(|anchor| {
+        anchor.subject == candidate.subject
+            && anchor.subject_public_key_info == candidate.subject_public_key_info
+    })
 }
 
 #[cfg(test)]
@@ -175,6 +215,13 @@ mod tests {
                 .signed_by(&key, &issuer)
                 .unwrap()
                 .pem()
+        }
+
+        fn reissue_self(&self, serial: u64) -> (Vec<u8>, String) {
+            let mut params = self.params.clone();
+            params.serial_number = Some(rcgen::SerialNumber::from(serial));
+            let cert = params.self_signed(&self.key).unwrap();
+            (cert.der().to_vec(), cert.pem())
         }
     }
 
@@ -326,6 +373,72 @@ mod tests {
     }
 
     #[test]
+    fn verify_ca_refuses_reissued_same_key_deployment_ca() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-pg-reissued-deploy-ca-{}-{}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (reissued_der, reissued_pem) = PRIVATE_CA.reissue_self(9001);
+        assert_ne!(reissued_der, PRIVATE_CA.der);
+
+        let pinned = dir.join("pinned.pem");
+        std::fs::write(&pinned, &PRIVATE_CA.pem).unwrap();
+        let pinned_dsn = format!("{}&sslrootcert={}", dsn("verify-ca"), pinned.display());
+        let required = BackendTransportPolicy::RequireVerifiedTls;
+        let err = PostgresConfig::parse_dsn_for_policy(&pinned_dsn, required, Some(&reissued_pem))
+            .unwrap_err();
+        assert_eq!(err.code, CODE_BACKEND_TLS);
+
+        let pinned_reissued = dir.join("pinned-reissued.pem");
+        std::fs::write(&pinned_reissued, &reissued_pem).unwrap();
+        let reissued_dsn = format!(
+            "{}&sslrootcert={}",
+            dsn("verify-ca"),
+            pinned_reissued.display()
+        );
+        let err =
+            PostgresConfig::parse_dsn_for_policy(&reissued_dsn, required, Some(&PRIVATE_CA.pem))
+                .unwrap_err();
+        assert_eq!(err.code, CODE_BACKEND_TLS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_ca_refuses_reissued_public_or_platform_root_ca() {
+        let (reissued_der, reissued_pem) = PRIVATE_CA.reissue_self(9002);
+        assert_ne!(reissued_der, PRIVATE_CA.der);
+
+        let mut platform_store = RootCertStore::empty();
+        platform_store
+            .add(CertificateDer::from(PRIVATE_CA.der.clone()))
+            .unwrap();
+        let cfg = PostgresConfig::parse_dsn(&dsn("verify-ca"))
+            .unwrap()
+            .with_ca_cert_pem(reissued_pem);
+        let anchor = cfg.single_pinned_root_anchor().unwrap();
+        assert!(!store_shares_anchor(&RootCertStore::empty(), &anchor));
+        assert!(store_shares_anchor(&platform_store, &anchor));
+
+        // A real WebPKI root's private key is unavailable here, so a genuine self-signed
+        // re-issue cannot pass `is_root_ca`. Verify `(subject, spki)` matching directly
+        // against the real `load_root_store(None)` anchor set with a distinct DER wrapper.
+        let bundled = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .first()
+            .expect("bundled WebPKI roots are non-empty");
+        let bundled_anchor = anchor_for_cert(bundled).unwrap();
+        let reissued_bundled_der = cert_with_subject_and_spki(
+            bundled_anchor.subject.as_ref(),
+            bundled_anchor.subject_public_key_info.as_ref(),
+        );
+        assert_ne!(reissued_bundled_der.as_slice(), bundled.as_ref());
+        let reissued_anchor = anchor_for_cert(&CertificateDer::from(reissued_bundled_der)).unwrap();
+        let live_platform = load_root_store(None).unwrap();
+        assert!(store_shares_anchor(&live_platform, &reissued_anchor));
+    }
+
+    #[test]
     fn adapter_default_policy_keeps_dsn_behaviour() {
         for mode in ["disable", "prefer", "require", "verify-ca", "verify-full"] {
             assert!(
@@ -355,5 +468,54 @@ mod tests {
 -----END CERTIFICATE-----
 "
         )
+    }
+
+    fn der_tlv(tag: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(payload.len().saturating_add(4));
+        out.push(tag);
+        if payload.len() < 128 {
+            out.push(u8::try_from(payload.len()).unwrap_or(0));
+        } else {
+            let len_bytes = payload.len().to_be_bytes();
+            let first_nz = len_bytes
+                .iter()
+                .position(|&b| b != 0)
+                .unwrap_or(len_bytes.len());
+            let slice = len_bytes.get(first_nz..).unwrap_or(&[]);
+            out.push(0x80 | u8::try_from(slice.len()).unwrap_or(0));
+            out.extend_from_slice(slice);
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn cert_with_subject_and_spki(subject_inner: &[u8], spki_inner: &[u8]) -> Vec<u8> {
+        let version = der_tlv(0xa0, &[0x02, 0x01, 0x02]);
+        let serial = der_tlv(0x02, &[0x7f, 0x01, 0x02]);
+        let sig_alg = der_tlv(
+            0x30,
+            &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02],
+        );
+        let name = der_tlv(0x30, subject_inner);
+        let validity = der_tlv(
+            0x30,
+            &[
+                0x17, 0x0d, b'2', b'6', b'0', b'1', b'0', b'1', b'0', b'0', b'0', b'0', b'0', b'0',
+                b'Z', 0x17, 0x0d, b'3', b'6', b'0', b'1', b'0', b'1', b'0', b'0', b'0', b'0', b'0',
+                b'0', b'Z',
+            ],
+        );
+        let spki = der_tlv(0x30, spki_inner);
+        let mut tbs_inner = Vec::new();
+        for part in [&version, &serial, &sig_alg, &name, &validity, &name, &spki] {
+            tbs_inner.extend_from_slice(part);
+        }
+        let tbs = der_tlv(0x30, &tbs_inner);
+        let sig = der_tlv(0x03, &[0x00, 0x01, 0x02]);
+        let mut cert_inner = Vec::new();
+        cert_inner.extend_from_slice(&tbs);
+        cert_inner.extend_from_slice(&sig_alg);
+        cert_inner.extend_from_slice(&sig);
+        der_tlv(0x30, &cert_inner)
     }
 }
