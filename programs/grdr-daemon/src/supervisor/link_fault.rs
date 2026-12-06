@@ -24,6 +24,8 @@ pub(crate) enum LinkFault {
     Exited(ExitStatus),
     /// Supervision stopped the child for crossing the named memory rung.
     MemoryLimit(&'static str),
+    /// Repeated bundle or trust-key syncs failed on this child, so supervision restarts it.
+    BundleSyncFailed,
     /// Supervision closed the link to stop or replace the child.
     Closed,
 }
@@ -35,6 +37,7 @@ impl LinkFault {
             Self::Unresponsive => return CHILD_UNRESPONSIVE.to_string(),
             Self::Exited(status) => return format!("{}-exited:{status}", role.label()),
             Self::MemoryLimit(rung) => return rung.to_string(),
+            Self::BundleSyncFailed => "bundle-sync-failed",
             Self::SendFailed => "pipe-send-failed",
             Self::ReplyFailed => "reply-timeout-or-eof",
             Self::StreamDesync => "stream-desync",

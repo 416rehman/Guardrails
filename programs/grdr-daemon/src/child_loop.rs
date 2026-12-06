@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
@@ -19,7 +20,9 @@ use jiff::Timestamp;
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
+use crate::supervisor::bundle_delivery::ResendAction;
 use crate::supervisor::child_link::ChildLink;
+use crate::supervisor::link_fault::LinkFault;
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
 
 pub(crate) mod pinned_binary;
@@ -152,44 +155,58 @@ fn supervise_engine_slot(
         return;
     };
     let mut respawn_needed = false;
-    let mut owed_bundle = None;
+    let mut resend_action = ResendAction::None;
+    let mut owed_engine_epoch = None;
+    let mut failed_child = None;
     if let Some(child) = slot.child.as_mut() {
-        if child.heartbeat_tick(hb_seq, mono, epoch, now) {
-            owed_bundle = child.owes_bundle(epoch).then(|| child.acked_epoch());
-        } else {
+        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
             let reason = child
                 .unhealthy_reason
                 .clone()
                 .unwrap_or_else(|| "child-unresponsive".to_string());
-            let transition = child.record_crash_event(now, active_digests);
-            let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
-            slot.last_ladder_rung = transition.to;
-            if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
-                slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+            failed_child = slot.child.take().map(|c| (reason, c));
+        } else {
+            resend_action = child.resend_action(epoch, Instant::now());
+            owed_engine_epoch = child.acked_epoch();
+            if resend_action == ResendAction::Escalate {
+                let fault = LinkFault::BundleSyncFailed;
+                let reason = fault.reason(child.role);
+                child.unhealthy_reason = Some(reason.clone());
+                child.link().close(fault);
+                child.kill_and_wait();
+                failed_child = slot.child.take().map(|c| (reason, c));
             }
-            if let Ok(mut data) = state.inner.lock() {
-                if !data.lifecycle.is_recovery() {
-                    data.degraded_reason = reason;
-                }
-                for rule_id in fail_closed_ids {
-                    data.forced_deny_rule_ids.insert(rule_id);
-                }
-            }
-            slot.child = None;
-            respawn_needed = !matches!(
-                transition.action,
-                LadderAction::StopServiceSuppressed { .. }
-            );
         }
     } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
         respawn_needed = true;
     }
 
-    if let Some(engine_epoch) = owed_bundle {
+    if let Some((reason, mut child)) = failed_child {
+        let transition = child.record_crash_event(now, active_digests);
+        let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
+        slot.last_ladder_rung = transition.to;
+        if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
+            slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+        }
+        if let Ok(mut data) = state.inner.lock() {
+            if !data.lifecycle.is_recovery() {
+                data.degraded_reason = reason;
+            }
+            for rule_id in fail_closed_ids {
+                data.forced_deny_rule_ids.insert(rule_id);
+            }
+        }
+        respawn_needed = !matches!(
+            transition.action,
+            LadderAction::StopServiceSuppressed { .. }
+        );
+    }
+
+    if resend_action == ResendAction::SendNow {
         drop(slot);
         if state.resend_bundle_in_background() {
             tracing::warn!(
-                engine_epoch = ?engine_epoch,
+                engine_epoch = ?owed_engine_epoch,
                 daemon_epoch = epoch,
                 "engine missed a policy change; sending the bundle again"
             );

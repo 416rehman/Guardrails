@@ -55,6 +55,8 @@ struct FakeEngine {
     bundle_epochs: Receiver<u64>,
     /// How many grants each bundle carried, in the order the bundles arrived.
     bundle_grants: Receiver<usize>,
+    refuse_commands: Arc<AtomicBool>,
+    events: Receiver<String>,
 }
 
 fn budget(frame_io: Duration) -> LinkBudget {
@@ -75,6 +77,14 @@ fn pipe_stream(
     ProtoIpcStream::with_timeouts(DuplexPipe::new(reader, writer), timeout, timeout)
 }
 
+struct FakeEngineChannels {
+    release: Receiver<()>,
+    bundles: mpsc::Sender<u64>,
+    grants: mpsc::Sender<usize>,
+    events: mpsc::Sender<String>,
+    refuse_commands: Arc<AtomicBool>,
+}
+
 /// Opens a daemon channel to an in-process child of `role` that follows `behaviour`.
 fn connect_fake(
     role: ChildRole,
@@ -86,14 +96,21 @@ fn connect_fake(
     let (release, release_rx) = sync_channel::<()>(1);
     let (bundle_tx, bundle_epochs) = mpsc::channel::<u64>();
     let (grants_tx, bundle_grants) = mpsc::channel::<usize>();
+    let (events_tx, events) = mpsc::channel::<String>();
+    let refuse_commands = Arc::new(AtomicBool::new(false));
+    let hooks = FakeEngineChannels {
+        release: release_rx,
+        bundles: bundle_tx,
+        grants: grants_tx,
+        events: events_tx,
+        refuse_commands: Arc::clone(&refuse_commands),
+    };
     let thread = std::thread::spawn(move || {
         run_fake_engine(
             role,
             pipe_stream(engine_r, engine_w, Duration::from_secs(30)),
             behaviour,
-            &release_rx,
-            &bundle_tx,
-            &grants_tx,
+            hooks,
         );
     });
     let channel = open_child_channel(role, pipe_stream(daemon_r, daemon_w, daemon_timeout))
@@ -105,6 +122,8 @@ fn connect_fake(
             release,
             bundle_epochs,
             bundle_grants,
+            refuse_commands,
+            events,
         },
     )
 }
@@ -120,9 +139,7 @@ fn run_fake_engine(
     role: ChildRole,
     stream: PipeStream,
     behaviour: EngineBehaviour,
-    release: &Receiver<()>,
-    bundles: &mpsc::Sender<u64>,
-    grants: &mpsc::Sender<usize>,
+    hooks: FakeEngineChannels,
 ) {
     let policy = ServerIdentityPolicy {
         profile: Profile::Inherited,
@@ -152,7 +169,7 @@ fn run_fake_engine(
         | EngineBehaviour::RefusesCommands
         | EngineBehaviour::SpendsGrants { .. } => true,
         EngineBehaviour::StallOnForward | EngineBehaviour::Frozen => {
-            let _ = release.recv_timeout(Duration::from_secs(20));
+            let _ = hooks.release.recv_timeout(Duration::from_secs(20));
             false
         }
     };
@@ -169,7 +186,7 @@ fn run_fake_engine(
     );
     while let Ok(frame) = chan.recv_frame() {
         if matches!(behaviour, EngineBehaviour::Frozen) {
-            let _ = release.recv_timeout(Duration::from_secs(20));
+            let _ = hooks.release.recv_timeout(Duration::from_secs(20));
             return;
         }
         let reply = match frame.payload {
@@ -187,8 +204,9 @@ fn run_fake_engine(
                 ) {
                     own_epoch = Some(bundle.epoch);
                 }
-                let _ = bundles.send(bundle.epoch);
-                let _ = grants.send(bundle.grant_blobs.len());
+                let _ = hooks.bundles.send(bundle.epoch);
+                let _ = hooks.grants.send(bundle.grant_blobs.len());
+                let _ = hooks.events.send(format!("bundle:{}", bundle.epoch));
                 continue;
             }
             Some(WirePayload::EngineForward(fwd)) => {
@@ -196,7 +214,7 @@ fn run_fake_engine(
                     return;
                 }
                 if std::mem::take(&mut hold_next) {
-                    let _ = release.recv_timeout(Duration::from_secs(20));
+                    let _ = hooks.release.recv_timeout(Duration::from_secs(20));
                 }
                 let decided = match behaviour {
                     EngineBehaviour::SpendsGrants { rule_id } => EngineResultFrame {
@@ -224,12 +242,25 @@ fn run_fake_engine(
                 })
             }
             Some(WirePayload::LocalRequest(req)) => {
-                WirePayload::LocalResponse(LocalResponseFrame {
-                    request_id: req.request_id,
-                    ok: !matches!(
+                let refused = hooks.refuse_commands.load(Ordering::Acquire)
+                    || matches!(
                         behaviour,
                         EngineBehaviour::RefusesCommands | EngineBehaviour::SpendsGrants { .. }
-                    ),
+                    );
+                let _ = hooks.events.send(format!(
+                    "ctl:{}:{}",
+                    req.argument,
+                    if refused { "err" } else { "ok" }
+                ));
+                let payload = if !refused && req.argument == "snapshot_export" {
+                    b"{}".to_vec()
+                } else {
+                    Vec::new()
+                };
+                WirePayload::LocalResponse(LocalResponseFrame {
+                    request_id: req.request_id,
+                    ok: !refused,
+                    payload,
                     ..LocalResponseFrame::default()
                 })
             }
@@ -1748,6 +1779,311 @@ fn a_decision_that_spends_a_grant_is_answered_when_the_engine_misses_the_spend()
     );
     assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
     assert_eq!(engine_pid(&state), Some(pid), "the engine must not restart");
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn persisted_snapshot_hwm_epoch(data_dir: &std::path::Path) -> Option<u64> {
+    let raw = std::fs::read_to_string(data_dir.join("engine-snapshot-hwm.sig")).ok()?;
+    let decoded: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    decoded.get("epoch")?.as_u64()
+}
+
+#[test]
+fn a_bundle_timed_out_waiting_for_its_write_exports_its_snapshot_once_written() {
+    let (base, state) = test_state("timeout-export");
+    let older = state.inner.lock().expect("state").epoch;
+    let budget = LinkBudget {
+        pending_max: 1,
+        required_max: 1,
+        ..budget(Duration::from_millis(100))
+    };
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: true,
+        },
+        Duration::from_secs(30),
+    );
+    let child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Engine, &base),
+        idle_child_process(),
+        channel,
+        budget,
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    state.engine.lock().expect("slot").child = Some(child);
+    let held = hold_a_decision(&link, older);
+
+    let err = state
+        .recompile_floor(None)
+        .expect_err("bundle waiting behind held decision must return pending");
+    assert!(err.starts_with(ENGINE_UPDATE_PENDING), "{err}");
+    assert!(err.contains("reply-wait-timeout"), "{err}");
+    assert!(engine_owes_bundle(&state));
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    let _ = engine.release.try_send(());
+    held.join().expect("held");
+    let current = state.inner.lock().expect("state").epoch;
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+    let started = Instant::now();
+    while link.pending() > 0 {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let data_dir = state.inner.lock().expect("state").data_dir.clone();
+    assert_ne!(
+        persisted_snapshot_hwm_epoch(&data_dir),
+        Some(current),
+        "snapshot was not exported when the caller timed out"
+    );
+    assert!(
+        engine_owes_bundle(&state),
+        "export must remain owed after the queued write settles"
+    );
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    supervise_children(&state, &SystemClock::new(), 1);
+    state.finish_bundle_resend();
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+    assert!(!engine_owes_bundle(&state));
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+    assert_eq!(persisted_snapshot_hwm_epoch(&data_dir), Some(current));
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_failing_bundle_resend_backs_off_before_retrying() {
+    let (base, state) = test_state("resend-backoff");
+    let budget = LinkBudget {
+        bundle_resend_initial_backoff: Duration::from_secs(2),
+        bundle_resend_max_backoff: Duration::from_secs(8),
+        bundle_resend_max_attempts: 4,
+        ..budget(Duration::from_secs(5))
+    };
+    let (engine, _link, _pid) =
+        install_engine_at_epoch(&state, &base, EngineBehaviour::RefusesCommands, budget);
+
+    let err = state.recompile_floor(None).expect_err("export refused");
+    assert!(err.starts_with(ENGINE_UPDATE_PENDING), "{err}");
+    let current = state.inner.lock().expect("state").epoch;
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+
+    let clock = SystemClock::new();
+    supervise_children(&state, &clock, 1);
+    state.finish_bundle_resend();
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current),
+        "first resend attempt runs immediately"
+    );
+
+    for seq in 2..=5u64 {
+        supervise_children(&state, &clock, seq);
+        state.finish_bundle_resend();
+        assert!(
+            engine.bundle_epochs.try_recv().is_err(),
+            "tick {seq} must respect backoff and avoid resending"
+        );
+    }
+    assert!(engine_owes_bundle(&state));
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn repeated_bundle_sync_failures_escalate_to_an_engine_restart() {
+    let (base, state) = test_state("resend-escalate");
+    let budget = LinkBudget {
+        bundle_resend_initial_backoff: Duration::from_millis(10),
+        bundle_resend_max_backoff: Duration::from_millis(20),
+        bundle_resend_max_attempts: 2,
+        ..budget(Duration::from_secs(5))
+    };
+    let (engine, _link, _pid) =
+        install_engine_at_epoch(&state, &base, EngineBehaviour::RefusesCommands, budget);
+
+    let err = state.recompile_floor(None).expect_err("export refused");
+    assert!(err.starts_with(ENGINE_UPDATE_PENDING), "{err}");
+    let current = state.inner.lock().expect("state").epoch;
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+
+    let clock = SystemClock::new();
+    supervise_children(&state, &clock, 1);
+    state.finish_bundle_resend();
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+    std::thread::sleep(Duration::from_millis(25));
+    supervise_children(&state, &clock, 2);
+    state.finish_bundle_resend();
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+
+    supervise_children(&state, &clock, 3);
+    assert!(
+        state.engine.lock().expect("slot").child.is_none(),
+        "exhausted retries must stop the stuck engine for restart"
+    );
+    assert_eq!(
+        state.inner.lock().expect("state").degraded_reason,
+        "engine-bundle-sync-failed"
+    );
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_failed_trust_key_sync_on_checkin_reports_pending_and_resyncs_before_sending_the_bundle() {
+    use grdr_model::SigningKeypairExt as _;
+    let (base, state) = test_state("checkin-trust-sync");
+    let fleet = grdr_crypto::SigningKeypair::generate().expect("fleet");
+    let response = grdr_crypto::SigningKeypair::generate().expect("response");
+    let now = jiff::Timestamp::now();
+    let cert = grdr_wire::fleet_response::ResponseKeyCertificate::issue(
+        &fleet,
+        "dep-test",
+        "dep-test",
+        &response,
+        now.as_second().saturating_sub(3_600),
+        now.as_second().saturating_add(3_600),
+    )
+    .expect("cert")
+    .to_header_b64()
+    .expect("cert b64");
+    {
+        let mut guard = state.inner.lock().expect("state");
+        guard.trusted_keys = vec![fleet.public_info()];
+        crate::pinned_keys::apply_pins(&mut guard, Vec::new());
+    }
+    let older = state.inner.lock().expect("state").epoch;
+    let (engine, _link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+    engine.refuse_commands.store(true, Ordering::Release);
+
+    let (bytes, sig) = {
+        use grdr_model::SigningKeypairExt as _;
+        let guard = state.inner.lock().expect("state");
+        let mut pack = grdr_model::PolicyPack {
+            id: "pack.fleet".to_owned(),
+            name: "Fleet".to_owned(),
+            description: "signed".to_owned(),
+            version: "1.0.0".to_owned(),
+            channel: "test".to_owned(),
+            rules: Vec::new(),
+            key_id: None,
+            signature: None,
+        };
+        fleet.sign_pack(&mut pack).expect("sign pack");
+        let reply = grdr_model::DeviceCheckinResponse {
+            device: grdr_model::Device {
+                id: guard.device_id.clone(),
+                hostname: guard.hostname.clone(),
+                os: "linux".to_owned(),
+                arch: "x86_64".to_owned(),
+                install_profile: grdr_model::InstallProfile::User,
+                daemon_version: "0.1.0".to_owned(),
+                online: true,
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                last_seen: now,
+                public_key: None,
+                last_refusal: None,
+            },
+            packs: vec![pack],
+            grants: Vec::new(),
+            kill_switch: grdr_model::KillSwitchState::Inactive,
+            server_time: now,
+            trusted_keys: vec![fleet.public_info()],
+            tls_pins: Vec::new(),
+        };
+        let bytes = serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply))
+            .expect("json");
+        let sig = grdr_wire::checkin_reply::sign_checkin_reply(&response, &bytes);
+        (bytes, sig)
+    };
+
+    let err = crate::uplink::apply_checkin_reply(
+        &state,
+        "https://fleet.example.test",
+        &bytes,
+        &sig,
+        &cert,
+    )
+    .expect_err("failed trust_keys_sync must report pending");
+    assert!(err.starts_with(ENGINE_UPDATE_PENDING), "{err}");
+    assert!(
+        engine.bundle_epochs.try_recv().is_err(),
+        "bundle signed by new keys must not be sent before trust_keys_sync succeeds"
+    );
+    assert!(engine_owes_bundle(&state));
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    engine.refuse_commands.store(false, Ordering::Release);
+    supervise_children(&state, &SystemClock::new(), 1);
+    state.finish_bundle_resend();
+    let current = state.inner.lock().expect("state").epoch;
+    assert!(current > older);
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+    assert!(!engine_owes_bundle(&state));
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    let mut observed = Vec::new();
+    while let Ok(ev) = engine.events.try_recv() {
+        observed.push(ev);
+    }
+    assert_eq!(
+        observed,
+        vec![
+            "ctl:trust_keys_sync:err".to_owned(),
+            "ctl:trust_keys_sync:ok".to_owned(),
+            format!("bundle:{current}"),
+            "ctl:snapshot_export:ok".to_owned(),
+        ]
+    );
 
     state.engine.lock().expect("slot").child = None;
     engine.thread.join().expect("engine thread");

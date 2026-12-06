@@ -2,15 +2,17 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Pushing the policy bundle to the running engine and keeping the snapshot it exports.
+//! Pushing the policy bundle (and updated trust keys) to the running engine and saving its
+//! exported snapshot.
 
 use std::sync::{MutexGuard, PoisonError, TryLockError};
+use std::time::Instant;
 
 use crate::receipt_audit::build_bundle_frame;
 use crate::state::DaemonState;
 
-/// The code for a change the daemon saved that the engine has not confirmed: the bundle was not
-/// written, or the engine did not export its snapshot after it.
+/// The code for a change the daemon saved that the engine has not confirmed: trust keys or the
+/// bundle were not delivered, or the engine did not export its snapshot after it.
 pub(crate) const ENGINE_UPDATE_PENDING: &str = "GRDR-DAEM-0017";
 
 /// Proof that the caller holds `bundle_push`, so pushes reach the engine in epoch order.
@@ -31,15 +33,37 @@ impl DaemonState {
         self.push_bundle_in_order(&order)
     }
 
-    /// Sends the current bundle to the running engine and persists the snapshot it exports. The
-    /// change is already saved, so a failure to reach the engine is reported as
-    /// [`ENGINE_UPDATE_PENDING`] and supervision sends the bundle again until the engine has it
-    /// and its snapshot is saved. With no engine running this returns `Ok`: the next engine loads
-    /// the current bundle while it starts, before it decides anything.
+    /// Marks trust keys as owed on the live engine link and pushes keys, bundle, and snapshot in
+    /// order so a failed key sync never sends a bundle signed by keys the engine lacks.
+    pub(crate) fn push_checkin_bundle_in_order(
+        &self,
+        order: &BundleOrder<'_>,
+    ) -> Result<(), String> {
+        if let Some(child) = crate::child_loop::live_link(&self.engine) {
+            child.bundle().record_trust_keys_owed(true);
+        }
+        self.push_bundle_in_order(order)
+    }
+
+    /// Sends any owed trust keys and the current bundle to the running engine and persists the
+    /// snapshot it exports. The change is already saved, so a failure to confirm it is reported as
+    /// [`ENGINE_UPDATE_PENDING`] and supervision retries with bounded backoff until the engine has
+    /// it and its snapshot is saved (or restarts the engine after repeated failures). With no
+    /// engine running this returns `Ok`: the next engine loads the current trust keys and bundle
+    /// while it starts, before it decides anything.
     pub(crate) fn push_bundle_in_order(&self, _order: &BundleOrder<'_>) -> Result<(), String> {
         let Some(child) = crate::child_loop::live_link(&self.engine) else {
             return Ok(());
         };
+        let unconfirmed = |cause: String| {
+            format!(
+                "{ENGINE_UPDATE_PENDING}: change saved, not yet confirmed by the engine: {cause}"
+            )
+        };
+        if child.bundle().needs_trust_keys() {
+            crate::engine_snapshot::sync_child_trust_keys(&child, self).map_err(unconfirmed)?;
+            child.bundle().record_trust_keys_synced();
+        }
         let (bundle, data_dir, state_dir, signing_key, device_id, epoch, dir_trust, in_recovery) = {
             let data = self
                 .inner
@@ -56,18 +80,17 @@ impl DaemonState {
                 data.lifecycle.is_recovery(),
             )
         };
-        let unconfirmed = |cause: String| {
-            format!(
-                "{ENGINE_UPDATE_PENDING}: change saved, not yet confirmed by the engine: {cause}"
-            )
-        };
-        child
-            .send_bundle(bundle)
-            .map_err(|err| unconfirmed(err.to_string()))?;
+        if let Err(err) = child.send_bundle(bundle) {
+            if !in_recovery {
+                child.bundle().record_export_owed();
+            }
+            return Err(unconfirmed(err.to_string()));
+        }
         if in_recovery {
+            child.bundle().record_confirmed();
             return Ok(());
         }
-        crate::engine_snapshot::export_and_persist_child_snapshot(
+        match crate::engine_snapshot::export_and_persist_child_snapshot(
             &child,
             &data_dir,
             &state_dir,
@@ -75,11 +98,16 @@ impl DaemonState {
             &device_id,
             epoch,
             dir_trust,
-        )
-        .map_err(|err| {
-            child.bundle().record_missed();
-            unconfirmed(err)
-        })
+        ) {
+            Ok(()) => {
+                child.bundle().record_confirmed();
+                Ok(())
+            }
+            Err(err) => {
+                child.bundle().record_export_owed();
+                Err(unconfirmed(err))
+            }
+        }
     }
 
     /// Whether a bundle push holds `bundle_push`; until it ends, the engine trailing the daemon's
@@ -89,9 +117,9 @@ impl DaemonState {
         matches!(self.bundle_push.try_lock(), Err(TryLockError::WouldBlock))
     }
 
-    /// Sends the current bundle again on a worker thread, so supervision never waits on the
-    /// engine. Returns whether it started one: none starts while another push or resend is under
-    /// way, since that push either delivers the current bundle or records it as missed.
+    /// Sends the current bundle (and any owed trust keys) again on a worker thread, so supervision
+    /// never waits on the engine. Returns whether it started one: none starts while another push
+    /// or resend is under way.
     pub(crate) fn resend_bundle_in_background(&self) -> bool {
         if self.bundle_push_in_progress() {
             return false;
@@ -113,8 +141,18 @@ impl DaemonState {
         let spawned = std::thread::Builder::new()
             .name("engine-bundle-resend".into())
             .spawn(move || {
-                if let Err(err) = state.push_bundle_to_engine_slot() {
-                    tracing::warn!(error = %err, "engine bundle resend failed; retrying next check");
+                let order = state.bundle_order();
+                if let Some(current) = crate::child_loop::live_link(&state.engine)
+                    && let Err(err) = state.push_bundle_in_order(&order)
+                {
+                    let budget = current.budget();
+                    current.bundle().record_resend_failed(
+                        budget.bundle_resend_initial_backoff,
+                        budget.bundle_resend_max_backoff,
+                        budget.bundle_resend_max_attempts,
+                        Instant::now(),
+                    );
+                    tracing::warn!(error = %err, "engine bundle resend failed; retrying after backoff");
                 }
             });
         match spawned {

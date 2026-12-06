@@ -23,29 +23,10 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 
 use super::bundle_delivery::BundleDelivery;
 use super::link_fault::LinkFault;
+#[cfg(test)]
+use super::link_io::check_reply;
+use super::link_io::{ReplyExpectation, run_io_loop};
 use crate::supervisor::{ChildRole, SupervisorError};
-
-/// The reply a queued frame must receive before the next request may use the channel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReplyExpectation {
-    NoReply,
-    Heartbeat {
-        seq: u64,
-    },
-    EngineResult {
-        request_id: String,
-        attempt_id: String,
-    },
-    LocalResponse {
-        request_id: String,
-    },
-    UplinkEvent {
-        command_id: String,
-    },
-    UpdaterEvent {
-        command_id: String,
-    },
-}
 
 /// What supervision sees when it checks a link.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,10 +61,16 @@ pub(crate) struct LinkBudget {
     pub(crate) required_max: u32,
     /// Flow-control frames skipped while waiting for one reply.
     pub(crate) credit_skip_max: u32,
+    /// Initial delay after a failed background bundle resend before retrying.
+    pub(crate) bundle_resend_initial_backoff: Duration,
+    /// Ceiling on exponential backoff between failed background bundle resends.
+    pub(crate) bundle_resend_max_backoff: Duration,
+    /// Consecutive failed background resends before supervision restarts the engine.
+    pub(crate) bundle_resend_max_attempts: u32,
 }
 
 /// What a queued request gets back: its reply frame, `None` for a frame that expects none.
-type OpResult = Result<Option<WireFrame>, SupervisorError>;
+pub(super) type OpResult = Result<Option<WireFrame>, SupervisorError>;
 
 /// A cloneable handle to a child's I/O thread.
 #[derive(Clone)]
@@ -94,43 +81,43 @@ pub(crate) struct ChildLink {
     shared: Arc<LinkShared>,
 }
 
-enum Queued {
+pub(super) enum Queued {
     Op(Box<LinkOp>),
     /// Wakes the I/O thread so it serves a heartbeat placed in the slot.
     Wake,
 }
 
-struct LinkOp {
-    frame: WireFrame,
-    expect: ReplyExpectation,
-    shed_after: Option<Instant>,
+pub(super) struct LinkOp {
+    pub(super) frame: WireFrame,
+    pub(super) expect: ReplyExpectation,
+    pub(super) shed_after: Option<Instant>,
     /// The number [`BundleDelivery::next_bundle`] gave a bundle frame.
-    bundle: Option<u64>,
-    reply: Option<SyncSender<OpResult>>,
+    pub(super) bundle: Option<u64>,
+    pub(super) reply: Option<SyncSender<OpResult>>,
 }
 
-enum HeartbeatSlot {
+pub(super) enum HeartbeatSlot {
     Empty,
     Waiting(Box<LinkOp>),
     InFlight,
 }
 
-enum LinkPhase {
+pub(super) enum LinkPhase {
     Idle,
     InFlight { since: Instant },
     Faulted(LinkFault),
 }
 
-struct LinkStatus {
-    phase: LinkPhase,
-    acked: Option<HeartbeatFrame>,
+pub(super) struct LinkStatus {
+    pub(super) phase: LinkPhase,
+    pub(super) acked: Option<HeartbeatFrame>,
 }
 
-struct LinkShared {
+pub(super) struct LinkShared {
     status: Mutex<LinkStatus>,
     heartbeat: Mutex<HeartbeatSlot>,
     pending: AtomicU32,
-    wake_queued: AtomicBool,
+    pub(super) wake_queued: AtomicBool,
     bundle: BundleDelivery,
 }
 
@@ -147,6 +134,11 @@ impl LinkBudget {
             pending_max: limits.child_queue_max,
             required_max: limits.child_required_queue_max,
             credit_skip_max: limits.child_credit_skip_max,
+            bundle_resend_initial_backoff: Duration::from_millis(
+                limits.bundle_resend_initial_backoff_ms,
+            ),
+            bundle_resend_max_backoff: Duration::from_millis(limits.bundle_resend_max_backoff_ms),
+            bundle_resend_max_attempts: limits.bundle_resend_max_attempts,
         })
     }
 
@@ -166,17 +158,17 @@ impl LinkBudget {
 }
 
 impl LinkShared {
-    fn status(&self) -> MutexGuard<'_, LinkStatus> {
+    pub(super) fn status(&self) -> MutexGuard<'_, LinkStatus> {
         self.status.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn heartbeat(&self) -> MutexGuard<'_, HeartbeatSlot> {
+    pub(super) fn heartbeat(&self) -> MutexGuard<'_, HeartbeatSlot> {
         self.heartbeat
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn fault(&self) -> Option<LinkFault> {
+    pub(super) fn fault(&self) -> Option<LinkFault> {
         match self.status().phase {
             LinkPhase::Faulted(fault) => Some(fault),
             LinkPhase::Idle | LinkPhase::InFlight { .. } => None,
@@ -184,11 +176,11 @@ impl LinkShared {
     }
 
     /// The fault that ended the link, reported to every request it refuses.
-    fn final_fault(&self) -> LinkFault {
+    pub(super) fn final_fault(&self) -> LinkFault {
         self.fault().unwrap_or(LinkFault::Closed)
     }
 
-    fn set_fault(&self, fault: LinkFault) {
+    pub(super) fn set_fault(&self, fault: LinkFault) {
         let mut status = self.status();
         match status.phase {
             LinkPhase::Faulted(first) if !fault.explains(first) => {}
@@ -196,14 +188,14 @@ impl LinkShared {
         }
     }
 
-    fn set_phase_unless_faulted(&self, phase: LinkPhase) {
+    pub(super) fn set_phase_unless_faulted(&self, phase: LinkPhase) {
         let mut status = self.status();
         if !matches!(status.phase, LinkPhase::Faulted(_)) {
             status.phase = phase;
         }
     }
 
-    fn take_waiting_heartbeat(&self) -> Option<Box<LinkOp>> {
+    pub(super) fn take_waiting_heartbeat(&self) -> Option<Box<LinkOp>> {
         let mut slot = self.heartbeat();
         match std::mem::replace(&mut *slot, HeartbeatSlot::InFlight) {
             HeartbeatSlot::Waiting(op) => Some(op),
@@ -214,7 +206,7 @@ impl LinkShared {
         }
     }
 
-    fn finish_heartbeat(&self, result: &OpResult) {
+    pub(super) fn finish_heartbeat(&self, result: &OpResult) {
         *self.heartbeat() = HeartbeatSlot::Empty;
         if let Ok(Some(WireFrame {
             payload: Some(WirePayload::Heartbeat(hb)),
@@ -231,11 +223,11 @@ impl LinkShared {
 
     /// Settles a queued request: records a bundle's delivery, frees its queue place, and answers
     /// its caller if it still waits.
-    fn finish_op(&self, op: LinkOp, result: OpResult) {
+    pub(super) fn finish_op(&self, op: LinkOp, result: OpResult) {
         if let Some(number) = op.bundle {
             match &result {
                 Ok(_) => self.bundle.record_written(number),
-                Err(_) => self.bundle.record_missed(),
+                Err(_) => self.bundle.record_missed_bundle(number),
             }
         }
         self.release_pending();
@@ -280,6 +272,11 @@ impl ChildLink {
             ops,
             shared,
         })
+    }
+
+    #[must_use]
+    pub(crate) const fn budget(&self) -> LinkBudget {
+        self.budget
     }
 
     /// Requests queued or in flight, counted until the I/O thread finishes each one.
@@ -408,7 +405,7 @@ impl ChildLink {
                 Some(number),
             )
             .inspect_err(|_| self.shared.bundle.record_missed())?;
-        self.shared.bundle.record_queued(epoch);
+        self.shared.bundle.record_queued(epoch, number);
         self.await_reply(&reply).map(|_| ())
     }
 
@@ -507,140 +504,6 @@ fn ensure_command_id(command_id: &mut String) {
 fn deadline_after(wait: Duration) -> Instant {
     let now = Instant::now();
     now.checked_add(wait).unwrap_or(now)
-}
-
-fn run_io_loop<S: FrameStream>(
-    role: ChildRole,
-    budget: LinkBudget,
-    mut channel: AuthenticatedChannel<S>,
-    rx: &Receiver<Queued>,
-    shared: &LinkShared,
-) {
-    while shared.fault().is_none() {
-        if let Some(heartbeat) = shared.take_waiting_heartbeat() {
-            let result = run_op(role, budget, &mut channel, &heartbeat, shared);
-            shared.finish_heartbeat(&result);
-            continue;
-        }
-        match rx.recv() {
-            Ok(Queued::Wake) => shared.wake_queued.store(false, Ordering::Release),
-            Ok(Queued::Op(op)) => {
-                let result = run_op(role, budget, &mut channel, &op, shared);
-                shared.finish_op(*op, result);
-            }
-            Err(_) => break,
-        }
-    }
-    *shared.heartbeat() = HeartbeatSlot::Empty;
-    let fault = shared.final_fault();
-    while let Ok(queued) = rx.try_recv() {
-        if let Queued::Op(op) = queued {
-            shared.finish_op(*op, Err(fault.error(role)));
-        }
-    }
-}
-
-fn run_op<S: FrameStream>(
-    role: ChildRole,
-    budget: LinkBudget,
-    channel: &mut AuthenticatedChannel<S>,
-    op: &LinkOp,
-    shared: &LinkShared,
-) -> OpResult {
-    if let Some(fault) = shared.fault() {
-        return Err(fault.error(role));
-    }
-    if op.shed_after.is_some_and(|limit| Instant::now() > limit) {
-        return Err(SupervisorError::Overloaded { role: role.name() });
-    }
-    shared.set_phase_unless_faulted(LinkPhase::InFlight {
-        since: Instant::now(),
-    });
-    match exchange(budget, channel, op) {
-        Ok(reply) => {
-            shared.set_phase_unless_faulted(LinkPhase::Idle);
-            Ok(reply)
-        }
-        Err(fault) => {
-            let fault = match (&op.expect, fault) {
-                (ReplyExpectation::Heartbeat { .. }, LinkFault::ReplyFailed) => {
-                    LinkFault::Unresponsive
-                }
-                (_, other) => other,
-            };
-            shared.set_fault(fault);
-            Err(fault.error(role))
-        }
-    }
-}
-
-fn exchange<S: FrameStream>(
-    budget: LinkBudget,
-    channel: &mut AuthenticatedChannel<S>,
-    op: &LinkOp,
-) -> Result<Option<WireFrame>, LinkFault> {
-    channel
-        .send_frame(op.frame.clone())
-        .map_err(|_| LinkFault::SendFailed)?;
-    if op.expect == ReplyExpectation::NoReply {
-        return Ok(None);
-    }
-    let reply = recv_non_credit(budget, channel).ok_or(LinkFault::ReplyFailed)?;
-    check_reply(&op.expect, &reply)?;
-    Ok(Some(reply))
-}
-
-fn recv_non_credit<S: FrameStream>(
-    budget: LinkBudget,
-    channel: &mut AuthenticatedChannel<S>,
-) -> Option<WireFrame> {
-    for _ in 0..budget.credit_skip_max {
-        let frame = channel.recv_frame().ok()?;
-        if !matches!(frame.payload, Some(WirePayload::CreditGrant(_))) {
-            return Some(frame);
-        }
-    }
-    None
-}
-
-/// Checks that `reply` answers the request described by `expect`. Any other frame, an error
-/// frame included, means the stream no longer pairs replies with requests.
-pub(crate) fn check_reply(expect: &ReplyExpectation, reply: &WireFrame) -> Result<(), LinkFault> {
-    match (expect, &reply.payload) {
-        (ReplyExpectation::NoReply, _) => Ok(()),
-        (ReplyExpectation::Heartbeat { seq }, Some(WirePayload::Heartbeat(hb))) => {
-            correlated(hb.seq == *seq)
-        }
-        (
-            ReplyExpectation::EngineResult {
-                request_id,
-                attempt_id,
-            },
-            Some(WirePayload::EngineResult(res)),
-        ) => correlated(res.request_id == *request_id && res.attempt_id == *attempt_id),
-        (ReplyExpectation::LocalResponse { request_id }, Some(WirePayload::LocalResponse(r))) => {
-            correlated(r.request_id == *request_id)
-        }
-        (ReplyExpectation::UplinkEvent { command_id }, Some(WirePayload::UplinkEvent(ev))) => {
-            correlated(same_command(command_id, &ev.command_id))
-        }
-        (ReplyExpectation::UpdaterEvent { command_id }, Some(WirePayload::UpdaterEvent(ev))) => {
-            correlated(same_command(command_id, &ev.command_id))
-        }
-        _ => Err(LinkFault::UnexpectedFrame),
-    }
-}
-
-fn same_command(expected: &str, replied: &str) -> bool {
-    !expected.is_empty() && expected == replied
-}
-
-const fn correlated(matches: bool) -> Result<(), LinkFault> {
-    if matches {
-        Ok(())
-    } else {
-        Err(LinkFault::StreamDesync)
-    }
 }
 
 #[cfg(test)]

@@ -65,6 +65,10 @@ child_required_queue_max = 64
 child_hang_factor = 3
 # Flow-control frames the daemon skips while it waits for one helper reply.
 child_credit_skip_max = 16
+# Bounded backoff and retry cap before supervision restarts an engine that keeps missing bundles.
+bundle_resend_initial_backoff_ms = 1000
+bundle_resend_max_backoff_ms = 30000
+bundle_resend_max_attempts = 6
 
 [endpoint.enrolment]
 record_max_bytes = 65536

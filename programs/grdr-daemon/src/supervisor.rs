@@ -23,6 +23,7 @@ use grdr_wire::peer_auth::{
 use jiff::Timestamp;
 use thiserror::Error;
 
+use self::bundle_delivery::ResendAction;
 use self::child_link::{ChildLink, LinkBudget, LinkHealth};
 use self::link_fault::{CHILD_UNRESPONSIVE, LinkFault};
 use crate::child_loop::{PreparedChild, build_child_command};
@@ -32,6 +33,7 @@ use crate::uplink_transport::TransportLease;
 pub(crate) mod bundle_delivery;
 pub(crate) mod child_link;
 pub(crate) mod link_fault;
+pub(crate) mod link_io;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupervisorError {
@@ -330,6 +332,15 @@ impl SupervisedChild {
     #[must_use]
     pub(crate) fn owes_bundle(&self, epoch: u64) -> bool {
         self.link.bundle().missing(epoch, self.acked_epoch)
+    }
+
+    /// What supervision should do for an engine child whose trust keys, bundle, or snapshot are
+    /// behind `epoch`.
+    #[must_use]
+    pub(crate) fn resend_action(&self, epoch: u64, now: Instant) -> ResendAction {
+        self.link
+            .bundle()
+            .resend_action(epoch, self.acked_epoch, now)
     }
 
     /// The policy epoch the engine last reported in a heartbeat.

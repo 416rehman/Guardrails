@@ -394,8 +394,8 @@ impl DaemonState {
     }
 
     pub fn recompile_floor(&self, packs: Option<Vec<PolicyPack>>) -> Result<(), String> {
-        let now = now_wall_checked()?;
         let order = self.bundle_order();
+        let now = now_wall_checked()?;
         {
             let mut guard = self
                 .inner
@@ -443,8 +443,8 @@ impl DaemonState {
         next_mode: grdr_model::Mode,
         caller: Option<&CallerPrincipal>,
     ) -> Result<(), String> {
-        let now = now_wall_checked()?;
         let order = self.bundle_order();
+        let now = now_wall_checked()?;
         {
             let mut guard = self
                 .inner
