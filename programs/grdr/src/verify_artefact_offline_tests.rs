@@ -13,7 +13,7 @@ use grdr_sandbox_engine::linux_seccomp::{
     BPF_JMP_JEQ_K, BPF_JMP_JSET_K, BPF_LD_W_ABS, BPF_RET_K, BpfFilterInsn, SECCOMP_RET_ALLOW_VAL,
     SECCOMP_RET_KILL_PROCESS_VAL, SeccompTargetArch, X32_SYSCALL_BIT, lookup_seccomp_syscall_nr,
 };
-use grdr_sandbox_engine::linux_sys::install_linux_pre_exec;
+use grdr_sandbox_engine::linux_sys::{ChildPrivilegeStep, install_linux_pre_exec};
 
 use crate::airgap::airgap_s31_artefact::s31_verify_artefact_offline_and_forgeries;
 use crate::airgap::verify_artefact::tests as cli;
@@ -51,7 +51,7 @@ fn run_child(role: &str) -> ExitStatus {
     .env(CHILD_ROLE, role);
     install_linux_pre_exec(
         &mut cmd,
-        true,
+        ChildPrivilegeStep::NoNewPrivs,
         None,
         Vec::new(),
         Vec::new(),
