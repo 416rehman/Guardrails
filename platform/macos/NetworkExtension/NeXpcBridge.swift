@@ -9,6 +9,7 @@ import GrdrSensorMacOSBridge
 @objc public protocol GrdrNeXpcSyncProtocol {
     func pushPolicySnapshot(floorBin: Data, epoch: UInt64, defaultDeny: Bool, loopbackPort: UInt16, modelHostSuffixes: [String], proxyToken: String, reply: @escaping @Sendable (Bool) -> Void)
     func applyTreeDeltas(recordsBin: [Data], reply: @escaping @Sendable (Bool) -> Void)
+    func drainFlowTelemetry(maxEvents: UInt32, reply: @escaping @Sendable ([Data]) -> Void)
 }
 
 @objc public protocol GrdrEsPolicyClientProtocol {
@@ -26,7 +27,7 @@ public struct GrdrNePolicySnapshot: Sendable {
 
 public final class GrdrNeProviderHub: NSObject, NSXPCListenerDelegate, GrdrNeXpcSyncProtocol, @unchecked Sendable {
     public static let shared = GrdrNeProviderHub()
-    private static let maxDomainCacheEntries: Int = 4_096
+    private static let maxTelemetryQueue: Int = 4_096
 
     private let lock = NSLock()
     private var sharedFollower: OpaquePointer?
@@ -39,8 +40,8 @@ public final class GrdrNeProviderHub: NSObject, NSXPCListenerDelegate, GrdrNeXpc
     private var proxyAuthToken: String = ""
     private var upstreamDnsHost: String = "127.0.0.1"
     private var upstreamDnsPort: UInt16 = 53
-    private var domainIpCache: [String: (domain: String, expiresAt: Date)] = [:]
-    private var cacheOrder: [String] = []
+    private let domainCache = GrdrNeDomainCache()
+    private var telemetryQueue: [Data] = []
     private var listener: NSXPCListener?
     private var esConnection: NSXPCConnection?
 
@@ -181,56 +182,47 @@ public final class GrdrNeProviderHub: NSObject, NSXPCListenerDelegate, GrdrNeXpc
         return (true, pid, pidver, agent)
     }
 
-    public func recordResolvedIps(_ ips: [String], domain: String, ttl: UInt32) {
-        guard !domain.isEmpty, !ips.isEmpty else {
-            return
-        }
-        let now = Date()
-        let expiresAt = now.addingTimeInterval(TimeInterval(max(1, min(86_400, ttl))))
+    public func recordResolvedIps(_ ips: [String], domain: String, ttl: UInt32, scope: GrdrDnsFlowScope?) {
+        domainCache.record(ips: ips, domain: domain, ttl: ttl, scope: scope)
+    }
+
+    public func lookupCachedDomain(ipAddress: String, scope: GrdrDnsFlowScope?) -> String? {
+        return domainCache.lookup(ipAddress: ipAddress, scope: scope)
+    }
+
+    public func enqueueTelemetry(_ record: GrdrNeTelemetryRecord) {
+        let encoded = record.encode()
         lock.lock()
-        pruneExpiredLocked(now: now)
-        for ip in ips where !ip.isEmpty {
-            if domainIpCache[ip] == nil {
-                while domainIpCache.count >= Self.maxDomainCacheEntries, let oldest = cacheOrder.first {
-                    cacheOrder.removeFirst()
-                    domainIpCache.removeValue(forKey: oldest)
-                }
-                cacheOrder.append(ip)
-            }
-            domainIpCache[ip] = (domain: domain, expiresAt: expiresAt)
+        if telemetryQueue.count >= Self.maxTelemetryQueue {
+            telemetryQueue.removeFirst()
         }
+        telemetryQueue.append(encoded)
         lock.unlock()
     }
 
-    public func lookupCachedDomain(ipAddress: String) -> String? {
-        guard !ipAddress.isEmpty else {
-            return nil
-        }
-        let now = Date()
+    public func drainFlowTelemetry(maxEvents: UInt32, reply: @escaping @Sendable ([Data]) -> Void) {
         lock.lock()
-        defer { lock.unlock() }
-        guard let entry = domainIpCache[ipAddress] else {
-            return nil
-        }
-        if entry.expiresAt <= now {
-            domainIpCache.removeValue(forKey: ipAddress)
-            cacheOrder.removeAll { $0 == ipAddress }
-            return nil
-        }
-        return entry.domain
+        let count = min(Int(maxEvents), telemetryQueue.count)
+        let batch = Array(telemetryQueue.prefix(count))
+        telemetryQueue.removeFirst(count)
+        lock.unlock()
+        reply(batch)
     }
 
     public func clearDomainCache() {
-        lock.lock()
-        domainIpCache.removeAll()
-        cacheOrder.removeAll()
-        lock.unlock()
+        domainCache.removeAll()
     }
 
+    /// Every method here changes enforcement or drains telemetry, so only root peers
+    /// signed as the daemon or the ES extension connect; the container app does not.
     public func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        guard newConnection.effectiveUserIdentifier == 0 else {
+            return false
+        }
         let team = Self.loadSelfTeamId()
-        let allowed = Self.loadBrandIdentifiers()
-        guard let requirement = Self.buildExactPeerRequirement(teamId: team, allowedIdentifiers: allowed) else {
+        let brand = Self.loadBrandInfo()
+        let privileged = [brand.esextId, brand.daemonLabel].filter { Self.isSafeId($0) && $0 != brand.bundleId }
+        guard let requirement = Self.buildExactPeerRequirement(teamId: team, allowedIdentifiers: privileged) else {
             return false
         }
         let peerPid = audit_token_to_pid(newConnection.auditToken)
@@ -305,21 +297,6 @@ public final class GrdrNeProviderHub: NSObject, NSXPCListenerDelegate, GrdrNeXpc
                 }
             }
         }
-    }
-
-    private func pruneExpiredLocked(now: Date) {
-        var expiredKeys: [String] = []
-        for (ip, entry) in domainIpCache where entry.expiresAt <= now {
-            expiredKeys.append(ip)
-        }
-        guard !expiredKeys.isEmpty else {
-            return
-        }
-        let expiredSet = Set(expiredKeys)
-        for key in expiredKeys {
-            domainIpCache.removeValue(forKey: key)
-        }
-        cacheOrder.removeAll { expiredSet.contains($0) }
     }
 
     private func applySingleTreeDelta(_ rawData: Data, follower: OpaquePointer) {

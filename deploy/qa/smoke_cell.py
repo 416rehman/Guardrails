@@ -107,6 +107,12 @@ def _cmd_build() -> int:
     return proc.returncode
 
 
+def _file_sha256(path: pathlib.Path) -> str | None:
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _cmd_install(paths: dict[str, pathlib.Path]) -> int:
     if _is_elevated():
         print("refused elevated user install", file=sys.stderr)
@@ -139,7 +145,7 @@ def _cmd_install(paths: dict[str, pathlib.Path]) -> int:
         paths["bin_link"].parent.mkdir(parents=True, exist_ok=True)
         paths["bin_link"].symlink_to(paths["grdr_bin"])
 
-    journal = {"created_dirs": created_dirs}
+    journal = {"created_dirs": created_dirs, "claude_settings_sha256": _file_sha256(paths["claude_settings"])}
     paths["journal"].parent.mkdir(parents=True, exist_ok=True)
     paths["journal"].write_text(json.dumps(journal), encoding="utf-8")
 
@@ -413,18 +419,24 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
 
 
 def _cmd_uninstall(paths: dict[str, pathlib.Path]) -> int:
+    journal = json.loads(paths["journal"].read_text(encoding="utf-8"))
     if paths["grdr_bin"].is_file():
         uninst_res = subprocess.run(
-            [str(paths["grdr_bin"]), "hook", "uninstall", "--agent", "claude-code"],
+            [str(paths["grdr_bin"]), "uninstall"],
             capture_output=True,
             text=True,
             check=False,
         )
         if uninst_res.returncode != 0:
-            print(f"grdr hook uninstall failed: {uninst_res.stderr}", file=sys.stderr)
+            print(f"grdr uninstall failed: {uninst_res.stderr}", file=sys.stderr)
             return uninst_res.returncode
+        if _file_sha256(paths["claude_settings"]) != journal.get("claude_settings_sha256"):
+            print("grdr uninstall did not restore the agent settings byte for byte", file=sys.stderr)
+            return 1
+        if paths["ours_state"].exists() or paths["hook_journal"].exists():
+            print(f"grdr uninstall left state behind at {paths['ours_state']}", file=sys.stderr)
+            return 1
 
-    journal = json.loads(paths["journal"].read_text(encoding="utf-8"))
     for target in (
         paths["bin_link"],
         paths["grdr_bin"],

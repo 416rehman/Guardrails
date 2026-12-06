@@ -97,7 +97,12 @@ impl OutboxSeal {
     /// A new delivery signing key, sealed as `grdr_delivery_key` keeps it.
     pub fn seal_new_signer(&self) -> Result<String, CodedError> {
         let candidate = SigningKeypair::generate().map_err(|_| protected_data_error())?;
-        let seed = Zeroizing::new(candidate.seed_b64());
+        self.seal_signer(&candidate)
+    }
+
+    /// Seals `signer` as `grdr_delivery_key` keeps it.
+    pub fn seal_signer(&self, signer: &SigningKeypair) -> Result<String, CodedError> {
+        let seed = Zeroizing::new(signer.seed_b64());
         seal_token(&self.key, SIGNING_SEED_DOMAIN, &[], seed.as_bytes())
             .map_err(|_| protected_data_error())
     }

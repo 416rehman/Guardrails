@@ -7,19 +7,24 @@ use std::sync::Arc;
 
 use grdr_crypto::AeadKey;
 use grdr_egress::OrgEgressSettings;
+use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_jobs::SqliteJobJournal;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 use grdr_ports::{JobPort, OrgId};
+use grdr_rel_postgres::PostgresRelationalStore;
+use jiff::Timestamp;
 use serde::Deserialize;
 
+use super::OutboxWorker;
 use super::dispatch::OutboxDestinationSpec;
-use super::engine::egress_policy_for;
-use super::secrets::validate_secret_refs;
-use super::store::OutboxStore;
+use super::egress::DESTINATIONS_FILE_ACTOR;
+use super::engine::{OutboxEngineState, egress_policy_for};
+use super::secrets::{open_openbao, validate_secret_refs};
+use super::store::{OutboxStore, SharedMetadata};
 use super::tuning::tuning;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, OutboxMode, StorageBackend};
 
 const DESTINATIONS_FILE_ENV: &str = "GRDR_OUTBOX_DESTINATIONS_FILE";
 const OUTBOX_KEY_FILE_ENV: &str = "GRDR_OUTBOX_KEY_FILE";
@@ -55,6 +60,162 @@ struct DestinationsFile {
 pub struct DeclaredOutbox {
     pub organisations: Vec<(OrgId, OrgEgressSettings)>,
     pub destinations: Vec<(OrgId, OutboxDestinationSpec)>,
+}
+
+/// What a delivery worker is built from that needs no socket or store, so a start refuses a bad
+/// setting before any port opens.
+pub struct OutboxInputs {
+    pub(super) shared_key: Option<AeadKey>,
+    pub(super) openbao: Option<Arc<OpenBaoSecretStore>>,
+    pub(super) declared: DeclaredOutbox,
+}
+
+/// The delivery store, opened and loaded before any port opens so a store that cannot open,
+/// an unreadable queue row, or a shared key that cannot open the cluster's signing seed refuses
+/// the start without listening.
+pub struct OpenedOutbox {
+    pub(super) journal: Arc<dyn JobPort + Send + Sync>,
+    pub(super) store: OutboxStore,
+    pub(super) engine: OutboxEngineState,
+    pub(super) openbao: Option<Arc<OpenBaoSecretStore>>,
+    pub(super) declared: DeclaredOutbox,
+}
+
+impl OutboxInputs {
+    /// Reads the shared outbox key (shared servers only) and the OpenBao settings, and checks
+    /// `declared`.
+    pub fn read(state: &AppState, declared: DeclaredOutbox) -> Result<Self, CodedError> {
+        let shared_key = (state.outbox_mode() == OutboxMode::Shared)
+            .then(|| read_shared_key(state.outbox_key_file.as_deref()))
+            .transpose()?;
+        for (_, settings) in &declared.organisations {
+            egress_policy_for(settings)?;
+        }
+        Ok(Self {
+            shared_key,
+            openbao: open_openbao()?,
+            declared,
+        })
+    }
+
+    /// Opens the delivery store and loads its queue read-only. A shared store saves the cluster
+    /// signing seed when none is saved yet (the first replica's wins) and refuses a key that
+    /// cannot open it.
+    pub fn open(self, state: &AppState) -> Result<OpenedOutbox, CodedError> {
+        let shared = state
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.postgres())
+            .cloned()
+            .map(|pg| {
+                let metadata: Arc<dyn SharedMetadata> = pg.clone();
+                (pg, metadata)
+            });
+        self.open_with_shared(state, shared)
+    }
+
+    pub(crate) fn open_with_shared(
+        self,
+        state: &AppState,
+        shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+    ) -> Result<OpenedOutbox, CodedError> {
+        let (journal, store) = match shared_parts(shared, self.shared_key)? {
+            Some(((pg, metadata), key)) => {
+                let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
+                (
+                    journal,
+                    OutboxStore::shared_with_metadata(pg, metadata, key)?,
+                )
+            }
+            None => open_journal_and_store(&state.backend)?,
+        };
+        let now = Timestamp::now();
+        let cutoff = now
+            .as_second()
+            .saturating_sub(tuning()?.dead_letter_retention_secs());
+        let engine = OutboxEngineState::load_from_store(&store, cutoff, now)?;
+        Ok(OpenedOutbox {
+            journal,
+            store,
+            engine,
+            openbao: self.openbao,
+            declared: self.declared,
+        })
+    }
+}
+
+impl OpenedOutbox {
+    /// Refuses, before bind, organisations the opened store cannot serve: those the
+    /// destinations file names and `pollers`, whose sources save cursors in it. Otherwise the
+    /// worker or a poller would save for one after bind and refuse the next.
+    pub fn check_declared_organisations(&self, pollers: &[OrgId]) -> Result<(), CodedError> {
+        let DeclaredOutbox {
+            organisations,
+            destinations,
+        } = &self.declared;
+        self.store.check_serves(
+            organisations
+                .iter()
+                .map(|(org, _)| org)
+                .chain(destinations.iter().map(|(org, _)| org))
+                .chain(pollers),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_signer_public_key_b64(&self) -> Option<String> {
+        self.store
+            .shared_signer()
+            .map(grdr_crypto::SigningKeypair::public_key_b64)
+    }
+}
+
+impl AppState {
+    /// What the delivery worker is built from, read before any port opens; none when nothing
+    /// at start needs a worker: delivery is disabled and no poller, vendor hook or chat
+    /// callback is declared.
+    pub fn outbox_inputs(&self, worker_needed: bool) -> Result<Option<OutboxInputs>, CodedError> {
+        if self.outbox_mode() == OutboxMode::Disabled && !worker_needed {
+            return Ok(None);
+        }
+        OutboxInputs::read(self, OutboxWorker::serving_declaration(self)?).map(Some)
+    }
+
+    /// Builds the worker from the store opened before bind and, unless delivery is disabled or
+    /// shared, brings the declared egress settings into force, each change audited before it
+    /// is saved. Starts nothing.
+    pub async fn install_outbox_delivery(
+        &self,
+        opened: Option<OpenedOutbox>,
+    ) -> Result<Option<Arc<OutboxWorker>>, CodedError> {
+        let worker = opened
+            .map(|opened| OutboxWorker::with_opened(self, || Ok(opened)))
+            .transpose()?;
+        if let Some(worker) = &worker
+            && matches!(
+                self.outbox_mode(),
+                OutboxMode::Ephemeral | OutboxMode::Embedded
+            )
+        {
+            self.apply_egress_settings(worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+                .await?;
+        }
+        Ok(worker)
+    }
+
+    /// Starts delivering through `worker`, unless delivery is disabled. A disabled server may
+    /// still hold a worker, built for its pollers, vendor hooks or chat callbacks, that it does
+    /// not start.
+    pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
+        if self.outbox_mode() == OutboxMode::Disabled {
+            tracing::warn!(
+                "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
+            );
+        } else if let Some(worker) = worker {
+            tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
+            worker.ensure_background_loop(self.clone());
+        }
+    }
 }
 
 pub fn storage_key_for_state(state: &AppState) -> String {
@@ -95,23 +256,39 @@ pub fn missing_postgres() -> CodedError {
     )
 }
 
+/// The PostgreSQL store and shared key a shared outbox is built from, or `None` for a local
+/// one. A shared store needs both, so either alone is refused.
+pub(super) fn shared_parts<P, K>(
+    pg: Option<P>,
+    key: Option<K>,
+) -> Result<Option<(P, K)>, CodedError> {
+    match (pg, key) {
+        (Some(pg), Some(key)) => Ok(Some((pg, key))),
+        (Some(_), None) => Err(missing_shared_key()),
+        (None, Some(_)) => Err(missing_postgres()),
+        (None, None) => Ok(None),
+    }
+}
+
+fn missing_shared_key() -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        "The shared outbox key file is missing or unreadable.",
+        "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private file containing the same 32-byte key on every replica.",
+    )
+}
+
 pub(super) fn read_shared_key(configured: Option<&Path>) -> Result<AeadKey, CodedError> {
-    let invalid = || {
-        CodedError::new(
-            CODE_STORE_IO,
-            "The shared outbox key file is missing or unreadable.",
-            "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private file containing the same 32-byte key on every replica.",
-        )
-    };
     let env_path = configured
         .is_none()
         .then(|| std::env::var_os(OUTBOX_KEY_FILE_ENV))
         .flatten();
     let path = configured
         .or(env_path.as_deref().map(Path::new))
-        .ok_or_else(invalid)?;
-    let file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| invalid())?;
-    grdr_server_config::outbox_key::read_outbox_key(file).map_err(|_| invalid())
+        .ok_or_else(missing_shared_key)?;
+    let file =
+        grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| missing_shared_key())?;
+    grdr_server_config::outbox_key::read_outbox_key(file).map_err(|_| missing_shared_key())
 }
 
 pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {
@@ -202,6 +379,7 @@ pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedE
         .into_iter()
         .map(|d| {
             validate_secret_refs(&d.destination)?;
+            d.destination.feed.validate(&d.destination.sink_kind)?;
             Ok((resolve_org_id(&d.organisation_id)?, d.destination))
         })
         .collect::<Result<_, CodedError>>()?;
