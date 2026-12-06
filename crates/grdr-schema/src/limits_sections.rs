@@ -401,11 +401,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "support_grant_max_hours",
             "break_glass_hours",
             "support_text_max_chars",
-            "support_grant_records",
+            "support_requests_per_requester_day",
             "support_pending_hours",
             "support_pending_per_requester",
             "support_record_retention_days",
-            "support_record_max",
         ],
     ),
     (

@@ -14,6 +14,7 @@ pub const BFF_OPERATOR_REALM: &str = "bff.operator.v1";
 pub const SERVER_TLS_ROTATION: &str = "operator.server_tls_rotation";
 pub const SUPPORT_GRANTS: &str = "operator.support_grants";
 pub const SUPPORT_SETTINGS: &str = "operator.support_settings";
+pub const SUPPORT_READS: &str = "operator.support_reads";
 
 pub const OPERATOR_ONLY_NAMESPACES: &[&str] = &[
     GITOPS_BINDING,
@@ -26,6 +27,7 @@ pub const OPERATOR_ONLY_NAMESPACES: &[&str] = &[
     SERVER_TLS_ROTATION,
     SUPPORT_GRANTS,
     SUPPORT_SETTINGS,
+    SUPPORT_READS,
 ];
 
 pub fn is_operator_only_namespace(namespace: &str) -> bool {
@@ -44,6 +46,7 @@ mod tests {
         assert!(is_operator_only_namespace("operator.server_tls_rotation"));
         assert!(is_operator_only_namespace("operator.support_grants"));
         assert!(is_operator_only_namespace("operator.support_settings"));
+        assert!(is_operator_only_namespace("operator.support_reads"));
         assert!(!is_operator_only_namespace("gitops.changes"));
         assert!(!is_operator_only_namespace("bff.console.v1"));
         assert!(!is_operator_only_namespace("server_state"));

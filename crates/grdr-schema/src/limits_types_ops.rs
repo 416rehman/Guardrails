@@ -66,11 +66,10 @@ pub struct ServerOperatorLimits {
     pub support_grant_max_hours: u32,
     pub break_glass_hours: u32,
     pub support_text_max_chars: u32,
-    pub support_grant_records: u32,
+    pub support_requests_per_requester_day: u32,
     pub support_pending_hours: u32,
     pub support_pending_per_requester: u32,
     pub support_record_retention_days: u32,
-    pub support_record_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

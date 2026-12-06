@@ -56,13 +56,15 @@ pub enum GrantLifecycle {
     },
 }
 
-/// Reads of one kind under a grant. Only the first is written to the audit logs; later ones
-/// raise the count, so reading cannot push other records out of a log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Reads of one kind under a grant, stored apart from the grant so reading never changes the
+/// grant's version. Reads are written to the audit logs until one record lands (`recorded`);
+/// later ones raise the count, so reading cannot push other records out of a log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadTally {
     pub count: u32,
     pub first_at: Timestamp,
     pub last_at: Timestamp,
+    pub recorded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +78,8 @@ pub struct SupportGrantRecord {
     pub requested_at: Timestamp,
     pub duration_hours: u32,
     pub lifecycle: GrantLifecycle,
-    #[serde(default)]
+    /// Filled from the grant's read tallies when it is loaded; never stored in the grant record.
+    #[serde(skip)]
     pub reads: BTreeMap<String, ReadTally>,
 }
 
@@ -141,6 +144,16 @@ impl SupportGrantRecord {
 
     pub(crate) fn is_finished(&self, now: Timestamp) -> bool {
         !self.is_pending(now) && self.live_approval(now).is_none()
+    }
+
+    /// When the grant last changed state, or will: its decision, end or lapse.
+    pub(crate) fn last_change(&self) -> Timestamp {
+        match &self.lifecycle {
+            GrantLifecycle::Pending { until } => *until,
+            GrantLifecycle::Active(approval) => approval.expires_at,
+            GrantLifecycle::Denied(decision) | GrantLifecycle::Withdrawn(decision) => decision.at,
+            GrantLifecycle::Revoked { ended, .. } => ended.at,
+        }
     }
 
     fn state(&self, now: Timestamp) -> &'static str {

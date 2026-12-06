@@ -171,6 +171,15 @@ pub(crate) fn authorize(
         .decision()
     {
         Decision::Allow => Ok(()),
+        Decision::Deny
+            if caller.kind == CallerKind::Service
+                && matches!(action, SupportAction::Request | SupportAction::Read) =>
+        {
+            Err(denied(
+                "Support access is held by a person: a service token cannot ask for or use it.",
+                "Sign in to the Operator Plane with your own account.",
+            ))
+        }
         Decision::Deny => Err(action.refusal()),
     }
 }

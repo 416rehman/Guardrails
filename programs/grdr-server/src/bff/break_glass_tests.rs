@@ -174,27 +174,43 @@ async fn approve(
         .await
 }
 
-async fn break_glass_request(op: &Operator) -> String {
-    let (status, body) = bearer(
-        op,
-        "RequestSupportAccess",
-        "alice-token",
-        json!({"orgId": DEFAULT_TENANT, "kind": "break_glass", "ticketRef": "INC-7", "reason": "Owner locked out"}),
-    )
-    .await;
+fn break_glass_body() -> Value {
+    json!({"orgId": DEFAULT_TENANT, "kind": "break_glass", "ticketRef": "INC-7", "reason": "Owner locked out"})
+}
+
+/// Alice signs in to the Operator Plane and asks for break-glass; returns the grant and Alice.
+async fn break_glass_request(op: &Operator) -> (String, BrowserPerson) {
+    let alice = sign_in(op, "opr_alice", &["operator:support"]).await;
+    let path = format!("{SERVICE}RequestSupportAccess");
+    let (status, body) = alice
+        .post(&op.router, &path, &break_glass_body(), false)
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body["grant"]["grantId"].as_str().unwrap().to_owned()
+    (body["grant"]["grantId"].as_str().unwrap().to_owned(), alice)
+}
+
+async fn read(op: &Operator, person: &BrowserPerson, grant: &str) -> StatusCode {
+    let path = format!("{SERVICE}GetOrganisationOverview");
+    person
+        .post(&op.router, &path, &json!({"grantId": grant}), false)
+        .await
+        .0
 }
 
 #[tokio::test]
-async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
-    let (op, token) = operator(true);
-    let boot = enrol_bootstrap(&op, &token).await;
-    let grant = break_glass_request(&op).await;
+async fn a_service_token_never_asks_for_break_glass() {
+    let (op, _) = operator(false);
+    let (status, body) = bearer(
+        &op,
+        "RequestSupportAccess",
+        "alice-token",
+        break_glass_body(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (grant, _) = break_glass_request(&op).await;
     let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
-
-    let (status, _) = approve(&op, &bob, &grant, false).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "no passkey proof");
+    assert_eq!(approve(&op, &bob, &grant, true).await.0, StatusCode::OK);
     let (status, _) = bearer(
         &op,
         "GetOrganisationOverview",
@@ -202,6 +218,23 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
         json!({"grantId": grant}),
     )
     .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the holder reads only as herself"
+    );
+}
+
+#[tokio::test]
+async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
+    let (op, token) = operator(true);
+    let boot = enrol_bootstrap(&op, &token).await;
+    let (grant, alice) = break_glass_request(&op).await;
+    let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
+
+    let (status, _) = approve(&op, &bob, &grant, false).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "no passkey proof");
+    let status = read(&op, &alice, &grant).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     let (status, _) = approve(&op, &boot, &grant, true).await;
@@ -216,13 +249,7 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
     assert_eq!(opened["grant"]["state"], "active");
     assert_eq!(opened["grant"]["approvedBy"], "opr_bob");
     assert_eq!(opened["grant"]["durationHours"], 4);
-    let (status, _) = bearer(
-        &op,
-        "GetOrganisationOverview",
-        "alice-token",
-        json!({"grantId": grant}),
-    )
-    .await;
+    let status = read(&op, &alice, &grant).await;
     assert_eq!(status, StatusCode::OK);
 
     let log = op.app.audit_snapshot(&*op.app.inner.read().await).unwrap();
@@ -256,20 +283,14 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
         "security on-call ends break-glass: {ended}"
     );
     assert_eq!(ended["grant"]["state"], "revoked");
-    let (status, _) = bearer(
-        &op,
-        "GetOrganisationOverview",
-        "alice-token",
-        json!({"grantId": grant}),
-    )
-    .await;
+    let status = read(&op, &alice, &grant).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
 async fn break_glass_does_not_open_when_its_notice_cannot_be_stored() {
     let (op, _) = operator(false);
-    let grant = break_glass_request(&op).await;
+    let (grant, alice) = break_glass_request(&op).await;
     let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
     op.app
         .fail_persist
@@ -279,13 +300,7 @@ async fn break_glass_does_not_open_when_its_notice_cannot_be_stored() {
         .fail_persist
         .store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(!status.is_success(), "{status}");
-    let (status, _) = bearer(
-        &op,
-        "GetOrganisationOverview",
-        "alice-token",
-        json!({"grantId": grant}),
-    )
-    .await;
+    let status = read(&op, &alice, &grant).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "the grant stayed closed");
     let log = op.app.audit_snapshot(&*op.app.inner.read().await).unwrap();
     assert!(!log.iter().any(|e| e.kind == "support.break_glass.opened"));

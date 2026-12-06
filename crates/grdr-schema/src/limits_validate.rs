@@ -400,22 +400,24 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
 }
 
 fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> {
+    // Organisations are promised grants of at most 72 hours and break-glass of at most 4, so no
+    // deployment setting widens operator access past them.
     for (key, value, max) in [
         (
             "server.operator.support_grant_max_hours",
             o.support_grant_max_hours,
-            720,
+            72,
         ),
-        ("server.operator.break_glass_hours", o.break_glass_hours, 24),
+        ("server.operator.break_glass_hours", o.break_glass_hours, 4),
         (
             "server.operator.support_text_max_chars",
             o.support_text_max_chars,
             4096,
         ),
         (
-            "server.operator.support_grant_records",
-            o.support_grant_records,
-            100_000,
+            "server.operator.support_requests_per_requester_day",
+            o.support_requests_per_requester_day,
+            100,
         ),
         (
             "server.operator.support_pending_hours",
@@ -431,11 +433,6 @@ fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> 
             "server.operator.support_record_retention_days",
             o.support_record_retention_days,
             2_557,
-        ),
-        (
-            "server.operator.support_record_max",
-            o.support_record_max,
-            100_000,
         ),
     ] {
         ensure_range(key, u64::from(value), 1, max)?;

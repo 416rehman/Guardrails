@@ -13,6 +13,19 @@ permit(
   resource is Grdr::Operator::Organisation
 );
 
+// A grant is held by a person signed in to the Operator Plane: a service token never asks for
+// one or reads under one, so the break-glass requester is always one of the two people that
+// invariant 6 counts.
+forbid(
+  principal,
+  action in [
+    Grdr::Operator::Action::"support.request",
+    Grdr::Operator::Action::"support.read"
+  ],
+  resource
+)
+unless { principal is Grdr::Operator::OperatorUser };
+
 // A person signed in to the Operator Plane opens break-glass; a service token never does.
 permit(
   principal is Grdr::Operator::OperatorUser,

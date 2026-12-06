@@ -20,9 +20,9 @@ fn device_denial(kind: &str) -> bool {
     kind.starts_with("device.") && kind.ends_with("_denied")
 }
 
-/// Support access records stay out of the shared count cap, so no burst of other records can push
-/// the record of operator access out of the organisation's log; they have their own age and count
-/// bounds instead (`AppState::append_support_audit`).
+/// Support access records stay out of the shared count cap, so no burst of records, support
+/// records included, can push the record of operator access out of the organisation's log; they
+/// leave it by age only (`AppState::append_support_audit`).
 pub(crate) fn is_support_record(kind: &str) -> bool {
     kind.starts_with("support.")
 }
@@ -39,17 +39,8 @@ pub(crate) fn cap_audit(audit: &mut Vec<AuditEntry>) {
     });
 }
 
-/// Drops support records older than `cutoff` and all but the newest `max` of the rest. `audit`
-/// is newest first.
-fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp, max: usize) {
-    let mut kept = 0usize;
-    audit.retain(|entry| {
-        if !is_support_record(&entry.kind) {
-            return true;
-        }
-        kept = kept.saturating_add(1);
-        entry.timestamp >= cutoff && kept <= max
-    });
+fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp) {
+    audit.retain(|entry| !is_support_record(&entry.kind) || entry.timestamp >= cutoff);
 }
 
 fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
@@ -167,18 +158,17 @@ impl AppState {
     }
 
     /// Writes one support access record to the organisation's log, in the same write dropping
-    /// support records older than the retention window and all but the newest
-    /// `support_record_max`. The audit feed then routes it to the organisation's sinks.
+    /// support records older than the retention window. Their number stays bounded because each
+    /// operator asks for few grants a day (`support_requests_per_requester_day`). The audit feed
+    /// then routes it to the organisation's sinks.
     pub(crate) async fn append_support_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
-        let limits = &self.limits.server.operator;
+        let retention_hours =
+            i64::from(self.limits.server.operator.support_record_retention_days).saturating_mul(24);
         let cutoff = entry
             .timestamp
-            .checked_sub(jiff::SignedDuration::from_hours(
-                i64::from(limits.support_record_retention_days).saturating_mul(24),
-            ))
+            .checked_sub(jiff::SignedDuration::from_hours(retention_hours))
             .map_err(|_| audit_error())?;
-        let max = usize::try_from(limits.support_record_max).unwrap_or(usize::MAX);
-        let trim = |audit: &mut Vec<AuditEntry>| trim_support_records(audit, cutoff, max);
+        let trim = |audit: &mut Vec<AuditEntry>| trim_support_records(audit, cutoff);
         let entries = [entry];
         let mut data = self.inner.write().await;
         if let Some(storage) = &self.storage {

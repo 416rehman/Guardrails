@@ -17,9 +17,9 @@ use super::AppState;
 use super::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, add_hours, conflict, denied, not_found,
 };
-use super::support_access_ops::{Change, LIVE_SCOPE, LIVE_TOPIC};
+use super::support_access_ops::{LIVE_SCOPE, LIVE_TOPIC, Planned};
 use super::support_access_store::{
-    SupportSettings, all_grants, find_grant, organisation_grants, put_settings, settings,
+    SupportSettings, all_grants, organisation_grants, put_settings, settings,
 };
 use super::support_policy::{Caller, authorize_owner_approval};
 
@@ -88,57 +88,53 @@ impl AppState {
         if decision == OwnerDecision::Approve {
             authorize_owner_approval(auth, caller)?;
         }
-        let now = Timestamp::now();
-        let stored = find_grant(&self.operator_kv, grant_id)?;
-        let grant = &stored.record;
-        if grant.org_id != auth.tenant_id {
-            return Err(not_found());
-        }
-        let by = Decision {
-            by: auth.principal_id.clone(),
-            at: now,
-        };
-        let pending = grant.is_pending(now);
-        let (lifecycle, verb) = match (decision, pending, grant.live_approval(now)) {
-            (OwnerDecision::Approve, true, _) if grant.kind == GrantKind::Support => (
-                GrantLifecycle::Active(Approval {
-                    by: by.by,
+        let decided = self
+            .decide_grant(grant_id, &auth.principal_id, |grant, now| {
+                if grant.org_id != auth.tenant_id {
+                    return Err(not_found());
+                }
+                let by = Decision {
+                    by: auth.principal_id.clone(),
                     at: now,
-                    expires_at: add_hours(now, grant.duration_hours)?,
-                }),
-                "approved",
-            ),
-            (OwnerDecision::Deny, true, _) => (GrantLifecycle::Denied(by), "denied"),
-            (OwnerDecision::Revoke, _, Some(approval)) => (
-                GrantLifecycle::Revoked {
-                    approval: approval.clone(),
-                    ended: by,
-                },
-                "revoked",
-            ),
-            _ => {
-                return Err(conflict(
-                    "This support grant cannot take that action in its current state.",
-                    "Reload the support access page.",
-                ));
-            }
-        };
-        let mut next = grant.clone();
-        next.lifecycle = lifecycle;
-        let kind = format!("{}.{verb}", grant.kind.audit_prefix());
-        let next = self
-            .commit(Change {
-                stored: Some(&stored),
-                next,
-                kind,
-                actor: &auth.principal_id,
-                notice: None,
+                };
+                let pending = grant.is_pending(now);
+                let (lifecycle, verb) = match (decision, pending, grant.live_approval(now)) {
+                    (OwnerDecision::Approve, true, _) if grant.kind == GrantKind::Support => (
+                        GrantLifecycle::Active(Approval {
+                            by: by.by,
+                            at: now,
+                            expires_at: add_hours(now, grant.duration_hours)?,
+                        }),
+                        "approved",
+                    ),
+                    (OwnerDecision::Deny, true, _) => (GrantLifecycle::Denied(by), "denied"),
+                    (OwnerDecision::Revoke, _, Some(approval)) => (
+                        GrantLifecycle::Revoked {
+                            approval: approval.clone(),
+                            ended: by,
+                        },
+                        "revoked",
+                    ),
+                    _ => {
+                        return Err(conflict(
+                            "This support grant cannot take that action in its current state.",
+                            "Reload the support access page.",
+                        ));
+                    }
+                };
+                Ok(Some(Planned {
+                    lifecycle,
+                    kind: format!("{}.{verb}", grant.kind.audit_prefix()),
+                    notice: None,
+                }))
             })
             .await?;
-        Ok(next.to_proto(now))
+        Ok(decided.to_proto(Timestamp::now()))
     }
 
-    /// Turning break-glass off also ends any break-glass request or access open now.
+    /// Turning break-glass off also ends any break-glass request or access open now. Each grant
+    /// is ended on its state at the time of the write, so an approval that lands while this runs
+    /// is revoked, not missed.
     pub(crate) async fn update_support_access_settings(
         &self,
         auth: &AuthContext,
@@ -190,34 +186,38 @@ impl AppState {
                     && g.record.kind == GrantKind::BreakGlass
                     && !g.record.is_finished(now)
             }) {
-                let ending = Decision {
-                    by: auth.principal_id.clone(),
-                    at: now,
-                };
-                let mut next = stored.record.clone();
-                let verb = match stored.record.live_approval(now) {
-                    Some(approval) => {
-                        next.lifecycle = GrantLifecycle::Revoked {
-                            approval: approval.clone(),
-                            ended: ending,
-                        };
-                        "revoked"
-                    }
-                    None => {
-                        next.lifecycle = GrantLifecycle::Denied(ending);
-                        "denied"
-                    }
-                };
-                self.commit(Change {
-                    stored: Some(stored),
-                    next,
-                    kind: format!("support.break_glass.{verb}"),
-                    actor: &auth.principal_id,
-                    notice: None,
-                })
-                .await?;
+                self.end_break_glass(&stored.record.id, &auth.principal_id)
+                    .await?;
             }
         }
         Ok(break_glass_allowed)
+    }
+
+    /// Ends one break-glass grant because its organisation turned break-glass off.
+    async fn end_break_glass(&self, grant_id: &str, by: &str) -> Result<(), ApiError> {
+        self.decide_grant(grant_id, by, |grant, now| {
+            let ending = Decision {
+                by: by.to_owned(),
+                at: now,
+            };
+            let (lifecycle, verb) = match (grant.is_pending(now), grant.live_approval(now)) {
+                (true, _) => (GrantLifecycle::Denied(ending), "denied"),
+                (_, Some(approval)) => (
+                    GrantLifecycle::Revoked {
+                        approval: approval.clone(),
+                        ended: ending,
+                    },
+                    "revoked",
+                ),
+                _ => return Ok(None),
+            };
+            Ok(Some(Planned {
+                lifecycle,
+                kind: format!("support.break_glass.{verb}"),
+                notice: None,
+            }))
+        })
+        .await?;
+        Ok(())
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -26,14 +27,29 @@ pub(super) const OPERATOR: &str = "/grdr.operator.v1alpha1.OperatorService/";
 pub(super) const CONSOLE: &str = "/grdr.api.tenancy.v1alpha1.SupportAccessService/";
 const SHARED_OPERATOR_TOKEN: &str = "shared-operator-token";
 const CONSOLE_HOST: &str = "console.example.test";
+const OPERATOR_HOST: &str = "operator.example.test";
 
 pub(super) struct Planes {
     pub(super) state: AppState,
     pub(super) console: Router,
     pub(super) operator: Router,
     console_bff: Arc<Bff>,
+    operator_bff: Arc<Bff>,
     /// The organisation owner, signed in to the Console with a passkey.
     pub(super) owner: BrowserPerson,
+    /// Support staff signed in to the Operator Plane, by name, once they first act.
+    staff: tokio::sync::Mutex<BTreeMap<&'static str, Arc<BrowserPerson>>>,
+}
+
+/// The Operator Plane accounts tests sign in as people; any other name is a bearer token.
+fn staff_account(who: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match who {
+        "alice" => Some(("alice", "opr_alice", "operator:support")),
+        "alice-case" => Some(("alice-case", "opr_Alice", "operator:support")),
+        "carol" => Some(("carol", "opr_carol", "operator:support")),
+        "dave" => Some(("dave", "opr_dave", "operator:break_glass")),
+        _ => None,
+    }
 }
 
 fn principal(
@@ -142,8 +158,22 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
     ] {
         security.principal_tokens.insert(token.into(), identity);
     }
-    let operator =
-        routes::build_operator_router_with_security(state.clone(), None, security.clone());
+    let operator_bff = Arc::new(
+        Bff::new(
+            state.clone(),
+            AuthPlane::Operator,
+            format!("https://{OPERATOR_HOST}").parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    let operator = routes::build_operator_router_with_security(
+        state.clone(),
+        None,
+        ServerSecurityConfig {
+            bff: Some(operator_bff.clone()),
+            ..security.clone()
+        },
+    );
     let console_bff = Arc::new(
         Bff::new(
             state.clone(),
@@ -159,8 +189,54 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
         console,
         operator,
         console_bff,
+        operator_bff,
         owner,
+        staff: Default::default(),
         state,
+    }
+}
+
+/// The signed-in Operator Plane person `name`, signing them in on first use.
+async fn staff(planes: &Planes, name: &'static str, id: &str, scope: &str) -> Arc<BrowserPerson> {
+    let mut staff = planes.staff.lock().await;
+    if let Some(person) = staff.get(name) {
+        return person.clone();
+    }
+    let account = Account {
+        id: id.into(),
+        tenant: crate::bff::OPERATOR_TENANT.into(),
+        scopes: vec![scope.to_owned()],
+    };
+    let person = Arc::new(
+        BrowserPerson::sign_in(
+            &planes.operator,
+            &planes.operator_bff,
+            OPERATOR_HOST,
+            account,
+        )
+        .await,
+    );
+    staff.insert(name, person.clone());
+    person
+}
+
+/// Calls an Operator Plane method as `who`: a staff person in their browser session, or else a
+/// bearer token.
+pub(super) async fn operator_rpc(
+    planes: &Planes,
+    who: &str,
+    method: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let path = format!("{OPERATOR}{method}");
+    match staff_account(who) {
+        Some((name, id, scope)) => {
+            staff(planes, name, id, scope)
+                .await
+                .post(&planes.operator, &path, &body, false)
+                .await
+        }
+        None => call(&planes.operator, &path, who, body).await,
     }
 }
 
@@ -220,10 +296,10 @@ pub(super) async fn request(
     kind: &str,
     hours: u32,
 ) -> (StatusCode, Value) {
-    call(
-        &planes.operator,
-        &format!("{OPERATOR}RequestSupportAccess"),
+    operator_rpc(
+        planes,
         token,
+        "RequestSupportAccess",
         json!({"orgId": DEFAULT_TENANT, "kind": kind, "ticketRef": "SUP-1042", "reason": "Device check-ins fail", "durationHours": hours}),
     )
     .await
@@ -237,10 +313,10 @@ pub(super) async fn grant_id(planes: &Planes, token: &str, kind: &str) -> String
 }
 
 pub(super) async fn read_overview(planes: &Planes, token: &str, grant: &str) -> StatusCode {
-    call(
-        &planes.operator,
-        &format!("{OPERATOR}GetOrganisationOverview"),
+    operator_rpc(
+        planes,
         token,
+        "GetOrganisationOverview",
         json!({"grantId": grant}),
     )
     .await
@@ -248,10 +324,10 @@ pub(super) async fn read_overview(planes: &Planes, token: &str, grant: &str) -> 
 }
 
 pub(super) async fn read_audit(planes: &Planes, token: &str, grant: &str) -> StatusCode {
-    call(
-        &planes.operator,
-        &format!("{OPERATOR}ListOrganisationAuditEvents"),
+    operator_rpc(
+        planes,
         token,
+        "ListOrganisationAuditEvents",
         json!({"grantId": grant}),
     )
     .await
@@ -291,7 +367,7 @@ pub(super) async fn operator_log(planes: &Planes, token: &str) -> (StatusCode, V
 }
 
 pub(super) async fn approved(planes: &Planes) -> String {
-    let grant = grant_id(planes, "alice-token", "support").await;
+    let grant = grant_id(planes, "alice", "support").await;
     let (status, body) = owner_decides(planes, "Approve", &grant).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     grant
@@ -335,13 +411,13 @@ async fn organisation_methods_are_not_served_on_the_operator_listener_even_with_
 #[tokio::test]
 async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked() {
     let planes = planes().await;
-    let grant = grant_id(&planes, "alice-token", "support").await;
+    let grant = grant_id(&planes, "alice", "support").await;
     assert_eq!(
-        read_overview(&planes, "alice-token", &grant).await,
+        read_overview(&planes, "alice", &grant).await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        read_audit(&planes, "alice-token", &grant).await,
+        read_audit(&planes, "alice", &grant).await,
         StatusCode::FORBIDDEN
     );
 
@@ -395,20 +471,17 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
 
     for _ in 0..3 {
         assert_eq!(
-            read_overview(&planes, "alice-token", &grant).await,
+            read_overview(&planes, "alice", &grant).await,
             StatusCode::OK
         );
     }
+    assert_eq!(read_audit(&planes, "alice", &grant).await, StatusCode::OK);
     assert_eq!(
-        read_audit(&planes, "alice-token", &grant).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        read_overview(&planes, "carol-token", &grant).await,
+        read_overview(&planes, "carol", &grant).await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        read_overview(&planes, "alice-case-token", &grant).await,
+        read_overview(&planes, "alice-case", &grant).await,
         StatusCode::FORBIDDEN,
         "the holder is matched exactly"
     );
@@ -455,11 +528,11 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["grant"]["state"], "revoked");
     assert_eq!(
-        read_overview(&planes, "alice-token", &grant).await,
+        read_overview(&planes, "alice", &grant).await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        read_audit(&planes, "alice-token", &grant).await,
+        read_audit(&planes, "alice", &grant).await,
         StatusCode::FORBIDDEN
     );
     let (_, banner) = call(
@@ -513,7 +586,7 @@ async fn reads_and_other_records_cannot_push_the_approval_out_of_either_log() {
     let grant = approved(&planes).await;
     for _ in 0..600 {
         assert_eq!(
-            read_overview(&planes, "alice-token", &grant).await,
+            read_overview(&planes, "alice", &grant).await,
             StatusCode::OK
         );
     }
@@ -557,7 +630,7 @@ async fn an_expired_grant_gives_no_access() {
     let grant = approved(&planes).await;
     age(&planes.state, &grant);
     assert_eq!(
-        read_overview(&planes, "alice-token", &grant).await,
+        read_overview(&planes, "alice", &grant).await,
         StatusCode::FORBIDDEN
     );
     let (status, body) = call(
@@ -580,11 +653,11 @@ async fn an_expired_grant_gives_no_access() {
 #[tokio::test]
 async fn open_requests_lapse_and_are_capped_per_operator() {
     let planes = planes().await;
-    let first = grant_id(&planes, "alice-token", "support").await;
+    let first = grant_id(&planes, "alice", "support").await;
     for _ in 1..5 {
-        grant_id(&planes, "alice-token", "support").await;
+        grant_id(&planes, "alice", "support").await;
     }
-    let (status, _) = request(&planes, "alice-token", "support", 0).await;
+    let (status, _) = request(&planes, "alice", "support", 0).await;
     assert_eq!(
         status,
         StatusCode::PRECONDITION_FAILED,
@@ -611,13 +684,13 @@ async fn open_requests_lapse_and_are_capped_per_operator() {
             .iter()
             .any(|g| g["grantId"] == first.as_str() && g["state"] == "lapsed")
     );
-    grant_id(&planes, "alice-token", "support").await;
+    grant_id(&planes, "alice", "support").await;
 }
 
 #[tokio::test]
 async fn break_glass_is_never_opened_with_a_bearer_token() {
     let planes = planes().await;
-    let grant = grant_id(&planes, "alice-token", "break_glass").await;
+    let grant = grant_id(&planes, "alice", "break_glass").await;
     let approve = format!("{OPERATOR}ApproveBreakGlass");
     let (status, _) = owner_decides(&planes, "Approve", &grant).await;
     assert_eq!(
@@ -637,7 +710,7 @@ async fn break_glass_is_never_opened_with_a_bearer_token() {
         let (status, _) = call(&planes.operator, &approve, token, json!({"grantId": grant})).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{token} is a service token");
     }
-    let (status, _) = request(&planes, "oncall-token", "support", 0).await;
+    let (status, _) = request(&planes, "dave", "support", 0).await;
     assert_eq!(
         status,
         StatusCode::FORBIDDEN,
@@ -656,10 +729,152 @@ async fn break_glass_is_never_opened_with_a_bearer_token() {
     );
 }
 
+/// Dave, on the security on-call rota, opens a break-glass request with a fresh passkey proof.
+async fn dave_opens(planes: &Planes, grant: &str) -> (StatusCode, Value) {
+    let (name, id, scope) = staff_account("dave").unwrap();
+    staff(planes, name, id, scope)
+        .await
+        .post(
+            &planes.operator,
+            &format!("{OPERATOR}ApproveBreakGlass"),
+            &json!({"grantId": grant}),
+            true,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_service_token_never_asks_for_or_reads_under_a_grant() {
+    let planes = planes().await;
+    for kind in ["support", "break_glass"] {
+        let (status, body) = request(&planes, "alice-token", kind, 0).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}: {body}");
+    }
+    let grant = grant_id(&planes, "alice", "break_glass").await;
+    let (status, body) = dave_opens(&planes, &grant).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        read_overview(&planes, "alice-token", &grant).await,
+        StatusCode::FORBIDDEN,
+        "a token naming the holder does not read as the holder"
+    );
+    assert_eq!(
+        read_audit(&planes, "alice-token", &grant).await,
+        StatusCode::FORBIDDEN
+    );
+    let support = approved(&planes).await;
+    assert_eq!(
+        read_audit(&planes, "alice-token", &support).await,
+        StatusCode::FORBIDDEN
+    );
+    let requested = organisation_log(&planes)
+        .await
+        .into_iter()
+        .filter(|e| {
+            e["kind"] == "support.break_glass.requested" || e["kind"] == "support.access.requested"
+        })
+        .count();
+    assert_eq!(requested, 2, "the refused token requests left no record");
+}
+
+#[tokio::test]
+async fn request_churn_cannot_push_an_opened_break_glass_out() {
+    let planes = planes().await;
+    let opened = grant_id(&planes, "alice", "break_glass").await;
+    assert_eq!(dave_opens(&planes, &opened).await.0, StatusCode::OK);
+    let mut refused = None;
+    for n in 0..20u32 {
+        let (status, body) = request(&planes, "alice", "support", 0).await;
+        if status != StatusCode::OK {
+            refused = Some((n, status));
+            break;
+        }
+        let grant = body["grant"]["grantId"].as_str().unwrap();
+        let (status, _) = operator_rpc(
+            &planes,
+            "alice",
+            "EndSupportAccess",
+            json!({"grantId": grant}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let day = planes
+        .state
+        .limits
+        .server
+        .operator
+        .support_requests_per_requester_day;
+    assert_eq!(
+        refused,
+        Some((day - 1, StatusCode::PRECONDITION_FAILED)),
+        "requests are capped per operator per day, withdrawn ones included"
+    );
+    for n in 0..2_500 {
+        planes
+            .state
+            .append_support_audit(grdr_model::AuditEntry {
+                id: format!("aud_churn_{n}"),
+                timestamp: Timestamp::now(),
+                kind: "support.access.withdrawn".into(),
+                actor: "opr_alice".into(),
+                summary: "churn".into(),
+                target: format!("sgr_churn_{n}"),
+            })
+            .await
+            .unwrap();
+    }
+    let log = planes
+        .state
+        .audit_snapshot(&*planes.state.inner.read().await)
+        .unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "support.break_glass.opened" && e.target == opened),
+        "the opening stays in the organisation's log"
+    );
+    assert!(find_grant(&planes.state.operator_kv, &opened).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn break_glass_opened_while_it_is_turned_off_is_ended() {
+    for _ in 0..5 {
+        let planes = planes().await;
+        let grant = grant_id(&planes, "alice", "break_glass").await;
+        let settings = format!("{CONSOLE}UpdateSupportAccessSettings");
+        let off = call(
+            &planes.console,
+            &settings,
+            "admin-token",
+            json!({"breakGlassAllowed": false}),
+        );
+        let ((status, body), _) = tokio::join!(off, dave_opens(&planes, &grant));
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "turning it off always lands: {body}"
+        );
+        let stored = find_grant(&planes.state.operator_kv, &grant).unwrap();
+        assert!(
+            stored.record.is_finished(Timestamp::now()),
+            "{:?}",
+            stored.record.lifecycle
+        );
+        assert_eq!(
+            read_overview(&planes, "alice", &grant).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
 #[tokio::test]
 async fn turning_break_glass_off_ends_open_requests_and_blocks_new_ones() {
     let planes = planes().await;
-    let grant = grant_id(&planes, "alice-token", "break_glass").await;
+    let grant = grant_id(&planes, "alice", "break_glass").await;
     let settings = format!("{CONSOLE}UpdateSupportAccessSettings");
     let (status, _) = call(
         &planes.console,
@@ -677,7 +892,7 @@ async fn turning_break_glass_off_ends_open_requests_and_blocks_new_ones() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, _) = request(&planes, "alice-token", "break_glass", 0).await;
+    let (status, _) = request(&planes, "alice", "break_glass", 0).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "break-glass is off");
     let stored = find_grant(&planes.state.operator_kv, &grant).unwrap();
     assert!(matches!(stored.record.lifecycle, GrantLifecycle::Denied(_)));
@@ -706,37 +921,37 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
         StatusCode::FORBIDDEN,
         "the shared token lists nothing"
     );
-    let (status, _) = request(&planes, "alice-token", "support", 73).await;
+    let (status, _) = request(&planes, "alice", "support", 73).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = request(&planes, "alice-token", "break_glass", 8).await;
+    let (status, _) = request(&planes, "alice", "break_glass", 8).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = request(&planes, "alice-token", "content", 0).await;
+    let (status, _) = request(&planes, "alice", "content", 0).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = call(
-        &planes.operator,
-        &format!("{OPERATOR}RequestSupportAccess"),
-        "alice-token",
+    let (status, _) = operator_rpc(
+        &planes,
+        "alice",
+        "RequestSupportAccess",
         json!({"orgId": "org-unknown", "kind": "support", "ticketRef": "SUP-1", "reason": "x"}),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, body) = request(&planes, "alice-token", "support", 72).await;
+    let (status, body) = request(&planes, "alice", "support", 72).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let grant = body["grant"]["grantId"].as_str().unwrap().to_owned();
-    let end = format!("{OPERATOR}EndSupportAccess");
-    for token in ["carol-token", "alice-case-token"] {
-        let (status, _) = call(&planes.operator, &end, token, json!({"grantId": grant})).await;
+    for who in ["carol", "alice-case", "carol-token"] {
+        let (status, _) =
+            operator_rpc(&planes, who, "EndSupportAccess", json!({"grantId": grant})).await;
         assert_eq!(
             status,
             StatusCode::FORBIDDEN,
-            "{token} does not hold the grant"
+            "{who} does not hold the grant"
         );
     }
-    let (status, ended) = call(
-        &planes.operator,
-        &end,
-        "alice-token",
+    let (status, ended) = operator_rpc(
+        &planes,
+        "alice",
+        "EndSupportAccess",
         json!({"grantId": grant}),
     )
     .await;
@@ -764,7 +979,7 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
 #[tokio::test]
 async fn a_change_whose_record_cannot_be_written_does_not_happen() {
     let planes = planes().await;
-    let grant = grant_id(&planes, "alice-token", "support").await;
+    let grant = grant_id(&planes, "alice", "support").await;
     planes
         .state
         .operator_kv
@@ -784,7 +999,7 @@ async fn a_change_whose_record_cannot_be_written_does_not_happen() {
             .any(|e| e["kind"] == "support.access.approved")
     );
     assert_eq!(
-        read_overview(&planes, "alice-token", &grant).await,
+        read_overview(&planes, "alice", &grant).await,
         StatusCode::FORBIDDEN
     );
 }
@@ -811,11 +1026,11 @@ async fn a_grant_for_another_organisation_reaches_nothing_here() {
     };
     insert_grant(&planes.state.operator_kv, &foreign).unwrap();
     assert_eq!(
-        read_overview(&planes, "alice-token", "sgr_foreign").await,
+        read_overview(&planes, "alice", "sgr_foreign").await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        read_audit(&planes, "alice-token", "sgr_foreign").await,
+        read_audit(&planes, "alice", "sgr_foreign").await,
         StatusCode::FORBIDDEN
     );
     let (_, body) = call(

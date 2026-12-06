@@ -472,11 +472,14 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             support_grant_max_hours: req_u32(sections, o, "support_grant_max_hours")?,
             break_glass_hours: req_u32(sections, o, "break_glass_hours")?,
             support_text_max_chars: req_u32(sections, o, "support_text_max_chars")?,
-            support_grant_records: req_u32(sections, o, "support_grant_records")?,
+            support_requests_per_requester_day: req_u32(
+                sections,
+                o,
+                "support_requests_per_requester_day",
+            )?,
             support_pending_hours: req_u32(sections, o, "support_pending_hours")?,
             support_pending_per_requester: req_u32(sections, o, "support_pending_per_requester")?,
             support_record_retention_days: req_u32(sections, o, "support_record_retention_days")?,
-            support_record_max: req_u32(sections, o, "support_record_max")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
@@ -599,6 +602,25 @@ mod tests {
                     if key == "server.operator.max_config_revisions"
             ));
         }
+    }
+
+    #[test]
+    fn support_access_durations_stay_within_what_organisations_are_promised() {
+        let base = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let mut grant = base.clone();
+        grant.server.operator.support_grant_max_hours = 73;
+        assert!(matches!(
+            validate_limits(&grant),
+            Err(LimitsError::InvalidBound { key, .. })
+                if key == "server.operator.support_grant_max_hours"
+        ));
+        let mut glass = base;
+        glass.server.operator.break_glass_hours = 5;
+        assert!(matches!(
+            validate_limits(&glass),
+            Err(LimitsError::InvalidBound { key, .. })
+                if key == "server.operator.break_glass_hours"
+        ));
     }
 
     #[test]

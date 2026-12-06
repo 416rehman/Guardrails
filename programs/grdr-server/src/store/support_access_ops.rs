@@ -4,14 +4,15 @@
 //! Support access lifecycle (design/21 sections 8, 12 and 17). A change is written to the
 //! grant first; break-glass raises its Finding, then the record goes to the operator audit chain
 //! and its copy to the organisation's log. If any of those cannot be written the grant goes back
-//! to what it was, so no change stands without its records. The first read of each kind under a
-//! grant is recorded in both logs; later reads only raise the grant's count, so reading costs one
-//! record write and cannot crowd other records out.
+//! to what it was, so no change stands without its records. A decision that finds the grant
+//! changed under it reads it again and decides again, so ending access always lands. Reads are
+//! counted in their own tally, never in the grant, and are recorded in both logs until one record
+//! lands; later reads only raise the count, so reading cannot crowd other records out.
 
 use grdr_model::AuditEntry;
 use grdr_proto::api::operator_support::{ListSupportGrantsResponse, RequestSupportAccessRequest};
 use grdr_proto::api::support_access::SupportGrant;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, DEFAULT_TENANT};
@@ -19,20 +20,22 @@ use crate::connect_error::ApiError;
 
 use super::AppState;
 use super::support_access::{
-    Approval, Decision, GrantKind, GrantLifecycle, ReadTally, SupportGrantRecord, add_hours,
-    conflict, denied, new_grant_id, require_named_operator, validate_request,
+    Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord, add_hours, conflict, denied,
+    new_grant_id, require_named_operator, validate_request,
 };
 use super::support_access_store::{
-    StoredGrant, all_grants, bound_grants, find_grant, insert_grant, raced, replace_grant,
-    restore_grant, settings,
+    StoredGrant, all_grants, count_read, drop_grants_ended_before, find_grant, insert_grant,
+    mark_read_recorded, raced, replace_grant, restore_grant, settings,
 };
 use super::support_policy::{Caller, SupportAction, authorize};
 
 pub(super) const LIVE_SCOPE: &str = "overview:read";
 pub(super) const LIVE_TOPIC: &str = "support.access";
 const OPERATOR_LOG_PAGE: usize = 200;
-/// How often a read retries its count when other reads of the same grant land first.
-const READ_ATTEMPTS: usize = 8;
+/// How often a decision reads the grant again when another decision changed it first. A grant
+/// changes state at most a few times, so this is never reached by honest traffic.
+const DECISION_ATTEMPTS: usize = 8;
+const REQUEST_WINDOW: SignedDuration = SignedDuration::from_hours(24);
 
 /// One operator request: who is calling and how they proved it.
 #[derive(Clone, Copy)]
@@ -43,11 +46,18 @@ pub(crate) struct OperatorCall<'a> {
 
 /// A grant change and how it is recorded. `notice` names the break-glass Finding the change
 /// raises, if any.
-pub(super) struct Change<'a> {
-    pub stored: Option<&'a StoredGrant>,
-    pub next: SupportGrantRecord,
+struct Change<'a> {
+    stored: Option<&'a StoredGrant>,
+    next: SupportGrantRecord,
+    kind: String,
+    actor: &'a str,
+    notice: Option<&'static str>,
+}
+
+/// What a decision does to a grant as it stands now.
+pub(super) struct Planned {
+    pub lifecycle: GrantLifecycle,
     pub kind: String,
-    pub actor: &'a str,
     pub notice: Option<&'static str>,
 }
 
@@ -61,6 +71,35 @@ fn summary(actor: &str, verb: &str, grant: &SupportGrantRecord) -> String {
         grant.requested_by,
         grant.org_id,
     )
+}
+
+/// How the holder or break-glass on-call ends `grant` now.
+fn plan_end(grant: &SupportGrantRecord, by: &str, now: Timestamp) -> Result<Planned, ApiError> {
+    let ended = Decision {
+        by: by.to_owned(),
+        at: now,
+    };
+    let (lifecycle, verb) = match (grant.is_pending(now), grant.live_approval(now)) {
+        (true, _) => (GrantLifecycle::Withdrawn(ended), "withdrawn"),
+        (_, Some(approval)) => (
+            GrantLifecycle::Revoked {
+                approval: approval.clone(),
+                ended,
+            },
+            "revoked",
+        ),
+        _ => {
+            return Err(conflict(
+                "This grant has already ended.",
+                "Reload the support access list.",
+            ));
+        }
+    };
+    Ok(Planned {
+        lifecycle,
+        kind: format!("{}.{verb}", grant.kind.audit_prefix()),
+        notice: None,
+    })
 }
 
 impl AppState {
@@ -100,12 +139,8 @@ impl AppState {
         Ok(())
     }
 
-    /// Commits a grant change and its records, or neither.
-    pub(super) async fn commit(&self, change: Change<'_>) -> Result<SupportGrantRecord, ApiError> {
-        self.try_commit(change).await?.ok_or_else(raced)
-    }
-
-    /// Like `commit`, but a grant changed since it was read is `None` and nothing is written.
+    /// Commits a grant change and its records, or neither. A grant changed since it was read is
+    /// `None` and nothing is written.
     async fn try_commit(&self, change: Change<'_>) -> Result<Option<SupportGrantRecord>, ApiError> {
         let kv = &self.operator_kv;
         let written = match change.stored {
@@ -140,6 +175,37 @@ impl AppState {
             self.withdraw_break_glass_notice(grant, verb).await;
         }
         recorded
+    }
+
+    /// Applies `plan` to the grant as stored and commits it with its records. When another
+    /// decision changed the grant first, reads it again and plans again, so the decision is
+    /// always made on the grant as it now stands. `plan` returning `None` leaves the grant as it is.
+    pub(super) async fn decide_grant(
+        &self,
+        grant_id: &str,
+        actor: &str,
+        mut plan: impl FnMut(&SupportGrantRecord, Timestamp) -> Result<Option<Planned>, ApiError>,
+    ) -> Result<SupportGrantRecord, ApiError> {
+        for _ in 0..DECISION_ATTEMPTS {
+            let now = Timestamp::now();
+            let stored = find_grant(&self.operator_kv, grant_id)?;
+            let Some(planned) = plan(&stored.record, now)? else {
+                return Ok(stored.record);
+            };
+            let mut next = stored.record.clone();
+            next.lifecycle = planned.lifecycle;
+            let change = Change {
+                stored: Some(&stored),
+                next,
+                kind: planned.kind,
+                actor,
+                notice: planned.notice,
+            };
+            if let Some(done) = self.try_commit(change).await? {
+                return Ok(done);
+            }
+        }
+        Err(raced())
     }
 
     pub(crate) async fn request_support_access(
@@ -178,14 +244,29 @@ impl AppState {
                 "Ask an organisation owner to approve support access instead.",
             ));
         }
-        let open = all_grants(&self.operator_kv)?
+        let window_start = now
+            .checked_sub(REQUEST_WINDOW)
+            .map_err(|_| conflict("The request time is out of range.", "Try again."))?;
+        let (mut open, mut recent) = (0usize, 0usize);
+        for grant in all_grants(&self.operator_kv)?
             .iter()
-            .filter(|g| g.record.requested_by == auth.principal_id && g.record.is_pending(now))
-            .count();
+            .filter(|g| g.record.requested_by == auth.principal_id)
+        {
+            open = open.saturating_add(usize::from(grant.record.is_pending(now)));
+            recent = recent.saturating_add(usize::from(grant.record.requested_at > window_start));
+        }
         if open >= usize::try_from(limits.support_pending_per_requester).unwrap_or(usize::MAX) {
             return Err(conflict(
                 format!("You already have {open} support requests waiting for a decision."),
                 "Withdraw a request you no longer need, or wait for a decision.",
+            ));
+        }
+        if recent
+            >= usize::try_from(limits.support_requests_per_requester_day).unwrap_or(usize::MAX)
+        {
+            return Err(conflict(
+                format!("You have asked for support access {recent} times in the last 24 hours."),
+                "Use a grant you already hold, or ask again tomorrow.",
             ));
         }
         let grant = SupportGrantRecord {
@@ -205,15 +286,21 @@ impl AppState {
         let kind = format!("{}.requested", grant.kind.audit_prefix());
         let notice = (grant.kind == GrantKind::BreakGlass).then_some("requested");
         let grant = self
-            .commit(Change {
+            .try_commit(Change {
                 stored: None,
                 next: grant,
                 kind,
                 actor: &auth.principal_id,
                 notice,
             })
-            .await?;
-        bound_grants(&self.operator_kv, limits.support_grant_records, now)?;
+            .await?
+            .ok_or_else(raced)?;
+        let retention = SignedDuration::from_hours(
+            i64::from(limits.support_record_retention_days).saturating_mul(24),
+        );
+        if let Ok(cutoff) = now.checked_sub(retention) {
+            drop_grants_ended_before(&self.operator_kv, cutoff, now)?;
+        }
         Ok(grant.to_proto(now))
     }
 
@@ -224,48 +311,43 @@ impl AppState {
     ) -> Result<SupportGrant, ApiError> {
         let auth = call.auth;
         require_named_operator(auth)?;
-        let now = Timestamp::now();
-        let stored = find_grant(&self.operator_kv, grant_id)?;
-        let grant = &stored.record;
-        if grant.kind != GrantKind::BreakGlass || !grant.is_pending(now) {
-            return Err(conflict(
-                "Only a pending break-glass request can be opened.",
-                "Reload the support access list.",
-            ));
-        }
-        authorize(
-            auth,
-            call.caller,
-            SupportAction::ApproveBreakGlass,
-            &grant.org_id,
-            Some(grant),
-            now,
-        )?;
-        if !settings(&self.operator_kv, &grant.org_id)?
-            .1
-            .break_glass_allowed
-        {
-            return Err(denied(
-                "This organisation has turned operator break-glass off.",
-                "Ask an organisation owner to approve support access instead.",
-            ));
-        }
-        let mut next = grant.clone();
-        next.lifecycle = GrantLifecycle::Active(Approval {
-            by: auth.principal_id.clone(),
-            at: now,
-            expires_at: add_hours(now, grant.duration_hours)?,
-        });
         let opened = self
-            .commit(Change {
-                stored: Some(&stored),
-                next,
-                kind: "support.break_glass.opened".into(),
-                actor: &auth.principal_id,
-                notice: Some("opened"),
+            .decide_grant(grant_id, &auth.principal_id, |grant, now| {
+                if grant.kind != GrantKind::BreakGlass || !grant.is_pending(now) {
+                    return Err(conflict(
+                        "Only a pending break-glass request can be opened.",
+                        "Reload the support access list.",
+                    ));
+                }
+                authorize(
+                    auth,
+                    call.caller,
+                    SupportAction::ApproveBreakGlass,
+                    &grant.org_id,
+                    Some(grant),
+                    now,
+                )?;
+                if !settings(&self.operator_kv, &grant.org_id)?
+                    .1
+                    .break_glass_allowed
+                {
+                    return Err(denied(
+                        "This organisation has turned operator break-glass off.",
+                        "Ask an organisation owner to approve support access instead.",
+                    ));
+                }
+                Ok(Some(Planned {
+                    lifecycle: GrantLifecycle::Active(Approval {
+                        by: auth.principal_id.clone(),
+                        at: now,
+                        expires_at: add_hours(now, grant.duration_hours)?,
+                    }),
+                    kind: "support.break_glass.opened".into(),
+                    notice: Some("opened"),
+                }))
             })
             .await?;
-        Ok(opened.to_proto(now))
+        Ok(opened.to_proto(Timestamp::now()))
     }
 
     /// The holder withdraws a request or ends access early.
@@ -295,56 +377,26 @@ impl AppState {
     ) -> Result<SupportGrant, ApiError> {
         let auth = call.auth;
         require_named_operator(auth)?;
-        let now = Timestamp::now();
-        let stored = find_grant(&self.operator_kv, grant_id)?;
-        let grant = &stored.record;
-        if only.is_some_and(|kind| kind != grant.kind) {
-            return Err(conflict(
-                "Only break-glass grants are ended this way.",
-                "Ask the organisation to revoke support access, or the holder to end it.",
-            ));
-        }
-        authorize(
-            auth,
-            call.caller,
-            SupportAction::End,
-            &grant.org_id,
-            Some(grant),
-            now,
-        )?;
-        let ended = Decision {
-            by: auth.principal_id.clone(),
-            at: now,
-        };
-        let (lifecycle, verb) = match (grant.is_pending(now), grant.live_approval(now)) {
-            (true, _) => (GrantLifecycle::Withdrawn(ended), "withdrawn"),
-            (_, Some(approval)) => (
-                GrantLifecycle::Revoked {
-                    approval: approval.clone(),
-                    ended,
-                },
-                "revoked",
-            ),
-            _ => {
-                return Err(conflict(
-                    "This grant has already ended.",
-                    "Reload the support access list.",
-                ));
-            }
-        };
-        let mut next = grant.clone();
-        next.lifecycle = lifecycle;
-        let kind = format!("{}.{verb}", grant.kind.audit_prefix());
-        let next = self
-            .commit(Change {
-                stored: Some(&stored),
-                next,
-                kind,
-                actor: &auth.principal_id,
-                notice: None,
+        let ended = self
+            .decide_grant(grant_id, &auth.principal_id, |grant, now| {
+                if only.is_some_and(|kind| kind != grant.kind) {
+                    return Err(conflict(
+                        "Only break-glass grants are ended this way.",
+                        "Ask the organisation to revoke support access, or the holder to end it.",
+                    ));
+                }
+                authorize(
+                    auth,
+                    call.caller,
+                    SupportAction::End,
+                    &grant.org_id,
+                    Some(grant),
+                    now,
+                )?;
+                plan_end(grant, &auth.principal_id, now).map(Some)
             })
             .await?;
-        Ok(next.to_proto(now))
+        Ok(ended.to_proto(Timestamp::now()))
     }
 
     pub(crate) async fn list_support_grants(
@@ -382,10 +434,10 @@ impl AppState {
         })
     }
 
-    /// Checks that the caller may read `what` under the grant now, and counts the read. The
-    /// first read of each kind is recorded in both logs. Reads running at once each count: one
-    /// that finds the grant changed under it reads it again and retries. Returns the
-    /// organisation it reaches.
+    /// Checks that the caller may read `what` under the grant now, and counts the read in the
+    /// grant's tally for `what`. Until a read of that kind is in both logs, each read writes
+    /// one; reads racing the first may each write one, which over-reports rather than hides.
+    /// Returns the organisation it reaches.
     pub(crate) async fn use_support_grant(
         &self,
         call: OperatorCall<'_>,
@@ -394,44 +446,32 @@ impl AppState {
     ) -> Result<String, ApiError> {
         let auth = call.auth;
         require_named_operator(auth)?;
-        for _ in 0..READ_ATTEMPTS {
-            let now = Timestamp::now();
-            let stored = find_grant(&self.operator_kv, grant_id)?;
-            let grant = &stored.record;
-            authorize(
-                auth,
-                call.caller,
-                SupportAction::Read,
-                self.served_organisation(),
-                Some(grant),
-                now,
-            )?;
-            let mut next = grant.clone();
-            let first = !next.reads.contains_key(what);
-            let tally = next.reads.entry(what.to_owned()).or_insert(ReadTally {
-                count: 0,
-                first_at: now,
-                last_at: now,
-            });
-            tally.count = tally.count.saturating_add(1);
-            tally.last_at = now;
-            let counted = if first {
-                self.try_commit(Change {
-                    stored: Some(&stored),
-                    next,
-                    kind: format!("{}.read", grant.kind.audit_prefix()),
-                    actor: &auth.principal_id,
-                    notice: None,
-                })
-                .await?
-                .is_some()
-            } else {
-                replace_grant(&self.operator_kv, &stored, &next)?.is_some()
-            };
-            if counted {
-                return Ok(grant.org_id.clone());
-            }
+        let now = Timestamp::now();
+        let stored = find_grant(&self.operator_kv, grant_id)?;
+        let grant = &stored.record;
+        authorize(
+            auth,
+            call.caller,
+            SupportAction::Read,
+            self.served_organisation(),
+            Some(grant),
+            now,
+        )?;
+        let tally = count_read(&self.operator_kv, &stored, what, now)?;
+        if !tally.recorded {
+            let kind = format!("{}.read", grant.kind.audit_prefix());
+            let text = summary(&auth.principal_id, "read", grant);
+            self.record_support(
+                &grant.org_id,
+                &kind,
+                &auth.principal_id,
+                &grant.id,
+                text.clone(),
+            )
+            .await?;
+            mark_read_recorded(&self.operator_kv, &stored, what)?;
+            self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
         }
-        Err(raced())
+        Ok(grant.org_id.clone())
     }
 }

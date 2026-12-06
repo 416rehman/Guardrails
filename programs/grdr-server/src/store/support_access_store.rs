@@ -2,21 +2,28 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Where support grants live: the operator realm's `operator_kv` rows, one record per grant keyed
-//! `<organisation>/<grant>`, and one settings record per organisation. Every change is a
+//! `<organisation>/<grant>`, one read tally per grant and kind of read keyed
+//! `<organisation>/<grant>/<kind>`, and one settings record per organisation. Every change is a
 //! conditional write on the record's version, so replicas never lose a decision and nothing
-//! changes in memory before the store has it.
+//! changes in memory before the store has it. Reads only touch their tally, so the grant's
+//! version moves only when a decision changes it.
 //!
-//! Cost: a lookup by grant id lists the namespace, which holds at most
-//! `support_grant_records` grants plus the open ones (bounded per requester).
+//! Cost: a lookup by grant id lists the grant namespace and that grant's tallies. Grants stay for
+//! `support_record_retention_days` after they end, and each operator asks for at most
+//! `support_requests_per_requester_day`, which bounds the namespace.
 
-use grdr_ports::operator_namespaces::{SUPPORT_GRANTS as GRANTS, SUPPORT_SETTINGS as SETTINGS};
+use std::collections::BTreeMap;
+
+use grdr_ports::operator_namespaces::{
+    SUPPORT_GRANTS as GRANTS, SUPPORT_READS as READS, SUPPORT_SETTINGS as SETTINGS,
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::connect_error::ApiError;
 
 use super::kv::{DurableKv, Expect, KvError, Versioned};
-use super::support_access::{SupportGrantRecord, conflict, not_found};
+use super::support_access::{ReadTally, SupportGrantRecord, conflict, not_found};
 
 /// An organisation's support access settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +50,10 @@ fn grant_key(org_id: &str, grant_id: &str) -> String {
     format!("{org_id}/{grant_id}")
 }
 
+fn read_key(grant_key: &str, what: &str) -> String {
+    format!("{grant_key}/{what}")
+}
+
 pub(crate) fn raced() -> ApiError {
     conflict(
         "This support grant changed while you were acting on it.",
@@ -50,45 +61,66 @@ pub(crate) fn raced() -> ApiError {
     )
 }
 
-pub(crate) fn all_grants(kv: &DurableKv) -> Result<Vec<StoredGrant>, ApiError> {
+/// The grants under `prefix`, newest first, each with its read tallies.
+fn load_grants(kv: &DurableKv, prefix: &str) -> Result<Vec<StoredGrant>, ApiError> {
+    let mut tallies: BTreeMap<String, BTreeMap<String, ReadTally>> = BTreeMap::new();
+    for (key, tally) in kv.list::<ReadTally>(READS, prefix)? {
+        if let Some((grant, what)) = key.rsplit_once('/') {
+            tallies
+                .entry(grant.to_owned())
+                .or_default()
+                .insert(what.to_owned(), tally.value);
+        }
+    }
     let mut grants: Vec<StoredGrant> = kv
-        .list::<SupportGrantRecord>(GRANTS, "")?
+        .list::<SupportGrantRecord>(GRANTS, prefix)?
         .into_iter()
-        .map(|(key, stored)| StoredGrant {
-            key,
-            version: stored.version,
-            record: stored.value,
+        .map(|(key, stored)| {
+            let mut record = stored.value;
+            record.reads = tallies.remove(&key).unwrap_or_default();
+            StoredGrant {
+                key,
+                version: stored.version,
+                record,
+            }
         })
         .collect();
     grants.sort_by_key(|g| std::cmp::Reverse(g.record.requested_at));
     Ok(grants)
 }
 
+pub(crate) fn all_grants(kv: &DurableKv) -> Result<Vec<StoredGrant>, ApiError> {
+    load_grants(kv, "")
+}
+
 pub(crate) fn organisation_grants(
     kv: &DurableKv,
     org_id: &str,
 ) -> Result<Vec<SupportGrantRecord>, ApiError> {
-    let prefix = format!("{org_id}/");
-    let mut grants: Vec<SupportGrantRecord> = kv
-        .list::<SupportGrantRecord>(GRANTS, &prefix)?
+    Ok(load_grants(kv, &format!("{org_id}/"))?
         .into_iter()
-        .map(|(_, stored)| stored.value)
-        .collect();
-    grants.sort_by_key(|g| std::cmp::Reverse(g.requested_at));
-    Ok(grants)
+        .map(|grant| grant.record)
+        .collect())
 }
 
 pub(crate) fn find_grant(kv: &DurableKv, grant_id: &str) -> Result<StoredGrant, ApiError> {
     let suffix = format!("/{grant_id}");
-    kv.list::<SupportGrantRecord>(GRANTS, "")?
+    let (key, stored) = kv
+        .list::<SupportGrantRecord>(GRANTS, "")?
         .into_iter()
         .find(|(key, stored)| key.ends_with(&suffix) && stored.value.id == grant_id)
-        .map(|(key, stored)| StoredGrant {
-            key,
-            version: stored.version,
-            record: stored.value,
-        })
-        .ok_or_else(not_found)
+        .ok_or_else(not_found)?;
+    let mut record = stored.value;
+    for (tally_key, tally) in kv.list::<ReadTally>(READS, &format!("{key}/"))? {
+        if let Some((_, what)) = tally_key.rsplit_once('/') {
+            record.reads.insert(what.to_owned(), tally.value);
+        }
+    }
+    Ok(StoredGrant {
+        key,
+        version: stored.version,
+        record,
+    })
 }
 
 pub(crate) fn insert_grant(
@@ -122,7 +154,9 @@ pub(crate) fn replace_grant(
     }
 }
 
-/// Undoes a grant change whose audit records could not be written.
+/// Undoes a grant change whose audit records could not be written. Reads never write the grant,
+/// so it moves on only when a later decision, with its own records, changed it; that decision
+/// stands.
 pub(crate) fn restore_grant(
     kv: &DurableKv,
     written: &StoredGrant,
@@ -142,17 +176,57 @@ pub(crate) fn restore_grant(
     Ok(())
 }
 
-/// Drops the oldest finished grants once more than `limit` are stored. Open grants stay.
-pub(crate) fn bound_grants(kv: &DurableKv, limit: u32, now: Timestamp) -> Result<(), ApiError> {
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let grants = all_grants(kv)?;
-    let excess = grants.len().saturating_sub(limit);
-    for stored in grants
+/// Counts one read of kind `what` under the grant and returns the tally as it now stands.
+pub(crate) fn count_read(
+    kv: &DurableKv,
+    stored: &StoredGrant,
+    what: &str,
+    now: Timestamp,
+) -> Result<ReadTally, ApiError> {
+    Ok(
+        kv.update(READS, &read_key(&stored.key, what), |tally: ReadTally| {
+            ReadTally {
+                count: tally.count.saturating_add(1),
+                first_at: if tally.count == 0 {
+                    now
+                } else {
+                    tally.first_at
+                },
+                last_at: now,
+                recorded: tally.recorded,
+            }
+        })?,
+    )
+}
+
+/// Notes that a read of kind `what` is in the audit logs, so later reads only count.
+pub(crate) fn mark_read_recorded(
+    kv: &DurableKv,
+    stored: &StoredGrant,
+    what: &str,
+) -> Result<(), ApiError> {
+    kv.update(READS, &read_key(&stored.key, what), |tally: ReadTally| {
+        ReadTally {
+            recorded: true,
+            ..tally
+        }
+    })?;
+    Ok(())
+}
+
+/// Drops grants, and their read tallies, that ended before `cutoff`. Open grants stay.
+pub(crate) fn drop_grants_ended_before(
+    kv: &DurableKv,
+    cutoff: Timestamp,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    for stored in all_grants(kv)?
         .iter()
-        .rev()
-        .filter(|stored| stored.record.is_finished(now))
-        .take(excess)
+        .filter(|stored| stored.record.is_finished(now) && stored.record.last_change() < cutoff)
     {
+        for what in stored.record.reads.keys() {
+            kv.delete(READS, &read_key(&stored.key, what))?;
+        }
         kv.delete(GRANTS, &stored.key)?;
     }
     Ok(())
