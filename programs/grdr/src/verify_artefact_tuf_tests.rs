@@ -450,6 +450,8 @@ fn release_manifest_binding_accepts_schema_compliant_manifest_and_rejects_oidc_d
         repository: "416rehman/Guardrails".into(),
         workflow_path: ".github/workflows/release.yml".into(),
         source_ref: "refs/heads/main".into(),
+        builder_id: "https://github.com/actions/runner/github-hosted".into(),
+        build_type: "https://actions.github.io/buildtypes/workflow/v1".into(),
     };
     let trusted_root_sha256 = "ab".repeat(32);
     let artefact_sha256 = "cd".repeat(32);

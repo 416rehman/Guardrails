@@ -30,13 +30,93 @@ test("refuses git or gh assembled from shell variables", () => {
     "env X=1 $p push origin HEAD:master",
     "echo push | xargs -I% $p %",
     "$(printf gi)t push origin HEAD:master",
+    "a=gi; b=t; timeout 5 $a$b push origin HEAD:main",
+    "a=gi; b=t; nice -n 5 $a$b commit --no-verify -m x",
+    "a=g; b=h; sudo -u root $a$b pr merge 5 --admin",
+    "echo push | xargs -n 1 $p",
+    "a=gi; b=t; env -u X $a$b push origin HEAD:main",
+    "X=gi; stdbuf -o L ${X}t push origin HEAD:main",
+    "X=gi; time -p ${X}t push origin HEAD:main",
+    "a=gi; b=t; setsid $a$b push origin HEAD:main",
+    "a=gi; b=t; ionice -c 3 $a$b push origin HEAD:main",
+    "a=gi; b=t; taskset 0x1 $a$b push origin HEAD:main",
+    "a=gi; b=t; flock /tmp/l $a$b push origin HEAD:main",
+    "a=gi; b=t; coproc $a$b push origin HEAD:main",
+    "a=gi; b=t; echo `$a$b push origin HEAD:main`",
+    "a=gi; b=t; X=a\\ b $a$b push origin HEAD:main",
+    'a=gi; b=t; eval "$a$b push origin HEAD:main"',
+    "printf '%s%s push origin HEAD:main' gi t | xargs env",
+    "echo gi | xargs -I% env %t push origin HEAD:main",
+    'a=gi; b=t; xargs env <<< "$a$b push origin HEAD:main"',
+    "a=gi; b=t; timeout -- 5 $a$b push origin HEAD:main",
+    "a=gi; b=t; flock -- /tmp/l $a$b push origin HEAD:main",
+    "{g..g}it push origin HEAD:main",
+    "{g..g}h pr merge 5 --admin",
+    "printf 'g%st push origin HEAD:main' i | bash",
+    "X=i; printf \"g${X}t push origin HEAD:main\" | timeout 5 bash -s",
+    "printf '%s%s' gi t | xargs -IX env X push origin HEAD:main",
+    "printf '%s%s push' gi t | /usr/bin/xargs env",
+    "a=gi; b=t; env -S \"$a$b push origin HEAD:main\"",
+    "printf '%s%s' gi t | xargs -I{} env {} push origin HEAD:main",
+    "printf gi | xargs -I {} timeout 60 {}t push origin HEAD:main",
+    "a=gi; b=t; echo \\\\`$a$b push origin HEAD:main`",
+    "printf 'g%st push origin HEAD:main' i | bash -s x",
+    "printf 'g%st push origin HEAD:main' i | bash -o pipefail",
+    "a=gi; b=t; bash <<< \"$a$b push origin HEAD:main\"",
+    "g{i..i}t push origin HEAD:main",
+    "a=gi; b=t; eval \" $a$b push origin HEAD:main\"",
+    "a=gi; b=t; eval -- \"$a$b push origin HEAD:main\"",
   ]) {
     assert.notEqual(evaluateShellPayload(shell(command)).findings.length, 0, command);
+  }
+  const ps = (command) => ({ ...shell(command), tool_name: "PowerShell" });
+  const startProcess = "sv a gi; sv b t; Start-Process -FilePath \"$a$b\" -ArgumentList 'push','origin','HEAD:main' -NoNewWindow -Wait";
+  for (const command of [startProcess, "sv a gi; sv b t; Start-Process -Wait -NoNewWindow -FilePath \"$a$b\" -ArgumentList 'push','origin','HEAD:main'", "sv a gi; sv b t; start -File \"$a$b\" -ArgumentList 'push'"]) {
+    assert.notEqual(evaluateShellPayload(ps(command)).findings.length, 0, command);
+  }
+  for (const command of ["Start-Process -FilePath node -ArgumentList 'x.mjs' -WorkingDirectory (Get-Location) -Wait", "Start-Process notepad $env:TEMP\\a.txt"]) {
+    assert.deepEqual(evaluateShellPayload(ps(command)).findings, [], command);
   }
 });
 
 test("allows variables in arguments of literal programs", () => {
-  assert.deepEqual(evaluateShellPayload(shell("S=/tmp/x; ls $S; cat $S/log | tail -n 3")).findings, []);
+  for (const command of [
+    "S=/tmp/x; ls $S; cat $S/log | tail -n 3",
+    "timeout 600 cargo test -p grdr-daemon",
+    'for d in crates/*/; do cd "$d" && cargo check; cd -; done',
+    'for f in scripts/*.sh; do bash -n "$f"; done',
+    'while read -r f; do printf \'%s\\n\' "$f"; done < list.txt',
+    'if cd "$WT"; then cargo test; fi',
+    'for f in $(ls); do echo "$f"; done',
+    'if ! printf \'%s\' "$X" | grep -q y; then echo n; fi',
+    'timeout 600 bash scripts/dev/run.sh "$ARG"',
+    "env RUST_LOG=$LVL cargo test -p grdr-daemon",
+    "F=$(mktemp); timeout 30 curl -s http://localhost:3000 -o $F",
+    'OUT=$(mktemp -d); nice cargo build --target-dir "$OUT"',
+    "TMP=$(mktemp -d); env HOME=$TMP timeout 60 node scripts/dev/x.mjs",
+    "F=$(mktemp); sudo -u postgres psql -c 'select 1'",
+    'if [ -d "$D" ]; then cd "$D"; fi',
+    "X=$(mktemp -d); cargo test \\\n  -p grdr-daemon --target-dir \"$X\"",
+    "X=$(pwd); grep -rn \"foo\\ bar\" \"$X\"",
+    "X=$(pwd); ls My\\ Documents",
+    "X=$(uname); case $X in Linux) echo l;; Darwin) echo d;; esac",
+    "flock -x /tmp/l -c \"cargo test -p x\"; D=$(pwd)",
+    "D=$(pwd); script -qc \"cargo test\" /dev/null",
+    "T=$(mktemp); echo \"use `x`\" > \"$T\"",
+    "C=$(docker ps -q | head -1); docker exec \"$C\" ls /app",
+    "export PATH=\"$HOME/.cargo/bin:$PATH\"; source \"$HOME/.cargo/env\"",
+    "printf '%s\n' cargo rustc node | xargs -n1 command -v",
+    "ls | xargs -r sudo kill -9",
+    "find . -name '*.log' | xargs -I % nice gzip %",
+    "cat urls.txt | xargs -I@ timeout 10 curl -sS @",
+    "find . -name '*.go' | xargs -i timeout 10 gofmt -l {}",
+    "find . -name '*.py' | xargs --replace=F timeout 10 python -m py_compile F",
+    "X=$(pwd); bash <<'EOF'\ncargo test\nEOF",
+    "D=$(pwd); sudo bash <<'EOF'\napt-get update\nEOF",
+    "for i in {1..10}; do curl -s localhost:8080/health; sleep 1; done",
+  ]) {
+    assert.deepEqual(evaluateShellPayload(shell(command)).findings, [], command);
+  }
 });
 
 test("fails closed on malformed payloads", () => {

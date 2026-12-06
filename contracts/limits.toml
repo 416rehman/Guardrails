@@ -39,17 +39,36 @@ fastpath_uncached_us = 1000
 proxy_added_p99 = 20
 proxy_first_byte_p99 = 5
 
+[endpoint.hook]
+# Deepest JSON nesting the hook shim accepts; MCP tool parameters nest several objects deep.
+json_max_depth = 16
+# The shim's offline spool; past this size the oldest records are dropped and counted.
+offline_spool_cap_bytes = 4194304
+# The daemon seals the offline spool into the audit spool this often, and on its first tick.
+offline_ingest_cadence_s = 30
+# Records sealed per hold of the daemon state lock, so decisions never wait behind a backlog.
+offline_ingest_records_per_lock = 256
+# Records one pass seals; a larger backlog continues on the next pass.
+offline_ingest_records_per_pass = 4096
+
 [endpoint.ipc]
 max_frame_bytes = 1048576
 connect_timeout_ms = 500
 read_timeout_ms = 1500
 command_hold_max_ms = 1000
-# Requests the daemon queues for one helper before it refuses more as busy.
+# Decisions the daemon queues for one helper before it refuses more as busy.
 child_queue_max = 64
+# Policy bundles and engine commands the daemon queues for one helper on top of its decisions, so
+# queued decisions never crowd them out.
+child_required_queue_max = 64
 # A helper request in flight for this many read timeouts marks the helper unresponsive.
 child_hang_factor = 3
 # Flow-control frames the daemon skips while it waits for one helper reply.
 child_credit_skip_max = 16
+# Bounded backoff and retry cap before supervision restarts an engine that keeps missing bundles.
+bundle_resend_initial_backoff_ms = 1000
+bundle_resend_max_backoff_ms = 30000
+bundle_resend_max_attempts = 6
 
 [endpoint.enrolment]
 record_max_bytes = 65536
@@ -90,6 +109,7 @@ tray_menu_wrap_px = 360
 desktop_receipt_fetch_limit = 64
 desktop_cluster_cap = 25
 desktop_chip_max_chars = 84
+console_quoted_max_chars = 512
 
 [packs]
 essentials_max_kb = 512
@@ -275,12 +295,17 @@ kek_cache_max_entries = 100000
 kek_maintenance_interval_s = 30
 kek_refresh_concurrency = 8
 # Per-process KMS client: token bucket (share of the account's regional quota) and worker threads.
+# A call that has not finished within connect plus request timeout, credential lookup included, fails.
+# kms_max_response_bytes bounds OpenBao and Cloud KMS replies; the AWS SDK reads AWS KMS replies itself.
 kms_calls_per_s = 100
 kms_burst = 200
 kms_client_threads = 2
 kms_connect_timeout_ms = 2000
 kms_request_timeout_ms = 5000
 kms_max_response_bytes = 65536
+# rotate_root waits this long, polling at this interval, for a cloud KMS to finish a new key version.
+kms_rotation_timeout_s = 300
+kms_rotation_poll_ms = 2000
 
 [server.operator]
 settings_apply_timeout_s = 30
@@ -288,6 +313,12 @@ rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
 boot_file_max_bytes = 65536
+bootstrap_ttl_s = 86400
+bootstrap_holder_lease_s = 90
+max_config_revisions = 32
+max_backup_drills = 64
+max_operator_note_chars = 512
+max_audit_entries = 500
 
 [server.rest]
 rate_limit_default_per_min = 120

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use grdr_model::PolicyPack;
 use grdr_schema::limits::LimitsConfig;
 use jiff::Timestamp;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
@@ -25,17 +26,23 @@ use super::types::{
 
 pub(crate) const NS_CHANGES: &str = "gitops.changes";
 pub(crate) const NS_CANDIDATES: &str = "gitops.candidates";
-pub(crate) const NS_BINDING: &str = "gitops.binding";
+pub(crate) const NS_BINDING: &str = grdr_ports::operator_namespaces::GITOPS_BINDING;
 pub(crate) const NS_CANCELLED_OPS: &str = "gitops.cancelled_ops";
-pub(crate) const NS_OPERATIONS: &str = "gitops.operations";
+pub(crate) const NS_OPERATIONS: &str = grdr_ports::operator_namespaces::GITOPS_OPERATIONS;
 pub(crate) const BINDING_KEY: &str = "global";
+
+/// Held for the whole of a policy-pack or GitOps-binding write. Every such write, from either
+/// plane, takes it first, so the lock check and the write it guards can never interleave.
+pub type PolicyWriteGuard = OwnedMutexGuard<()>;
 
 /// PolicyChanges, the GitOps binding, edit-anyway operations and cancelled LROs, all kept in the
 /// durable store. The binding is one global record because the policy packs it guards are global.
 #[derive(Clone)]
 pub struct GitopsStore {
     pub(crate) kv: DurableKv,
+    pub(crate) op_kv: DurableKv,
     pub(crate) limits: Arc<LimitsConfig>,
+    policy_gate: Arc<Mutex<()>>,
 }
 
 pub(crate) fn tenant_key(tenant_id: &str, id: &str) -> String {
@@ -47,8 +54,47 @@ pub(crate) fn tenant_prefix(tenant_id: &str) -> String {
 }
 
 impl GitopsStore {
-    pub fn new(kv: DurableKv, limits: Arc<LimitsConfig>) -> Self {
-        Self { kv, limits }
+    pub fn new(state: &AppState) -> Self {
+        Self::from_parts(
+            state.kv.clone(),
+            state.operator_kv.clone(),
+            Arc::clone(&state.limits),
+            Arc::clone(&state.policy_gate),
+        )
+    }
+
+    /// A store over one storage without a full `AppState`, keeping the tenant and operator
+    /// realms apart the same way `AppState` does.
+    #[cfg(test)]
+    pub(crate) fn over_storage(
+        storage: Option<Arc<crate::store::EmbeddedStorage>>,
+        limits: Arc<LimitsConfig>,
+    ) -> Result<Self, grdr_model::CodedError> {
+        Ok(Self::from_parts(
+            DurableKv::new(storage.clone())?,
+            DurableKv::new_operator(storage)?,
+            limits,
+            Arc::default(),
+        ))
+    }
+
+    fn from_parts(
+        kv: DurableKv,
+        op_kv: DurableKv,
+        limits: Arc<LimitsConfig>,
+        policy_gate: Arc<Mutex<()>>,
+    ) -> Self {
+        Self {
+            kv,
+            op_kv,
+            limits,
+            policy_gate,
+        }
+    }
+
+    /// Takes the gate every policy-pack and binding write holds; always taken before a KV gate.
+    pub(crate) async fn lock_policy_writes(&self) -> PolicyWriteGuard {
+        Arc::clone(&self.policy_gate).lock_owned().await
     }
 
     pub fn is_agent_lineage(auth: &AuthContext) -> bool {
@@ -61,7 +107,7 @@ impl GitopsStore {
     }
 
     pub(crate) fn load_binding(&self) -> Result<Option<Versioned<GitopsBinding>>, ApiError> {
-        Ok(self.kv.get(NS_BINDING, BINDING_KEY)?)
+        Ok(self.op_kv.get(NS_BINDING, BINDING_KEY)?)
     }
 
     pub(crate) fn active_binding(&self) -> Result<Option<GitopsBinding>, ApiError> {
@@ -71,17 +117,21 @@ impl GitopsStore {
             .filter(|b| b.source != GitopsSourceKind::None))
     }
 
+    /// Checks a direct console policy write is allowed and returns the gate the caller holds
+    /// until the write is done, so a GitOps lock cannot land between the check and the write.
     pub async fn require_unlocked_for_direct_write(
         &self,
         auth: &AuthContext,
-    ) -> Result<(), ApiError> {
+    ) -> Result<PolicyWriteGuard, ApiError> {
         if Self::is_agent_lineage(auth) {
             return Err(agent_propose_only_err(
                 "AgentSession identities may only propose changes; direct writes are blocked.",
                 "Use propose_policy_change / POST /v1/policy-changes and await human approval.",
             ));
         }
-        self.ensure_unlocked().await
+        let guard = self.lock_policy_writes().await;
+        self.ensure_unlocked().await?;
+        Ok(guard)
     }
 
     pub(crate) async fn ensure_unlocked(&self) -> Result<(), ApiError> {

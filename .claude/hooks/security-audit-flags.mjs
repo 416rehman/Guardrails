@@ -31,13 +31,14 @@ export const PS_COMMON_VAL_FLAG_RE =
 export const SENSITIVE_GIT_CFG_RE =
   /^(?:alias\.|include\.|includeif\.|core\.(?:worktree|bare|fsmonitor|hookspath|autocrlf|eol|editor|sparsecheckout|excludesfile|attributesfile|askpass|pager|sshcommand|gitproxy)|credential\.helper|filter\.|gpg\.(?:[a-z0-9_-]+\.)?program|extensions\.|diff\.external|sequence\.editor)/i;
 
-const WRAPPER_SPECS = {
+export const WRAPPER_SPECS = {
   env: {
     valueFlags: [/^--un(?:s(?:et?)?)?$/, /^--ar(?:g(?:v0?)?)?$/],
     dirFlags: [/^--ch(?:d(?:ir?)?)?$/],
     splitFlags: [/^--sp(?:l(?:i(?:t(?:-s(?:t(?:r(?:i(?:ng?)?)?)?)?)?)?)?)?$/],
     shortValueChars: new Set(["C", "S", "u", "a"]),
     shortDirChars: new Set(["C"]),
+    shortSplitChars: new Set(["S"]),
   },
   sudo: {
     valueFlags: [
