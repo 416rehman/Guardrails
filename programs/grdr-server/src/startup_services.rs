@@ -82,6 +82,8 @@ pub(super) fn prepare_integrations_with_shared(
     let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
     let chat_callbacks =
         declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    let worker_needed =
+        !poller_sources.is_empty() || !vpa_hooks.is_empty() || !chat_callbacks.is_empty();
     let count = state
         .start_vpa_hooks(vpa_hooks)
         .map_err(failed("Failed loading the vendor hook instances"))?;
@@ -91,7 +93,7 @@ pub(super) fn prepare_integrations_with_shared(
         .map_err(failed("Failed loading the chat callback instances"))?;
     info!(count, "Chat callback instances loaded");
     let inputs = state
-        .outbox_inputs(!poller_sources.is_empty())
+        .outbox_inputs(worker_needed)
         .map_err(failed("Invalid outbox delivery settings"))?;
     // Opened last: opening creates the embedded outbox database or stores the cluster seed.
     let outbox = inputs

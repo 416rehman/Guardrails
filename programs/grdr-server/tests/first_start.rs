@@ -490,14 +490,34 @@ async fn integration_files_are_checked_before_binding() {
             "endpoint_url":"https://registry.example.invalid","interval_secs":300}]"#,
     )
     .unwrap();
+    let vpa_instances = dir.join("vpa.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &vpa_instances,
+        br#"[{"organisation_id":"org-default","instance_id":"vendor-1",
+            "vendor":"anthropic_inference_hooks",
+            "signing_secret":{"store":"openbao","key":"hook-key"},
+            "pseudonym_key":{"store":"openbao","key":"pseudonym"},
+            "vendor_on_failure":"closed"}]"#,
+    )
+    .unwrap();
+    let chat_callbacks = dir.join("chat.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &chat_callbacks,
+        br#"[{"organisation_id":"org-default","instance_id":"slack-1",
+            "signing_secret":{"store":"openbao","key":"chat-key"},
+            "chat_users":{"U02ALICE":"alice@example.invalid"}}]"#,
+    )
+    .unwrap();
     let malformed = malformed.to_str().unwrap();
     let registry_source = registry_source.to_str().unwrap();
+    let vpa_instances = vpa_instances.to_str().unwrap();
+    let chat_callbacks = chat_callbacks.to_str().unwrap();
     let held_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let held_listen = held_listener.local_addr().unwrap().to_string();
     let outbox = "Invalid outbox delivery settings";
     /// The environment, the arguments and the refusal a start logs.
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
-    let cases: [Case; 6] = [
+    let cases: [Case; 8] = [
         (
             &[("GRDR_OUTBOX_DESTINATIONS_FILE", malformed)],
             &["--ephemeral-outbox"],
@@ -515,6 +535,22 @@ async fn integration_files_are_checked_before_binding() {
         (
             &[("GRDR_OPENBAO_URL", "https://openbao.example.invalid")],
             &["--ephemeral-outbox"],
+            "GRDR_OPENBAO_TOKEN is not",
+        ),
+        (
+            &[
+                ("GRDR_VPA_INSTANCES_FILE", vpa_instances),
+                ("GRDR_OPENBAO_URL", "https://openbao.example.invalid"),
+            ],
+            &[],
+            "GRDR_OPENBAO_TOKEN is not",
+        ),
+        (
+            &[
+                ("GRDR_CHAT_CALLBACKS_FILE", chat_callbacks),
+                ("GRDR_OPENBAO_URL", "https://openbao.example.invalid"),
+            ],
+            &[],
             "GRDR_OPENBAO_TOKEN is not",
         ),
         (

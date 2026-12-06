@@ -173,12 +173,10 @@ impl OpenedOutbox {
 
 impl AppState {
     /// What the delivery worker is built from, read before any port opens; none when nothing
-    /// at start needs a worker: delivery is disabled and no poller is declared.
-    pub fn outbox_inputs(
-        &self,
-        pollers_declared: bool,
-    ) -> Result<Option<OutboxInputs>, CodedError> {
-        if self.outbox_mode() == OutboxMode::Disabled && !pollers_declared {
+    /// at start needs a worker: delivery is disabled and no poller, vendor hook or chat
+    /// callback is declared.
+    pub fn outbox_inputs(&self, worker_needed: bool) -> Result<Option<OutboxInputs>, CodedError> {
+        if self.outbox_mode() == OutboxMode::Disabled && !worker_needed {
             return Ok(None);
         }
         OutboxInputs::read(self, OutboxWorker::serving_declaration(self)?).map(Some)
@@ -207,7 +205,8 @@ impl AppState {
     }
 
     /// Starts delivering through `worker`, unless delivery is disabled. A disabled server may
-    /// still hold a worker, built for its pollers, that it does not start.
+    /// still hold a worker, built for its pollers, vendor hooks or chat callbacks, that it does
+    /// not start.
     pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
         if self.outbox_mode() == OutboxMode::Disabled {
             tracing::warn!(
