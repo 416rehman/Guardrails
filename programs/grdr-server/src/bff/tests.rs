@@ -374,6 +374,136 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once_bound() {
+    let app = app();
+    let planned: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let bound: std::net::SocketAddr = "127.0.0.1:41234".parse().unwrap();
+    let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-bff-port-zero-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(&auth_path, r#"{"console":{"origin":"http://127.0.0.1:0"}}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(
+        super::config::load(
+            &app,
+            Some(&auth_path),
+            grdr_ports::ProfileKind::Embedded,
+            planned,
+            op_addr,
+            true,
+        ),
+        Err(Error::Invalid)
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let mut local = super::config::load(
+        &app,
+        None,
+        grdr_ports::ProfileKind::Embedded,
+        planned,
+        op_addr,
+        true,
+    )
+    .unwrap();
+    assert!(local.console_takes_launch(planned));
+    local.move_local_console(bound).unwrap();
+    let console = local.console.as_deref().unwrap();
+    assert_eq!(console.origin().as_str(), "http://127.0.0.1:41234/");
+    assert_eq!(console.authority, "127.0.0.1:41234");
+    assert!(crate::console_launch::launch_reaches(
+        console.origin(),
+        bound
+    ));
+
+    let fallback: std::net::SocketAddr = "[::1]:41234".parse().unwrap();
+    local.move_local_console(fallback).unwrap();
+    let console = local.console.as_deref().unwrap();
+    assert_eq!(console.origin().as_str(), "http://[::1]:41234/");
+    assert_eq!(console.authority, "[::1]:41234");
+    assert!(crate::console_launch::launch_reaches(
+        console.origin(),
+        fallback
+    ));
+
+    // A move never lands the Console realm on the Operator realm's host.
+    local.operator = Some(Arc::new(
+        Bff::new(
+            app.clone(),
+            AuthPlane::Operator,
+            "https://127.0.0.1:44444".parse().unwrap(),
+        )
+        .unwrap(),
+    ));
+    assert_eq!(local.move_local_console(bound), Err(Error::Invalid));
+    assert_eq!(
+        local.console.as_deref().unwrap().origin().as_str(),
+        "http://[::1]:41234/"
+    );
+}
+
+#[test]
+fn a_listen_name_gives_one_realm_verdict_for_every_address_it_resolves_to() {
+    let app = app();
+    let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let listen = |addrs: &[&str]| {
+        crate::listeners::ListenAddress::new(
+            "console.test:8787",
+            addrs.iter().map(|addr| addr.parse().unwrap()).collect(),
+        )
+        .unwrap()
+    };
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-bff-listen-name-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(
+        &auth_path,
+        r#"{"console":{"origin":"http://localhost:8787"}}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let verdicts = |listen: &crate::listeners::ListenAddress| -> Vec<bool> {
+        listen
+            .all()
+            .map(|addr| {
+                super::config::load(
+                    &app,
+                    Some(&auth_path),
+                    grdr_ports::ProfileKind::Embedded,
+                    addr,
+                    op_addr,
+                    true,
+                )
+                .is_ok_and(|realms| realms.console_takes_launch(addr))
+            })
+            .collect()
+    };
+    assert_eq!(
+        verdicts(&listen(&["[::1]:8787", "127.0.0.1:8787"])),
+        [true, true]
+    );
+    assert_eq!(
+        verdicts(&listen(&["192.0.2.1:8787", "192.0.2.2:8787"])),
+        [false, false]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn a_session_and_its_revocation_survive_reopening_the_embedded_store() {
     let dir = std::env::temp_dir().join(format!("grdr-bff-{}", uuid::Uuid::now_v7()));
@@ -672,9 +802,12 @@ async fn the_operator_bootstrap_credential_can_only_begin_first_passkey_enrollme
         format!("https://{OPERATOR}").parse().unwrap(),
     )
     .unwrap();
-    operator.bootstrap_enabled = true;
-    let token = operator.bootstrap_token().unwrap().unwrap();
-    assert!(operator.bootstrap_token().unwrap().is_none());
+    operator.bootstrap = Some(bootstrap::Delivery::Terminal);
+    let Some(bootstrap::Notice::Terminal { token, .. }) = operator.bootstrap_notice().unwrap()
+    else {
+        panic!("a loopback listener without a state directory prints the token");
+    };
+    assert!(operator.bootstrap_notice().unwrap().is_none());
     let router = routes::build_operator_router_with_security(
         app,
         None,
@@ -737,9 +870,7 @@ mod security_audit_e2e {
     use axum::http::{Method, Request, StatusCode, header};
     use axum::routing::{get, post};
     use axum::{Json, Router};
-    use base64::Engine as _;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
-    use grdr_crypto::approver_test_keys::{TestApproverKey, generate_rsa_test_x509_pem};
+    use grdr_crypto::approver_test_keys::generate_rsa_test_x509_pem;
     use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
     use grdr_identity::jwt_keys::TokenKeyRing;
     use grdr_proto::api::operator::{ApplyConfigRevisionRequest, StageConfigRevisionRequest};
@@ -761,6 +892,7 @@ mod security_audit_e2e {
         AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
     };
     use crate::bff::passkey_proof::Action;
+    use crate::bff::soft_passkey::SoftPasskey;
     use crate::bff::{Bff, CSRF_HEADER, Error, FETCH_SITE, oidc, saml};
     use crate::routes;
     use crate::step_up::{
@@ -813,106 +945,6 @@ mod security_audit_e2e {
             .find(|v| v.starts_with(name_prefix))
             .unwrap()
             .to_owned()
-    }
-
-    struct SoftPasskey {
-        cred_id: Vec<u8>,
-        key: TestApproverKey,
-        sign_count: u32,
-    }
-
-    impl SoftPasskey {
-        fn generate() -> Self {
-            let mut cred_id = vec![0_u8; 16];
-            grdr_crypto::fill_random(&mut cred_id).unwrap();
-            Self {
-                cred_id,
-                key: TestApproverKey::generate_ecdsa().unwrap(),
-                sign_count: 1,
-            }
-        }
-
-        fn cred_id_b64(&self) -> String {
-            B64_URL.encode(&self.cred_id)
-        }
-
-        fn registration_json(&self, challenge_b64: &str, rp_id: &str, origin: &str) -> Value {
-            let pk = self.key.public_key();
-            assert_eq!(pk.len(), 65);
-            let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
-            cose.extend_from_slice(&pk[1..33]);
-            cose.extend_from_slice(&[0x22, 0x58, 0x20]);
-            cose.extend_from_slice(&pk[33..65]);
-
-            let mut auth_data = Vec::new();
-            auth_data.extend_from_slice(&sha256_digest(rp_id.as_bytes()));
-            auth_data.push(0x45);
-            auth_data.extend_from_slice(&0_u32.to_be_bytes());
-            auth_data.extend_from_slice(&[0_u8; 16]);
-            auth_data.extend_from_slice(&u16::try_from(self.cred_id.len()).unwrap().to_be_bytes());
-            auth_data.extend_from_slice(&self.cred_id);
-            auth_data.extend_from_slice(&cose);
-
-            let mut att = vec![
-                0xa3, 0x63, b'f', b'm', b't', 0x64, b'n', b'o', b'n', b'e', 0x67, b'a', b't', b't',
-                b'S', b't', b'm', b't', 0xa0, 0x68, b'a', b'u', b't', b'h', b'D', b'a', b't', b'a',
-            ];
-            let auth_len = u8::try_from(auth_data.len()).unwrap();
-            att.push(0x58);
-            att.push(auth_len);
-            att.extend_from_slice(&auth_data);
-
-            let client_data = json!({
-                "type": "webauthn.create",
-                "challenge": challenge_b64,
-                "origin": origin,
-                "crossOrigin": false,
-            })
-            .to_string();
-
-            json!({
-                "id": self.cred_id_b64(),
-                "rawId": self.cred_id_b64(),
-                "type": "public-key",
-                "response": {
-                    "attestationObject": B64_URL.encode(&att),
-                    "clientDataJSON": B64_URL.encode(client_data.as_bytes()),
-                },
-                "extensions": {},
-            })
-        }
-
-        fn assertion_json(&mut self, challenge_b64: &str, rp_id: &str, origin: &str) -> Value {
-            self.sign_count = self.sign_count.saturating_add(1);
-            let mut auth_data = Vec::new();
-            auth_data.extend_from_slice(&sha256_digest(rp_id.as_bytes()));
-            auth_data.push(0x05);
-            auth_data.extend_from_slice(&self.sign_count.to_be_bytes());
-
-            let client_data = json!({
-                "type": "webauthn.get",
-                "challenge": challenge_b64,
-                "origin": origin,
-                "crossOrigin": false,
-            })
-            .to_string();
-
-            let mut msg = auth_data.clone();
-            msg.extend_from_slice(&sha256_digest(client_data.as_bytes()));
-            let sig = self.key.sign(&msg).unwrap();
-
-            json!({
-                "id": self.cred_id_b64(),
-                "rawId": self.cred_id_b64(),
-                "type": "public-key",
-                "response": {
-                    "authenticatorData": B64_URL.encode(&auth_data),
-                    "clientDataJSON": B64_URL.encode(client_data.as_bytes()),
-                    "signature": B64_URL.encode(&sig),
-                },
-                "extensions": {},
-            })
-        }
     }
 
     async fn register_soft_passkey(
@@ -1581,8 +1613,8 @@ mod security_audit_e2e {
             format!("https://{OPERATOR}").parse().unwrap(),
         )
         .unwrap();
-        bff.bootstrap_enabled = true;
-        let _tok = bff.bootstrap_token().unwrap();
+        bff.bootstrap = Some(crate::bff::bootstrap::Delivery::Terminal);
+        let _tok = bff.bootstrap_notice().unwrap();
         bff.kv
             .put(bff.realm, "pending/tombstone", Expect::Absent, &Value::Null)
             .unwrap();
@@ -1714,8 +1746,8 @@ mod security_audit_e2e {
             format!("https://{OPERATOR}").parse().unwrap(),
         )
         .unwrap();
-        operator.bootstrap_enabled = true;
-        let _boot_tok = operator.bootstrap_token().unwrap();
+        operator.bootstrap = Some(crate::bff::bootstrap::Delivery::Terminal);
+        let _boot_tok = operator.bootstrap_notice().unwrap();
         let op_router = routes::build_operator_router_with_security(
             op_app,
             None,

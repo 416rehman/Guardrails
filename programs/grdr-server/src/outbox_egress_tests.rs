@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
+
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -8,15 +10,17 @@ use grdr_egress::OrgEgressSettings;
 use grdr_integrations::notifications::{
     ChatButtonPolicy, NotificationAlert, NotificationChannelKind, QuietHoursPolicy,
 };
+use grdr_integrations::outbox::ExportStream;
 use grdr_model::{ApprovalGrade, FindingClass};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
 use tokio::net::TcpListener;
 
 use super::OutboxWorker;
-use super::bootstrap::{DeclaredOutbox, parse_declared_outbox};
+use super::bootstrap::{DeclaredOutbox, OutboxInputs, parse_declared_outbox};
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use super::egress::DESTINATIONS_FILE_ACTOR;
+use crate::feed::FeedSubscription;
 use crate::store::{AppState, StorageBackend};
 
 async fn ok_server() -> std::net::SocketAddr {
@@ -280,4 +284,184 @@ async fn building_the_worker_saves_no_settings_until_they_are_audited() {
         && e.target == org.as_str()
         && e.actor == DESTINATIONS_FILE_ACTOR
         && e.summary.contains("10.0.0.0/8")));
+}
+
+#[tokio::test]
+async fn a_failed_egress_save_persists_its_audit_entry_without_saving_the_setting() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-outbox-egress-fail-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let org = OrgId::new("org_egress_fail").expect("org");
+    let onsite = OrgEgressSettings {
+        allowed_internal_ranges: vec!["10.0.0.0/8".to_owned()],
+        ..OrgEgressSettings::default()
+    };
+    let open_worker = |app: &AppState, name: &str| {
+        let (journal, store) =
+            super::bootstrap::open_journal_and_store(&app.backend).expect("open");
+        OutboxWorker::new(
+            name.to_owned(),
+            journal,
+            std::sync::Arc::new(store),
+            app.signing_key.clone(),
+        )
+        .expect("worker")
+    };
+    let worker = open_worker(&state, "egress-fail");
+    {
+        let conn = worker.store.lock().expect("sqlite");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_org_egress BEFORE INSERT ON outbox_org_egress
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected egress save failure');
+             END;",
+        )
+        .expect("trigger");
+    }
+
+    let err = state
+        .apply_egress_settings(
+            &worker,
+            &[(org.clone(), onsite.clone())],
+            DESTINATIONS_FILE_ACTOR,
+        )
+        .await
+        .expect_err("commit_org_egress failure must fail apply_egress_settings");
+    assert_eq!(err.code, grdr_model::error::CODE_STORE_IO);
+    assert!(worker.store.load_org_egress().expect("stored").is_empty());
+
+    {
+        let conn = worker.store.lock().expect("sqlite");
+        conn.execute_batch("DROP TRIGGER fail_org_egress;")
+            .expect("drop trigger");
+    }
+    drop(worker);
+    drop(state);
+
+    let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("reopened");
+    let persisted_audit = {
+        let data = reopened.inner.read().await;
+        reopened.audit_snapshot(&data).expect("persisted audit")
+    };
+    assert!(persisted_audit.iter().any(|entry| {
+        entry.kind == "egress.settings.changed"
+            && entry.target == org.as_str()
+            && entry.actor == DESTINATIONS_FILE_ACTOR
+            && entry.summary.contains("10.0.0.0/8")
+    }));
+
+    let worker2 = open_worker(&reopened, "egress-retry");
+    assert_eq!(
+        reopened
+            .apply_egress_settings(
+                &worker2,
+                &[(org.clone(), onsite.clone())],
+                DESTINATIONS_FILE_ACTOR,
+            )
+            .await
+            .expect("retry succeeds"),
+        1
+    );
+    assert_eq!(
+        worker2.store.load_org_egress().expect("stored"),
+        vec![(org, onsite)]
+    );
+    drop(worker2);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_failed_egress_save_with_subscribed_audit_destination_queues_no_feed_or_job() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-outbox-egress-feed-fail-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    state.start_event_feed().await.expect("feed");
+    let org = state.org_id().clone();
+    let onsite = OrgEgressSettings {
+        allowed_internal_ranges: vec!["10.0.0.0/8".to_owned()],
+        ..OrgEgressSettings::default()
+    };
+    let declared = DeclaredOutbox {
+        organisations: vec![(org.clone(), onsite.clone())],
+        destinations: vec![(
+            org.clone(),
+            OutboxDestinationSpec {
+                destination_id: "siem".to_owned(),
+                endpoint_url: "https://siem.example.invalid/hook".to_owned(),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::WebhookEd25519,
+                paused: false,
+                feed: FeedSubscription {
+                    streams: BTreeSet::from([ExportStream::Audit]),
+                    min_severity: None,
+                    notify: None,
+                    email: None,
+                },
+            },
+        )],
+    };
+    let opened = OutboxInputs::read(&state, declared)
+        .expect("inputs")
+        .open(&state)
+        .expect("open");
+    let worker = OutboxWorker::with_opened(&state, || Ok(opened)).expect("worker");
+    {
+        let conn = worker.store.lock().expect("sqlite");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_org_egress BEFORE INSERT ON outbox_org_egress
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected egress save failure');
+             END;",
+        )
+        .expect("trigger");
+    }
+
+    let err = state
+        .apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+        .await
+        .expect_err("commit_org_egress failure must fail apply_egress_settings");
+    assert_eq!(err.code, grdr_model::error::CODE_STORE_IO);
+    let db_path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let counts = |path: &std::path::Path| -> (i64, i64, i64, i64) {
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .expect("read outbox db");
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count")
+        };
+        (
+            count("outbox_org_egress"),
+            count("feed_cursor"),
+            count("feed_log"),
+            count("job"),
+        )
+    };
+    assert_eq!(counts(&db_path), (0, 0, 0, 0));
+
+    {
+        let conn = worker.store.lock().expect("sqlite");
+        conn.execute_batch("DROP TRIGGER fail_org_egress;")
+            .expect("drop trigger");
+    }
+    assert_eq!(
+        state
+            .apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+            .await
+            .expect("retry succeeds"),
+        1
+    );
+    assert_eq!(counts(&db_path), (1, 1, 0, 1));
+    drop(worker);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
 }

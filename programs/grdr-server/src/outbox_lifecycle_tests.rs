@@ -43,7 +43,10 @@ async fn delivery_started_while_suspended_runs_again_after_resume_and_a_cancelle
     directory
         .change(&org, LifecycleChange::Suspend, "opr")
         .expect("suspend");
-    state.start_outbox_delivery().await.expect("start");
+    state
+        .start_organisation_outbox_delivery()
+        .await
+        .expect("start");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     assert!(
         worker.loop_started.load(Ordering::SeqCst),
@@ -87,7 +90,10 @@ async fn delivery_started_while_suspended_runs_again_after_resume_and_a_cancelle
 async fn shredding_the_organisation_that_built_a_worker_stops_its_loop() {
     let state = ephemeral_state();
     let org = state.org_id().clone();
-    state.start_outbox_delivery().await.expect("start");
+    state
+        .start_organisation_outbox_delivery()
+        .await
+        .expect("start");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     assert!(worker.loop_started.load(Ordering::SeqCst));
     OutboxWorker::shred_organisation_workers(&org)

@@ -578,3 +578,256 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
     assert_eq!(rotated.route_fingerprint(), destination.route_fingerprint());
     worker.register_destination(&org, rotated).expect("rotate");
 }
+
+#[test]
+fn an_embedded_queue_refuses_declared_organisations_it_cannot_serve_without_binding() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-scope-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let (_, store) = open_journal_and_store(&StorageBackend::Disk(dir.clone())).expect("open");
+    let org_a = OrgId::new("org_alpha").expect("org a");
+    let org_b = OrgId::new("org_beta").expect("org b");
+
+    let refused = store
+        .check_serves([&org_a, &org_b])
+        .expect_err("two organisations");
+    assert_eq!(refused.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
+    // The refused check bound nothing, so the queue can still serve org_b.
+    store
+        .check_serves([&org_b, &org_b])
+        .expect("one organisation");
+
+    store.bind_organisation(&org_a).expect("bind org a");
+    assert!(store.check_serves([&org_b]).is_err());
+    store
+        .check_serves([&org_a])
+        .expect("the bound organisation");
+    drop(store);
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
+#[test]
+fn an_embedded_queue_refuses_poller_organisations_it_cannot_serve() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-poller-scope-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let (journal, store) =
+        open_journal_and_store(&StorageBackend::Disk(dir.clone())).expect("open");
+    let org_a = OrgId::new("org_alpha").expect("org a");
+    let org_b = OrgId::new("org_beta").expect("org b");
+    let opened = super::bootstrap::OpenedOutbox {
+        journal,
+        store,
+        engine: Default::default(),
+        openbao: None,
+        declared: super::bootstrap::DeclaredOutbox {
+            organisations: vec![(org_a.clone(), Default::default())],
+            destinations: Vec::new(),
+        },
+    };
+
+    for pollers in [vec![org_b.clone()], vec![org_a.clone(), org_b]] {
+        let refused = opened
+            .check_declared_organisations(&pollers)
+            .expect_err("a poller organisation the queue cannot serve");
+        assert_eq!(refused.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
+    }
+    opened
+        .check_declared_organisations(&[org_a])
+        .expect("the destinations' organisation");
+    drop(opened);
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
+#[test]
+fn opening_an_embedded_outbox_does_not_backfill_local_organisation_before_bind() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-readonly-open-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let db_path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let org_a = OrgId::new("org_alpha").expect("org a");
+    let org_b = OrgId::new("org_beta").expect("org b");
+
+    let (journal, store) = open_journal_and_store(&state.backend).expect("seed");
+    let ctx = SingleCtx::new(org_a.clone());
+    journal
+        .enqueue(
+            &ctx,
+            &grdr_ports::JobEnqueueRequest {
+                kind: format!("{}.siem", super::OUTBOX_JOB_KIND),
+                idempotency_key: "seed-1".to_owned(),
+                payload_json: "{}".to_owned(),
+                not_before_ms: 0,
+            },
+        )
+        .expect("enqueue");
+    drop(store);
+    drop(journal);
+
+    let bound_count = || -> i64 {
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM outbox_local_organisation",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(bound_count(), 0);
+
+    let opened = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    assert_eq!(bound_count(), 0);
+    assert_eq!(
+        opened
+            .check_declared_organisations(&[org_b])
+            .unwrap_err()
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(bound_count(), 0);
+    opened.check_declared_organisations(&[org_a]).unwrap();
+    assert_eq!(bound_count(), 0);
+
+    let _worker = OutboxWorker::with_opened(&state, || Ok(opened)).unwrap();
+    assert_eq!(bound_count(), 1);
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn opening_the_outbox_loads_its_queue_read_only_before_bind_and_prunes_after_bind() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-preload-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let db_path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let org = OrgId::new("org_alpha").expect("org");
+
+    let (_, store) = open_journal_and_store(&state.backend).expect("seed");
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO outbox_dlq (organisation_id, item_id, entry_json, dead_lettered_at_secs)
+             VALUES (?1, 'expired-1', '{}', 0)",
+            [org.as_str()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO outbox_delivery_stats (organisation_id, destination_id, delivered_count)
+             VALUES (?1, 'siem', 'not-an-integer')",
+            [org.as_str()],
+        )
+        .unwrap();
+    }
+
+    let err = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .err()
+        .expect("corrupt stats row must fail before bind");
+    assert_eq!(err.code, grdr_model::error::CODE_STORE_IO);
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("DELETE FROM outbox_delivery_stats", [])
+            .unwrap();
+    }
+
+    let dlq_count = || -> i64 {
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM outbox_dlq", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    let opened = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    assert_eq!(dlq_count(), 1);
+
+    let _worker = OutboxWorker::with_opened(&state, || Ok(opened)).unwrap();
+    assert_eq!(dlq_count(), 0);
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_worker_build_after_bind_existing_organisation_keeps_the_binding() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-outbox-bind-cleanup-fail-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let db_path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let org_a = OrgId::new("org_alpha").expect("org a");
+
+    let (journal, store) = open_journal_and_store(&state.backend).expect("seed");
+    let ctx = SingleCtx::new(org_a.clone());
+    journal
+        .enqueue(
+            &ctx,
+            &grdr_ports::JobEnqueueRequest {
+                kind: format!("{}.siem", super::OUTBOX_JOB_KIND),
+                idempotency_key: "seed-1".to_owned(),
+                payload_json: "{}".to_owned(),
+                not_before_ms: 0,
+            },
+        )
+        .expect("enqueue");
+    drop(store);
+    drop(journal);
+
+    let opened = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    {
+        let conn = opened.store.lock().unwrap();
+        conn.execute(
+            "INSERT INTO outbox_dlq (organisation_id, item_id, entry_json, dead_lettered_at_secs)
+             VALUES (?1, 'expired-1', '{}', 0)",
+            [org_a.as_str()],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_dlq_prune BEFORE DELETE ON outbox_dlq
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected dlq prune failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        OutboxWorker::with_opened(&state, || Ok(opened))
+            .err()
+            .unwrap()
+            .code,
+        grdr_model::error::CODE_STORE_IO
+    );
+    drop(state);
+
+    let bound_org: String =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT organisation_id FROM outbox_local_organisation WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+    assert_eq!(bound_org, org_a.as_str());
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -392,6 +392,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         1,
         4_194_304,
     )?;
+    ensure_range(
+        "server.operator.bootstrap_ttl_s",
+        s.operator.bootstrap_ttl_s,
+        60,
+        604_800,
+    )?;
+    ensure_range(
+        "server.operator.bootstrap_holder_lease_s",
+        s.operator.bootstrap_holder_lease_s,
+        15,
+        3_600,
+    )?;
     for (k, v, min, max) in [
         (
             "server.operator.max_config_revisions",

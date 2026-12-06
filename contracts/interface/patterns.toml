@@ -19,9 +19,9 @@ renderers = ["web", "native"]
 [[pattern]]
 id = "quoted-untrusted"
 component = "Quoted"
-ui_primitives = ["Badge", "Icon", "Text"]
+ui_primitives = ["Badge", "Button", "Icon", "Text"]
 tokens = ["color.bg.canvas", "color.border.subtle"]
-states = ["ready"]
+states = ["ready", "flagged", "capped", "expanded"]
 renderers = ["web", "rune", "term", "notify"]
 
 [[pattern]]

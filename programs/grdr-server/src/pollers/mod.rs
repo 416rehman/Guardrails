@@ -48,7 +48,11 @@ pub struct Poller {
 }
 
 impl Poller {
-    pub fn new(state: &AppState, sources: Vec<PollerSourceSpec>) -> Result<Self, CodedError> {
+    pub fn new(
+        state: &AppState,
+        worker: Arc<OutboxWorker>,
+        sources: Vec<PollerSourceSpec>,
+    ) -> Result<Self, CodedError> {
         let tuning = tuning()?;
         let sources = sources
             .into_iter()
@@ -56,7 +60,7 @@ impl Poller {
             .collect::<Result<Vec<_>, CodedError>>()?;
         Ok(Self {
             state: state.clone(),
-            worker: OutboxWorker::for_app_state(state)?,
+            worker,
             sources,
             schedules: BTreeMap::new(),
             budgets: BTreeMap::new(),
@@ -166,20 +170,36 @@ impl Poller {
 }
 
 impl AppState {
-    /// Starts reading the sources named by the operator's poller sources file, if any.
-    pub fn start_pollers(&self) -> Result<usize, CodedError> {
+    /// The sources named by the operator's poller sources file, refused on a shared server.
+    pub fn declared_poller_sources(&self) -> Result<Vec<PollerSourceSpec>, CodedError> {
         let sources = declared_sources(self.org_id())?;
-        let count = sources.len();
-        if count > 0 {
-            if self.outbox_mode() == crate::store::OutboxMode::Shared {
-                return Err(CodedError::new(
-                    grdr_model::error::CODE_INVALID_INPUT,
-                    "Scheduled integration sources require a single server.",
-                    "Remove the shared server's poller sources file or run the sources on an Embedded server.",
-                ));
-            }
-            Poller::new(self, sources)?.spawn();
+        if !sources.is_empty() && self.outbox_mode() == crate::store::OutboxMode::Shared {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_INVALID_INPUT,
+                "Scheduled integration sources require a single server.",
+                "Remove the shared server's poller sources file or run the sources on an Embedded server.",
+            ));
         }
-        Ok(count)
+        Ok(sources)
+    }
+
+    /// The poller for the sources the operator declared, delivering through the worker built
+    /// at start; none when no source is declared. `Poller::spawn` starts it.
+    pub fn build_pollers(
+        &self,
+        worker: Option<Arc<OutboxWorker>>,
+        sources: Vec<PollerSourceSpec>,
+    ) -> Result<Option<Poller>, CodedError> {
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let worker = worker.ok_or_else(|| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "Poller sources started without the delivery worker built at start.",
+                "Restart grdr-server.",
+            )
+        })?;
+        Poller::new(self, worker, sources).map(Some)
     }
 }

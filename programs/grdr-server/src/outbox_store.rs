@@ -22,8 +22,7 @@ use crate::store::StorageBackend;
 mod scope;
 #[path = "outbox_store_shared.rs"]
 mod shared;
-
-pub(crate) use shared::OrganisationSource;
+pub(crate) use shared::{OrganisationSource, SharedMetadata};
 #[path = "outbox_store_stats.rs"]
 mod stats;
 
@@ -83,32 +82,41 @@ impl OutboxStore {
         };
         conn.execute_batch(OUTBOX_SCHEMA_SQL).map_err(sql_err)?;
         if matches!(backend, StorageBackend::Disk(_)) {
-            scope::check_existing_organisation(&conn)?;
+            scope::existing_organisation(&conn)?;
         }
-        Ok(Self {
-            storage: storage(LocalOutbox {
-                conn: Mutex::new(conn),
-                journal,
-            }),
-            #[cfg(test)]
-            fail_dead_letter_writes: std::sync::atomic::AtomicBool::new(false),
-        })
+        Ok(Self::from_storage(storage(LocalOutbox {
+            conn: Mutex::new(conn),
+            journal,
+        })))
     }
 
+    #[cfg(test)]
     pub fn shared(
         postgres: Arc<PostgresRelationalStore>,
         organisations: shared::OrganisationSource,
         key: AeadKey,
     ) -> Result<Self, CodedError> {
-        Ok(Self {
-            storage: OutboxStorage::Shared(Box::new(shared::SharedOutbox::open(
-                postgres,
-                organisations,
-                key,
-            )?)),
+        let metadata: Arc<dyn SharedMetadata> = postgres.clone();
+        Self::shared_with_metadata(postgres, metadata, organisations, key)
+    }
+
+    pub(crate) fn shared_with_metadata(
+        postgres: Arc<PostgresRelationalStore>,
+        metadata: Arc<dyn SharedMetadata>,
+        organisations: shared::OrganisationSource,
+        key: AeadKey,
+    ) -> Result<Self, CodedError> {
+        Ok(Self::from_storage(OutboxStorage::Shared(Box::new(
+            shared::SharedOutbox::open_with_metadata(postgres, metadata, organisations, key)?,
+        ))))
+    }
+
+    fn from_storage(storage: OutboxStorage) -> Self {
+        Self {
+            storage,
             #[cfg(test)]
             fail_dead_letter_writes: std::sync::atomic::AtomicBool::new(false),
-        })
+        }
     }
 
     pub(super) fn shared_signer(&self) -> Option<&SigningKeypair> {
@@ -133,25 +141,26 @@ impl OutboxStore {
         Ok(())
     }
 
-    fn shared_pairs<T: serde::de::DeserializeOwned>(
-        shared: &shared::SharedOutbox,
-        kind: OutboxMetadataKind,
-    ) -> Result<Vec<(OrgId, T)>, CodedError> {
-        let pg = &shared.postgres;
-        let mut rows = Vec::new();
-        for org in (shared.organisations)()? {
-            let ctx = SingleCtx::new(org.clone());
-            for json in pg.outbox_metadata(&ctx, kind)? {
-                match serde_json::from_str(&json) {
-                    Ok(value) => rows.push((org.clone(), value)),
-                    Err(_) => tracing::error!(
-                        organisation = %org,
-                        "An outbox metadata row could not be read and was left in place for repair"
-                    ),
-                }
+    pub(super) fn bind_existing_organisation(&self) -> Result<(), CodedError> {
+        if matches!(self.storage, OutboxStorage::Embedded(_)) {
+            let conn = self.lock()?;
+            if let Some(org) = scope::existing_organisation(&conn)? {
+                scope::bind_local_organisation(&conn, &org)?;
             }
         }
-        Ok(rows)
+        Ok(())
+    }
+
+    /// Refuses, before anything is saved, declared organisations an embedded queue cannot serve.
+    pub(super) fn check_serves<'a>(
+        &self,
+        declared: impl IntoIterator<Item = &'a OrgId>,
+    ) -> Result<(), CodedError> {
+        if matches!(self.storage, OutboxStorage::Embedded(_)) {
+            let conn = self.lock()?;
+            scope::check_declared_organisations(&conn, declared)?;
+        }
+        Ok(())
     }
 
     pub(super) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, CodedError> {
@@ -256,7 +265,7 @@ impl OutboxStore {
 
     pub fn load_org_egress(&self) -> Result<Vec<(OrgId, OrgEgressSettings)>, CodedError> {
         if let OutboxStorage::Shared(shared) = &self.storage {
-            return Self::shared_pairs(shared, OutboxMetadataKind::OrganisationEgress);
+            return shared.load_pairs(OutboxMetadataKind::OrganisationEgress);
         }
         let conn = self.lock()?;
         let mut stmt = conn
@@ -337,17 +346,14 @@ impl OutboxStore {
         cutoff_secs: i64,
     ) -> Result<Vec<(OrgId, DeadLetterEntry)>, CodedError> {
         let conn = self.lock()?;
-        warn_expiring_dead_letters(&conn, cutoff_secs)?;
-        conn.execute(
-            "DELETE FROM outbox_dlq WHERE dead_lettered_at_secs < ?1",
-            params![cutoff_secs],
-        )
-        .map_err(sql_err)?;
         let mut stmt = conn
-            .prepare("SELECT organisation_id, entry_json FROM outbox_dlq")
+            .prepare(
+                "SELECT organisation_id, entry_json FROM outbox_dlq
+                 WHERE dead_lettered_at_secs >= ?1",
+            )
             .map_err(sql_err)?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![cutoff_secs], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(sql_err)?;
@@ -470,10 +476,18 @@ impl OutboxStore {
             }
             return Ok(());
         }
+        self.prune_local_dead_letters(now.as_second().saturating_sub(retention_secs))
+    }
+
+    pub(super) fn prune_local_dead_letters(&self, cutoff_secs: i64) -> Result<(), CodedError> {
+        if self.postgres().is_some() {
+            return Ok(());
+        }
         let conn = self.lock()?;
+        warn_expiring_dead_letters(&conn, cutoff_secs)?;
         conn.execute(
             "DELETE FROM outbox_dlq WHERE dead_lettered_at_secs < ?1",
-            params![now.as_second().saturating_sub(retention_secs)],
+            params![cutoff_secs],
         )
         .map_err(sql_err)?;
         Ok(())

@@ -59,12 +59,27 @@ struct StoreAdapters {
     jobs: Arc<dyn JobPort + Send + Sync>,
 }
 
+/// Frees the event-store lease when dropped.
+pub(crate) struct StoreWriterRelease(super::AppState);
+
 impl super::AppState {
     /// Frees the event-store lease as the server stops; its successor then writes at once.
     pub(crate) fn release_store_writer(&self) {
         if let Some(storage) = &self.storage {
             storage.release_store_writer();
         }
+    }
+
+    /// Frees the event-store lease however the server returns from here, refused or stopped,
+    /// so the next process writes at once instead of waiting for the lease to lapse.
+    pub(crate) fn release_store_writer_on_return(&self) -> StoreWriterRelease {
+        StoreWriterRelease(self.clone())
+    }
+}
+
+impl Drop for StoreWriterRelease {
+    fn drop(&mut self) {
+        self.0.release_store_writer();
     }
 }
 

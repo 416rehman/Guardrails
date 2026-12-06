@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "programs/*"]
+members = ["crates/grdr*", "programs/grdr*"]
 exclude = ["bpf/grdr-sensor-linux-bpf", "desktop/grdr-desktop", "fuzz", "platform/windows/grdr-driver"]
 
 [workspace.metadata.vet]

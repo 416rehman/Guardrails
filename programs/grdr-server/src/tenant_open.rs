@@ -147,10 +147,16 @@ impl TenantListener {
         if let Some(store) = &app.storage {
             self.primary.register_active_storage(&id, store);
         }
-        if let Err(err) = app.start_vpa_hooks() {
+        if let Err(err) = app
+            .declared_vpa_instances()
+            .and_then(|specs| app.start_vpa_hooks(specs))
+        {
             tracing::warn!(organisation = %id, code = %err.code, "Inference hooks did not start");
         }
-        if let Err(err) = app.start_chat_callbacks() {
+        if let Err(err) = app
+            .declared_chat_callbacks()
+            .and_then(|specs| app.start_chat_callbacks(specs))
+        {
             tracing::warn!(organisation = %id, code = %err.code, "Chat callbacks did not start");
         }
         self.deployment_orgs
@@ -169,7 +175,7 @@ impl TenantListener {
             .lock()
             .await
             .insert(id.clone(), federation.clone());
-        app.start_outbox_delivery().await?;
+        app.start_organisation_outbox_delivery().await?;
         let mut security = self.security.clone();
         security.api_token = None;
         security.console_launch = None;

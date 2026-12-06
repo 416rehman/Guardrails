@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use grdr_crypto::fill_random;
@@ -30,9 +29,7 @@ use crate::connect_error::{
 };
 use crate::store::AppState;
 
-use super::persist::{
-    load_limits, load_snapshot_strict, persist_snapshot_atomic, resolve_state_dir,
-};
+use super::persist::{load_snapshot_strict, persist_snapshot_atomic, resolve_state_dir};
 use super::types::{
     ActiveServerLease, FedError, FederationLimits, FederationRuntime, FederationState,
     MAX_LOCAL_CEILING_TTL_SECS, SsfStreamState, TenantFederationState,
@@ -92,9 +89,9 @@ impl FederationState {
     pub fn try_new(
         app: AppState,
         issuer_url: String,
-        limits_path: Option<&Path>,
+        limits: FederationLimits,
     ) -> Result<Self, CodedError> {
-        Self::open(app, issuer_url, load_limits(limits_path)?)
+        Self::open(app, issuer_url, limits)
     }
 
     pub async fn for_organisation(&self, app: AppState) -> Result<Self, CodedError> {
@@ -115,6 +112,11 @@ impl FederationState {
             Some(err) => Err(err),
             None => Ok(state),
         }
+    }
+
+    /// Sets the issuer to the Console origin of the address the listen bound.
+    pub async fn set_issuer(&self, issuer_url: String) {
+        self.runtime.write().await.issuer_url = issuer_url;
     }
 
     #[cfg(test)]
@@ -433,6 +435,6 @@ pub fn default_instance_ceiling(issuer_url: &str) -> Ceiling {
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
-fn test_limits() -> FederationLimits {
-    load_limits(None).expect("embedded limits")
+pub(super) fn test_limits() -> FederationLimits {
+    super::load_limits(None).expect("embedded limits")
 }

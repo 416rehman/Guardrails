@@ -16,13 +16,19 @@ use crate::store::outbox::dispatch::OutboxDestinationSpec;
 use crate::store::outbox::tuning::tuning;
 use crate::store::{AppState, StoreData};
 
+enum FeedBaseline {
+    Pending,
+    Ready(BTreeSet<String>),
+}
+
 /// Turns what changes in the store into feed records and hands them to destinations.
 ///
-/// `known` is the set of records and revisions the store held at the last look. It is rebuilt
-/// from the store on every look, so it shrinks when the store trims and is never saved: what is
-/// saved is the feed log and each destination's cursor in it.
+/// `known` stays pending until startup calls `baseline`, then holds the records and revisions
+/// the store held at the last look. It is rebuilt from the store on every look, so it shrinks
+/// when the store trims and is never saved: what is saved is the feed log and each
+/// destination's cursor in it.
 pub struct EventFeed {
-    known: Mutex<BTreeSet<String>>,
+    known: Mutex<FeedBaseline>,
     console_base_url: OnceLock<String>,
     /// Records set aside as unreadable, waiting for a finding to say so.
     parked: Mutex<Vec<DroppedRange>>,
@@ -33,7 +39,7 @@ pub struct EventFeed {
 impl EventFeed {
     pub(crate) fn new() -> Self {
         Self {
-            known: Mutex::new(BTreeSet::new()),
+            known: Mutex::new(FeedBaseline::Pending),
             console_base_url: OnceLock::new(),
             parked: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -69,7 +75,7 @@ impl EventFeed {
     /// reach destinations.
     pub(crate) fn baseline(&self, data: &StoreData) -> Result<(), CodedError> {
         let (_, keys) = changes_since(data, &BTreeSet::new());
-        *self.lock()? = keys;
+        *self.lock()? = FeedBaseline::Ready(keys);
         Ok(())
     }
 
@@ -83,10 +89,13 @@ impl EventFeed {
     }
 
     fn observe_changes(&self, state: &AppState, data: &StoreData) -> Result<(), CodedError> {
+        let mut baseline = self.lock()?;
+        let FeedBaseline::Ready(known) = &mut *baseline else {
+            return Ok(());
+        };
         let worker = OutboxWorker::for_app_state(state)?;
         let org = state.org_id().clone();
-        let mut known = self.lock()?;
-        let (fresh, keys) = changes_since(data, &known);
+        let (fresh, keys) = changes_since(data, known);
         let dispatcher = self.dispatcher(&worker, &org)?;
         let destinations = dispatcher.subscribed_destinations()?;
         if fresh.is_empty() || destinations.is_empty() {
@@ -102,7 +111,7 @@ impl EventFeed {
             .collect::<Result<Vec<_>, _>>()?;
         worker.store.append_feed_rows(&org, &rows)?;
         *known = keys;
-        drop(known);
+        drop(baseline);
         let parked = dispatcher.deliver_pending()?;
         self.remember_parked(parked);
         self.prune_log(&dispatcher, &destinations);
@@ -203,7 +212,7 @@ impl EventFeed {
         })
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, BTreeSet<String>>, CodedError> {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, FeedBaseline>, CodedError> {
         self.known.lock().map_err(|_| {
             CodedError::new(
                 CODE_STORE_IO,

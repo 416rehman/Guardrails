@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7-labs
 # Optional glibc keys-pkcs11 worker image (docs/design/24 section 6, design/20 section 17).
 # Built against GNU libc (distroless cc-debian12) so customer-mounted vendor PKCS#11 .so libraries load cleanly.
 # Built exclusively from the dedicated grdr-keys-pkcs11 workspace package when enabled.
@@ -15,11 +15,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY crates ./crates
-COPY programs ./programs
-COPY contracts ./contracts
-COPY bpf ./bpf
+# The build context is the allow list in .dockerignore, so every folder the crates embed is present.
+COPY --exclude=web --exclude=platform . ./
 
 RUN test -f "programs/${KEYS_PACKAGE}/Cargo.toml" || { \
       echo "GRDR-BUILD-0001: workspace package '${KEYS_PACKAGE}' is missing (out of W5-2 scope; requires programs/grdr-keys-pkcs11 crate)." >&2; \

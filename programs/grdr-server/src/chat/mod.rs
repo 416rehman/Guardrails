@@ -66,19 +66,22 @@ impl ChatCallbacks {
 }
 
 impl AppState {
-    /// Starts answering the chat callbacks named by the operator's callbacks file, if any.
-    pub fn start_chat_callbacks(&self) -> Result<usize, CodedError> {
+    /// Reads the chat callbacks named by the operator's callbacks file for this organisation.
+    pub(crate) fn declared_chat_callbacks(&self) -> Result<Vec<ChatCallbackSpec>, CodedError> {
         let Some(path) = std::env::var_os(CALLBACKS_FILE_ENV) else {
-            return self.chat.load(Vec::new());
+            return Ok(Vec::new());
         };
         let limits = &tuning()?.integrations;
         let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-        let multi_org = self.outbox_mode() == crate::store::OutboxMode::Shared;
-        let specs = if multi_org {
-            parse_callbacks_for_org(&text, self.org_id().as_str())?
+        if self.outbox_mode() == crate::store::OutboxMode::Shared {
+            parse_callbacks_for_org(&text, self.org_id().as_str())
         } else {
-            parse_callbacks(&text, self.org_id().as_str())?
-        };
+            parse_callbacks(&text, self.org_id().as_str())
+        }
+    }
+
+    /// Starts answering the chat callbacks the operator declared.
+    pub fn start_chat_callbacks(&self, specs: Vec<ChatCallbackSpec>) -> Result<usize, CodedError> {
         self.chat.load(specs)
     }
 

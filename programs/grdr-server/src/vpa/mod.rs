@@ -108,11 +108,15 @@ impl AppState {
         self.vpa.evaluation_packs(&self.inner.read().await.packs)
     }
 
-    /// Starts answering the vendor hooks named by the operator's VPA instances file, if any.
-    pub fn start_vpa_hooks(&self) -> Result<usize, CodedError> {
+    /// Reads the vendor hooks named by the operator's VPA instances file for this organisation.
+    pub(crate) fn declared_vpa_instances(&self) -> Result<Vec<VpaInstanceSpec>, CodedError> {
         let multi_org = self.outbox_mode() == crate::store::OutboxMode::Shared;
-        self.vpa
-            .load(declared_instances_scoped(self.org_id(), multi_org)?)
+        declared_instances_scoped(self.org_id(), multi_org)
+    }
+
+    /// Starts answering the vendor hooks the operator declared.
+    pub fn start_vpa_hooks(&self, instances: Vec<VpaInstanceSpec>) -> Result<usize, CodedError> {
+        self.vpa.load(instances)
     }
 
     pub(crate) fn vpa_instance_ids(&self) -> Vec<String> {

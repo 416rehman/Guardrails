@@ -478,7 +478,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(|err| DaemonError::RuntimeFailed(err.to_string()));
     proxy_slot.kill_and_wait();
     kill_slot(&state.engine);
+    state.finish_bundle_resend();
     kill_slot(&state.uplink_child);
+    scheduler.finish_checkin();
     kill_slot(&state.updater_child);
     let listener_result = join_listeners(listeners);
     if let Some(err) = loop_err {

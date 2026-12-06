@@ -25,6 +25,7 @@ mod workload_enrol;
 use axum::Router;
 use axum::routing::{get, post};
 
+pub use persist::load_limits;
 pub use types::FederationState;
 
 const OIDC_DISCOVERY_ROUTE: &str = "/.well-known/openid-configuration";
