@@ -16,6 +16,7 @@ const NUM_PNPM_SLOTS = 3;
 const MAX_RUST_SLOTS = 8;
 const MIN_FREE_GB = 10;
 const STALE_LOCK_MS = 5000;
+const CARGO_WRAPPER_SUBCMDS = new Set(["build", "check", "clippy", "test", "bench", "run"]);
 
 export function resolveRustSlotCount(env = process.env, threads = availableParallelism()) {
   const raw = env?.GRDR_RUST_SLOTS;
@@ -34,6 +35,7 @@ export function resolveBuildRoot(env = process.env) {
 }
 
 export function resolveKachePath(env = process.env) {
+  if (env?.GRDR_NO_KACHE === "1") return "";
   if (env.RUSTC_WRAPPER && env.RUSTC_WRAPPER.trim()) return env.RUSTC_WRAPPER.trim();
   const exe = process.platform === "win32" ? "kache.exe" : "kache";
   const cargoBin = join(homedir(), ".cargo", "bin", exe);
@@ -139,8 +141,20 @@ export function buildSlotEnv({ buildRoot, slotName, prio = false, env = process.
   if (slotName) next.CARGO_TARGET_DIR = resolve(buildRoot, slotName);
   next.CARGO_BUILD_JOBS = env.CARGO_BUILD_JOBS || (prio ? "6" : "4");
   const kache = resolveKachePath(env);
-  if (kache) next.RUSTC_WRAPPER = kache;
+  if (kache) {
+    next.RUSTC_WRAPPER = kache;
+  } else if (env?.GRDR_NO_KACHE === "1") {
+    delete next.RUSTC_WRAPPER;
+    delete next.CARGO_BUILD_RUSTC_WRAPPER;
+  }
   return next;
+}
+
+export function withNoKacheCargoArgs(args, env = process.env) {
+  if (env?.GRDR_NO_KACHE !== "1" || !Array.isArray(args) || args.length < 2) return args;
+  const exe = basename(args[0]).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  if (exe !== "cargo" || !CARGO_WRAPPER_SUBCMDS.has(args[1] || "")) return args;
+  return [args[0], args[1], "--config", 'build.rustc-wrapper=""', ...args.slice(2)];
 }
 
 export function classifyCommandKind(cmdArgs) {
@@ -170,9 +184,10 @@ function resolvePnpmArgs(restArgs) {
 }
 
 function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
-  const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(args[0]))
-    ? resolvePnpmArgs(args.slice(1))
-    : args;
+  const cargoAdjusted = withNoKacheCargoArgs(args, env);
+  const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(cargoAdjusted[0]))
+    ? resolvePnpmArgs(cargoAdjusted.slice(1))
+    : cargoAdjusted;
   const res = spawnSync(execArgs[0], execArgs.slice(1), {
     cwd,
     env,
