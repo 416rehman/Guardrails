@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 
+use grdr_ports::operator_namespaces::BFF_OPERATOR_REALM;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
@@ -260,7 +261,7 @@ fn a_listen_name_bound_on_a_later_address_moves_its_issuer_and_launch_link_there
 }
 
 #[tokio::test]
-async fn an_operator_bootstrap_failure_registers_no_enrolment_key() {
+async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart() {
     let dir = crate::boot_config::private_test_base_dir().join(format!(
         "grdr-startup-bootstrap-{}",
         uuid::Uuid::now_v7().simple()
@@ -282,24 +283,49 @@ async fn an_operator_bootstrap_failure_registers_no_enrolment_key() {
         false,
     )
     .unwrap();
+    let operator = browser.operator.as_deref();
+    let (credentials, tenant) = ("device_credentials", crate::auth::DEFAULT_TENANT);
     state
         .kv
-        .put(
-            "bff.operator.v1",
-            "bootstrap",
-            Expect::Absent,
-            &"unreadable",
-        )
+        .put(credentials, tenant, Expect::Absent, &"unreadable")
         .unwrap();
 
-    let started = start_runtime_services(
+    let failed = start_runtime_services(
         &state,
-        browser.operator.as_deref(),
+        operator,
         Some("enrol-token-878"),
         read_integrations(&state).unwrap(),
     )
     .await;
-    assert!(started.is_err());
-    assert!(state.deployment_keys().unwrap().is_empty());
+    assert!(failed.is_err());
+    assert!(
+        state
+            .operator_kv
+            .get::<serde_json::Value>(BFF_OPERATOR_REALM, "bootstrap")
+            .unwrap()
+            .is_none()
+    );
+
+    state.kv.delete(credentials, tenant).unwrap();
+    let token = start_runtime_services(
+        &state,
+        operator,
+        Some("enrol-token-878"),
+        read_integrations(&state).unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let stored = state
+        .operator_kv
+        .get::<serde_json::Value>(BFF_OPERATOR_REALM, "bootstrap")
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(
+        stored["Available"]["digest"],
+        grdr_crypto::sha256_hex(token.as_bytes())
+    );
+    assert_eq!(state.deployment_keys().unwrap().len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -436,8 +436,8 @@ pub(crate) fn read_integrations(state: &AppState) -> Result<Integrations, ExitCo
     })
 }
 
-/// Issues the Operator bootstrap credential, registers the startup enrolment key and starts
-/// background feed, outbox, webhook, and poller workers once listeners are bound, so a start
+/// Registers the startup enrolment key, starts background feed, outbox, webhook, and poller
+/// workers, and issues the Operator bootstrap credential once listeners are bound, so a start
 /// refused at bind writes nothing. Returns the new bootstrap credential, if one was issued.
 pub(crate) async fn start_runtime_services(
     state: &AppState,
@@ -445,13 +445,6 @@ pub(crate) async fn start_runtime_services(
     enroll_token: Option<&str>,
     integrations: Integrations,
 ) -> Result<Option<Zeroizing<String>>, ExitCode> {
-    let Ok(bootstrap_token) = operator.map(Bff::bootstrap_token).transpose() else {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Failed initializing the Operator bootstrap credential"
-        );
-        return Err(ExitCode::FAILURE);
-    };
     if let Some(token) = enroll_token
         && let Err(err) = state.register_bootstrap_deployment_key(token)
     {
@@ -481,7 +474,19 @@ pub(crate) async fn start_runtime_services(
         .start_pollers(worker, integrations.poller_sources)
         .map_err(failed("Failed starting the pollers"))?;
     info!(count, "Poller sources started");
-    Ok(bootstrap_token.flatten())
+    // Last fallible step: a token stored by a start that then fails is never shown, and later
+    // starts do not issue another.
+    operator
+        .map(Bff::bootstrap_token)
+        .transpose()
+        .map(Option::flatten)
+        .map_err(|_| {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed initializing the Operator bootstrap credential"
+            );
+            ExitCode::FAILURE
+        })
 }
 
 #[cfg(test)]
