@@ -58,14 +58,24 @@ impl Dirs {
         self.data.join(SNAPSHOT_HWM_FILE)
     }
 
-    fn remove_sealing_key(&self) {
-        let _ = std::fs::remove_dir_all(self.data.join(SNAPSHOT_KEYSTORE_DIR));
-        let _ = std::fs::remove_file(self.data.join(SNAPSHOT_FALLBACK_KEY_FILE));
+    /// Deletes the key wherever the platform keeps it, the macOS Keychain included.
+    fn remove_sealing_key(&self, signing_key: &SigningKeypair) {
+        grdr_identity::delete_snapshot_sealing_key(SnapshotSealingRequest {
+            vault_dir: &self.data.join(SNAPSHOT_KEYSTORE_DIR),
+            fallback_key_path: &self.data.join(SNAPSHOT_FALLBACK_KEY_FILE),
+            key_id: &sealing_key_id(signing_key),
+            key_scope: KeyFileScope::User,
+            create_if_missing: false,
+        })
+        .unwrap();
     }
 
-    fn has_sealing_key(&self) -> bool {
-        self.data.join(SNAPSHOT_KEYSTORE_DIR).exists()
-            || self.data.join(SNAPSHOT_FALLBACK_KEY_FILE).exists()
+    /// A key store that cannot be read counts as holding a key.
+    fn has_sealing_key(&self, signing_key: &SigningKeypair) -> bool {
+        !matches!(
+            resolve_sealing_key(&self.data, signing_key, KeyFileScope::User, false),
+            Ok(None)
+        )
     }
 }
 
@@ -211,6 +221,32 @@ fn planted_trust_loads_when_sealed_and_never_when_unsealed() {
 }
 
 #[test]
+fn unsealed_state_in_a_data_dir_that_never_ran_is_refused_without_creating_custody() {
+    for schema_version in [1, 2, SNAPSHOT_SCHEMA_VERSION] {
+        let dirs = Dirs::create();
+        let snapshot_dir = dirs.data.join(SNAPSHOT_DIR_NAME);
+        for dir in [&dirs.data, &snapshot_dir] {
+            crate::dir_guard::ensure_dir_secure(dir, false, crate::dir_guard::DirTrust::UserOwned)
+                .unwrap();
+        }
+        let plaintext = serde_json::to_vec(&planted_trust_snapshot(schema_version)).unwrap();
+        std::fs::write(dirs.snapshot_path(), &plaintext).unwrap();
+
+        let refused = dirs.start();
+        assert_recovery(&refused, CODE_STORE_MISSING_SEAL);
+        assert_planted_trust_absent(&refused);
+        let signing_key = refused.inner.lock().unwrap().signing_key.clone();
+        drop(refused);
+        assert_eq!(std::fs::read(dirs.snapshot_path()).unwrap(), plaintext);
+        assert!(!dirs.hwm_path().exists(), "v{schema_version} wrote a mark");
+        assert!(
+            !dirs.has_sealing_key(&signing_key),
+            "v{schema_version} created a sealing key"
+        );
+    }
+}
+
+#[test]
 fn restart_after_first_start_reloads_the_sealed_snapshot() {
     let dirs = Dirs::create();
     drop(dirs.start());
@@ -304,16 +340,19 @@ fn safe_recovery_reason_names_the_reset_command() {
 #[test]
 fn deleting_state_and_sealing_key_on_a_device_that_ran_enters_safe_recovery() {
     let dirs = Dirs::create();
-    seal_planted_trust(&dirs);
+    let signing_key = seal_planted_trust(&dirs);
     std::fs::remove_file(dirs.snapshot_path()).unwrap();
     std::fs::remove_file(dirs.hwm_path()).unwrap();
-    dirs.remove_sealing_key();
+    dirs.remove_sealing_key(&signing_key);
 
     let wiped = dirs.start();
     assert_recovery(&wiped, CODE_STORE_ROLLBACK);
     assert_planted_trust_absent(&wiped);
     drop(wiped);
-    assert!(!dirs.has_sealing_key(), "recovery must not create a key");
+    assert!(
+        !dirs.has_sealing_key(&signing_key),
+        "recovery must not create a key"
+    );
     assert!(!dirs.snapshot_path().exists());
 }
 
@@ -367,8 +406,8 @@ fn first_start_interrupted_after_key_creation_reuses_the_key() {
 #[test]
 fn sealed_state_whose_sealing_key_was_deleted_reports_an_unreadable_key() {
     let dirs = Dirs::create();
-    seal_planted_trust(&dirs);
-    dirs.remove_sealing_key();
+    let signing_key = seal_planted_trust(&dirs);
+    dirs.remove_sealing_key(&signing_key);
 
     let state = dirs.start();
     assert_recovery(&state, StoreError::Key(String::new()).code());

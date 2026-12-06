@@ -399,10 +399,11 @@ fn write_hwm(
     })
 }
 
+/// Plaintext state may carry any extra top-level key, so only the envelope's own format tag or
+/// sealed payload marks a file as sealed.
 fn looks_like_sealed_envelope(value: &serde_json::Value) -> bool {
-    value.get("format").is_some()
+    value.get("format").and_then(serde_json::Value::as_str) == Some(SEALED_SNAPSHOT_FORMAT)
         || value.get("sealed_payload").is_some()
-        || value.get("generation").is_some()
 }
 
 fn read_and_verify_hwm(

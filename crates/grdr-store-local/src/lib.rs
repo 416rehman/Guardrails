@@ -854,6 +854,20 @@ mod tests {
                 "unsealed version {version} must be refused"
             );
         }
+
+        // Plaintext with an extra envelope-like key is still plaintext.
+        for (key, value) in [
+            ("generation", serde_json::json!(7)),
+            ("format", serde_json::json!("plain")),
+        ] {
+            let mut planted = serde_json::to_value(&unsealed_v3).unwrap();
+            planted[key] = value;
+            fs::write(&path, serde_json::to_vec(&planted).unwrap()).unwrap();
+            let state = persisted_snapshot_state(&path, &dir.join("absent-hwm.sig")).unwrap();
+            assert_eq!(state, PersistedSnapshotState::Unsealed, "{key}");
+            let err = store.load_snapshot().unwrap_err();
+            assert_eq!(err.code(), CODE_STORE_MISSING_SEAL, "{key}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -79,6 +79,12 @@ pub(crate) fn open_daemon_snapshot_store(
                 });
             }
         };
+    // Refusing plaintext needs no key, so an unreadable key store cannot hide why it was refused.
+    if persisted == PersistedSnapshotState::Unsealed {
+        return Err(SavedState(StoreError::MissingSeal(
+            "snapshot lacks the required cryptographic seal".to_owned(),
+        )));
+    }
     if persisted == PersistedSnapshotState::Missing {
         match prior_run_evidence(data_dir, state_dir) {
             Ok(None) => {}
@@ -170,7 +176,7 @@ pub(crate) fn resolve_sealing_key(
     key_scope: KeyFileScope,
     create_if_missing: bool,
 ) -> Result<Option<AeadKey>, StoreError> {
-    let seal_key_id = format!("snapshot-seal-{}", signing_key.key_id());
+    let seal_key_id = sealing_key_id(signing_key);
     resolve_snapshot_sealing_key(SnapshotSealingRequest {
         vault_dir: &data_dir.join(SNAPSHOT_KEYSTORE_DIR),
         fallback_key_path: &data_dir.join(SNAPSHOT_FALLBACK_KEY_FILE),
@@ -180,6 +186,10 @@ pub(crate) fn resolve_sealing_key(
     })
     .map(|resolved| resolved.map(|resolved| resolved.key))
     .map_err(|e| StoreError::Key(e.to_string()))
+}
+
+pub(crate) fn sealing_key_id(signing_key: &SigningKeypair) -> String {
+    format!("snapshot-seal-{}", signing_key.key_id())
 }
 
 pub(crate) fn open_store(

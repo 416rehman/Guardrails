@@ -406,7 +406,8 @@ fn plan_checkpoint(
 }
 
 /// Moves both key stores into `backup_dir` and creates a new key; if any step fails, the key
-/// stores already moved go back where they were.
+/// stores already moved go back where they were and whatever the attempt left at a path that held
+/// no key store before is removed.
 fn replace_sealing_key(
     data_dir: &Path,
     backup_dir: &Path,
@@ -415,15 +416,19 @@ fn replace_sealing_key(
     let key_stores = [
         data_dir.join(SNAPSHOT_KEYSTORE_DIR),
         data_dir.join(SNAPSHOT_FALLBACK_KEY_FILE),
-    ];
+    ]
+    .map(|path| {
+        let existed = std::fs::symlink_metadata(&path).is_ok();
+        (path, existed)
+    });
     key_stores
         .iter()
-        .try_for_each(|path| move_aside(path, backup_dir))
+        .try_for_each(|(path, _)| move_aside(path, backup_dir))
         .and_then(|()| create_key().map_err(|e| format!("create a new snapshot sealing key: {e}")))
         .map_err(|detail| {
             match key_stores
                 .iter()
-                .try_for_each(|path| restore_key_store(path, backup_dir))
+                .try_for_each(|(path, existed)| restore_key_store(path, *existed, backup_dir))
             {
                 Ok(()) => detail,
                 Err(restore) => format!("{detail}; put the old key back by hand: {restore}"),
@@ -431,15 +436,18 @@ fn replace_sealing_key(
         })
 }
 
-fn restore_key_store(path: &Path, backup_dir: &Path) -> Result<(), String> {
+/// Puts the key store moved into `backup_dir` back at `path`. With nothing moved, a path that held
+/// no key store before the attempt is cleared and one that did still holds its original.
+fn restore_key_store(path: &Path, existed: bool, backup_dir: &Path) -> Result<(), String> {
     let moved = backup_dir.join(file_name(path)?);
-    if std::fs::symlink_metadata(&moved).is_err() {
-        return Ok(());
-    }
-    // Whatever the failed attempt left in the old key's place holds no key that sealed anything.
-    remove_any(path)
-        .and_then(|()| std::fs::rename(&moved, path))
-        .map_err(|err| format!("restore {}: {err}", redact_path_label(path)))
+    let restored = if std::fs::symlink_metadata(&moved).is_ok() {
+        remove_any(path).and_then(|()| std::fs::rename(&moved, path))
+    } else if existed {
+        Ok(())
+    } else {
+        remove_any(path)
+    };
+    restored.map_err(|err| format!("restore {}: {err}", redact_path_label(path)))
 }
 
 /// Moves `path` into `backup_dir`, copying it across volumes. A file already in `backup_dir` is the

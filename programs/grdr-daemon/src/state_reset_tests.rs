@@ -612,6 +612,25 @@ fn a_failed_key_replacement_puts_the_old_key_back() {
     assert!(!state.inner.lock().unwrap().lifecycle.is_recovery());
 }
 
+#[test]
+fn a_failed_key_replacement_clears_key_stores_that_did_not_exist() {
+    let dirs = Dirs::create();
+    let keystore = dirs.data.join(SNAPSHOT_KEYSTORE_DIR);
+    let fallback = dirs.data.join(SNAPSHOT_FALLBACK_KEY_FILE);
+    let backup_dir = dirs.data.join("state-reset-test");
+    ensure_private_dir_all(&backup_dir).unwrap();
+
+    let err = replace_sealing_key(&dirs.data, &backup_dir, || {
+        std::fs::create_dir_all(&keystore).unwrap();
+        std::fs::write(&fallback, b"half-made key").unwrap();
+        Err(StoreError::Key("keystore unavailable".to_owned()))
+    })
+    .unwrap_err();
+    assert!(!err.contains("by hand"), "{err}");
+    assert!(!keystore.exists());
+    assert!(!fallback.exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn a_key_store_that_cannot_be_moved_puts_the_moved_one_back() {

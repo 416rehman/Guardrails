@@ -98,6 +98,25 @@ pub fn resolve_snapshot_sealing_key(
     }))
 }
 
+/// Deletes the sealing key from the OS keystore and the fallback key file. A key that is already
+/// gone is not an error.
+pub fn delete_snapshot_sealing_key(req: SnapshotSealingRequest<'_>) -> Result<(), IdentityError> {
+    if platform_uses_persistent_os_keystore() {
+        let store = OsKeystore::open_platform(
+            Some(req.vault_dir.to_path_buf()),
+            SNAPSHOT_KEYSTORE_ENTROPY.to_vec(),
+            SNAPSHOT_KEYSTORE_NAMESPACE,
+        )?;
+        block_on_identity(store.delete_secret(req.key_id))??;
+    }
+    match std::fs::remove_file(req.fallback_key_path) {
+        Err(err) if err.kind() != ErrorKind::NotFound => Err(IdentityError::SecretStore(format!(
+            "delete fallback snapshot sealing key: {err}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn fallback_key_exists(path: &Path) -> Result<bool, IdentityError> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -331,6 +350,39 @@ mod tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleted_snapshot_sealing_key_no_longer_resolves() {
+        let root = std::env::temp_dir().join(format!(
+            "grdr-snapshot-seal-delete-test-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let vault_dir = root.join("snapshot-keystore");
+        let fallback = root.join("snapshot-sealing.key");
+        let key_id = format!("snapshot-seal-{}", uuid::Uuid::now_v7().simple());
+        let request = |create_if_missing| SnapshotSealingRequest {
+            vault_dir: &vault_dir,
+            fallback_key_path: &fallback,
+            key_id: &key_id,
+            key_scope: KeyFileScope::User,
+            create_if_missing,
+        };
+        assert!(
+            resolve_snapshot_sealing_key(request(true))
+                .unwrap()
+                .is_some()
+        );
+
+        delete_snapshot_sealing_key(request(false)).unwrap();
+        assert!(
+            resolve_snapshot_sealing_key(request(false))
+                .unwrap()
+                .is_none()
+        );
+        delete_snapshot_sealing_key(request(false)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 
