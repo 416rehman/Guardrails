@@ -75,12 +75,12 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time::Instant;
 
 use self::bootstrap::{
-    DeclaredOutbox, declared_outbox, open_journal_and_store, storage_key_for_state,
+    DeclaredOutbox, OpenedOutbox, OutboxInputs, declared_outbox, storage_key_for_state,
 };
 use self::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary, empty_snapshot,
 };
-use self::engine::{OutboxEngineState, egress_policy_for};
+use self::engine::OutboxEngineState;
 use self::store::OutboxStore;
 use self::tuning::tuning;
 use crate::store::AppState;
@@ -101,7 +101,7 @@ pub struct OutboxWorker {
     keystore: Option<Arc<OsKeystore>>,
     openbao: Option<Arc<OpenBaoSecretStore>>,
     wake_notify: Arc<Notify>,
-    pub(super) loop_started: AtomicBool,
+    pub(crate) loop_started: AtomicBool,
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
@@ -109,13 +109,17 @@ pub struct OutboxWorker {
 
 impl OutboxWorker {
     pub fn for_app_state(state: &AppState) -> Result<Arc<Self>, CodedError> {
-        Self::with_declaration(state, || {
-            if state.outbox_mode() == OutboxMode::Shared {
-                bootstrap::check_shared_serving_config()?;
-                return Ok(DeclaredOutbox::default());
-            }
-            declared_outbox()
-        })
+        Self::with_declaration(state, || Self::serving_declaration(state))
+    }
+
+    /// What a serving process declares: a shared replica reads its delivery settings from
+    /// PostgreSQL, so it refuses a destinations file.
+    pub(crate) fn serving_declaration(state: &AppState) -> Result<DeclaredOutbox, CodedError> {
+        if state.outbox_mode() == OutboxMode::Shared {
+            bootstrap::check_shared_serving_config()?;
+            return Ok(DeclaredOutbox::default());
+        }
+        declared_outbox()
     }
 
     pub(super) async fn apply_shared_declaration(state: &AppState) -> Result<(), CodedError> {
@@ -134,12 +138,20 @@ impl OutboxWorker {
         Ok(())
     }
 
-    /// The worker for `state`, built from `declare` the first time. Declared egress settings
-    /// are checked here but only come into force through `AppState::apply_egress_settings`,
-    /// which audits each change before saving it.
+    /// The worker for `state`, built from `declare` the first time.
     pub(crate) fn with_declaration(
         state: &AppState,
         declare: impl FnOnce() -> Result<DeclaredOutbox, CodedError>,
+    ) -> Result<Arc<Self>, CodedError> {
+        Self::with_opened(state, || OutboxInputs::read(state, declare()?)?.open(state))
+    }
+
+    /// The worker for `state`, built from the store `open` returns the first time. Declared
+    /// egress settings are checked here but only come into force through
+    /// `AppState::apply_egress_settings`, which audits each change before saving it.
+    pub(crate) fn with_opened(
+        state: &AppState,
+        open: impl FnOnce() -> Result<OpenedOutbox, CodedError>,
     ) -> Result<Arc<Self>, CodedError> {
         let key = storage_key_for_state(state);
         let registry = OUTBOX_WORKERS.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -149,34 +161,22 @@ impl OutboxWorker {
         if let Some(existing) = guard.get(&key) {
             return Ok(Arc::clone(existing));
         }
-        let (journal, store) = if let Some(pg) = state
-            .storage
-            .as_ref()
-            .and_then(|storage| storage.postgres())
-        {
-            let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
-            (
-                journal,
-                OutboxStore::shared(
-                    pg.clone(),
-                    bootstrap::read_shared_key(state.outbox_key_file.as_deref())?,
-                )?,
-            )
-        } else {
-            open_journal_and_store(&state.backend)?
-        };
-        let mut built = Self::new(
+        let OpenedOutbox {
+            journal,
+            store,
+            engine,
+            openbao,
+            declared,
+        } = open()?;
+        let mut built = Self::with_loaded(
             key.clone(),
             journal,
             Arc::new(store),
             state.signing_key.clone(),
+            engine,
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
-        built.openbao = secrets::open_openbao()?;
-        let declared = declare()?;
-        for (_, settings) in &declared.organisations {
-            egress_policy_for(settings)?;
-        }
+        built.openbao = openbao;
         built.declared_egress = declared.organisations;
         let worker = Arc::new(built);
         for (org_id, spec) in declared.destinations {
@@ -186,6 +186,7 @@ impl OutboxWorker {
         Ok(worker)
     }
 
+    #[cfg(test)]
     pub fn new(
         storage_key: String,
         journal: Arc<dyn JobPort + Send + Sync>,
@@ -193,12 +194,28 @@ impl OutboxWorker {
         signing_key: SigningKeypair,
     ) -> Result<Self, CodedError> {
         let now = Timestamp::now();
+        let cutoff = now
+            .as_second()
+            .saturating_sub(tuning()?.dead_letter_retention_secs());
+        let loaded = OutboxEngineState::load_from_store(&store, cutoff, now)?;
+        Self::with_loaded(storage_key, journal, store, signing_key, loaded)
+    }
+
+    fn with_loaded(
+        storage_key: String,
+        journal: Arc<dyn JobPort + Send + Sync>,
+        store: Arc<OutboxStore>,
+        signing_key: SigningKeypair,
+        loaded: OutboxEngineState,
+    ) -> Result<Self, CodedError> {
+        let now = Timestamp::now();
         let signing_key = store.shared_signer().cloned().unwrap_or(signing_key);
         let cutoff = now
             .as_second()
             .saturating_sub(tuning()?.dead_letter_retention_secs());
+        store.bind_existing_organisation()?;
+        store.prune_local_dead_letters(cutoff)?;
         store.compact_finished_jobs(now)?;
-        let loaded = OutboxEngineState::load_from_store(&store, cutoff, now)?;
         Ok(Self {
             storage_key,
             journal,
