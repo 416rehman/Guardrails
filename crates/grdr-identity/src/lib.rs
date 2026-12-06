@@ -87,9 +87,10 @@ pub use secret_store::{
     BoxFuture, DpapiSecretStore, KeychainSecretStore, LinuxKernelKeyringStore, SecretBytes,
     SecretStore, SecretStoreKind,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use snapshot_sealing::delete_snapshot_sealing_key;
 pub use snapshot_sealing::{
-    SealingKeyCustody, SnapshotSealingKey, SnapshotSealingRequest, delete_snapshot_sealing_key,
-    resolve_snapshot_sealing_key,
+    SealingKeyCustody, SnapshotSealingKey, SnapshotSealingRequest, resolve_snapshot_sealing_key,
 };
 pub use spiffe::{
     AgentLifecycle, AttestationEvidence, ContainmentMode, IdentityProof, LocalAttestation,

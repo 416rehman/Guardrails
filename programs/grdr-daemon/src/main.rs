@@ -59,6 +59,7 @@ mod snapshot_custody;
 mod state;
 mod state_health;
 mod state_reset;
+mod state_reset_ledger;
 mod status_projection;
 mod supervisor;
 mod types;
@@ -305,8 +306,11 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         crate::dir_guard::DirTrust::for_profile(install_profile),
     )
     .map_err(DaemonError::InitFailed)?;
-    let _data_dir_lock = data_dir_lock::lock_data_dir(&data_dir)
-        .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
+    let _data_dir_lock = data_dir_lock::lock_data_dir(
+        &data_dir,
+        crate::dir_guard::DirTrust::for_profile(install_profile),
+    )
+    .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let state = DaemonState::initialize_with_keystore(
         data_dir.clone(),
         state_dir.clone(),

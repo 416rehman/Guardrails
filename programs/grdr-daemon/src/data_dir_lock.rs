@@ -5,10 +5,15 @@
 //! and `--reset-state` takes it, so a reset never runs beside a daemon that would overwrite the
 //! reset state with its in-memory trust at its next save.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::path::Path;
 
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
+};
 use grdr_store_local::fs_hardening::redact_path_label;
+
+use crate::dir_guard::DirTrust;
 
 const LOCK_FILE: &str = "daemon.lock";
 
@@ -35,14 +40,19 @@ impl std::fmt::Display for DataDirLockError {
 }
 
 /// Takes the lock without waiting. The data directory must already exist.
-pub(crate) fn lock_data_dir(data_dir: &Path) -> Result<DataDirLock, DataDirLockError> {
+pub(crate) fn lock_data_dir(
+    data_dir: &Path,
+    trust: DirTrust,
+) -> Result<DataDirLock, DataDirLockError> {
     let path = data_dir.join(LOCK_FILE);
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
+    check_no_ancestor_symlinks(&path).map_err(|err| {
+        DataDirLockError::Io(format!("unsafe {}: {err}", redact_path_label(&path)))
+    })?;
+    let file = open_nofollow_file(&path, OpenNofollowAccess::ReadWriteCreate, 0o600)
         .map_err(|err| DataDirLockError::Io(format!("open {}: {err}", redact_path_label(&path))))?;
+    verify_open_file_trust(&file, trust == DirTrust::PrivilegedOwned).map_err(|err| {
+        DataDirLockError::Io(format!("trust check {}: {err}", redact_path_label(&path)))
+    })?;
     match file.try_lock() {
         Ok(()) => Ok(DataDirLock { _file: file }),
         Err(TryLockError::WouldBlock) => Err(DataDirLockError::Held),
@@ -64,10 +74,96 @@ mod tests {
             uuid::Uuid::now_v7().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let first = lock_data_dir(&dir).unwrap();
-        assert!(matches!(lock_data_dir(&dir), Err(DataDirLockError::Held)));
+        let first = lock_data_dir(&dir, DirTrust::UserOwned).unwrap();
+        assert!(matches!(
+            lock_data_dir(&dir, DirTrust::UserOwned),
+            Err(DataDirLockError::Held)
+        ));
         drop(first);
-        assert!(lock_data_dir(&dir).is_ok());
+        assert!(lock_data_dir(&dir, DirTrust::UserOwned).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_non_regular_entry_at_the_lock_path_is_refused() {
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-data-dir-lock-dir-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(dir.join(LOCK_FILE)).unwrap();
+        assert!(matches!(
+            lock_data_dir(&dir, DirTrust::UserOwned),
+            Err(DataDirLockError::Io(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_or_world_writable_lock_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-data-dir-lock-unix-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("outside-target");
+        std::os::unix::fs::symlink(&target, dir.join(LOCK_FILE)).unwrap();
+        assert!(matches!(
+            lock_data_dir(&dir, DirTrust::UserOwned),
+            Err(DataDirLockError::Io(_))
+        ));
+        assert!(!target.exists(), "symlink target must not be created");
+
+        std::fs::remove_file(dir.join(LOCK_FILE)).unwrap();
+        std::fs::write(dir.join(LOCK_FILE), b"").unwrap();
+        std::fs::set_permissions(dir.join(LOCK_FILE), std::fs::Permissions::from_mode(0o666))
+            .unwrap();
+        assert!(matches!(
+            lock_data_dir(&dir, DirTrust::UserOwned),
+            Err(DataDirLockError::Io(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_broad_write_acl_lock_file_or_junction_ancestor_is_refused() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-data-dir-lock-win-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let dir = root.join("data");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join(LOCK_FILE);
+        std::fs::write(&lock_path, b"").unwrap();
+        let status = std::process::Command::new("icacls")
+            .arg(&lock_path)
+            .arg("/grant")
+            .arg("*S-1-1-0:W")
+            .status()
+            .unwrap();
+        assert!(status.success(), "icacls /grant failed: {status}");
+        assert!(matches!(
+            lock_data_dir(&dir, DirTrust::UserOwned),
+            Err(DataDirLockError::Io(_))
+        ));
+
+        let real_dir = root.join("real");
+        let link_dir = root.join("link");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let mklink_status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_dir)
+            .arg(&real_dir)
+            .status()
+            .unwrap();
+        assert!(mklink_status.success(), "mklink /J failed: {mklink_status}");
+        assert!(matches!(
+            lock_data_dir(&link_dir, DirTrust::UserOwned),
+            Err(DataDirLockError::Io(_))
+        ));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

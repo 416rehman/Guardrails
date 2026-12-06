@@ -5,16 +5,20 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use grdr_crypto::{
-    AeadKey, SigningKeypair, Zeroizing, open_token, seal_token, sha256_hex, verify_bytes,
+    AeadKey, SigningKeypair, Zeroizing, encode_lower_hex, fill_random, open_token, seal_token,
+    sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::fs_hardening::{
     atomic_write_private, is_symlink_or_reparse, read_bounded_nofollow, redact_path_label,
 };
+use crate::snapshot_hwm::{SnapshotHwm, is_valid_lineage_id, read_and_verify_hwm, write_hwm};
+pub use crate::snapshot_hwm::{VerifiedSnapshotHwm, max_hwm_bytes, read_verified_snapshot_hwm};
 use crate::{PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION, StoreError};
 
 pub const CODE_STORE_SEAL_INVALID: &str = "GRDR-LSTORE-0017";
@@ -23,7 +27,7 @@ pub const CODE_STORE_ROLLBACK: &str = "GRDR-LSTORE-0019";
 
 const SEALED_SNAPSHOT_FORMAT: &str = "grdr-sealed-snapshot-v1";
 const SNAPSHOT_SEAL_DOMAIN: &str = "grdr.local.snapshot.seal.v1";
-const SNAPSHOT_HWM_DOMAIN: &str = "grdr.local.snapshot.hwm.v1";
+const LINEAGE_NONCE_BYTES: usize = 16;
 /// A save adds one per generation, so no store ever reaches this. An unverified envelope that
 /// claims more was not written by a save, and counting it would seal the fresh state at the end
 /// of the counter, where every later save overflows.
@@ -58,18 +62,9 @@ struct SealedSnapshotEnvelope {
     format: String,
     schema_version: u32,
     key_id: String,
+    lineage_id: String,
     generation: u64,
     sealed_payload: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SnapshotHwm {
-    key_id: String,
-    generation: u64,
-    schema_version: u32,
-    snapshot_sha256: String,
-    signature: String,
 }
 
 impl std::fmt::Debug for SnapshotSealConfig {
@@ -86,14 +81,6 @@ pub fn max_snapshot_bytes() -> Result<usize, StoreError> {
     grdr_schema::limits::load_embedded_limits()
         .map(|limits| limits.server.federation.max_snapshot_bytes)
         .map_err(|err| StoreError::Codec(format!("load embedded limits for snapshot cap: {err}")))
-}
-
-pub fn max_hwm_bytes() -> Result<usize, StoreError> {
-    let limits = grdr_schema::limits::load_embedded_limits()
-        .map_err(|err| StoreError::Codec(format!("load embedded limits for HWM cap: {err}")))?;
-    usize::try_from(limits.endpoint.enrolment.record_max_bytes).map_err(|err| {
-        StoreError::Codec(format!("HWM record_max_bytes limit overflows usize: {err}"))
-    })
 }
 
 pub fn persisted_snapshot_state(
@@ -141,6 +128,7 @@ pub(crate) fn load_and_verify_snapshot(
     snapshot_path: &Path,
     cfg: &SnapshotSealConfig,
     gen_tracker: &AtomicU64,
+    lineage_tracker: &Mutex<Option<String>>,
 ) -> Result<Option<PersistedDaemonSnapshot>, StoreError> {
     let hwm_opt = read_and_verify_hwm(&cfg.hwm_path, &cfg.signing_key)?;
     let raw = match read_bounded_nofollow(snapshot_path, max_snapshot_bytes()?) {
@@ -172,7 +160,7 @@ pub(crate) fn load_and_verify_snapshot(
     let envelope: SealedSnapshotEnvelope = serde_json::from_value(value).map_err(|err| {
         StoreError::SealInvalid(format!("malformed sealed snapshot envelope: {err}"))
     })?;
-    open_verified_envelope(&raw, envelope, hwm_opt, cfg, gen_tracker).map(Some)
+    open_verified_envelope(&raw, envelope, hwm_opt, cfg, gen_tracker, lineage_tracker).map(Some)
 }
 
 /// Raises the next save above every generation the snapshot and mark at these paths may have
@@ -227,6 +215,7 @@ pub(crate) fn save_sealed_snapshot(
     snapshot: &PersistedDaemonSnapshot,
     cfg: &SnapshotSealConfig,
     gen_tracker: &AtomicU64,
+    lineage_tracker: &Mutex<Option<String>>,
 ) -> Result<(), StoreError> {
     if cfg.read_only {
         return Err(StoreError::Io {
@@ -240,12 +229,13 @@ pub(crate) fn save_sealed_snapshot(
             snapshot.schema_version
         )));
     }
-    let disk_gen =
-        read_and_verify_hwm(&cfg.hwm_path, &cfg.signing_key)?.map_or(0, |hwm| hwm.generation);
+    let hwm_opt = read_and_verify_hwm(&cfg.hwm_path, &cfg.signing_key)?;
+    let disk_gen = hwm_opt.as_ref().map_or(0, |hwm| hwm.generation);
     let current_gen = disk_gen.max(gen_tracker.load(Ordering::Acquire));
     let next_gen = current_gen
         .checked_add(1)
         .ok_or_else(|| StoreError::Rollback("snapshot generation counter overflow".to_owned()))?;
+    let lineage_id = resolve_save_lineage(hwm_opt, lineage_tracker)?;
 
     let sealing_key = cfg
         .sealing_key
@@ -255,7 +245,7 @@ pub(crate) fn save_sealed_snapshot(
         serde_json::to_vec_pretty(snapshot).map_err(|e| StoreError::Codec(e.to_string()))?,
     );
     let key_id = cfg.signing_key.key_id().to_owned();
-    let aad = snapshot_aad(&key_id, SNAPSHOT_SCHEMA_VERSION, next_gen);
+    let aad = snapshot_aad(&key_id, &lineage_id, SNAPSHOT_SCHEMA_VERSION, next_gen);
     let sealed_payload = seal_token(
         sealing_key,
         SNAPSHOT_SEAL_DOMAIN,
@@ -268,6 +258,7 @@ pub(crate) fn save_sealed_snapshot(
         format: SEALED_SNAPSHOT_FORMAT.to_owned(),
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         key_id,
+        lineage_id: lineage_id.clone(),
         generation: next_gen,
         sealed_payload,
     };
@@ -278,7 +269,17 @@ pub(crate) fn save_sealed_snapshot(
         path: redact_path_label(snapshot_path),
         detail,
     })?;
-    write_hwm(cfg, next_gen, &envelope_bytes)?;
+    write_hwm(
+        cfg,
+        &lineage_id,
+        next_gen,
+        &envelope_bytes,
+        snapshot.last_state_reset_id.as_deref(),
+    )?;
+    *lineage_tracker
+        .lock()
+        .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))? =
+        Some(lineage_id);
     gen_tracker.store(next_gen, Ordering::Release);
     Ok(())
 }
@@ -289,6 +290,7 @@ fn open_verified_envelope(
     hwm_opt: Option<SnapshotHwm>,
     cfg: &SnapshotSealConfig,
     gen_tracker: &AtomicU64,
+    lineage_tracker: &Mutex<Option<String>>,
 ) -> Result<PersistedDaemonSnapshot, StoreError> {
     if envelope.format != SEALED_SNAPSHOT_FORMAT {
         return Err(StoreError::SealInvalid(format!(
@@ -308,17 +310,32 @@ fn open_verified_envelope(
             "snapshot sealing key_id mismatch".to_owned(),
         ));
     }
+    if !is_valid_lineage_id(&envelope.lineage_id) {
+        return Err(StoreError::SealInvalid(
+            "snapshot envelope lineage_id invalid".to_owned(),
+        ));
+    }
     if envelope.generation == 0 {
         return Err(StoreError::SealInvalid(
             "snapshot generation must be >= 1".to_owned(),
         ));
     }
+    let expected_lineage = lineage_tracker
+        .lock()
+        .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))?
+        .clone();
     let hwm_behind = match hwm_opt {
         Some(hwm) if envelope.generation == hwm.generation => {
             if sha256_hex(raw_bytes) != hwm.snapshot_sha256 {
                 return Err(StoreError::SealInvalid(
                     "snapshot digest mismatch against signed high-water mark".to_owned(),
                 ));
+            }
+            if envelope.lineage_id != hwm.lineage_id {
+                return Err(StoreError::Rollback(format!(
+                    "snapshot lineage `{}` does not match signed high-water mark lineage `{}`",
+                    envelope.lineage_id, hwm.lineage_id
+                )));
             }
             false
         }
@@ -329,9 +346,27 @@ fn open_verified_envelope(
             )));
         }
         // A save writes the snapshot before its mark, so a crash between the two leaves the
-        // snapshot exactly one generation ahead; the seal still has to open below.
-        Some(hwm) if hwm.generation.checked_add(1) == Some(envelope.generation) => true,
-        None if envelope.generation == 1 => true,
+        // snapshot one generation ahead in the same lineage; the seal still has to open below.
+        Some(hwm) if hwm.generation.checked_add(1) == Some(envelope.generation) => {
+            if envelope.lineage_id != hwm.lineage_id {
+                return Err(StoreError::Rollback(format!(
+                    "snapshot lineage `{}` does not match signed high-water mark lineage `{}`",
+                    envelope.lineage_id, hwm.lineage_id
+                )));
+            }
+            true
+        }
+        None if envelope.generation == 1 => {
+            if expected_lineage
+                .as_deref()
+                .is_some_and(|expected| expected != envelope.lineage_id)
+            {
+                return Err(StoreError::Rollback(
+                    "unmarked snapshot lineage does not match active store lineage".to_owned(),
+                ));
+            }
+            true
+        }
         Some(hwm) => {
             return Err(StoreError::SealInvalid(format!(
                 "snapshot generation {} is ahead of high-water mark {}",
@@ -351,6 +386,7 @@ fn open_verified_envelope(
         .ok_or_else(|| StoreError::SealInvalid("snapshot sealing key missing".to_owned()))?;
     let aad = snapshot_aad(
         &envelope.key_id,
+        &envelope.lineage_id,
         envelope.schema_version,
         envelope.generation,
     );
@@ -372,40 +408,20 @@ fn open_verified_envelope(
         )));
     }
     if hwm_behind && !cfg.read_only {
-        write_hwm(cfg, envelope.generation, raw_bytes)?;
+        write_hwm(
+            cfg,
+            &envelope.lineage_id,
+            envelope.generation,
+            raw_bytes,
+            snap.last_state_reset_id.as_deref(),
+        )?;
     }
+    *lineage_tracker
+        .lock()
+        .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))? =
+        Some(envelope.lineage_id);
     gen_tracker.store(envelope.generation, Ordering::Release);
     Ok(snap)
-}
-
-fn write_hwm(
-    cfg: &SnapshotSealConfig,
-    generation: u64,
-    envelope_bytes: &[u8],
-) -> Result<(), StoreError> {
-    let key_id = cfg.signing_key.key_id().to_owned();
-    let snapshot_sha256 = sha256_hex(envelope_bytes);
-    let payload = hwm_signing_payload(
-        &key_id,
-        generation,
-        SNAPSHOT_SCHEMA_VERSION,
-        &snapshot_sha256,
-    );
-    let hwm = SnapshotHwm {
-        key_id,
-        generation,
-        schema_version: SNAPSHOT_SCHEMA_VERSION,
-        snapshot_sha256,
-        signature: cfg
-            .signing_key
-            .sign_bytes(SNAPSHOT_HWM_DOMAIN, payload.as_bytes()),
-    };
-    let hwm_bytes =
-        serde_json::to_vec_pretty(&hwm).map_err(|e| StoreError::Codec(e.to_string()))?;
-    atomic_write_private(&cfg.hwm_path, &hwm_bytes).map_err(|detail| StoreError::Io {
-        path: redact_path_label(&cfg.hwm_path),
-        detail,
-    })
 }
 
 /// Plaintext state may carry any extra top-level key, so only the envelope's own format tag or
@@ -415,66 +431,30 @@ fn looks_like_sealed_envelope(value: &serde_json::Value) -> bool {
         || value.get("sealed_payload").is_some()
 }
 
-fn read_and_verify_hwm(
-    hwm_path: &Path,
-    signing_key: &SigningKeypair,
-) -> Result<Option<SnapshotHwm>, StoreError> {
-    let raw = match read_bounded_nofollow(hwm_path, max_hwm_bytes()?) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(StoreError::Io {
-                path: redact_path_label(hwm_path),
-                detail: err.to_string(),
-            });
-        }
-    };
-    let hwm: SnapshotHwm = serde_json::from_slice(&raw).map_err(|err| {
-        StoreError::SealInvalid(format!("corrupt snapshot high-water mark JSON: {err}"))
-    })?;
-    if hwm.key_id != signing_key.key_id() {
-        return Err(StoreError::SealInvalid(
-            "snapshot high-water mark key_id mismatch".to_owned(),
-        ));
+fn resolve_save_lineage(
+    hwm_opt: Option<SnapshotHwm>,
+    lineage_tracker: &Mutex<Option<String>>,
+) -> Result<String, StoreError> {
+    if let Some(hwm) = hwm_opt {
+        return Ok(hwm.lineage_id);
     }
-    if hwm.generation == 0 {
-        return Err(StoreError::SealInvalid(
-            "snapshot high-water mark generation must be >= 1".to_owned(),
-        ));
+    let tracked = lineage_tracker
+        .lock()
+        .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))?
+        .clone();
+    match tracked {
+        Some(existing) => Ok(existing),
+        None => generate_lineage_id(),
     }
-    if hwm.schema_version != SNAPSHOT_SCHEMA_VERSION {
-        return Err(StoreError::Codec(format!(
-            "unsupported snapshot high-water mark schema_version {}",
-            hwm.schema_version
-        )));
-    }
-    let payload = hwm_signing_payload(
-        &hwm.key_id,
-        hwm.generation,
-        hwm.schema_version,
-        &hwm.snapshot_sha256,
-    );
-    verify_bytes(
-        &signing_key.public_key_b64(),
-        SNAPSHOT_HWM_DOMAIN,
-        payload.as_bytes(),
-        &hwm.signature,
-    )
-    .map_err(|e| {
-        StoreError::SealInvalid(format!("snapshot high-water mark signature invalid: {e}"))
-    })?;
-    Ok(Some(hwm))
 }
 
-fn snapshot_aad(key_id: &str, schema_version: u32, generation: u64) -> String {
-    format!("{SEALED_SNAPSHOT_FORMAT}|{key_id}|{schema_version}|{generation}")
+fn generate_lineage_id() -> Result<String, StoreError> {
+    let mut raw = [0u8; LINEAGE_NONCE_BYTES];
+    fill_random(&mut raw)
+        .map_err(|e| StoreError::Key(format!("generate snapshot lineage id: {e}")))?;
+    Ok(encode_lower_hex(&raw))
 }
 
-fn hwm_signing_payload(
-    key_id: &str,
-    generation: u64,
-    schema_version: u32,
-    snapshot_sha256: &str,
-) -> String {
-    format!("grdr-snapshot-hwm-v1|{key_id}|{generation}|{schema_version}|{snapshot_sha256}")
+fn snapshot_aad(key_id: &str, lineage_id: &str, schema_version: u32, generation: u64) -> String {
+    format!("{SEALED_SNAPSHOT_FORMAT}|{key_id}|{lineage_id}|{schema_version}|{generation}")
 }

@@ -100,6 +100,7 @@ pub fn resolve_snapshot_sealing_key(
 
 /// Deletes the sealing key from the OS keystore and the fallback key file. A key that is already
 /// gone is not an error.
+#[cfg(any(test, feature = "test-support"))]
 pub fn delete_snapshot_sealing_key(req: SnapshotSealingRequest<'_>) -> Result<(), IdentityError> {
     if platform_uses_persistent_os_keystore() {
         let store = OsKeystore::open_platform(

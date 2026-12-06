@@ -150,10 +150,14 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
 pub(crate) fn assert_planted_trust_absent(state: &DaemonState) {
     assert_planted_permissions_absent(state);
     assert!(!has_planted_revocation(state), "planted revocation loaded");
+    assert_eq!(
+        state.inner.lock().unwrap().kill_switch,
+        KillSwitchState::Inactive
+    );
 }
 
-/// Fails if anything [`planted_trust_snapshot`] allows or blocks, other than its revocation,
-/// reached the running state.
+/// Fails if anything [`planted_trust_snapshot`] allows or grants, other than its revocation and
+/// kill switch, reached the running state.
 pub(crate) fn assert_planted_permissions_absent(state: &DaemonState) {
     let guard = state.inner.lock().unwrap();
     assert_ne!(guard.device_id, PLANTED_DEVICE_ID);
@@ -164,7 +168,6 @@ pub(crate) fn assert_planted_permissions_absent(state: &DaemonState) {
         guard.operator_pinned_keys.is_empty(),
         "planted operator pin loaded"
     );
-    assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
 }
 
 pub(crate) fn has_planted_revocation(state: &DaemonState) -> bool {
@@ -528,5 +531,68 @@ fn plaintext_beside_a_mark_with_no_sealing_key_reports_the_missing_seal() {
 
     let refused = dirs.start();
     assert_recovery(&refused, CODE_STORE_MISSING_SEAL);
+    assert_planted_trust_absent(&refused);
+}
+
+#[test]
+fn deleting_all_evidence_and_planting_backup_at_hwm_plus_one_is_refused() {
+    let dirs = Dirs::create();
+    let signing_key = seal_planted_trust(&dirs);
+    let backup_gen2 = std::fs::read(dirs.snapshot_path()).unwrap();
+
+    for path in [
+        dirs.snapshot_path(),
+        dirs.hwm_path(),
+        dirs.data.join(SNAPSHOT_DIR_NAME).join(STORE_EPOCH_FILE),
+        dirs.data.join(RECORDER_FILE),
+        dirs.data.join(ENGINE_SNAPSHOT_HWM_FILE),
+        dirs.state.join(AUDIT_CHECKPOINT_FILE),
+        dirs.data.join(STATE_RESET_LEDGER_FILE),
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
+
+    let fresh = dirs.start();
+    assert!(!fresh.inner.lock().unwrap().lifecycle.is_recovery());
+    assert_planted_trust_absent(&fresh);
+    let fresh_hwm =
+        grdr_store_local::snapshot_seal::read_verified_snapshot_hwm(&dirs.hwm_path(), &signing_key)
+            .unwrap()
+            .expect("fresh HWM");
+    assert_eq!(fresh_hwm.generation, 1);
+    drop(fresh);
+
+    let hwm_before = std::fs::read(dirs.hwm_path()).unwrap();
+    std::fs::write(dirs.snapshot_path(), &backup_gen2).unwrap();
+    let refused = dirs.start();
+    assert_recovery(&refused, CODE_STORE_ROLLBACK);
+    assert_planted_trust_absent(&refused);
+    drop(refused);
+    assert_eq!(std::fs::read(dirs.hwm_path()).unwrap(), hwm_before);
+}
+
+#[test]
+fn reset_ledger_alone_counts_as_prior_run_evidence() {
+    let dirs = Dirs::create();
+    let signing_key = seal_planted_trust(&dirs);
+    crate::state_reset_ledger::write_reset_ledger(
+        &dirs.data,
+        &signing_key,
+        "01930000000070008000000000000001",
+    )
+    .unwrap();
+    for path in [
+        dirs.snapshot_path(),
+        dirs.hwm_path(),
+        dirs.data.join(SNAPSHOT_DIR_NAME).join(STORE_EPOCH_FILE),
+        dirs.data.join(RECORDER_FILE),
+        dirs.data.join(ENGINE_SNAPSHOT_HWM_FILE),
+        dirs.state.join(AUDIT_CHECKPOINT_FILE),
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
+
+    let refused = dirs.start();
+    assert_recovery(&refused, CODE_STORE_ROLLBACK);
     assert_planted_trust_absent(&refused);
 }

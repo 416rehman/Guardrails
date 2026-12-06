@@ -121,3 +121,21 @@ fn first_engine_snapshot_without_hwm_must_still_open() {
     let err = dirs.load(&other_key).unwrap_err();
     assert!(err.contains("decrypt engine.snapshot failed"), "{err}");
 }
+
+#[test]
+fn engine_snapshot_from_prior_lineage_at_hwm_plus_one_is_refused() {
+    let dirs = Dirs::create();
+    let key = SigningKeypair::generate().unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"old-1"}"#);
+    dirs.persist(&key, 1, br#"{"baseline":"old-2"}"#);
+    let old_seq2 = std::fs::read(dirs.snapshot_path()).unwrap();
+
+    std::fs::remove_file(dirs.snapshot_path()).unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"fresh-1"}"#);
+
+    std::fs::write(dirs.snapshot_path(), &old_seq2).unwrap();
+    let err = dirs.load(&key).unwrap_err();
+    assert!(err.starts_with("GRDR-DAEM-0001"), "{err}");
+    assert!(err.contains("lineage mismatch"), "{err}");
+}

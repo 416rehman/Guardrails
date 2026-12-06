@@ -12,12 +12,13 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{AeadKey, KeyFileScope, SigningKeypair, read_existing_keypair_with_scope};
+use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
 use grdr_store_local::checkpoint::{
     CheckpointError, MAX_CHECKPOINT_BYTES, load_and_verify_checkpoint_checked,
 };
 use grdr_store_local::fs_hardening::{
     atomic_write_private_in_verified_dir, ensure_private_dir_all, is_symlink_or_reparse,
-    redact_path_label, sync_parent_dir,
+    open_nofollow_read, redact_path_label, sync_parent_dir,
 };
 use grdr_store_local::snapshot_seal::{max_hwm_bytes, max_snapshot_bytes};
 use grdr_store_local::{PersistedDaemonSnapshot, StoreError};
@@ -25,15 +26,20 @@ use grdr_wire::limits::EmbeddedLimits;
 use serde::{Deserialize, Serialize};
 
 use crate::data_dir_lock::{DataDirLockError, lock_data_dir};
-use crate::dir_guard::derive_device_id;
+use crate::dir_guard::{DirTrust, derive_device_id, read_verified_private_text};
 use crate::engine_snapshot::{
     ENGINE_SNAPSHOT_FILE, ENGINE_SNAPSHOT_HWM_FILE, MAX_HWM_FILE_BYTES, engine_state_dir,
-    read_verified_private_text,
 };
 use crate::snapshot_custody::{
     AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, SNAPSHOT_DIR_NAME, SNAPSHOT_FALLBACK_KEY_FILE,
     SNAPSHOT_FILE_NAME, SNAPSHOT_HWM_FILE, SNAPSHOT_KEYSTORE_DIR, open_store, resolve_sealing_key,
     seal_fresh_daemon_state,
+};
+#[cfg(test)]
+use crate::state_reset_ledger::is_replay;
+use crate::state_reset_ledger::{
+    STATE_RESET_LEDGER_FILE, check_replay, hwm_reset_id, plan_reset_ledger, read_reset_ledger,
+    request_made_s, unix_now_s, write_reset_ledger,
 };
 
 const BACKUP_DIR_PREFIX: &str = "state-reset-";
@@ -69,12 +75,13 @@ pub(crate) fn request_state_reset(
                 "the data directory has no daemon signing key, so the daemon has never run here and there is no state to reset"
                     .to_owned()
             })?;
-    let _lock = lock_data_dir(data_dir).map_err(|err| match err {
-        DataDirLockError::Held => {
-            "the daemon is running; stop the daemon service, then reset its state".to_owned()
-        }
-        DataDirLockError::Io(detail) => detail,
-    })?;
+    let _lock =
+        lock_data_dir(data_dir, dir_trust_for_scope(key_scope)).map_err(|err| match err {
+            DataDirLockError::Held => {
+                "the daemon is running; stop the daemon service, then reset its state".to_owned()
+            }
+            DataDirLockError::Io(detail) => detail,
+        })?;
     let request_id = uuid::Uuid::now_v7().simple().to_string();
     let device_id = derive_device_id(&signing_key);
     let request = ResetRequest {
@@ -146,29 +153,41 @@ fn apply_requested_state_reset(
     };
     let backup_dir = backup_dir(data_dir, &request_id);
     // A request left behind after its reset finished must not wipe the state saved since.
-    if backup_dir.join(RESET_DONE_FILE).is_file() {
+    let done_marker = backup_dir.join(RESET_DONE_FILE);
+    let has_done_marker = std::fs::symlink_metadata(&done_marker)
+        .is_ok_and(|meta| !is_symlink_or_reparse(&meta) && meta.is_file());
+    if has_done_marker {
         remove_request(&request_path)?;
         return Ok(None);
     }
+    let dir_trust = dir_trust_for_scope(key_scope);
     let saved = saved_state(data_dir, signing_key, key_scope).map_err(|detail| {
         format!("could not read the last reset, kept the request for the next start: {detail}")
     })?;
-    // The sealed state names the last reset carried out, so a replayed request is refused even
-    // after its backup folder is deleted.
-    let last = saved
-        .as_ref()
-        .and_then(|saved| saved.last_state_reset_id.as_deref());
-    if let Some(last) = last.filter(|last| is_replay(&request_id, last, unix_now_s(), &limits)) {
+    let hwm_last = hwm_reset_id(data_dir, signing_key).map_err(|detail| {
+        format!("could not read the last reset mark, kept the request for the next start: {detail}")
+    })?;
+    let ledger_last = read_reset_ledger(data_dir, signing_key, dir_trust).map_err(|detail| {
+        format!("could not read the reset ledger, kept the request for the next start: {detail}")
+    })?;
+    // Check every verified record of the last reset (sealed snapshot, signed HWM, signed ledger),
+    // so a copied request cannot replay even when the state or HWM is corrupted and the backup gone.
+    let now_s = unix_now_s();
+    let known_resets = [
+        saved
+            .as_ref()
+            .and_then(|saved| saved.last_state_reset_id.as_deref()),
+        hwm_last.as_deref(),
+        ledger_last.as_deref(),
+    ];
+    if let Some(rejection) = check_replay(&request_id, &known_resets, now_s, &limits) {
         remove_request(&request_path)?;
-        // The same id means this reset finished and only its request was left behind.
-        if request_id == last {
-            return Ok(None);
-        }
-        return Err(format!(
-            "ignored and removed a reset request older than the last reset carried out (request {request_id}, last reset {last})"
-        ));
+        return match rejection {
+            Some(older_err) => Err(older_err),
+            None => Ok(None),
+        };
     }
-    let marked_done = reset_daemon_state(
+    let recorded_done = reset_daemon_state(
         data_dir,
         state_dir,
         signing_key,
@@ -179,13 +198,20 @@ fn apply_requested_state_reset(
     )?;
     match remove_request(&request_path) {
         Ok(()) => {}
-        // The fresh state is sealed and the marker stops a repeat, so the reset itself succeeded.
-        Err(detail) if marked_done => {
+        // The fresh state is sealed and the ledger or marker stops a repeat, so the reset succeeded.
+        Err(detail) if recorded_done => {
             tracing::error!(detail = %detail, "the state reset is done but its request is still there");
         }
         Err(detail) => return Err(detail),
     }
     Ok(Some(backup_dir))
+}
+
+const fn dir_trust_for_scope(key_scope: KeyFileScope) -> DirTrust {
+    match key_scope {
+        KeyFileScope::User => DirTrust::UserOwned,
+        KeyFileScope::Protected => DirTrust::PrivilegedOwned,
+    }
 }
 
 /// The sealed state the reset replaces. State the daemon cannot open (a sealing key it cannot
@@ -226,35 +252,6 @@ fn saved_state(
         Err(err @ StoreError::Io { .. }) => Err(err.to_string()),
         Err(_) => Ok(None),
     }
-}
-
-/// Whether `request_id` is the last reset or older. A last reset dated ahead of the clock was
-/// carried out under a skewed clock, so only that exact request is refused and the age limit covers
-/// the rest; otherwise every request after the clock is corrected would be refused.
-fn is_replay(request_id: &str, last: &str, now_s: u64, limits: &EmbeddedLimits) -> bool {
-    let skewed = request_made_s(last).is_some_and(|made_s| {
-        made_s > now_s.saturating_add(limits.state_reset_request_max_future_s)
-    });
-    if skewed {
-        request_id == last
-    } else {
-        request_id <= last
-    }
-}
-
-fn unix_now_s() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-/// When the request was made, read from the time in its UUIDv7 id.
-fn request_made_s(request_id: &str) -> Option<u64> {
-    let (made_s, _) = uuid::Uuid::parse_str(request_id)
-        .ok()?
-        .get_timestamp()?
-        .to_unix();
-    Some(made_s)
 }
 
 fn read_verified_request(
@@ -341,6 +338,7 @@ fn reset_daemon_state(
     // The next start advances the store epoch and must land above the last signed checkpoint.
     let checkpoint_path = state_dir.join(AUDIT_CHECKPOINT_FILE);
     let (min_epoch, move_checkpoint) = plan_checkpoint(&checkpoint_path, signing_key)?;
+    let move_ledger = plan_reset_ledger(data_dir, signing_key, dir_trust_for_scope(key_scope))?;
     ensure_private_dir_all(backup_dir)?;
     let create_key = || resolve_sealing_key(data_dir, signing_key, key_scope, true);
     let sealing_key = match create_key() {
@@ -374,15 +372,22 @@ fn reset_daemon_state(
     if move_checkpoint {
         move_aside(&checkpoint_path, backup_dir)?;
     }
+    if move_ledger {
+        move_aside(&data_dir.join(STATE_RESET_LEDGER_FILE), backup_dir)?;
+    }
     seal_fresh_daemon_state(&store, signing_key, min_epoch, request_id, saved)
         .map_err(|e| format!("seal fresh daemon state: {e}"))?;
+    let ledger_written = write_reset_ledger(data_dir, signing_key, request_id);
+    if let Err(detail) = &ledger_written {
+        tracing::error!(detail = %detail, "could not write the state reset ledger");
+    }
     // The fresh state is sealed, so a marker that cannot be written must not fail the reset: the
-    // marker only covers a crash before the request is removed.
+    // marker and ledger only cover a crash before the request is removed.
     let marked_done = atomic_write_private_in_verified_dir(&backup_dir.join(RESET_DONE_FILE), b"");
     if let Err(detail) = &marked_done {
         tracing::error!(detail = %detail, "could not mark the state reset done");
     }
-    Ok(marked_done.is_ok())
+    Ok(marked_done.is_ok() || ledger_written.is_ok())
 }
 
 /// Returns the epoch the fresh state must stay above and whether the checkpoint has to move
@@ -477,16 +482,23 @@ fn move_aside(path: &Path, backup_dir: &Path) -> Result<(), String> {
 }
 
 /// Copies a file to `target` through a partial name, so `target` exists only once it is whole,
-/// then removes the original.
+/// then removes the original without following symlinks on either path.
 fn copy_aside(path: &Path, target: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if is_symlink_or_reparse(&meta) {
+        return std::fs::remove_file(path);
+    }
     let mut partial = target.as_os_str().to_owned();
     partial.push(PARTIAL_COPY_SUFFIX);
     let partial = PathBuf::from(partial);
-    std::fs::copy(path, &partial)?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&partial)?
-        .sync_all()?;
+    remove_any(&partial)?;
+    let mut src = open_nofollow_read(path)?;
+    let mut dst = open_nofollow_file(&partial, OpenNofollowAccess::TruncateCreate, 0o600)
+        .map_err(std::io::Error::other)?;
+    std::io::copy(&mut src, &mut dst)?;
+    dst.sync_all()?;
+    drop(dst);
+    drop(src);
     std::fs::rename(&partial, target)?;
     // The copy must be durable in the backup folder before the original goes.
     sync_parent_dir(target).map_err(std::io::Error::other)?;

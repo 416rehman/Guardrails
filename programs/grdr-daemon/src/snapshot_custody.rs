@@ -18,6 +18,8 @@ use crate::brand::platform_hostname;
 use crate::dir_guard::derive_device_id;
 use crate::engine_snapshot::ENGINE_SNAPSHOT_HWM_FILE;
 use crate::p8_scrub::scrub_p8_text;
+use crate::receipt_audit::now_wall_checked;
+use crate::state_reset_ledger::STATE_RESET_LEDGER_FILE;
 
 pub(crate) const CODE_DAEM_SAFE_RECOVERY: &str = "GRDR-DAEM-0012";
 
@@ -131,10 +133,11 @@ pub(crate) fn open_daemon_snapshot_store(
 }
 
 /// Seals an empty snapshot that records `reset_id` in a store whose saved state the caller has
-/// moved aside, raising the store epoch to at least `min_epoch`. The revocations and last
-/// check-in time of `saved`, the moved state when its seal verified, are kept: both only narrow
-/// what the fresh state trusts, so a reset never revives a revoked grant or reopens replay of an
-/// older check-in.
+/// moved aside, starting a fresh snapshot lineage and raising the store epoch to at least
+/// `min_epoch`. The revocations, last check-in time and any active kill switch of `saved`, the
+/// moved state when its seal verified, are kept: all three only narrow what the fresh state
+/// trusts, so a reset never revives a revoked grant, reopens replay of an older check-in or
+/// clears a kill switch.
 pub(crate) fn seal_fresh_daemon_state(
     store: &LocalStore,
     signing_key: &SigningKeypair,
@@ -143,12 +146,28 @@ pub(crate) fn seal_fresh_daemon_state(
     saved: Option<&PersistedDaemonSnapshot>,
 ) -> Result<(), StoreError> {
     store.raise_epoch_to(min_epoch)?;
+    store.reset_snapshot_lineage()?;
     let mut fresh = first_start_snapshot(signing_key, Some(reset_id.to_owned()));
     if let Some(saved) = saved {
         fresh.revoked_grant_ids.clone_from(&saved.revoked_grant_ids);
         fresh.last_checkin_server_s = saved.last_checkin_server_s;
+        fresh.kill_switch = preserved_kill_switch(&saved.kill_switch);
     }
     store.save_snapshot(&fresh)
+}
+
+fn preserved_kill_switch(saved: &KillSwitchState) -> KillSwitchState {
+    match saved {
+        KillSwitchState::Inactive => KillSwitchState::Inactive,
+        KillSwitchState::Killed { .. } => saved.clone(),
+        KillSwitchState::Frozen { expires_at, .. } => {
+            if now_wall_checked().is_ok_and(|now| *expires_at <= now) {
+                KillSwitchState::Inactive
+            } else {
+                saved.clone()
+            }
+        }
+    }
 }
 
 /// Names the first file still on disk that the daemon writes only after its first sealed snapshot
@@ -158,7 +177,7 @@ fn prior_run_evidence(
     data_dir: &Path,
     state_dir: &Path,
 ) -> Result<Option<&'static str>, StoreError> {
-    let candidates: [(PathBuf, &'static str); 4] = [
+    let candidates: [(PathBuf, &'static str); 5] = [
         (
             data_dir.join(SNAPSHOT_DIR_NAME).join(STORE_EPOCH_FILE),
             STORE_EPOCH_FILE,
@@ -169,6 +188,10 @@ fn prior_run_evidence(
             ENGINE_SNAPSHOT_HWM_FILE,
         ),
         (state_dir.join(AUDIT_CHECKPOINT_FILE), AUDIT_CHECKPOINT_FILE),
+        (
+            data_dir.join(STATE_RESET_LEDGER_FILE),
+            STATE_RESET_LEDGER_FILE,
+        ),
     ];
     let mut unchecked = None;
     for (path, label) in candidates {

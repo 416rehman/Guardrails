@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::{KillScope, KillSwitchState};
 use grdr_store_local::{
     CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION,
 };
@@ -43,6 +44,10 @@ fn reset_after_refused_state_starts_healthy_without_the_old_trust() {
     let backup_dir = request(&dirs);
     let reset = dirs.start();
     assert_healthy_fresh(&reset);
+    assert_eq!(
+        reset.inner.lock().unwrap().kill_switch,
+        KillSwitchState::Inactive
+    );
     assert!(
         !has_planted_revocation(&reset),
         "kept a revocation from unsealed state"
@@ -83,6 +88,80 @@ fn reset_of_verified_state_keeps_its_revocations_and_last_check_in() {
     assert_eq!(
         reset.inner.lock().unwrap().last_checkin_server_s,
         Some(LAST_CHECKIN_S)
+    );
+    assert!(
+        matches!(
+            reset.inner.lock().unwrap().kill_switch,
+            KillSwitchState::Killed { .. }
+        ),
+        "active kill switch dropped across reset"
+    );
+}
+
+#[test]
+fn reset_of_verified_state_keeps_active_frozen_kill_switch_and_drops_expired() {
+    let dirs = Dirs::create();
+    let signing_key = dirs.start().inner.lock().unwrap().signing_key.clone();
+    let now = crate::state::now_wall();
+    let active_frozen = KillSwitchState::Frozen {
+        scope: KillScope::Device,
+        target_id: derive_device_id(&signing_key),
+        reason: "active freeze".to_owned(),
+        issued_at: now,
+        expires_at: now
+            .checked_add(jiff::SignedDuration::from_secs(3600))
+            .unwrap(),
+    };
+    open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &signing_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap()
+    .save_snapshot(&PersistedDaemonSnapshot {
+        kill_switch: active_frozen.clone(),
+        ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
+    })
+    .unwrap();
+
+    request(&dirs);
+    let reset_active = dirs.start();
+    assert_healthy_fresh(&reset_active);
+    assert_eq!(
+        reset_active.inner.lock().unwrap().kill_switch,
+        active_frozen
+    );
+    drop(reset_active);
+
+    let expired_frozen = KillSwitchState::Frozen {
+        scope: KillScope::Device,
+        target_id: derive_device_id(&signing_key),
+        reason: "expired freeze".to_owned(),
+        issued_at: jiff::Timestamp::UNIX_EPOCH,
+        expires_at: jiff::Timestamp::from_second(1).unwrap(),
+    };
+    open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &signing_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap()
+    .save_snapshot(&PersistedDaemonSnapshot {
+        kill_switch: expired_frozen,
+        ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
+    })
+    .unwrap();
+
+    request(&dirs);
+    let reset_expired = dirs.start();
+    assert_healthy_fresh(&reset_expired);
+    assert_eq!(
+        reset_expired.inner.lock().unwrap().kill_switch,
+        KillSwitchState::Inactive
     );
 }
 
@@ -161,7 +240,7 @@ fn reset_refuses_a_directory_where_the_daemon_never_ran() {
 fn reset_refuses_while_a_daemon_holds_the_data_directory() {
     let dirs = Dirs::create();
     seal_planted_trust(&dirs);
-    let running = crate::data_dir_lock::lock_data_dir(&dirs.data).unwrap();
+    let running = crate::data_dir_lock::lock_data_dir(&dirs.data, DirTrust::UserOwned).unwrap();
 
     let err = request_state_reset(&dirs.data, KeyFileScope::User).unwrap_err();
     assert!(err.contains("daemon is running"), "{err}");
@@ -232,6 +311,7 @@ fn a_retried_reset_keeps_the_original_files_in_the_backup() {
     std::fs::remove_file(backup_dir.join(RESET_DONE_FILE)).unwrap();
     std::fs::remove_file(dirs.snapshot_path()).unwrap();
     std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let _ = std::fs::remove_file(dirs.data.join(STATE_RESET_LEDGER_FILE));
     write_request(&dirs, &request_bytes);
     assert_healthy_fresh(&dirs.start());
     assert!(
@@ -309,6 +389,7 @@ fn a_retried_reset_seals_above_the_snapshot_it_already_moved() {
     std::fs::remove_file(backup_dir.join(RESET_DONE_FILE)).unwrap();
     std::fs::remove_file(dirs.snapshot_path()).unwrap();
     std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let _ = std::fs::remove_file(dirs.data.join(STATE_RESET_LEDGER_FILE));
     write_request(&dirs, &request_bytes);
     assert_healthy_fresh(&dirs.start());
     let moved = backup_dir.join(SNAPSHOT_FILE_NAME);
@@ -696,4 +777,90 @@ fn a_key_store_that_cannot_be_moved_puts_the_moved_one_back() {
     assert!(!err.contains("by hand"), "{err}");
     assert_eq!(std::fs::read(keystore.join("key")).unwrap(), b"old key");
     assert!(!backup_dir.join(SNAPSHOT_KEYSTORE_DIR).exists());
+}
+
+#[test]
+fn reset_with_garbled_state_and_hwm_refuses_backup_at_hwm_plus_one() {
+    let dirs = Dirs::create();
+    let signing_key = seal_planted_trust(&dirs);
+    let earlier_backup = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    let moved_gen2 = earlier_backup.join(SNAPSHOT_FILE_NAME);
+    assert_eq!(snapshot_generation(&moved_gen2), 2);
+
+    std::fs::write(dirs.snapshot_path(), b"garbled-snapshot").unwrap();
+    std::fs::write(dirs.hwm_path(), b"garbled-hwm").unwrap();
+    request(&dirs);
+    let reset = dirs.start();
+    assert_healthy_fresh(&reset);
+    assert_eq!(snapshot_generation(&dirs.snapshot_path()), 1);
+    drop(reset);
+
+    let hwm_before = std::fs::read(dirs.hwm_path()).unwrap();
+    std::fs::copy(&moved_gen2, dirs.snapshot_path()).unwrap();
+    let refused = dirs.start();
+    assert_recovery(&refused, CODE_STORE_ROLLBACK);
+    assert_planted_trust_absent(&refused);
+    drop(refused);
+    assert_eq!(std::fs::read(dirs.hwm_path()).unwrap(), hwm_before);
+    let hwm =
+        grdr_store_local::snapshot_seal::read_verified_snapshot_hwm(&dirs.hwm_path(), &signing_key)
+            .unwrap()
+            .unwrap();
+    assert_eq!(hwm.generation, 1);
+}
+
+#[test]
+fn a_replayed_request_is_refused_even_when_state_and_hwm_are_corrupt_and_backup_deleted() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    assert_healthy_fresh(&dirs.start());
+
+    // 1. Corrupt snapshot only (HWM and ledger intact), remove backup, replay request.
+    std::fs::remove_dir_all(&backup_dir).unwrap();
+    std::fs::write(dirs.snapshot_path(), b"corrupt-snapshot").unwrap();
+    write_request(&dirs, &request_bytes);
+    let still_corrupt = dirs.start();
+    assert_recovery(&still_corrupt, "GRDR-LSTORE-0017");
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
+    drop(still_corrupt);
+
+    // 2. Corrupt both snapshot and HWM (ledger still intact), replay request.
+    std::fs::write(dirs.hwm_path(), b"corrupt-hwm").unwrap();
+    write_request(&dirs, &request_bytes);
+    let still_corrupt = dirs.start();
+    assert_recovery(&still_corrupt, "GRDR-LSTORE-0017");
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
+    drop(still_corrupt);
+
+    // 3. Corrupt snapshot and delete ledger (HWM still intact).
+    let (req2_bytes, hwm2_bytes) = {
+        let fresh_backup = request(&dirs);
+        assert_healthy_fresh(&dirs.start());
+        std::fs::remove_dir_all(&fresh_backup).unwrap();
+        let backup2_dir = request(&dirs);
+        let req2_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+        assert_healthy_fresh(&dirs.start());
+        std::fs::remove_dir_all(&backup2_dir).unwrap();
+        (req2_bytes, std::fs::read(dirs.hwm_path()).unwrap())
+    };
+    std::fs::write(dirs.snapshot_path(), b"corrupt-snapshot").unwrap();
+    std::fs::write(dirs.hwm_path(), &hwm2_bytes).unwrap();
+    let _ = std::fs::remove_file(dirs.data.join(STATE_RESET_LEDGER_FILE));
+    write_request(&dirs, &req2_bytes);
+    let refused = dirs.start();
+    assert_recovery(&refused, "GRDR-LSTORE-0017");
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
+    drop(refused);
+
+    // 4. A fresh operator reset request recovers cleanly.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let recovery_backup = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert!(recovery_backup.join(RESET_DONE_FILE).is_file());
 }

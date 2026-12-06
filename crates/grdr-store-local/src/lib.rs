@@ -9,6 +9,7 @@ pub mod fs_hardening;
 mod principal_records;
 pub mod recorder;
 mod recorder_retention;
+mod snapshot_hwm;
 pub mod snapshot_seal;
 pub mod spool;
 pub mod spool_io;
@@ -18,8 +19,8 @@ pub mod zstd_frame;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
@@ -132,6 +133,7 @@ pub struct LocalStore {
     root_dir: PathBuf,
     seal: Option<SnapshotSealConfig>,
     snapshot_generation: Arc<AtomicU64>,
+    snapshot_lineage: Arc<Mutex<Option<String>>>,
 }
 
 impl StoreError {
@@ -158,6 +160,7 @@ impl LocalStore {
             root_dir,
             seal: None,
             snapshot_generation: Arc::new(AtomicU64::new(0)),
+            snapshot_lineage: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -180,7 +183,17 @@ impl LocalStore {
             root_dir,
             seal: Some(seal),
             snapshot_generation: Arc::new(AtomicU64::new(0)),
+            snapshot_lineage: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Clears the in-memory lineage so the next save in an unmarked store starts a new lineage.
+    pub fn reset_snapshot_lineage(&self) -> Result<(), StoreError> {
+        *self
+            .snapshot_lineage
+            .lock()
+            .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))? = None;
+        Ok(())
     }
 
     #[must_use]
@@ -263,13 +276,24 @@ impl LocalStore {
     pub fn load_snapshot(&self) -> Result<Option<PersistedDaemonSnapshot>, StoreError> {
         let path = self.root_dir.join(SNAPSHOT_FILE);
         let cfg = self.resolve_seal_config()?;
-        snapshot_seal::load_and_verify_snapshot(&path, &cfg, &self.snapshot_generation)
+        snapshot_seal::load_and_verify_snapshot(
+            &path,
+            &cfg,
+            &self.snapshot_generation,
+            &self.snapshot_lineage,
+        )
     }
 
     pub fn save_snapshot(&self, snapshot: &PersistedDaemonSnapshot) -> Result<(), StoreError> {
         let path = self.root_dir.join(SNAPSHOT_FILE);
         let cfg = self.resolve_seal_config()?;
-        snapshot_seal::save_sealed_snapshot(&path, snapshot, &cfg, &self.snapshot_generation)
+        snapshot_seal::save_sealed_snapshot(
+            &path,
+            snapshot,
+            &cfg,
+            &self.snapshot_generation,
+            &self.snapshot_lineage,
+        )
     }
 
     /// Raises the next snapshot generation above any the snapshot and mark at these paths may
@@ -757,6 +781,94 @@ mod tests {
         let err = store.load_snapshot().unwrap_err();
         assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
         assert_eq!(fs::read(&hwm_path).unwrap(), hwm_gen1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interrupted_save_rejects_envelope_from_another_lineage_and_tampered_lineage() {
+        let root =
+            std::env::temp_dir().join(format!("grdr-store-local-lineage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let signing_key = grdr_crypto::SigningKeypair::generate().unwrap();
+        let mut key_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        let sealing_key = grdr_crypto::AeadKey::from_bytes(key_bytes);
+
+        let old_dir = root.join("old-snapshot-store");
+        let old_hwm_path = root.join("old-hwm.sig");
+        let old_store = LocalStore::open_sealed(
+            old_dir.clone(),
+            SnapshotSealConfig {
+                sealing_key: Some(sealing_key.clone()),
+                signing_key: signing_key.clone(),
+                hwm_path: old_hwm_path,
+                read_only: false,
+            },
+        )
+        .unwrap();
+        old_store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-old-1"))
+            .unwrap();
+        old_store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-old-2"))
+            .unwrap();
+        let old_gen2_bytes = fs::read(old_dir.join(SNAPSHOT_FILE)).unwrap();
+
+        let fresh_dir = root.join("fresh-snapshot-store");
+        let fresh_snap_path = fresh_dir.join(SNAPSHOT_FILE);
+        let fresh_hwm_path = root.join("fresh-hwm.sig");
+        let fresh_cfg = SnapshotSealConfig {
+            sealing_key: Some(sealing_key),
+            signing_key: signing_key.clone(),
+            hwm_path: fresh_hwm_path.clone(),
+            read_only: false,
+        };
+        let fresh_store = LocalStore::open_sealed(fresh_dir.clone(), fresh_cfg.clone()).unwrap();
+        let mut fresh_snap = base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-fresh-1");
+        fresh_snap.last_state_reset_id = Some("01930000000070008000000000000001".to_owned());
+        fresh_store.save_snapshot(&fresh_snap).unwrap();
+        let fresh_hwm_bytes = fs::read(&fresh_hwm_path).unwrap();
+        let verified_hwm = snapshot_seal::read_verified_snapshot_hwm(&fresh_hwm_path, &signing_key)
+            .unwrap()
+            .expect("verified HWM");
+        assert_eq!(verified_hwm.generation, 1);
+        assert_eq!(
+            verified_hwm.last_state_reset_id.as_deref(),
+            Some("01930000000070008000000000000001")
+        );
+
+        // An envelope from another lineage at hwm+1 is refused as rollback without touching HWM.
+        fs::write(&fresh_snap_path, &old_gen2_bytes).unwrap();
+        let err = LocalStore::open_sealed(fresh_dir.clone(), fresh_cfg.clone())
+            .unwrap()
+            .load_snapshot()
+            .unwrap_err();
+        assert_eq!(err.code(), CODE_STORE_ROLLBACK);
+        assert_eq!(fs::read(&fresh_hwm_path).unwrap(), fresh_hwm_bytes);
+
+        // Rewriting envelope lineage_id to match the active HWM fails AEAD authentication.
+        let mut forged_lineage: serde_json::Value =
+            serde_json::from_slice(&old_gen2_bytes).unwrap();
+        forged_lineage["lineage_id"] = serde_json::json!(verified_hwm.lineage_id);
+        fs::write(
+            &fresh_snap_path,
+            serde_json::to_vec(&forged_lineage).unwrap(),
+        )
+        .unwrap();
+        let err = LocalStore::open_sealed(fresh_dir, fresh_cfg)
+            .unwrap()
+            .load_snapshot()
+            .unwrap_err();
+        assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
+        assert_eq!(fs::read(&fresh_hwm_path).unwrap(), fresh_hwm_bytes);
+
+        // Tampering last_state_reset_id or lineage_id in the signed HWM fails signature verification.
+        let mut bad_hwm: serde_json::Value = serde_json::from_slice(&fresh_hwm_bytes).unwrap();
+        bad_hwm["last_state_reset_id"] = serde_json::json!("01930000000070008000000000000002");
+        fs::write(&fresh_hwm_path, serde_json::to_vec(&bad_hwm).unwrap()).unwrap();
+        let err =
+            snapshot_seal::read_verified_snapshot_hwm(&fresh_hwm_path, &signing_key).unwrap_err();
+        assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
         let _ = fs::remove_dir_all(&root);
     }
 
