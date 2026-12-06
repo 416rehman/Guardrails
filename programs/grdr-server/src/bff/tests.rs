@@ -90,7 +90,7 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
         .issue(Account {
             id: "opr_floor".into(),
             tenant: OPERATOR_TENANT.into(),
-            scopes: vec!["operator:*".into(), "keys:read".into()],
+            scopes: vec!["operator:*".into()],
         })
         .unwrap();
     let console_routes = routes::build_console_router_with_security(

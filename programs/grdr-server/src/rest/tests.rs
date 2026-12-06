@@ -340,7 +340,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "op-writer".into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["policy:write".into()],
+            scopes: vec!["operator:write".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -410,6 +410,81 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         .await
         .unwrap();
     assert_eq!(op_ok.status(), StatusCode::OK);
+
+    let op_bad_etag = operator_app
+        .clone()
+        .oneshot(
+            Request::put("/v1/gitops-binding")
+                .header(header::AUTHORIZATION, "Bearer op-writer")
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-op-put-bad-etag")
+                .header(header::IF_MATCH, "\"999\"")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b"{\"source\":\"none\"}".as_slice()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(op_bad_etag.status(), StatusCode::CONFLICT);
+
+    // Operator binding endpoint is Operator-only and enforces If-Match on reconcile.
+    let console_op_bind = console_app
+        .clone()
+        .oneshot(
+            Request::get("/v1/operator/gitops-binding")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(console_op_bind.status(), StatusCode::NOT_FOUND);
+
+    let cross_op_bind = operator_app
+        .clone()
+        .oneshot(
+            Request::get("/v1/operator/gitops-binding")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_op_bind.status(), StatusCode::UNAUTHORIZED);
+
+    let bundle_resp = console_app
+        .clone()
+        .oneshot(
+            Request::get("/v1/gitops-bundle")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bundle_resp.status(), StatusCode::OK);
+    let bundle_bytes = axum::body::to_bytes(bundle_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let bundle_json: serde_json::Value = serde_json::from_slice(&bundle_bytes).unwrap();
+    let reconcile_body = serde_json::to_vec(&json!({ "bundle": bundle_json })).unwrap();
+    let reconcile_bad_etag = operator_app
+        .oneshot(
+            Request::post("/v1/gitops-binding:reconcile")
+                .header(header::AUTHORIZATION, "Bearer op-writer")
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-op-reconcile-etag")
+                .header(header::IF_MATCH, "\"999\"")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(reconcile_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        reconcile_bad_etag.status(),
+        StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT
+    ));
 
     // Narrow scope & AgentSession lineage blocked across sensitive REST endpoints.
     for (tok, path, body) in [
@@ -562,6 +637,16 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
+    principal_tokens.insert(
+        "op-reader".into(),
+        PrincipalIdentity {
+            principal_id: "op-alice".into(),
+            tenant_id: "operator-realm".into(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["operator:read".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
     let security = ServerSecurityConfig {
         api_token: Some("rest-tok".into()),
         principal_tokens,
@@ -569,7 +654,8 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
     };
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let over_batch = state.limits.server.rest.max_batch_events + 1;
-    let app = routes::build_console_router_with_security(state, None, security);
+    let app = routes::build_console_router_with_security(state.clone(), None, security.clone());
+    let operator_app = routes::build_operator_router_with_security(state, None, security);
 
     // 1. Ingest requires device proof before processing the batch.
     let ingest_resp = app
@@ -736,7 +822,20 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         .unwrap();
     assert_eq!(mode_resp.status(), StatusCode::OK);
 
-    // 4. The signed bundle export carries the next bundle version for the GitOps pipeline.
+    // 4. The signed bundle export is the tenant's own policy: a console read with no operator
+    // route, and it carries the next bundle version.
+    let operator_bundle = operator_app
+        .clone()
+        .oneshot(
+            Request::get("/v1/gitops-bundle")
+                .header(header::AUTHORIZATION, "Bearer op-reader")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(operator_bundle.status(), StatusCode::NOT_FOUND);
+
     let bundle_resp = app
         .oneshot(
             Request::get("/v1/gitops-bundle")

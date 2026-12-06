@@ -1,89 +1,94 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::fs;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_compat::{
-    CompatMatrix, NegotiationOutcome, NegotiationRequest, ProtocolCapability, SemVer,
-    negotiate_compatibility,
+    CompatMatrix, NegotiationOutcome, NegotiationRequest, SemVer, negotiate_compatibility,
 };
-use grdr_crypto::sha256_hex;
+use grdr_crypto::{domain_sha256_hex, sha256_hex};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_ports::operator_namespaces::OPERATOR_HEALTH;
 use grdr_proto::api::operator::{
     BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
 };
-use grdr_proto::common::{BackupDrillStatus, CompatOutcomeKind, TargetHealthStatus};
+use grdr_proto::common::{BackupDrillStatus, CompatOutcomeKind, ErrorClass, TargetHealthStatus};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
+use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
-use super::operator_state::{
-    OperatorPlaneData, OperatorPlaneState, append_operator_audit, verify_operator_audit_chain,
-};
-use super::organisation::Organisation;
+use super::kv::Expect;
+use super::operator_realm::seed::{TargetProbe, target_spec, unchecked_target};
+use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition};
+use super::operator_state::OperatorPlaneState;
+use super::surfaces_operator_helpers::validate_operator_text_len;
 use super::surfaces_types::{
-    BackupDrillStateRecord, DrillLifecycle, TargetHealthLifecycle, TargetHealthRecord,
+    BackupDrillStateRecord, DrillLifecycle, OperatorGovernanceState, TargetHealthLifecycle,
+    TargetHealthRecord,
 };
 
-/// The delivery targets the Operator Plane can probe: id, name, tier and tier label. A target
-/// appears in Health only after a real probe has measured it.
-const PROBED_TARGETS: &[(&str, &str, u32, &str)] = &[
-    (
-        "target-relational",
-        "Primary relational store",
-        0,
-        "Tier 0 core",
-    ),
-    (
-        "target-lake-blob",
-        "Encrypted archive & blob lake",
-        1,
-        "Tier 1 storage",
-    ),
-    (
-        "target-otlp-fanout",
-        "OTLP telemetry fan-out",
-        2,
-        "Tier 2 exporter",
-    ),
-];
+const CODE_RESTORE_DRILL_UNAVAILABLE: &str = "GRDR-OPERATOR-0002";
+const SNAPSHOT_DOMAIN: &str = "grdr.operator.backup-drill.v1";
+const KEY_HEALTH_PROBE: &str = "probe";
+const DEFAULT_DRILL_NOTE: &str =
+    "Metadata check: operator records, audit ledger and object store root";
+
+/// What a backup drill checked. Every input is metadata: no tenant content is read.
+struct BackupCheck {
+    snapshot_digest: String,
+    record_count: u32,
+    verified_tables: u32,
+    passed: bool,
+}
 
 impl OperatorPlaneState {
     pub async fn run_upgrade_preflight(
         &self,
         target_version: &str,
         auth: &AuthContext,
-    ) -> Result<RunUpgradePreflightResponse, CodedError> {
-        let now = Timestamp::now();
-        let trimmed = target_version.trim();
-        let _parsed = SemVer::parse(trimmed).map_err(|err| {
-            CodedError::new(
+        if_match: Option<&str>,
+    ) -> Result<RunUpgradePreflightResponse, ApiError> {
+        let trimmed = validate_operator_text_len(
+            target_version.trim(),
+            self.limits.server.operator.max_operator_note_chars,
+            "target_version",
+        )?;
+        if trimmed.is_empty() {
+            return Err(CodedError::new(
                 CODE_INVALID_INPUT,
-                err.to_string(),
-                "Provide a valid semantic version like 0.3.0 or 1.4.0.",
+                "Target semantic version is required.",
+                "Specify a target version such as `0.3.0`.",
             )
-        })?;
+            .into());
+        }
+        let precondition = Some(OperatorPrecondition {
+            tenant_id: &auth.tenant_id,
+            if_match,
+        });
 
-        let mut guard = self.write_data()?;
-        guard.governance.target_upgrade_version = trimmed.to_owned();
-        let (matrix, overall) = compute_compat_matrix(trimmed)?;
-        append_operator_audit(
-            &mut guard.audit,
-            "operator.upgrade.preflight",
-            &auth.principal_id,
-            trimmed,
-            format!("Ran compatibility preflight for target v{trimmed} (compatible={overall})"),
-            now,
-        );
-        self.persist_data(&guard)?;
+        let ((matrix, overall), _) = self
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
+                let (matrix, overall) = compute_compat_matrix(op, &trimmed)?;
+                op.target_upgrade_version = trimmed.clone();
+                let spec = OperatorAuditSpec {
+                    actor: auth.principal_id.clone(),
+                    kind: "operator.upgrade.preflight".to_owned(),
+                    summary: format!("Ran upgrade preflight for v{trimmed} (compatible={overall})"),
+                    target: trimmed.clone(),
+                };
+                Ok(((matrix, overall), spec))
+            })
+            .await?;
 
         Ok(RunUpgradePreflightResponse {
-            target_version: trimmed.to_owned(),
+            target_version: trimmed,
             overall_compatible: overall,
             preflight_matrix: matrix,
         })
@@ -93,98 +98,175 @@ impl OperatorPlaneState {
         &self,
         target_id: &str,
         auth: &AuthContext,
-    ) -> Result<TargetHealthEntry, CodedError> {
+        if_match: Option<&str>,
+    ) -> Result<TargetHealthEntry, ApiError> {
         let now = Timestamp::now();
+        let needle = validate_operator_text_len(
+            target_id.trim(),
+            self.limits.server.operator.max_operator_note_chars,
+            "target_id",
+        )?;
+        if needle.is_empty() {
+            return Err(ApiError::invalid_argument(
+                CODE_INVALID_INPUT,
+                "TARGET_ID_REQUIRED",
+                "A target id is required.",
+                "Pick a registered target in Health.",
+            ));
+        }
+        let spec = target_spec(&needle).ok_or_else(|| {
+            CodedError::new(
+                CODE_NOT_FOUND,
+                format!("Target `{needle}` was not found."),
+                "Pick a registered target in Health.",
+            )
+        })?;
         let started = Instant::now();
-        let needle = target_id.trim();
-        let mut guard = self.write_data()?;
-
-        let &(id, name, tier, kind) = PROBED_TARGETS
-            .iter()
-            .find(|(id, ..)| *id == needle)
-            .ok_or_else(|| {
-                CodedError::new(
-                    CODE_NOT_FOUND,
-                    format!("Target `{needle}` was not found."),
-                    "Pick a registered target in Health.",
-                )
-            })?;
-        let probe_ok: Result<(), String> = match id {
-            "target-relational" => self
-                .persist_data(&guard)
-                .and_then(|()| self.organisation_directory.list().map(|_| ()))
-                .map_err(|e| {
-                    format!(
-                        "Operator relational & directory check failed: {}",
-                        e.message
-                    )
-                }),
-            "target-lake-blob" => probe_infrastructure_blob_target(self),
-            _ if guard.governance.current.otlp_enabled => Ok(()),
-            _ => Err("OTLP fan-out exporter is disabled in runtime configuration".to_owned()),
-        };
-
-        let idx = match guard.governance.targets.iter().position(|t| t.id == id) {
-            Some(idx) => idx,
-            None => {
-                guard.governance.targets.push(TargetHealthRecord {
-                    id: id.to_owned(),
-                    name: name.to_owned(),
-                    tier,
-                    kind: kind.to_owned(),
-                    status: TargetHealthLifecycle::Healthy,
-                    circuit_state: "closed".to_owned(),
-                    failure_count: 0,
-                    latency_ms: 0,
-                    detail: String::new(),
-                    last_checked_at: String::new(),
-                });
-                guard.governance.targets.len().saturating_sub(1)
-            }
-        };
-
+        let probe = self.probe_target(spec.probe).await;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
-        let updated = {
-            let Some(slot) = guard.governance.targets.get_mut(idx) else {
-                return Err(CodedError::new(
-                    CODE_NOT_FOUND,
-                    "Target missing.",
-                    "Reload.",
-                ));
-            };
-            match &probe_ok {
-                Ok(()) => {
-                    slot.status = TargetHealthLifecycle::Healthy;
-                    slot.circuit_state = "closed".to_owned();
-                    slot.failure_count = 0;
-                    slot.detail = "Live target health probe verified".to_owned();
+        let precondition = Some(OperatorPrecondition {
+            tenant_id: &auth.tenant_id,
+            if_match,
+        });
+
+        let (updated, _) = self
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
+                if !op.targets.iter().any(|t| t.id == spec.id) {
+                    op.targets.push(unchecked_target(spec));
                 }
-                Err(reason) => {
-                    slot.status = TargetHealthLifecycle::Degraded;
-                    slot.circuit_state = "half_open".to_owned();
-                    slot.failure_count = slot.failure_count.saturating_add(1);
-                    slot.detail = reason.clone();
+                let Some(slot) = op.targets.iter_mut().find(|t| t.id == spec.id) else {
+                    return Err(
+                        CodedError::new(CODE_NOT_FOUND, "Target missing.", "Reload.").into(),
+                    );
+                };
+                match &probe {
+                    Ok(detail) => {
+                        slot.status = TargetHealthLifecycle::Healthy;
+                        slot.circuit_state = "closed".to_owned();
+                        slot.failure_count = 0;
+                        slot.detail = detail.clone();
+                    }
+                    Err(reason) => {
+                        slot.status = TargetHealthLifecycle::Degraded;
+                        slot.circuit_state = "half_open".to_owned();
+                        slot.failure_count = slot.failure_count.saturating_add(1);
+                        slot.detail = reason.clone();
+                    }
+                }
+                slot.latency_ms = elapsed_ms;
+                slot.last_checked_at = now.to_string();
+                let audit = OperatorAuditSpec {
+                    actor: auth.principal_id.clone(),
+                    kind: "operator.target.probe".to_owned(),
+                    summary: format!(
+                        "Probed target {}: circuit={} status={:?}",
+                        spec.id, slot.circuit_state, slot.status
+                    ),
+                    target: spec.id.to_owned(),
+                };
+                Ok((slot.clone(), audit))
+            })
+            .await?;
+
+        Ok(target_to_proto(&updated))
+    }
+
+    /// Runs one live probe. `Ok` says what was checked; `Err` says why the target is degraded.
+    async fn probe_target(&self, probe: TargetProbe) -> Result<String, String> {
+        match probe {
+            TargetProbe::OperatorStore => self.probe_operator_store(),
+            TargetProbe::OperatorAudit => self
+                .realm
+                .verified_ledger(&self.kv)
+                .map(|ledger| format!("{} audit entries verified", ledger.entry_count()))
+                .map_err(|e| e.message),
+            TargetProbe::EventLake => self.probe_object_store(),
+            TargetProbe::TelemetryExporter => {
+                if self.ceiling().telemetry_export(true) {
+                    Ok(
+                        "Telemetry export is allowed; each organisation sets its own collectors"
+                            .to_owned(),
+                    )
+                } else {
+                    Err(
+                        "Telemetry export is turned off by the applied operator revision"
+                            .to_owned(),
+                    )
                 }
             }
-            slot.latency_ms = elapsed_ms;
-            slot.last_checked_at = now.to_string();
-            slot.clone()
-        };
+        }
+    }
 
-        let target_key = updated.id.clone();
-        append_operator_audit(
-            &mut guard.audit,
-            "operator.target.breaker_reset",
-            &auth.principal_id,
-            &target_key,
-            format!(
-                "Probed {} after breaker reset -> {:?}",
-                updated.name, updated.status
-            ),
-            now,
-        );
-        self.persist_data(&guard)?;
-        Ok(target_to_proto(&updated))
+    /// Checks that the object store root exists and is reachable, without reading any
+    /// organisation's objects.
+    fn probe_object_store(&self) -> Result<String, String> {
+        let Some(root) = self.object_store_root() else {
+            return Ok("No object store: this server keeps data in memory only".to_owned());
+        };
+        std::fs::create_dir_all(&root)
+            .and_then(|()| std::fs::metadata(&root).map(|_| ()))
+            .map(|()| "Object store root is reachable".to_owned())
+            .map_err(|e| format!("Object store root could not be reached: {e}"))
+    }
+
+    /// Writes, reads back and removes a scratch record in the operator store.
+    fn probe_operator_store(&self) -> Result<String, String> {
+        let token = format!("probe-{}", Uuid::now_v7().simple());
+        let kv = &self.kv;
+        kv.put(OPERATOR_HEALTH, KEY_HEALTH_PROBE, Expect::Any, &token)
+            .map_err(|_| "The operator store refused a write".to_owned())?;
+        let read_back = kv.get::<String>(OPERATOR_HEALTH, KEY_HEALTH_PROBE);
+        if let Err(err) = kv.delete(OPERATOR_HEALTH, KEY_HEALTH_PROBE) {
+            tracing::warn!(error = ?err, "operator store probe cleanup failed");
+        }
+        match read_back {
+            Ok(Some(v)) if v.value == token => Ok("Write, read and delete succeeded".to_owned()),
+            Ok(_) => Err("The operator store returned a different value".to_owned()),
+            Err(_) => Err("The operator store refused a read".to_owned()),
+        }
+    }
+
+    /// Checks backup metadata: the operator records serialise and parse, the operator audit
+    /// ledger verifies, the operator store round-trips and the object store root is reachable.
+    fn check_backup_metadata(&self) -> BackupCheck {
+        let governance = self.realm.snapshot_governance(&self.kv);
+        let governance_bytes = governance
+            .as_ref()
+            .ok()
+            .and_then(|(_, gov)| serde_json::to_vec(gov).ok());
+        let governance_ok = governance_bytes
+            .as_deref()
+            .is_some_and(|b| serde_json::from_slice::<OperatorGovernanceState>(b).is_ok());
+        let ledger = self.realm.verified_ledger(&self.kv);
+        let store_ok = self.probe_operator_store().is_ok();
+        let objects_ok = self.probe_object_store().is_ok();
+
+        let governance_records = governance.as_ref().map_or(0, |(_, gov)| {
+            gov.revisions
+                .len()
+                .saturating_add(gov.targets.len())
+                .saturating_add(gov.drills.len())
+        });
+        let total = u64::try_from(governance_records)
+            .unwrap_or(u64::MAX)
+            .saturating_add(ledger.as_ref().map_or(0, |l| l.entry_count()));
+        let checks = [governance_ok, ledger.is_ok(), store_ok, objects_ok];
+        let digest_input = serde_json::to_vec(&(
+            governance_bytes.as_deref().map(sha256_hex),
+            ledger
+                .as_ref()
+                .ok()
+                .map(|l| (l.head_digest().to_owned(), l.entry_count())),
+        ))
+        .unwrap_or_default();
+        BackupCheck {
+            snapshot_digest: domain_sha256_hex(SNAPSHOT_DOMAIN, &digest_input),
+            record_count: u32::try_from(total).unwrap_or(u32::MAX),
+            verified_tables: u32::try_from(checks.iter().filter(|ok| **ok).count())
+                .unwrap_or(u32::MAX),
+            passed: checks.iter().all(|ok| *ok),
+        }
     }
 
     pub async fn run_backup_drill(
@@ -192,118 +274,91 @@ impl OperatorPlaneState {
         kind: &str,
         note: Option<&str>,
         auth: &AuthContext,
-    ) -> Result<BackupDrillRecord, CodedError> {
+        if_match: Option<&str>,
+    ) -> Result<BackupDrillRecord, ApiError> {
         let now = Timestamp::now();
-        let started = Instant::now();
-        let kind_norm = match kind.trim().to_ascii_lowercase().as_str() {
-            "backup" => "backup".to_owned(),
-            "restore" => "restore".to_owned(),
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "backup" => {}
+            "restore" => return Err(restore_drill_unavailable()),
             _ => {
                 return Err(CodedError::new(
                     CODE_INVALID_INPUT,
                     format!("Unsupported drill kind `{kind}`."),
-                    "Choose `backup` or `restore`.",
-                ));
-            }
-        };
-
-        let mut guard = self.write_data()?;
-        let orgs = self.organisation_directory.list()?;
-        let snapshot_bytes = serde_json::to_vec(&(&*guard, &orgs)).map_err(|e| {
-            CodedError::new(
-                CODE_INVALID_INPUT,
-                format!("Failed serializing operator BIOS state for drill verification: {e}"),
-                "Check operator store consistency and retry.",
-            )
-        })?;
-        let digest = sha256_hex(&snapshot_bytes);
-        let roundtrip_ok =
-            serde_json::from_slice::<(OperatorPlaneData, Vec<Organisation>)>(&snapshot_bytes)
-                .is_ok();
-        let chain_ok = verify_operator_audit_chain(&guard.audit);
-        let storage_ok = self.persist_data(&guard).is_ok();
-
-        let mut verified_tables: u32 = 0;
-        for non_empty in [
-            !guard.governance.revisions.is_empty(),
-            !guard.governance.targets.is_empty(),
-            !guard.governance.drills.is_empty(),
-            !guard.audit.is_empty(),
-            !orgs.is_empty(),
-        ] {
-            if non_empty {
-                verified_tables = verified_tables.saturating_add(1);
+                    "Choose `backup`.",
+                )
+                .into());
             }
         }
-        let rec_count = guard
-            .governance
-            .revisions
-            .len()
-            .saturating_add(guard.governance.targets.len())
-            .saturating_add(guard.governance.drills.len())
-            .saturating_add(guard.audit.len())
-            .saturating_add(orgs.len());
-        let record_count = u32::try_from(rec_count).unwrap_or(u32::MAX);
-        let status = if roundtrip_ok && chain_ok && storage_ok {
-            DrillLifecycle::Passed
-        } else {
-            DrillLifecycle::Failed
-        };
-        let duration_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
-        let actor_label = auth.principal_id.clone();
-        let clean_note = sanitize_inert_text(
-            note.map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Canonical SHA-256 BIOS & directory roundtrip verified"),
-        );
-
-        let rec = BackupDrillStateRecord {
-            drill_id: format!("drill_{}", Uuid::now_v7().simple()),
-            kind: kind_norm.clone(),
-            status,
-            snapshot_digest: digest,
-            record_count,
-            verified_tables,
-            duration_ms,
-            executed_at: now.to_string(),
-            actor: actor_label.clone(),
-            note: clean_note,
-        };
-        guard.governance.drills.insert(0, rec.clone());
-        let drill_id = rec.drill_id.clone();
-        append_operator_audit(
-            &mut guard.audit,
-            &format!("operator.drill.{kind_norm}"),
-            &actor_label,
-            &drill_id,
-            format!(
-                "Completed {kind_norm} drill {drill_id} ({record_count} BIOS records, status={:?})",
-                rec.status
+        let clean_note = validate_operator_text_len(
+            &sanitize_inert_text(
+                note.map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_DRILL_NOTE),
             ),
-            now,
-        );
-        self.persist_data(&guard)?;
+            self.limits.server.operator.max_operator_note_chars,
+            "note",
+        )?;
+        let started = Instant::now();
+        let check = self.check_backup_metadata();
+        let duration_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
+        let max_drills = self.limits.server.operator.max_backup_drills;
+        let precondition = Some(OperatorPrecondition {
+            tenant_id: &auth.tenant_id,
+            if_match,
+        });
+
+        let (rec, _) = self
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
+                let rec = BackupDrillStateRecord {
+                    drill_id: format!("drill_{}", Uuid::now_v7().simple()),
+                    kind: "backup".to_owned(),
+                    status: if check.passed {
+                        DrillLifecycle::Passed
+                    } else {
+                        DrillLifecycle::Failed
+                    },
+                    snapshot_digest: check.snapshot_digest.clone(),
+                    record_count: check.record_count,
+                    verified_tables: check.verified_tables,
+                    duration_ms,
+                    executed_at: now.to_string(),
+                    actor: auth.principal_id.clone(),
+                    note: clean_note.clone(),
+                };
+                op.drills.insert(0, rec.clone());
+                op.drills.truncate(max_drills);
+                let spec = OperatorAuditSpec {
+                    actor: auth.principal_id.clone(),
+                    kind: "operator.drill.backup".to_owned(),
+                    summary: format!(
+                        "Completed backup metadata drill {} ({} records, status={:?})",
+                        rec.drill_id, rec.record_count, rec.status
+                    ),
+                    target: rec.drill_id.clone(),
+                };
+                Ok((rec, spec))
+            })
+            .await?;
+
         Ok(drill_to_proto(&rec))
     }
 }
 
-fn probe_infrastructure_blob_target(op: &OperatorPlaneState) -> Result<(), String> {
-    if let Some(object_dir) = op.infrastructure_blob_dir() {
-        fs::create_dir_all(object_dir)
-            .and_then(|()| fs::metadata(object_dir).map(|_| ()))
-            .map_err(|e| format!("Object store infrastructure probe failed: {e}"))?;
-        return Ok(());
-    }
-    if let Some(state_dir) = op.state_dir() {
-        let blobs_root = state_dir.join(grdr_server_config::state_layout::BLOBS_DIR);
-        fs::create_dir_all(&blobs_root)
-            .and_then(|()| fs::metadata(&blobs_root).map(|_| ()))
-            .map_err(|e| format!("Blob store root probe failed: {e}"))?;
-    }
-    Ok(())
+fn restore_drill_unavailable() -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code: ConnectCode::FailedPrecondition,
+        grdr_code: CODE_RESTORE_DRILL_UNAVAILABLE.into(),
+        reason: "RESTORE_DRILL_UNAVAILABLE".into(),
+        class: ErrorClass::Conflict,
+        message: "Restore drills are not available yet: this server checks backup metadata but has no scratch target to restore into.".into(),
+        fix: "Run a backup drill to check backup metadata.".into(),
+        metadata: BTreeMap::new(),
+    })
 }
 
 pub(crate) fn compute_compat_matrix(
+    op: &OperatorGovernanceState,
     target_version: &str,
 ) -> Result<(Vec<CompatCheckEntry>, bool), CodedError> {
     let matrix = CompatMatrix::default_v1();
@@ -316,20 +371,18 @@ pub(crate) fn compute_compat_matrix(
     })?;
     let mut entries = Vec::new();
     let mut all_ok = true;
-    let current_ver = env!("CARGO_PKG_VERSION").to_owned();
+    let core_targets_healthy = op
+        .targets
+        .iter()
+        .filter(|t| t.tier <= 1)
+        .all(|t| t.status != TargetHealthLifecycle::OpenCircuit);
 
     for spec in &matrix.entries {
-        let advertised = match spec.component.as_str() {
-            "grdr-daemon" => vec![
-                ProtocolCapability::SignedReceipts,
-                ProtocolCapability::SessionLabels,
-                ProtocolCapability::FastpathFloor,
-            ],
-            "grdr-mcp" => vec![
-                ProtocolCapability::McpToolPinning,
-                ProtocolCapability::StepUpApproval,
-            ],
-            _ => vec![ProtocolCapability::StepUpApproval],
+        let current_ver = env!("CARGO_PKG_VERSION").to_owned();
+        let advertised = if core_targets_healthy {
+            spec.required_capabilities.clone()
+        } else {
+            Vec::new()
         };
 
         let req = NegotiationRequest {
@@ -381,7 +434,7 @@ pub(crate) fn compute_compat_matrix(
 
         entries.push(CompatCheckEntry {
             component: spec.component.clone(),
-            current_version: current_ver.clone(),
+            current_version: current_ver,
             target_version: parsed_target.to_string(),
             supported_range: format!("[{}, {max_lbl})", spec.range.min_inclusive),
             status: status as i32,
@@ -401,6 +454,7 @@ pub(crate) fn target_to_proto(t: &TargetHealthRecord) -> TargetHealthEntry {
         tier: t.tier,
         kind: t.kind.clone(),
         status: match t.status {
+            TargetHealthLifecycle::Unchecked => TargetHealthStatus::Unspecified as i32,
             TargetHealthLifecycle::Healthy => TargetHealthStatus::Healthy as i32,
             TargetHealthLifecycle::Degraded => TargetHealthStatus::Degraded as i32,
             TargetHealthLifecycle::OpenCircuit => TargetHealthStatus::OpenCircuit as i32,

@@ -185,7 +185,11 @@ impl Organisation {
                 .is_some_and(|pending| pending.shred_after <= now)
     }
 
-    fn apply(&self, change: LifecycleChange, actor: &str) -> Result<Option<Self>, CodedError> {
+    pub(super) fn apply(
+        &self,
+        change: LifecycleChange,
+        actor: &str,
+    ) -> Result<Option<Self>, CodedError> {
         use OrganisationState::{Active, Deleted, Deleting, Suspended};
         let mut next = self.clone();
         match (change, self.state) {
@@ -302,13 +306,17 @@ impl OrganisationDirectory {
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(storage_error)?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS organisation (
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS organisation (
                  organisation_id TEXT PRIMARY KEY,
                  initial INTEGER UNIQUE CHECK (initial = 1),
                  record TEXT NOT NULL
              );",
         )
         .map_err(storage_error)?;
+        conn.execute_batch(grdr_ports::SQLITE_OPERATOR_KV_SQL)
+            .map_err(storage_error)?;
         Self::with_backend(DirectoryBackend::Embedded(Mutex::new(conn)))
     }
 
@@ -362,11 +370,7 @@ impl OrganisationDirectory {
     pub(crate) fn create(&self, org: &Organisation) -> Result<(), CodedError> {
         let record = serde_json::to_string(org).map_err(storage_error)?;
         match &self.backend {
-            DirectoryBackend::Embedded(_) => Err(CodedError::new(
-                grdr_model::error::CODE_CONFLICT,
-                "Embedded storage supports one organisation.",
-                "Use PostgreSQL storage for multiple organisations.",
-            )),
+            DirectoryBackend::Embedded(_) => Err(single_organisation_storage()),
             DirectoryBackend::Postgres(store) => {
                 store.insert(&org.id, &record)?;
                 self.forget();
@@ -418,43 +422,6 @@ impl OrganisationDirectory {
         }
     }
 
-    /// Applies a lifecycle change; `Unchanged` when the organisation is already there.
-    pub(crate) fn change(
-        &self,
-        org: &OrgId,
-        change: LifecycleChange,
-        actor: &str,
-    ) -> Result<LifecycleOutcome, CodedError> {
-        let record = self.get(org)?.ok_or_else(|| {
-            CodedError::new(
-                grdr_model::error::CODE_NOT_FOUND,
-                "Organisation does not exist.",
-                "Check the organisation identifier.",
-            )
-        })?;
-        let Some(next) = record.apply(change, actor)? else {
-            return Ok(LifecycleOutcome::Unchanged(record));
-        };
-        let previous = serde_json::to_string(&record).map_err(storage_error)?;
-        let updated = serde_json::to_string(&next).map_err(storage_error)?;
-        let applied = match &self.backend {
-            DirectoryBackend::Embedded(conn) => lock(conn)?.execute(
-                "UPDATE organisation SET record = ?3 WHERE organisation_id = ?1 AND record = ?2",
-                params![org.as_str(), previous, updated],
-            ).map_err(storage_error)? == 1,
-            DirectoryBackend::Postgres(store) => store.compare_and_set(org, &previous, &updated)?,
-        };
-        self.forget();
-        if !applied {
-            return Err(CodedError::new(
-                grdr_model::error::CODE_CONFLICT,
-                "The organisation changed while processing this request.",
-                "Read the current organisation state and retry.",
-            ));
-        }
-        Ok(LifecycleOutcome::Changed(next))
-    }
-
     #[cfg(test)]
     pub(crate) fn insert_test_organisation(&self, org: &Organisation) -> Result<(), CodedError> {
         let record = serde_json::to_string(org).map_err(storage_error)?;
@@ -474,7 +441,7 @@ impl OrganisationDirectory {
     }
 }
 
-fn lock(conn: &Mutex<Connection>) -> Result<MutexGuard<'_, Connection>, CodedError> {
+pub(super) fn lock(conn: &Mutex<Connection>) -> Result<MutexGuard<'_, Connection>, CodedError> {
     conn.lock().map_err(|_| storage_error("lock poisoned"))
 }
 
@@ -486,7 +453,15 @@ fn decode_record(record: &str) -> Result<Organisation, CodedError> {
     serde_json::from_str(record).map_err(storage_error)
 }
 
-fn storage_error(error: impl std::fmt::Display) -> CodedError {
+pub(crate) fn single_organisation_storage() -> CodedError {
+    CodedError::new(
+        grdr_model::error::CODE_CONFLICT,
+        "Embedded storage supports one organisation.",
+        "Use PostgreSQL storage for multiple organisations.",
+    )
+}
+
+pub(super) fn storage_error(error: impl std::fmt::Display) -> CodedError {
     CodedError::new(
         CODE_STORE_IO,
         format!("Organisation directory: {error}"),

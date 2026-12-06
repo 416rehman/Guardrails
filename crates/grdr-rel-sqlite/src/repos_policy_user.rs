@@ -7,8 +7,9 @@ use rusqlite::types::Value;
 
 use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::{
-    EntityKind, EntitySearchHit, KvSnapshotRepo, MigrationRecord, PolicyRepo, ProfileKind,
-    RelationalStorePort, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
+    EntityKind, EntitySearchHit, KvSnapshotRepo, MigrationRecord, OperatorKvRepo, PolicyRepo,
+    ProfileKind, RelationalStorePort, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord,
+    UserRepo,
 };
 
 use crate::schema::read_ledger;
@@ -282,6 +283,94 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         conn.execute(
             "DELETE FROM tenant_kv WHERE organisation_id = ?1 AND namespace = ?2 AND entry_key = ?3",
             rusqlite::params![ctx.organisation_id().as_str(), namespace, key],
+        )
+        .map_err(sql_io_err)?;
+        Ok(())
+    }
+}
+
+impl OperatorKvRepo for SqliteRelationalStore {
+    fn put_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), CodedError> {
+        let conn = self.lock_conn()?;
+        let now_str = Timestamp::now().to_string();
+        conn.execute(
+            "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(namespace, entry_key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = excluded.updated_at",
+            rusqlite::params![namespace, key, value_json, now_str],
+        )
+        .map_err(sql_io_err)?;
+        Ok(())
+    }
+
+    fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        let conn = self.lock_conn()?;
+        let now_str = Timestamp::now().to_string();
+        let changed = match expected {
+            None => conn.execute(
+                "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(namespace, entry_key) DO NOTHING",
+                rusqlite::params![namespace, key, value_json, now_str],
+            ),
+            Some(previous) => conn.execute(
+                "UPDATE operator_kv SET value_json = ?3, updated_at = ?4
+                 WHERE namespace = ?1 AND entry_key = ?2 AND value_json = ?5",
+                rusqlite::params![namespace, key, value_json, now_str, previous],
+            ),
+        }
+        .map_err(sql_io_err)?;
+        Ok(changed == 1)
+    }
+
+    fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT value_json FROM operator_kv WHERE namespace = ?1 AND entry_key = ?2 LIMIT 1",
+            rusqlite::params![namespace, key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_io_err)
+    }
+
+    fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT entry_key, value_json FROM operator_kv WHERE namespace = ?1 ORDER BY entry_key ASC",
+            )
+            .map_err(sql_io_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params![namespace], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql_io_err)?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(sql_io_err)?);
+        }
+        Ok(out)
+    }
+
+    fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM operator_kv WHERE namespace = ?1 AND entry_key = ?2",
+            rusqlite::params![namespace, key],
         )
         .map_err(sql_io_err)?;
         Ok(())

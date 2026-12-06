@@ -21,7 +21,9 @@ use grdr_proto::api::operator_organisation::{
 use crate::connect_error::{ApiError, CODE_API_PAGE_TOKEN_INVALID};
 use crate::rpc::run_rpc_ctx;
 use crate::store::OperatorPlaneState;
-use crate::store::organisation::{LifecycleChange, Organisation, OwnerOfRecord};
+use crate::store::organisation::{
+    LifecycleChange, Organisation, OwnerOfRecord, single_organisation_storage,
+};
 
 pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
@@ -54,13 +56,18 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                 auth.principal_id.clone(),
             )?;
             org.request_id = request_id;
-            state.record_org_audit(
-                "operator.organisation.created",
-                &auth.principal_id,
-                &org.id,
-                format!("Created organisation {} ({})", org.id, org.name),
-            )?;
-            state.organisation_directory.create(&org)?;
+            if !state.organisation_directory.holds_many() {
+                return Err(single_organisation_storage().into());
+            }
+            state
+                .audited(
+                    "operator.organisation.created",
+                    &auth.principal_id,
+                    org.id.as_str(),
+                    &format!("Created organisation {} ({})", org.id, org.name),
+                    || state.organisation_directory.create(&org),
+                )
+                .await?;
             let _ = state.org_lifecycle_tx.send(org.id.clone());
             Ok((
                 CreateOrganisationResponse {
@@ -145,13 +152,15 @@ pub async fn suspend(State(state): State<OperatorPlaneState>, request: Request<B
         request,
         |state, auth, req: SuspendOrganisationRequest| async move {
             let org = OrgId::new(req.organisation_id)?;
-            let record = state.change_organisation(
-                &org,
-                LifecycleChange::Suspend,
-                &auth.principal_id,
-                "operator.organisation.suspended",
-                |_| format!("Suspended organisation {org}"),
-            )?;
+            let record = state
+                .change_organisation(
+                    &org,
+                    LifecycleChange::Suspend,
+                    &auth.principal_id,
+                    "operator.organisation.suspended",
+                    |_| format!("Suspended organisation {org}"),
+                )
+                .await?;
             Ok((
                 SuspendOrganisationResponse {
                     organisation: Some(project(record)),
@@ -170,13 +179,15 @@ pub async fn resume(State(state): State<OperatorPlaneState>, request: Request<Bo
         request,
         |state, auth, req: ResumeOrganisationRequest| async move {
             let org = OrgId::new(req.organisation_id)?;
-            let record = state.change_organisation(
-                &org,
-                LifecycleChange::Resume,
-                &auth.principal_id,
-                "operator.organisation.resumed",
-                |_| format!("Resumed organisation {org}"),
-            )?;
+            let record = state
+                .change_organisation(
+                    &org,
+                    LifecycleChange::Resume,
+                    &auth.principal_id,
+                    "operator.organisation.resumed",
+                    |_| format!("Resumed organisation {org}"),
+                )
+                .await?;
             Ok((
                 ResumeOrganisationResponse {
                     organisation: Some(project(record)),

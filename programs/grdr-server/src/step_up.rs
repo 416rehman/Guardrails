@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthLayerState, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::routes::gitops::api_error_json_response;
 use crate::routes::gitops::binding::invalid_arg;
@@ -34,12 +34,19 @@ pub(crate) const STEP_UP_DOMAIN: &str = "grdr.step-up.v1";
 pub const CODE_STEP_UP_KEY: &str = "GRDR-AUTH-0003";
 const NS_STEP_UP: &str = "step_up_challenges";
 const NONCE_BYTES: usize = 32;
-const CHALLENGE_POLICY: RestPolicy = RestPolicy {
+const CONSOLE_CHALLENGE_POLICY: RestPolicy = RestPolicy {
     scope: "step-up:challenge",
     alt_scope: None,
     assurance: AssuranceRule::None,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::ConsoleOnly,
+};
+const OPERATOR_CHALLENGE_POLICY: RestPolicy = RestPolicy {
+    scope: "operator:write",
+    alt_scope: Some("operator:step-up"),
+    assurance: AssuranceRule::None,
+    actor: ActorRule::HumanOnly,
+    plane: PlaneRule::OperatorOnly,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,19 +80,28 @@ pub fn require_step_up(auth: &AuthContext) -> Result<(), ApiError> {
             "Request a challenge at POST /v1/step-up:challenge and sign it with your approval key.",
             "Send the challenge in X-Grdr-Step-Up-Challenge and the signature in X-Grdr-Step-Up-Proof.",
         )),
-        ConfirmAssertion::None | ConfirmAssertion::ConfirmedIntent => {
-            Err(approval_key_required(ConnectCode::PermissionDenied))
-        }
+        ConfirmAssertion::None | ConfirmAssertion::ConfirmedIntent => Err(approval_key_required(
+            ConnectCode::PermissionDenied,
+            auth.plane,
+        )),
     }
 }
 
-fn approval_key_required(code: ConnectCode) -> ApiError {
+fn approval_key_required(code: ConnectCode, plane: AuthPlane) -> ApiError {
+    let message = match plane {
+        AuthPlane::Operator => {
+            "Register step_up_public_key for your Operator principal in --principals-file to enable step-up."
+        }
+        AuthPlane::Console | AuthPlane::Device => {
+            "Register step_up_public_key for your Console principal in --principals-file to enable step-up."
+        }
+    };
     ApiError::new(ApiErrorInner {
         code,
         grdr_code: CODE_STEP_UP_KEY.into(),
         reason: "STEP_UP_KEY_NOT_REGISTERED".into(),
         class: grdr_proto::common::ErrorClass::Permission,
-        message: "Register step_up_public_key for your Console principal in --principals-file to enable step-up.".into(),
+        message: message.into(),
         fix: "Load the principals file with --principals-file or GRDR_PRINCIPALS_FILE and sign in with the configured principal.".into(),
         metadata: Default::default(),
     })
@@ -108,7 +124,12 @@ pub fn proof_payload(principal_id: &str, nonce: &str, scope: ProofScope<'_>) -> 
 }
 
 fn slot_key(auth: &AuthContext) -> String {
-    format!("{}/{}", auth.tenant_id, auth.principal_id)
+    let plane = match auth.plane {
+        AuthPlane::Console => "console",
+        AuthPlane::Operator => "operator",
+        AuthPlane::Device => "device",
+    };
+    format!("{plane}/{}/{}", auth.tenant_id, auth.principal_id)
 }
 
 /// Gives the principal a challenge, replacing any it was holding.
@@ -158,11 +179,8 @@ pub fn proves_step_up(
     else {
         return false;
     };
-    if *expires_unix <= Timestamp::now().as_second()
-        || !constant_time_eq(issued.as_bytes(), nonce.as_bytes())
-    {
-        return false;
-    }
+    // Spend any unspent issued slot before checking nonce or expiry so mismatched attempts cannot
+    // preserve a live challenge across retries.
     match kv.put(
         NS_STEP_UP,
         &key,
@@ -171,6 +189,11 @@ pub fn proves_step_up(
     ) {
         Ok(_) => {}
         Err(KvError::Mismatch { .. } | KvError::Storage(_)) => return false,
+    }
+    if *expires_unix <= Timestamp::now().as_second()
+        || !constant_time_eq(issued.as_bytes(), nonce.as_bytes())
+    {
+        return false;
     }
     verify_bytes(
         public_key_b64,
@@ -187,13 +210,31 @@ fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-/// `POST /v1/step-up:challenge`
+/// Console `POST /v1/step-up:challenge`
 pub async fn post_step_up_challenge(
     axum::extract::State(state): axum::extract::State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Extension(auth_state): Extension<AuthLayerState>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, CHALLENGE_POLICY) {
+    handle_step_up_challenge(state, auth, auth_state, CONSOLE_CHALLENGE_POLICY)
+}
+
+/// Operator `POST /v1/step-up:challenge`
+pub async fn post_operator_step_up_challenge(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Extension(auth_state): Extension<AuthLayerState>,
+) -> Response {
+    handle_step_up_challenge(state, auth, auth_state, OPERATOR_CHALLENGE_POLICY)
+}
+
+fn handle_step_up_challenge(
+    state: AppState,
+    auth: AuthContext,
+    auth_state: AuthLayerState,
+    policy: RestPolicy,
+) -> Response {
+    if let Err(err) = authorize_rest(&auth, policy) {
         return api_error_json_response(&err);
     }
     if !auth_state
@@ -201,10 +242,18 @@ pub async fn post_step_up_challenge(
         .step_up_public_keys
         .contains_key(&auth.principal_id)
     {
-        return api_error_json_response(&approval_key_required(ConnectCode::FailedPrecondition));
+        return api_error_json_response(&approval_key_required(
+            ConnectCode::FailedPrecondition,
+            auth.plane,
+        ));
     }
     let lifetime = state.limits.server.rest.step_up_challenge_secs;
-    match issue_challenge(&state.kv, lifetime, &auth) {
+    let kv = if auth.plane == AuthPlane::Operator {
+        &state.operator_plane.kv
+    } else {
+        &state.kv
+    };
+    match issue_challenge(kv, lifetime, &auth) {
         Ok(challenge) => (StatusCode::OK, Json(json!({ "challenge": challenge }))).into_response(),
         Err(err) => api_error_json_response(&err),
     }

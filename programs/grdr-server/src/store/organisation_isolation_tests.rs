@@ -149,3 +149,49 @@ async fn no_read_rpc_returns_another_organisations_records() {
     }
     assert!(checked > 20, "the registry lists only {checked} read RPCs");
 }
+
+/// The operator store sits beside the organisation directory, not in any tenant database, so a
+/// record a tenant writes is invisible to it under every namespace and key.
+#[test]
+fn the_operator_plane_cannot_read_tenant_kv() {
+    use grdr_ports::ProfileKind;
+    use grdr_ports::operator_namespaces::OPERATOR_ONLY_NAMESPACES;
+
+    use super::StorageBackend;
+    use super::kv::Expect;
+
+    let dir = std::env::temp_dir().join(format!("grdr-op-kv-{}", uuid::Uuid::now_v7().simple()));
+    let app = AppState::init_with_profile(
+        ProfileKind::Embedded,
+        StorageBackend::Disk(dir.clone()),
+        false,
+        Some("Tenant Co".into()),
+        None,
+    )
+    .unwrap();
+    let namespaces = OPERATOR_ONLY_NAMESPACES.iter().copied().chain(["settings"]);
+    for ns in namespaces.clone() {
+        app.kv.put(ns, CANARY, Expect::Any, &CANARY).unwrap();
+    }
+    for ns in namespaces {
+        assert!(
+            app.operator_plane
+                .kv
+                .get::<String>(ns, CANARY)
+                .unwrap()
+                .is_none(),
+            "the operator store read tenant {ns}"
+        );
+        assert!(
+            app.operator_plane
+                .kv
+                .list::<serde_json::Value>(ns, "")
+                .unwrap()
+                .iter()
+                .all(|(_, entry)| entry.value != CANARY),
+            "the operator store listed tenant {ns}"
+        );
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

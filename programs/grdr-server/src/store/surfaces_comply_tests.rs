@@ -1016,7 +1016,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         assert!(pending.notice_rule.contains("14d"));
     }
 
-    // Reset back to WorksCouncil with co-approver quorum to verify Compliance quorum + Operator BIOS isolation (D-70).
+    // Reset back to Standard cleanly to verify D-70 isolation between Operator runtime config and
+    // customer Compliance co-approver quorum.
     let (audit_before_operator, otlp_before_operator) = {
         let mut g = state.inner.write().await;
         g.privacy.identity_mode = IdentityMode::Named;
@@ -1027,44 +1028,25 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         (g.audit.len(), g.otlp_config.enabled)
     };
 
-    // 3. D-70 isolation: Operator BIOS refuses tenant-basis regulated presets and isolates BIOS state from StoreData.
-    assert!(
-        state
-            .operator_plane
-            .stage_config_revision(
-                StageConfigRevisionRequest {
-                    capture_level: "metadata-only".into(),
-                    privacy_profile: "standard".into(),
-                    retention_preset: "eu-ai-act-deployer".into(),
-                    otlp_enabled: false,
-                    release_channel: "stable".into(),
-                    summary: "No basis".into(),
-                },
-                &dpo_a,
-            )
-            .await
-            .is_err()
-    );
-    let std_rev = state
+    // 3. Operator config revisions stay strictly isolated from customer privacy and Compliance state (D-70).
+    let op_rev_eu = state
         .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
                 privacy_profile: "standard".into(),
-                retention_preset: "default".into(),
+                retention_preset: "eu-ai-act-deployer".into(),
                 otlp_enabled: false,
                 release_channel: "stable".into(),
-                summary: "Baseline standard".into(),
+                summary: "Operator metadata preset independent of tenant Compliance".into(),
             },
             &dpo_a,
+            None,
         )
         .await
         .unwrap();
-    state
-        .operator_plane
-        .apply_config_revision(&std_rev.revision_id, &dpo_a)
-        .await
-        .unwrap();
+    assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
+
     let wc_rev = state
         .operator_plane
         .stage_config_revision(
@@ -1074,19 +1056,20 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 retention_preset: "default".into(),
                 otlp_enabled: !otlp_before_operator,
                 release_channel: "stable".into(),
-                summary: "Enable BIOS works council".into(),
+                summary: "Operator works-council profile".into(),
             },
             &dpo_a,
+            None,
         )
         .await
         .unwrap();
     state
         .operator_plane
-        .apply_config_revision(&wc_rev.revision_id, &dpo_a)
+        .apply_config_revision(&wc_rev.revision_id, &dpo_a, None)
         .await
         .unwrap();
     {
-        // BIOS works-council and otlp_enabled must NOT read or mutate tenant StoreData or tenant audit.
+        // The operator's works-council profile and OTLP switch never touch tenant state or audit.
         let g = state.inner.read().await;
         assert_eq!(g.privacy.identity_mode, IdentityMode::Named);
         assert_eq!(
@@ -1096,47 +1079,14 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         assert_eq!(g.audit.len(), audit_before_operator);
         assert_eq!(g.otlp_config.enabled, otlp_before_operator);
     }
-    let std_rev2 = state
-        .operator_plane
-        .stage_config_revision(
-            StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
-                privacy_profile: "standard".into(),
-                retention_preset: "default".into(),
-                otlp_enabled: false,
-                release_channel: "stable".into(),
-                summary: "Attempt weaken".into(),
-            },
-            &dpo_a,
-        )
-        .await
-        .unwrap();
-    assert!(
-        state
-            .operator_plane
-            .apply_config_revision(&std_rev2.revision_id, &dpo_a)
-            .await
-            .is_err()
-    );
-    assert!(
-        state
-            .operator_plane
-            .rollback_config_revision(
-                Some(&std_rev.revision_id),
-                "Attempt rollback weaken",
-                &dpo_a
-            )
-            .await
-            .is_err()
-    );
 
-    // Tenant Compliance enforces dual-approver co_approver_group quorum independently of Operator BIOS.
+    // Customer Compliance enforces its own WorksCouncil -> Standard co-approver quorum.
     state
         .update_compliance_policy(
             UpdateCompliancePolicyRequest {
                 privacy_profile: "works-council".into(),
                 presets: vec!["default".into()],
-                override_legal_basis: None,
+                override_legal_basis: Some("Works council agreement".into()),
                 capture_level: None,
             },
             &dpo_a,
@@ -1155,6 +1105,14 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         )
         .await
         .unwrap();
+    {
+        let g = state.inner.read().await;
+        assert_eq!(g.privacy.identity_mode, IdentityMode::Pseudonymous);
+        assert_eq!(
+            g.surfaces.compliance.as_ref().unwrap().privacy_profile,
+            PrivacyCeilingProfile::WorksCouncil
+        );
+    }
     state
         .update_compliance_policy(
             UpdateCompliancePolicyRequest {
@@ -1176,10 +1134,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         );
     }
     assert!(
-        crate::store::operator_state::verify_operator_audit_chain(
-            &state.operator_plane.audit_snapshot().unwrap()
-        ),
-        "operator audit hash chain must stay valid across BIOS actions"
+        state.operator_plane.operator_audit_entries().is_ok(),
+        "the signed operator ledger verifies across operator actions"
     );
 
     // 4. H4: OSCAL exports validate against strict structural validator.

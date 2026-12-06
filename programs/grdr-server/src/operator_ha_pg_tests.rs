@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Two server replicas on one PostgreSQL database share operator state (`D-70`): it lives beside
+//! the organisation directory under the operator role, so either replica changes it, and an
+//! `If-Match` read on either replica is refused once the other changed the state.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use grdr_ports::ProfileKind;
+use grdr_proto::api::operator::{GetOperatorStateRequest, StageConfigRevisionRequest};
+use serde_json::Value;
+use tower::ServiceExt as _;
+
+use crate::auth::ServerSecurityConfig;
+use crate::routes;
+use crate::store::{AppState, StorageBackend};
+
+const OPERATOR_TOKEN: &str = "ha-operator-token";
+const STATE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
+const STAGE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision";
+
+fn replica(dir: &std::path::Path, name: &str) -> (AppState, Router) {
+    let tenant_dsn = std::env::var("GRDR_TEST_TENANT_POSTGRES_DSN").unwrap();
+    let directory_dsn = std::env::var("GRDR_TEST_DIRECTORY_POSTGRES_DSN").unwrap();
+    let backend = StorageBackend::Ha {
+        postgres_dsn: tenant_dsn.into(),
+        object_store_dir: dir.join("objects"),
+        state_dir: dir.join(name),
+    };
+    let state = AppState::init_with_profile(
+        ProfileKind::Ha,
+        backend,
+        false,
+        Some("Operator HA".into()),
+        Some(&directory_dsn),
+    )
+    .unwrap();
+    let security = ServerSecurityConfig {
+        operator_token: Some(OPERATOR_TOKEN.into()),
+        ..Default::default()
+    };
+    let app = routes::build_operator_router_with_security(state.clone(), None, security);
+    (state, app)
+}
+
+async fn call(
+    app: &Router,
+    path: &str,
+    if_match: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut request = Request::post(path)
+        .header(header::AUTHORIZATION, format!("Bearer {OPERATOR_TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header("x-grdr-confirm", "confirmed");
+    if let Some(tag) = if_match {
+        request = request.header(header::IF_MATCH, tag);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn etag(app: &Router) -> String {
+    let (status, body) = call(
+        app,
+        STATE_RPC,
+        None,
+        serde_json::to_value(GetOperatorStateRequest {}).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["revision"]["etag"].as_str().unwrap().to_owned()
+}
+
+fn stage(summary: &str) -> Value {
+    serde_json::to_value(StageConfigRevisionRequest {
+        capture_level: "metadata-only".into(),
+        privacy_profile: "standard".into(),
+        retention_preset: "default".into(),
+        otlp_enabled: false,
+        release_channel: "stable".into(),
+        summary: summary.into(),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL with migrations and separate tenant and directory roles"]
+async fn postgres_replicas_share_operator_state_and_refuse_stale_etags() {
+    let dir = std::env::temp_dir().join(format!("grdr-operator-ha-{}", uuid::Uuid::now_v7()));
+    let (_a, app_a) = replica(&dir, "a");
+    let (_b, app_b) = replica(&dir, "b");
+
+    let seen = etag(&app_a).await;
+    assert_eq!(
+        etag(&app_b).await,
+        seen,
+        "both replicas read one operator state"
+    );
+    let (status, body) = call(&app_a, STAGE_RPC, Some(&seen), stage("Writer stage")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(&app_b, STAGE_RPC, Some(&seen), stage("Stale on b")).await;
+    assert!(
+        matches!(
+            status,
+            StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED
+        ),
+        "the other replica's write makes this ETag stale: {status} {body}"
+    );
+    let fresh = etag(&app_b).await;
+    assert_ne!(fresh, seen);
+    let (status, body) = call(&app_b, STAGE_RPC, Some(&fresh), stage("Fresh on b")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "either replica writes with a fresh ETag: {body}"
+    );
+    let (status, _) = call(&app_a, STAGE_RPC, Some(&fresh), stage("Stale on a")).await;
+    assert_ne!(status, StatusCode::OK, "b's write makes a's ETag stale");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use grdr_crypto::{Sha256Hasher, sha256_hex};
 use grdr_model::CodedError;
+use grdr_ports::operator_namespaces::is_operator_only_namespace;
 use grdr_ports::{
     DeviceRepo, FindingRepo, KvSnapshotRepo, OrgId, PolicyRepo, SQLITE_CORE_TABLES_SQL,
     SessionSummaryRepo, SingleCtx, TenantCtx, UserRepo,
@@ -281,7 +282,15 @@ fn kv_namespaces(rel_path: &Path, org: &SingleCtx) -> Result<Vec<String>, CodedE
         r.get::<_, String>(0)
     })
     .map_err(migrate_sql_err)?
-    .collect::<Result<Vec<_>, _>>()
+    .collect::<Result<Vec<String>, _>>()
+    .map(|namespaces| {
+        // Operator state an older release left in `tenant_kv` stays behind: the operator realm
+        // never travels inside a tenant.
+        namespaces
+            .into_iter()
+            .filter(|ns| !is_operator_only_namespace(ns))
+            .collect()
+    })
     .map_err(migrate_sql_err)
 }
 
@@ -302,17 +311,36 @@ fn json_digests<T: Serialize>(items: &[T]) -> Result<Vec<String>, CodedError> {
         .collect()
 }
 
-/// PostgreSQL stores values as `jsonb`, which drops insignificant whitespace and reorders
-/// keys, so each value is compared in one canonical JSON form.
-fn kv_digests(entries: &[(String, String)]) -> Vec<String> {
+/// PostgreSQL keeps values as `JSONB`, which drops whitespace and reorders keys, so values are
+/// digested in a canonical form. Numbers pass through `serde_json`'s `f64`/`u64` model, which
+/// loses nothing for values the server itself serialised.
+pub(super) fn kv_digests(entries: &[(String, String)]) -> Vec<String> {
     entries
         .iter()
-        .map(|(k, v)| {
-            let canonical = serde_json::from_str::<serde_json::Value>(v)
-                .map_or_else(|_| v.clone(), |value| value.to_string());
-            sha256_hex(format!("{k}\u{1f}{canonical}").as_bytes())
-        })
+        .map(|(k, v)| sha256_hex(format!("{k}\u{1f}{}", canonical_json(v)).as_bytes()))
         .collect()
+}
+
+fn canonical_json(value: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(value)
+        .map(|v| sorted_keys(v).to_string())
+        .unwrap_or_else(|_| value.to_string())
+}
+
+/// `cedar-policy-core` turns on `serde_json/preserve_order` workspace-wide, so a parsed object
+/// keeps its input key order and has to be sorted here.
+fn sorted_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut fields: Vec<_> = map.into_iter().map(|(k, v)| (k, sorted_keys(v))).collect();
+            fields.sort_by(|a, b| a.0.cmp(&b.0));
+            serde_json::Value::Object(fields.into_iter().collect())
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(sorted_keys).collect())
+        }
+        other => other,
+    }
 }
 
 fn digest(rows: &[String]) -> String {
@@ -345,5 +373,26 @@ mod tests {
                 "core table `{table}` has no migration copier"
             );
         }
+    }
+
+    #[test]
+    fn kv_parity_ignores_jsonb_key_order_and_whitespace_but_not_values() {
+        let source = kv_digests(&[(
+            "k".into(),
+            r#"{ "b": [1, {"d":2,"c":3}], "a": "x" }"#.into(),
+        )]);
+        let jsonb = kv_digests(&[(
+            "k".into(),
+            r#"{"a": "x", "b": [1, {"c": 3, "d": 2}]}"#.into(),
+        )]);
+        assert_eq!(source, jsonb);
+        let changed = kv_digests(&[(
+            "k".into(),
+            r#"{"a": "x", "b": [1, {"c": 3, "d": 4}]}"#.into(),
+        )]);
+        assert_ne!(source, changed);
+        let big = kv_digests(&[("k".into(), u64::MAX.to_string())]);
+        let near = kv_digests(&[("k".into(), (u64::MAX - 1).to_string())]);
+        assert_ne!(big, near, "integers keep full u64 precision");
     }
 }

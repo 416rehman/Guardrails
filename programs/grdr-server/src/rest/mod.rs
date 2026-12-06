@@ -82,9 +82,11 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     Router::new().nest("/v1", protected)
 }
 
-pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
+/// `app` is the deployment's bootstrap organisation, whose state checks operator preconditions.
+pub fn operator_v1_router(auth_state: AuthLayerState, app: AppState) -> Router<AppState> {
     let protected = route_table::mount_plane(EndpointPlane::Operator)
         .layer(Extension(auth_state.clone()))
+        .layer(middleware::from_fn_with_state(app, if_match_middleware))
         .layer(middleware::from_fn_with_state(
             auth_state.limits.clone(),
             idempotency_middleware,

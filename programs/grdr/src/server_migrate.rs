@@ -7,6 +7,8 @@ mod bus;
 mod copy;
 #[path = "server_migrate_jobs.rs"]
 mod jobs;
+#[path = "server_migrate_operator.rs"]
+mod operator;
 #[path = "server_migrate_organisations.rs"]
 mod organisations;
 #[path = "server_migrate_schema.rs"]
@@ -37,7 +39,7 @@ use serde::Serialize;
 use source::SourceInventory;
 use stage::StagedPair;
 pub use state::ParityRecord;
-use target::{MarkerState, Targets};
+use target::{ImportLease, MarkerState, Targets};
 
 pub const CODE_MIGRATE_BUCKET_NOT_EMPTY: &str = "GRDR-MIGRATE-0001";
 pub const CODE_MIGRATE_INVALID_TARGET: &str = "GRDR-MIGRATE-0002";
@@ -81,6 +83,7 @@ struct Plan {
     profile: ProfileKind,
     inventory: SourceInventory,
     directory: Vec<organisations::SourceOrganisation>,
+    operator: operator::OperatorRows,
     dirs: ClusterDirs,
     chunk_bytes: usize,
     bus_batch: usize,
@@ -180,10 +183,12 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
         )
     })?;
     let directory = organisations::read_source(inventory.path_of(ORGANISATION_FILE))?;
+    let operator = operator::read_source(inventory.path_of(ORGANISATION_FILE))?;
     let plan = Plan {
         profile,
         inventory,
         directory,
+        operator,
         dirs,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
@@ -226,7 +231,7 @@ fn write_targets(
     let fingerprint = plan.inventory.fingerprint.as_str();
     let source_dir = opts.from_data_dir.display().to_string();
     let lease = target::take_import_lease(t.leases.as_ref(), fingerprint)?;
-    if let Err(err) = admit(plan, opts, t, orgs) {
+    if let Err(err) = admit(plan, opts, t, orgs, &lease) {
         if lease.fresh {
             let _ = target::release_import_lease(t.leases.as_ref(), &lease);
         }
@@ -288,17 +293,23 @@ fn write_targets(
     Ok(verification)
 }
 
-/// Refuses an organisation or bus partition the target already holds, unless it belongs to
-/// an earlier run of this very migration and `--resume` was passed.
+/// Refuses an organisation, operator realm or bus partition the target already holds, unless
+/// it belongs to an earlier run of this very migration and `--resume` was passed.
 fn admit(
     plan: &Plan,
     opts: &MigrateOptions<'_>,
     t: &Targets,
     orgs: &[SingleCtx],
+    lease: &ImportLease,
 ) -> Result<(), CodedError> {
     organisations::ensure_target_free(t.organisations.as_ref(), &plan.directory)?;
     target::refuse_running_cluster(t.leases.as_ref(), orgs)?;
     let rel_path = plan.source(RELATIONAL_FILE)?;
+    // A cluster server cannot start while an import lease is held, so operator rows under a
+    // lease this run inherited were written by its own earlier attempt.
+    if !(opts.resume && !lease.fresh) {
+        operator::ensure_target_empty(t.organisations.as_ref(), &plan.operator)?;
+    }
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
         target::admit_org(
@@ -331,6 +342,11 @@ fn copy_everything(
     }
     organisations::copy(
         &plan.directory,
+        targets.map(|t| t.organisations.as_ref()),
+        &mut ledger,
+    )?;
+    operator::copy(
+        &plan.operator,
         targets.map(|t| t.organisations.as_ref()),
         &mut ledger,
     )?;

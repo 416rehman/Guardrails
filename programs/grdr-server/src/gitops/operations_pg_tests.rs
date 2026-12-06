@@ -11,7 +11,7 @@ use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, OrgId, SingleCtx
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
-use crate::store::{DurableKv, EmbeddedStorage, LeaseConfig};
+use crate::store::{EmbeddedStorage, LeaseConfig};
 
 use super::store::GitopsStore;
 
@@ -63,7 +63,7 @@ async fn operations_stay_inside_their_organisation_on_postgres() {
         .unwrap(),
     );
     let limits = Arc::new(grdr_schema::limits::load_embedded_limits().unwrap());
-    let store = GitopsStore::new(DurableKv::new(Some(storage.clone())).unwrap(), limits);
+    let store = GitopsStore::over_storage(Some(storage.clone()), limits).unwrap();
     let suffix = uuid::Uuid::now_v7().simple().to_string();
     let (tenant_a, tenant_b) = (format!("org-a-{suffix}"), format!("org-b-{suffix}"));
     let (alice, bob) = (operator(&tenant_a), operator(&tenant_b));

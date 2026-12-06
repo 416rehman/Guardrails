@@ -1,27 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Destroying a shredded organisation's key, rows, files, blobs and delivery credentials, on the
-//! replica that runs the shred and again on every replica that served the organisation.
+//! The tenant-plane side of deleting an organisation: reading which legal holds pin it,
+//! stopping it, and destroying its key, rows, files, blobs and delivery credentials with the
+//! tenant's own connections. The operator plane reaches this only through [`TenantPort`].
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+
+use jiff::Timestamp;
+use serde::Deserialize;
 
 use grdr_blob::FilesystemBlobStore;
-use grdr_lake::LocalLakeKek;
+use grdr_lake::{LocalLakeKek, catalogue_active_hold_ids};
 use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::{OrgId, SingleCtx};
+use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_ports::{KvSnapshotRepo as _, LeaseState, OrgId, SingleCtx, TenantCtx};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::{SqliteRelationalStore, purge_organisation_file};
 use grdr_server_config::state_layout;
 
-use super::StorageBackend;
-use super::operator_state::OperatorPlaneState;
+use super::kv::ProcessMap;
+use super::operator_state::{PortFuture, ShredOutcome, TenantPort};
+use super::organisation::CODE_ORGANISATION_HELD;
 use super::outbox::OutboxWorker;
+use super::persistence::EmbeddedStorage;
 use super::profile::organisation_state_dir;
-use super::surfaces_respond_store;
+use super::{AppState, LiveStreamTicket, StorageBackend, StoreData, surfaces_respond_store};
 
+const STATE_NAMESPACE: &str = "server_state";
+const SURFACES_KEY: &str = "surfaces";
 const PER_ORG_STATE_FILES: &[&str] = &[
     state_layout::SIGNING_KEY_FILE,
     state_layout::FEDERATION_FILE,
@@ -35,21 +45,58 @@ const ORGANISATION_SQLITE_FILES: &[&str] = &[
     state_layout::OUTBOX_JOBS_FILE,
 ];
 
-impl OperatorPlaneState {
-    pub(super) fn tenant_postgres(&self, dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
-        let cfg = PostgresConfig::parse_verified_dsn(dsn)?
-            .with_default_ca_cert_pem(self.boot_ca_pem.as_deref());
-        PostgresRelationalStore::connect(cfg)
+#[derive(Default, Deserialize)]
+struct HeldSurfaces {
+    #[serde(default)]
+    compliance: Option<HeldCompliance>,
+}
+
+#[derive(Default, Deserialize)]
+struct HeldCompliance {
+    #[serde(default)]
+    legal_holds: Vec<grdr_comply::Hold>,
+}
+
+/// Deletes organisations for the operator plane. Holds weak handles only, so it never keeps
+/// a closed organisation alive.
+#[derive(Clone)]
+pub(crate) struct TenantMaintenance {
+    backend: StorageBackend,
+    primary_org: OrgId,
+    boot_ca_pem: Option<String>,
+    boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
+    inner: Weak<tokio::sync::RwLock<StoreData>>,
+    live_tickets: Weak<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    tenant_routers: Weak<tokio::sync::Mutex<BTreeMap<OrgId, axum::Router>>>,
+    primary_storage: Option<Weak<EmbeddedStorage>>,
+    active_storages: Weak<Mutex<BTreeMap<OrgId, Weak<EmbeddedStorage>>>>,
+    process_kv: Option<Weak<Mutex<ProcessMap>>>,
+}
+
+impl TenantMaintenance {
+    pub(crate) fn from_app(app: &AppState) -> Self {
+        Self {
+            backend: app.backend.clone(),
+            primary_org: app.org_id().clone(),
+            boot_ca_pem: app.boot_ca_pem.clone(),
+            boot_bus_credentials: app.boot_bus_credentials.clone(),
+            inner: Arc::downgrade(&app.inner),
+            live_tickets: Arc::downgrade(&app.live_tickets),
+            tenant_routers: Arc::downgrade(&app.tenant_routers),
+            primary_storage: app.storage.as_ref().map(Arc::downgrade),
+            active_storages: Arc::downgrade(&app.active_storages),
+            process_kv: app.kv.process_map_weak(),
+        }
     }
 
     /// The directory holding the organisation's key and local state on this replica.
-    pub(super) fn organisation_dir(&self, org: &OrgId) -> Result<Option<PathBuf>, CodedError> {
+    fn organisation_dir(&self, org: &OrgId) -> Result<Option<PathBuf>, CodedError> {
         Ok(match &self.backend {
             StorageBackend::Memory => None,
             StorageBackend::Disk(dir) => Some(dir.clone()),
             StorageBackend::Ha { state_dir, .. }
             | StorageBackend::Distributed { state_dir, .. } => {
-                if org == self.org_id() {
+                if org == &self.primary_org {
                     Some(state_dir.clone())
                 } else {
                     Some(organisation_state_dir(state_dir, org)?)
@@ -58,18 +105,162 @@ impl OperatorPlaneState {
         })
     }
 
+    fn tenant_postgres(&self, dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
+        let cfg = PostgresConfig::parse_verified_dsn(dsn)?
+            .with_default_ca_cert_pem(self.boot_ca_pem.as_deref());
+        PostgresRelationalStore::connect(cfg)
+    }
+
+    fn open_storage(&self, org: &OrgId) -> Option<Arc<EmbeddedStorage>> {
+        if org == &self.primary_org {
+            return self.primary_storage.as_ref().and_then(Weak::upgrade);
+        }
+        let active = self.active_storages.upgrade()?;
+        let guard = active.lock().ok()?;
+        guard.get(org).and_then(Weak::upgrade)
+    }
+
+    /// Whether this replica runs the shred. On a cluster the organisation's lake catalogue,
+    /// which records lake holds, lives only on the replica holding its event-store lease, so a
+    /// replica that neither has the store open nor finds the lease free leaves it to that one.
+    fn served_elsewhere(&self, org: &OrgId) -> Result<bool, CodedError> {
+        if matches!(
+            self.backend,
+            StorageBackend::Memory | StorageBackend::Disk(_)
+        ) || self.open_storage(org).is_some()
+        {
+            return Ok(false);
+        }
+        let Some(primary) = self.primary_storage.as_ref().and_then(Weak::upgrade) else {
+            return Ok(false);
+        };
+        let lease = primary.jobs().inspect_lease(
+            &state_layout::event_store_lease(org.as_str()),
+            Timestamp::now().as_millisecond(),
+        )?;
+        Ok(matches!(lease.state, LeaseState::Held { .. }))
+    }
+
+    async fn compliance_holds(&self, org: &OrgId) -> Result<Vec<grdr_comply::Hold>, CodedError> {
+        if let StorageBackend::Memory = self.backend {
+            if org != &self.primary_org {
+                return Ok(Vec::new());
+            }
+            let Some(inner) = self.inner.upgrade() else {
+                return Ok(Vec::new());
+            };
+            let guard = inner.read().await;
+            return Ok(guard
+                .surfaces
+                .compliance
+                .as_ref()
+                .map(|c| c.legal_holds.clone())
+                .unwrap_or_default());
+        }
+        let raw = match self.open_storage(org) {
+            Some(storage) => storage.kv_get(STATE_NAMESPACE, SURFACES_KEY)?,
+            None => self.stored_surfaces(org)?,
+        };
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        let surfaces: HeldSurfaces = serde_json::from_str(&raw).map_err(|err| {
+            CodedError::new(
+                CODE_STORE_CORRUPT,
+                format!("The organisation's compliance state cannot be read: {err}"),
+                "Inspect the organisation's stored compliance state before deleting it.",
+            )
+        })?;
+        Ok(surfaces
+            .compliance
+            .map(|c| c.legal_holds)
+            .unwrap_or_default())
+    }
+
+    fn stored_surfaces(&self, org: &OrgId) -> Result<Option<String>, CodedError> {
+        let ctx = TenantCtx::Single(SingleCtx::new(org.clone()));
+        match &self.backend {
+            StorageBackend::Memory => Ok(None),
+            StorageBackend::Disk(dir) => {
+                let path = dir.join(state_layout::RELATIONAL_FILE);
+                if !path.is_file() {
+                    return Ok(None);
+                }
+                SqliteRelationalStore::open(&path)?.get_kv(&ctx, STATE_NAMESPACE, SURFACES_KEY)
+            }
+            StorageBackend::Ha { postgres_dsn, .. }
+            | StorageBackend::Distributed { postgres_dsn, .. } => self
+                .tenant_postgres(postgres_dsn)?
+                .get_kv(&ctx, STATE_NAMESPACE, SURFACES_KEY),
+        }
+    }
+
+    async fn held(&self, org: &OrgId) -> Result<Vec<String>, CodedError> {
+        let mut held: Vec<String> = self
+            .compliance_holds(org)
+            .await?
+            .into_iter()
+            .filter(|hold| hold.lifecycle != grdr_comply::HoldLifecycle::Released)
+            .filter(|hold| hold.organisation == org.as_str())
+            .map(|hold| hold.hold_id)
+            .collect();
+        if let Some(dir) = self.organisation_dir(org)? {
+            held.extend(catalogue_active_hold_ids(
+                &dir.join(state_layout::LAKE_CATALOGUE_FILE),
+                org,
+                Timestamp::now().as_millisecond(),
+            )?);
+        }
+        Ok(held)
+    }
+
+    /// Stops serving the organisation on this replica and retires its store keys.
+    async fn close(&self, org: &OrgId) {
+        if let Some(routers) = self.tenant_routers.upgrade() {
+            let evicted = routers.lock().await.remove(org);
+            drop(evicted);
+        }
+        if let Some(storage) = self.open_storage(org) {
+            storage.retire_key();
+        }
+        if let Some(active) = self.active_storages.upgrade()
+            && let Ok(mut guard) = active.lock()
+        {
+            guard.remove(org);
+        }
+    }
+
+    async fn evict_primary_cache(&self, org: &OrgId) {
+        if org != &self.primary_org {
+            return;
+        }
+        if let Some(inner) = self.inner.upgrade() {
+            *inner.write().await = StoreData::default();
+        }
+        if let Some(tickets) = self.live_tickets.upgrade()
+            && let Ok(mut guard) = tickets.lock()
+        {
+            guard.clear();
+        }
+        if let Some(map) = self.process_kv.as_ref().and_then(Weak::upgrade)
+            && let Ok(mut guard) = map.lock()
+        {
+            guard.clear();
+        }
+    }
+
     /// Deletes the organisation's delivery credentials, stops serving it on this replica and
     /// destroys its key. Credentials go first: once the key and rows are gone nothing names them.
-    pub(super) async fn release_organisation(&self, org: &OrgId) -> Result<(), CodedError> {
+    async fn release(&self, org: &OrgId) -> Result<(), CodedError> {
         OutboxWorker::shred_organisation_workers(org).await?;
-        self.require_purge_control(org, true).await;
+        self.close(org).await;
         if let Some(dir) = self.organisation_dir(org)? {
             LocalLakeKek::open(&dir)?.destroy()?;
         }
         Ok(())
     }
 
-    pub(super) fn purge_organisation_data(&self, org: &OrgId) -> Result<(), CodedError> {
+    fn purge_data(&self, org: &OrgId) -> Result<(), CodedError> {
         surfaces_respond_store::purge_persisted_respond_for_org(&self.backend, org)?;
         let ctx = SingleCtx::new(org.clone());
         match &self.backend {
@@ -98,41 +289,100 @@ impl OperatorPlaneState {
             }
         }
         if let StorageBackend::Distributed { nats_url, .. } = &self.backend {
-            self.purge_nats(nats_url, org)?;
+            let cfg = grdr_bus_nats::NatsConfig::for_server(
+                nats_url,
+                self.boot_ca_pem.as_deref(),
+                self.boot_bus_credentials
+                    .as_deref()
+                    .map(|secret| secret.as_str()),
+            )?;
+            grdr_bus_nats::NatsJetStreamBus::connect(cfg)?.purge_organisation(org)?;
         }
-        match self.organisation_dir(org)? {
-            Some(dir) => purge_local_files(&dir, org),
-            None => Ok(()),
+        self.purge_local(org)
+    }
+
+    /// Removes the organisation's local state on this replica: an additional organisation's
+    /// whole directory, or the primary organisation's files in the shared state directory.
+    fn purge_local(&self, org: &OrgId) -> Result<(), CodedError> {
+        let Some(dir) = self.organisation_dir(org)? else {
+            return Ok(());
+        };
+        if org == &self.primary_org {
+            return purge_local_files(&dir, org);
+        }
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(removal_failed(&dir, &err)),
         }
     }
 
-    fn purge_nats(&self, nats_url: &str, org: &OrgId) -> Result<(), CodedError> {
-        let cfg = grdr_bus_nats::NatsConfig::for_server(
-            nats_url,
-            self.boot_ca_pem.as_deref(),
-            self.boot_bus_credentials
-                .as_deref()
-                .map(|secret| secret.as_str()),
-        )?;
-        grdr_bus_nats::NatsJetStreamBus::connect(cfg)?.purge_organisation(org)?;
-        Ok(())
+    async fn shred_here(&self, org: &OrgId) -> Result<ShredOutcome, CodedError> {
+        let served_elsewhere = {
+            let maintenance = self.clone();
+            let org = org.clone();
+            tokio::task::spawn_blocking(move || maintenance.served_elsewhere(&org))
+                .await
+                .map_err(|err| join_error(&err))??
+        };
+        if served_elsewhere {
+            return Ok(ShredOutcome::ServedElsewhere);
+        }
+        let holds = self.held(org).await?;
+        if !holds.is_empty() {
+            return Err(CodedError::new(
+                CODE_ORGANISATION_HELD,
+                format!(
+                    "Legal holds pin this organisation's data: {}.",
+                    holds.join(", ")
+                ),
+                "Release the legal holds in the organisation before deleting it.",
+            ));
+        }
+        self.release(org).await?;
+        let maintenance = self.clone();
+        let target = org.clone();
+        tokio::task::spawn_blocking(move || maintenance.purge_data(&target))
+            .await
+            .map_err(|err| join_error(&err))??;
+        self.evict_primary_cache(org).await;
+        Ok(ShredOutcome::RowsDeleted)
     }
 
-    /// Runs on every replica for an organisation another replica already shredded. A replica
-    /// that still holds the organisation's key served it, so writes it admitted may have landed
-    /// after the shred's purge: it purges the shared stores again before dropping its own state.
-    pub(super) async fn forget_local(&self, org: &OrgId) -> Result<(), CodedError> {
-        self.require_purge_control(org, true).await;
-        if org == self.org_id() {
+    /// Runs for an organisation already shredded. A replica that still has its local
+    /// directory served it, so writes it admitted after the shred may have landed in the shared
+    /// stores: it purges them again, then removes the directory, which marks it done.
+    async fn forget_here(&self, org: &OrgId) -> Result<(), CodedError> {
+        self.close(org).await;
+        if org == &self.primary_org {
             return Ok(());
         }
-        if let Some(dir) = self.organisation_dir(org)?
-            && dir.join(state_layout::LAKE_KEK_FILE).is_file()
-        {
-            self.release_organisation(org).await?;
-            self.purge_organisation_data(org)?;
+        let Some(dir) = self.organisation_dir(org)? else {
+            return Ok(());
+        };
+        if !dir.exists() {
+            return Ok(());
         }
-        Ok(())
+        self.release(org).await?;
+        let maintenance = self.clone();
+        let target = org.clone();
+        tokio::task::spawn_blocking(move || maintenance.purge_data(&target))
+            .await
+            .map_err(|err| join_error(&err))?
+    }
+}
+
+impl TenantPort for TenantMaintenance {
+    fn hold_ids<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, Vec<String>> {
+        Box::pin(self.held(org))
+    }
+
+    fn shred<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ShredOutcome> {
+        Box::pin(self.shred_here(org))
+    }
+
+    fn forget<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ()> {
+        Box::pin(self.forget_here(org))
     }
 }
 
@@ -163,5 +413,13 @@ fn removal_failed(path: &Path, err: &std::io::Error) -> CodedError {
             path.display()
         ),
         "Verify state directory permissions.",
+    )
+}
+
+fn join_error(err: &tokio::task::JoinError) -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        format!("Deleting organisation data stopped: {err}"),
+        "The next deletion sweep retries.",
     )
 }

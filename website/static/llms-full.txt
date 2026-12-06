@@ -318,7 +318,7 @@ Every issue, pull request, and feature is designed with MIT axiomatic design (Su
 - Rust only for native code: no C, C++, or Objective-C, ever.
 - UI changes pass the UI judge (`grdr-visual-audit`) with real screenshots; non-UI changes pass the security judge (`grdr-security-audit`); changes touching both pass both.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:87284b547f2f4289ba03974daa8e39c2048831ec79effe752daa4e2a528f43a0 -->
+<!-- source: docs/product/operate/server-profiles.md sha256:b7a63b1451c3057eda922d1e9fe4ddbc522b32450a1996a8ea541ab926fd45a6 -->
 ---
 id: server-profiles
 type: how-to
@@ -369,7 +369,7 @@ Add `--check-object-store-data` to also write, read back, list, range-read, over
 
 Stop the embedded server first and run the migration as the account the cluster server runs as, so the files it writes belong to that account. Pass the cluster's boot configuration with `--config`: the migration then writes exactly where the cluster reads (`server.data_dir` and `storage.object_store.dir`) and uses its database, bus and trust anchors. Set the cluster's directory-only database role in `GRDR_OPERATOR_POSTGRES_DSN` (it is never read from the command line), the same value the cluster server starts with: the organisation records move through it. Without `--config`, pass `--to`, `--target-object-store-dir` (and `--target-data-dir` when the state directory is not the `<object-store-dir>-state` sibling), `--postgres-dsn` and, for `distributed`, `--nats-url`. A flag may repeat the configuration but never contradict it.
 
-`--to ha` copies the embedded server into PostgreSQL and the cluster directories; `--to distributed` instead replays the bus messages no consumer has processed yet onto NATS JetStream. The command runs the same checks as preflight before it writes anything, and refuses a database, bus, organisation directory or directory that already holds data, a data directory holding files the server does not own, and an embedded server that is still running. It copies the organisation itself into the cluster's organisation directory, every organisation's records, the operator plane state and key, the event lake and its catalogue, the signing key, lake key, deployment ID, federation, response and job state, and verifies each one by count and SHA-256 digest. Files are written to hidden staging directories and moved into place together only after every check matches. If anything fails, the database stays marked incomplete, cluster servers refuse to start on it, and the command exits non-zero; rerun with `--resume` from the same embedded directory to finish it.
+`--to ha` copies the embedded server into PostgreSQL and the cluster directories; `--to distributed` instead replays the bus messages no consumer has processed yet onto NATS JetStream. The command runs the same checks as preflight before it writes anything, and refuses a database, bus, organisation directory or directory that already holds data, a data directory holding files the server does not own, and an embedded server that is still running. It copies the organisation itself into the cluster's organisation directory, every organisation's records, the operator plane state (through the directory role, beside the organisation records, so every replica shares it) and key, the event lake and its catalogue, the signing key, lake key, deployment ID, federation, response and job state, and verifies each one by count and SHA-256 digest. Files are written to hidden staging directories and moved into place together only after every check matches. If anything fails, the database stays marked incomplete, cluster servers refuse to start on it, and the command exits non-zero; rerun with `--resume` from the same embedded directory to finish it.
 
 Export destinations are not moved: if the embedded server has any, note their settings, delete them and resolve their dead letters, migrate, then add them on the cluster.
 
@@ -1205,7 +1205,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict` and run `grdr doctor`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:037a09a3dd16640333db2344e0571cbe15290672e5029a1f46fd8addc5f66090 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:cea4648785c8d8fd3a5555be20388d2356988d444c271875c8a377c6ae6220dc -->
 ---
 id: ref-error-codes
 type: reference
@@ -1227,7 +1227,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (593 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (598 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1470,6 +1470,8 @@ Generated automatically from `contracts/codes/registry.toml` (593 registered cod
 | `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -1610,6 +1612,8 @@ Generated automatically from `contracts/codes/registry.toml` (593 registered cod
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0005` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/js_purge.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-ORG-0001` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-ORG-0002` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-ORG-0003` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
@@ -1683,6 +1687,7 @@ Generated automatically from `contracts/codes/registry.toml` (593 registered cod
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SANDBOX-0001` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0002` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0003` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |

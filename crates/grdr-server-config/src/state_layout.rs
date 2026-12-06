@@ -23,7 +23,6 @@ pub const JOBS_FILE: &str = "jobs.sqlite3";
 pub const OUTBOX_JOBS_FILE: &str = "outbox-jobs.sqlite3";
 pub const OUTBOX_SECRETS_DIR: &str = "outbox-secrets";
 pub const ORGANISATION_FILE: &str = "organisation.sqlite3";
-pub const OPERATOR_STATE_FILE: &str = "operator.sqlite3";
 pub const OPERATOR_JOBS_FILE: &str = "operator-jobs.sqlite3";
 pub const OPERATOR_KEY_FILE: &str = "operator.key";
 /// Locked by the running server ([`crate::dir_lock::DirLock`]).
@@ -138,11 +137,6 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
         ORGANISATION_FILE,
         EntryKind::Sqlite,
         Migration::Organisations,
-    ),
-    entry(
-        OPERATOR_STATE_FILE,
-        EntryKind::Sqlite,
-        state(ClusterHome::StateDir),
     ),
     entry(
         OPERATOR_JOBS_FILE,

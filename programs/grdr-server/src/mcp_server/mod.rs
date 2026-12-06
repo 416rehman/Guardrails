@@ -29,7 +29,7 @@ use crate::store::AppState;
 use super::gitops::{GitopsStore, api_error_json_response};
 use super::rest::BrandInfo;
 use super::rest::rate_limit::rate_limited_response;
-use bearer::{McpAuthState, McpOrigin, require_mcp_bearer, unauthorized_challenge};
+use bearer::{McpAuthState, McpOrigin, McpReadOnly, require_mcp_bearer, unauthorized_challenge};
 use tools::{
     SCOPE_MCP_API_READ, SCOPE_MCP_PROPOSE, SCOPE_MCP_READ, execute_tool, has_scope,
     is_proposal_write_tool, list_tools_json, wrap_tool_result_mcp,
@@ -132,6 +132,7 @@ async fn handle_mcp_rpc(
     Extension(proposals): Extension<McpProposalStore>,
     Extension(auth): Extension<AuthContext>,
     Extension(McpOrigin(origin)): Extension<McpOrigin>,
+    read_only: Option<Extension<McpReadOnly>>,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
     if auth.plane != AuthPlane::Console {
@@ -219,6 +220,17 @@ async fn handle_mcp_rpc(
                 .into_response();
             };
             let is_prop = is_proposal_write_tool(name);
+            if is_prop && read_only.is_some() {
+                return Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": req.id,
+                    "error": {
+                        "code": -32003,
+                        "message": "This organisation is read-only in its current state; proposals are refused."
+                    }
+                }))
+                .into_response();
+            }
             let quota = proposals.check_tool_quota(&auth, is_prop).await;
             if !quota.allowed {
                 let win = if is_prop {

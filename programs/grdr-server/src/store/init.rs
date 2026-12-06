@@ -20,6 +20,7 @@ use crate::vpa::VpaHooks;
 
 use super::operator_state::OperatorPlaneState;
 use super::organisation::{BootstrapNaming, Organisation, OrganisationDirectory};
+use super::organisation_purge::TenantMaintenance;
 use super::persistence::EmbeddedStorage;
 use super::{
     AppState, StorageBackend, StoreData, browser, connect_mdm, kv, policy_ops,
@@ -109,10 +110,7 @@ impl AppState {
         let operator_plane = Arc::new(OperatorPlaneState::open(
             &backend,
             directory.clone(),
-            organisation.id.clone(),
             limits,
-            ca_pem,
-            bus_credentials,
         )?);
         let app = Self::open_organisation_with_operator(
             backend,
@@ -123,7 +121,7 @@ impl AppState {
             ca_pem,
             bus_credentials,
         )?;
-        operator_plane.attach_purge_control(&app);
+        operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
     }
 
@@ -163,10 +161,7 @@ impl AppState {
         let operator_plane = Arc::new(OperatorPlaneState::open(
             &backend,
             organisation_directory.clone(),
-            organisation.id.clone(),
             limits,
-            ca_pem,
-            bus_credentials,
         )?);
         let app = Self::open_organisation_with_operator(
             backend,
@@ -177,7 +172,7 @@ impl AppState {
             ca_pem,
             bus_credentials,
         )?;
-        operator_plane.attach_purge_control(&app);
+        operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
     }
 
@@ -303,6 +298,9 @@ impl AppState {
         }
 
         data.bind_organisation(org)?;
+        data.operator_ceiling = operator_plane.ceiling.clone();
+        let revisions = Arc::new(RevisionTable::new());
+        operator_plane.ceiling.add_reader(&revisions);
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
         let limits = operator_plane.limits.clone();
@@ -331,7 +329,7 @@ impl AppState {
         }
         operator_plane.register_deployment_keys(
             &organisation.id,
-            vec![signing_key.public_info_for(&KeyPurpose::fleet_delegable())],
+            &[signing_key.public_info_for(&KeyPurpose::fleet_delegable())],
         )?;
         Ok(Self {
             organisation: Arc::new(organisation),
@@ -339,6 +337,7 @@ impl AppState {
             operator_plane,
             limits,
             kv,
+            policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
@@ -355,7 +354,7 @@ impl AppState {
             signing_key,
             fleet_replies,
             page_key,
-            revisions: Arc::new(RevisionTable::new()),
+            revisions,
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),

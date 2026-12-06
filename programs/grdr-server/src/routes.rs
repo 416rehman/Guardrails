@@ -372,7 +372,7 @@ pub fn build_console_router_with_federation(
             require_console_auth,
         ));
 
-    let gitops_store = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
+    let gitops_store = gitops::GitopsStore::new(&state);
     let idempotency_cache =
         rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
     let webhook_store = rest::WebhookStore::new(
@@ -516,6 +516,11 @@ pub fn build_operator_router_with_security(
     // devices enrolled in the bootstrap organisation's shared store.
     let certificate_routes = Router::new()
         .route(
+            "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+            get(rpc::operator_audit::list_operator_audit)
+                .post(rpc::operator_audit::list_operator_audit),
+        )
+        .route(
             "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
             get(rpc::operator::get_server_certificate_rotation)
                 .post(rpc::operator::get_server_certificate_rotation),
@@ -530,13 +535,13 @@ pub fn build_operator_router_with_security(
         ))
         .with_state(state.clone());
 
-    let op_gitops = gitops::GitopsStore::new(state.kv.clone(), op_state.limits.clone());
+    let op_gitops = gitops::GitopsStore::new(&state);
     let op_idempotency =
         rest::idempotency::IdempotencyCache::new(op_state.kv.clone(), op_state.limits.clone());
     let op_limiter = rest::rate_limit::TenantRateLimiter::new(
         rest::rate_limit::RateLimitConfig::from_limits(&op_state.limits),
     );
-    let gitops_op_routes = rest::operator_v1_router(op_auth_state)
+    let gitops_op_routes = rest::operator_v1_router(op_auth_state, state.clone())
         .with_state(state)
         .layer(Extension(op_idempotency))
         .layer(Extension(op_limiter))

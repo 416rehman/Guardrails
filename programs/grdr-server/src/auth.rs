@@ -32,7 +32,7 @@ use crate::auth_principals::{
 
 #[path = "auth_tenant.rs"]
 mod tenant;
-pub(crate) use tenant::check_device_admission;
+pub(crate) use tenant::{LifecycleAdmission, check_device_admission, lifecycle_admission};
 
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
@@ -189,12 +189,16 @@ impl AuthContext {
         if required.is_empty() {
             return true;
         }
+        if required.starts_with("operator:") && self.plane != AuthPlane::Operator {
+            return false;
+        }
         let service_prefix = required
             .split_once(':')
             .map(|(ns, _)| format!("{ns}:*"))
             .unwrap_or_default();
         self.scopes.iter().any(|s| {
-            s == "*" || s == required || (!service_prefix.is_empty() && s == &service_prefix)
+            let allow_star = s == "*" && !required.starts_with("operator:");
+            allow_star || s == required || (!service_prefix.is_empty() && s == &service_prefix)
         })
     }
 }

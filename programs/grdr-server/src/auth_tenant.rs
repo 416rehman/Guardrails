@@ -4,27 +4,49 @@
 use axum::extract::{OriginalUri, Request};
 use axum::http::Method;
 
+use grdr_model::CodedError;
+
 use crate::connect_error::ApiError;
 use crate::store::AppState;
 use crate::store::organisation::{Organisation, OrganisationState};
 
 use super::{DEVICE_INGEST, LIVE_EVENTS};
 
+/// What an organisation's lifecycle admits on its tenant surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LifecycleAdmission {
+    Full,
+    /// Suspended, or deleting inside the cancel window: reads and exports only.
+    ReadOnly,
+    /// Deleting past the write fence, or deleted: nothing.
+    Closed,
+}
+
+pub(crate) fn lifecycle_admission(app: &AppState) -> Result<LifecycleAdmission, CodedError> {
+    Ok(match app.organisation_directory.current(app.org_id())? {
+        Some(org) if org.state == OrganisationState::Active => LifecycleAdmission::Full,
+        Some(org) if restricted(&org) => LifecycleAdmission::ReadOnly,
+        _ => LifecycleAdmission::Closed,
+    })
+}
+
+fn unavailable() -> ApiError {
+    crate::rpc::permission_denied_err(
+        "This operation is unavailable for the organisation's current state.",
+        "Check the organisation's lifecycle state.",
+    )
+}
+
 pub(crate) fn check_console_admission(app: &AppState, request: &Request) -> Result<(), ApiError> {
-    let path = request.uri().path();
-    if path == "/grdr.api.overview.v1alpha1.OverviewService/GetHealth"
+    if request_path(request) == "/grdr.api.overview.v1alpha1.OverviewService/GetHealth"
         || request.method() == Method::OPTIONS
     {
         return Ok(());
     }
-    match app.organisation_directory.current(app.org_id()) {
-        Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
-        Ok(Some(org)) if restricted(&org) && suspended_route(request) => Ok(()),
-        Ok(_) => Err(crate::rpc::permission_denied_err(
-            "This operation is unavailable for the organisation's current state.",
-            "Check the organisation's lifecycle state.",
-        )),
-        Err(error) => Err(ApiError::from_coded(error)),
+    match lifecycle_admission(app).map_err(ApiError::from_coded)? {
+        LifecycleAdmission::Full => Ok(()),
+        LifecycleAdmission::ReadOnly if suspended_route(request) => Ok(()),
+        LifecycleAdmission::ReadOnly | LifecycleAdmission::Closed => Err(unavailable()),
     }
 }
 
@@ -33,11 +55,10 @@ pub(crate) fn check_device_admission(
     path: &str,
     has_enrol_token: bool,
 ) -> Result<(), ApiError> {
-    match app.organisation_directory.current(app.org_id()) {
-        Ok(Some(org)) if org.state == OrganisationState::Active => Ok(()),
-        Ok(Some(org))
-            if restricted(&org)
-                && !has_enrol_token
+    match lifecycle_admission(app).map_err(ApiError::from_coded)? {
+        LifecycleAdmission::Full => Ok(()),
+        LifecycleAdmission::ReadOnly
+            if !has_enrol_token
                 && matches!(
                     path,
                     super::DEVICE_CHECKIN | super::DEVICE_INGEST | "/v1/ingest"
@@ -45,11 +66,7 @@ pub(crate) fn check_device_admission(
         {
             Ok(())
         }
-        Ok(_) => Err(crate::rpc::permission_denied_err(
-            "This operation is unavailable for the organisation's current state.",
-            "Check the organisation's lifecycle state.",
-        )),
-        Err(error) => Err(ApiError::from_coded(error)),
+        LifecycleAdmission::ReadOnly | LifecycleAdmission::Closed => Err(unavailable()),
     }
 }
 
@@ -64,8 +81,16 @@ fn restricted(org: &Organisation) -> bool {
     }
 }
 
+/// The path the client sent: nested routers strip their prefix from `uri()`.
+fn request_path(request: &Request) -> &str {
+    request
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| request.uri().path(), |original| original.0.path())
+}
+
 fn suspended_route(request: &Request) -> bool {
-    let path = request.uri().path();
+    let path = request_path(request);
     if let Some(method) = grdr_proto::common::find_method(path) {
         return method.idempotency == grdr_proto::common::IdempotencyLevel::NoSideEffects
             || matches!(
@@ -97,10 +122,7 @@ pub(super) fn is_policy_proposal(request: &Request) -> bool {
     if request.method() != Method::POST {
         return false;
     }
-    let path = request
-        .extensions()
-        .get::<OriginalUri>()
-        .map_or_else(|| request.uri().path(), |original| original.0.path());
+    let path = request_path(request);
     path == "/v1/policy-changes"
         || path
             .strip_prefix("/v1/policy-changes/")

@@ -6,24 +6,24 @@ use std::path::PathBuf;
 use grdr_ports::{
     CODE_MIGRATION_SCHEMA_TOO_NEW, DialectMigration, MigrationPhase, MigrationStep,
     RELATIONAL_SCHEMA_STEPS, RelationalStorePort, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX,
-    STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, SchemaApply,
+    STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, SchemaApply,
 };
 
 use crate::{SQLITE_MIGRATIONS, SqliteRelationalStore};
 
 const NEXT_EXPAND: MigrationStep = MigrationStep {
-    version: 5,
-    name: "0005_expand_device_tag",
+    version: 6,
+    name: "0006_expand_device_tag",
     phase: MigrationPhase::Expand,
     release: "0.2.0",
     requires: 0,
 };
 const NEXT_CONTRACT: MigrationStep = MigrationStep {
-    version: 6,
-    name: "0006_contract_device_tag",
+    version: 7,
+    name: "0007_contract_device_tag",
     phase: MigrationPhase::Contract,
     release: "0.3.0",
-    requires: 5,
+    requires: 6,
 };
 
 const NEXT_RELEASE: &[DialectMigration] = &[
@@ -31,6 +31,7 @@ const NEXT_RELEASE: &[DialectMigration] = &[
     SQLITE_MIGRATIONS[1],
     SQLITE_MIGRATIONS[2],
     SQLITE_MIGRATIONS[3],
+    SQLITE_MIGRATIONS[4],
     DialectMigration {
         step: &NEXT_EXPAND,
         sql: "ALTER TABLE device ADD COLUMN tag TEXT;",
@@ -60,8 +61,9 @@ fn sqlite_catalogue_matches_relational_schema_steps() {
             STEP_ENTITY_SEARCH.version,
             STEP_DEVICE_LAST_SEEN_INDEX.version,
             STEP_JOBS_AND_OUTBOX.version,
+            STEP_OPERATOR_KV.version,
         ],
-        [1, 2, 3, 4]
+        [1, 2, 3, 4, 5]
     );
 }
 
@@ -84,7 +86,7 @@ fn concurrent_opens_record_each_migration_once() {
         .iter()
         .map(|r| r.version)
         .collect();
-    assert_eq!(versions, [1, 2, 3, 4]);
+    assert_eq!(versions, [1, 2, 3, 4, 5]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -93,7 +95,7 @@ fn older_release_runs_on_expand_and_refuses_after_contract() {
     let path = temp_db("rollback");
     let (_, report) =
         SqliteRelationalStore::open_with(&path, NEXT_RELEASE, SchemaApply::Additive).unwrap();
-    assert_eq!(report.status.database_version, 5);
+    assert_eq!(report.status.database_version, 6);
     assert_eq!(report.status.pending.len(), 1);
 
     let old = SqliteRelationalStore::open(&path).unwrap();
@@ -105,7 +107,7 @@ fn older_release_runs_on_expand_and_refuses_after_contract() {
     SqliteRelationalStore::open_with(&path, NEXT_RELEASE, SchemaApply::Contract).unwrap();
     let err = SqliteRelationalStore::open(&path).unwrap_err();
     assert_eq!(err.code, CODE_MIGRATION_SCHEMA_TOO_NEW);
-    assert!(err.message.contains("knows up to 4"));
+    assert!(err.message.contains("knows up to 5"));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -122,7 +124,7 @@ fn failed_migration_rolls_back_schema_and_ledger() {
 
     let err = SqliteRelationalStore::open_with(&path, &broken, SchemaApply::Additive).unwrap_err();
     assert_eq!(err.code, crate::schema::CODE_REL_MIGRATION);
-    assert_eq!(original.schema_status().unwrap().database_version, 4);
+    assert_eq!(original.schema_status().unwrap().database_version, 5);
 
     let (_, retry) =
         SqliteRelationalStore::open_with(&path, NEXT_RELEASE, SchemaApply::Additive).unwrap();
@@ -141,7 +143,7 @@ fn inspect_file_leaves_a_missing_database_absent() {
     SqliteRelationalStore::open(&path).unwrap();
     let status = SqliteRelationalStore::inspect_file(&path).unwrap();
     assert!(status.pending.is_empty());
-    assert_eq!(status.database_version, 4);
+    assert_eq!(status.database_version, 5);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -278,7 +280,7 @@ fn inspect_file_respects_busy_timeout_during_transient_lock() {
     });
 
     let status = SqliteRelationalStore::inspect_file(&path).unwrap();
-    assert_eq!(status.database_version, 4);
+    assert_eq!(status.database_version, 5);
     assert!(status.pending.is_empty());
     locker_handle.join().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());

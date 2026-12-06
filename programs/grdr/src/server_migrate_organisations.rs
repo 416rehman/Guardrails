@@ -8,7 +8,7 @@ use std::path::Path;
 
 use grdr_crypto::sha256_hex;
 use grdr_model::CodedError;
-use grdr_ports::OrgId;
+use grdr_ports::{OperatorKvRepo, OrgId};
 use grdr_rel_postgres::PostgresOrganisationDirectory;
 
 use crate::server_migrate::copy::RowLedger;
@@ -17,8 +17,8 @@ use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT
 
 const PARITY_ITEM: &str = "organisation";
 
-/// The cluster's organisation directory.
-pub(super) trait DirectoryTarget: Send + Sync {
+/// The cluster's organisation directory and the operator realm beside it.
+pub(super) trait DirectoryTarget: OperatorKvRepo + Send + Sync {
     fn initial(&self) -> Result<Option<String>, CodedError>;
     fn record(&self, org: &OrgId) -> Result<Option<String>, CodedError>;
     fn bootstrap(&self, org: &OrgId, record: &str) -> Result<(), CodedError>;

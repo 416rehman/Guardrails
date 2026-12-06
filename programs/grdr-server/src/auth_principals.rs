@@ -93,7 +93,7 @@ pub(crate) fn resolve_operator_principal(
             principal_id: OPERATOR_ADMIN_ID.into(),
             tenant_id: crate::bff::OPERATOR_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:*".into(), "keys:read".into()],
+            scopes: vec!["operator:*".into()],
             confirmation: hdr_confirm,
         });
     }
@@ -103,7 +103,12 @@ pub(crate) fn resolve_operator_principal(
             principal_id: id.principal_id.clone(),
             tenant_id: id.tenant_id.clone(),
             plane: AuthPlane::Operator,
-            scopes: id.scopes.clone(),
+            scopes: id
+                .scopes
+                .iter()
+                .filter(|scope| scope.starts_with("operator:"))
+                .cloned()
+                .collect(),
             confirmation: parse_confirm_assertion(headers, id.assurance),
         })
 }

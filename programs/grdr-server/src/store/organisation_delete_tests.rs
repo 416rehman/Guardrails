@@ -393,7 +393,7 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
         fetched["organisation"]["state"],
         "ORGANISATION_STATE_DELETED"
     );
-    let audit = app.operator_plane.audit_snapshot().unwrap();
+    let audit = app.operator_plane.operator_audit_entries().unwrap();
     for kind in [
         "operator.organisation.deletion_requested",
         "operator.organisation.deletion_cancelled",

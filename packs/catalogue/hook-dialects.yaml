@@ -51,6 +51,32 @@ classification:
     - http
   mcp_substrings:
     - mcp
+fields:
+  tool_input:
+    root: [tool_input, toolInput, toolArgs, tool_args, arguments, args]
+  event:
+    root: [hook_event_name, hookEventName, event_name, eventName]
+  fallback_event:
+    root: [event]
+  tool:
+    root: [tool_name, toolName, tool]
+  session:
+    root: [session_id, sessionId]
+  command:
+    root: [command, cmd, CommandLine, command_line]
+    tool_input: [command, cmd, CommandLine, script, command_line]
+  file_path:
+    root: [file_path, filePath, path, TargetFile, target_file, AbsolutePath]
+    tool_input: [file_path, filePath, path, TargetFile, target_file, AbsolutePath, target]
+  url:
+    root: [url, uri, ServerUrl, Url]
+    tool_input: [url, uri, ServerUrl, Url]
+  cwd:
+    root: [cwd, working_directory]
+    tool_input: [cwd, working_directory]
+  prompt:
+    root: [prompt]
+    tool_input: [prompt]
 dialects:
   - id: claude-code
     agent_id: claude-code

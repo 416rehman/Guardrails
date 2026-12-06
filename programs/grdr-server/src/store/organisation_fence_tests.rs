@@ -44,7 +44,7 @@ fn schedule(app: &AppState, shred_after: Timestamp) {
 
 fn audit_kinds(app: &AppState) -> Vec<String> {
     app.operator_plane
-        .audit_snapshot()
+        .operator_audit_entries()
         .unwrap()
         .into_iter()
         .map(|entry| entry.kind)
@@ -171,6 +171,7 @@ async fn the_audit_chain_records_only_changes_that_happened() {
                 "operator.organisation.suspended",
                 |_| String::new()
             )
+            .await
             .is_err()
     );
     plane
@@ -181,6 +182,7 @@ async fn the_audit_chain_records_only_changes_that_happened() {
             "operator.organisation.resumed",
             |_| String::new(),
         )
+        .await
         .unwrap();
     assert!(
         plane
@@ -203,6 +205,7 @@ async fn the_audit_chain_records_only_changes_that_happened() {
             "operator.organisation.suspended",
             |_| String::new(),
         )
+        .await
         .unwrap();
     assert_eq!(
         audit_kinds(&app).last().map(String::as_str),
@@ -229,4 +232,44 @@ async fn a_deleting_organisation_keeps_publishing_its_signing_keys() {
         )
         .unwrap();
     assert!(federation.ensure_org_non_deleted().is_err());
+}
+
+/// The REST routes are nested under `/v1`, so admission must read the path the client sent:
+/// a suspended organisation still serves REST reads and refuses REST writes.
+#[tokio::test]
+async fn a_suspended_organisation_serves_rest_reads_only() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt as _;
+
+    let app = tenant();
+    app.organisation_directory
+        .change(app.org_id(), LifecycleChange::Suspend, "opr_a")
+        .unwrap();
+    let security = crate::auth::ServerSecurityConfig {
+        api_token: Some("console".into()),
+        ..Default::default()
+    };
+    let router = crate::routes::build_console_router_with_security(app, None, security);
+    let send = |method: &str, uri: &str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, "Bearer console")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", "fence-rest-write")
+            .body(Body::from(if method == "GET" { "" } else { "{}" }))
+            .unwrap()
+    };
+    let read = router
+        .clone()
+        .oneshot(send("GET", "/v1/gitops-binding"))
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+    let write = router
+        .oneshot(send("POST", "/v1/policy-changes"))
+        .await
+        .unwrap();
+    assert_eq!(write.status(), StatusCode::FORBIDDEN);
 }

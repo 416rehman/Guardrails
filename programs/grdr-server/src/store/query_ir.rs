@@ -57,7 +57,7 @@ impl AppState {
         let guard = self.inner.read().await;
         QueryScope {
             allow_content_grant,
-            identity_mode: guard.privacy.identity_mode,
+            identity_mode: guard.effective_privacy().identity_mode,
         }
     }
 
@@ -84,7 +84,7 @@ impl AppState {
         let guard = self.inner.read().await;
         let scope = QueryScope {
             allow_content_grant,
-            identity_mode: guard.privacy.identity_mode,
+            identity_mode: guard.effective_privacy().identity_mode,
         };
         let plan = plan_query(&req, &scope)?;
         let limit = usize::try_from(plan.effective_limit).unwrap_or(10);

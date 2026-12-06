@@ -15,6 +15,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use grdr_crypto::FipsStartupMode;
+use grdr_ports::operator_namespaces::SERVER_TLS_ROTATION;
 use grdr_proto::api::operator::{
     ApproveServerCertificateSwitchResponse, GetServerCertificateRotationResponse,
 };
@@ -601,10 +602,8 @@ async fn an_operator_with_step_up_can_switch_before_the_last_device_confirms() {
     assert!(
         server
             .state
-            .inner
-            .read()
-            .await
-            .audit
+            .operator_audit_entries()
+            .expect("operator audit")
             .iter()
             .all(|entry| entry.kind != "operator.server_certificate.switch_approved")
     );
@@ -620,13 +619,132 @@ async fn an_operator_with_step_up_can_switch_before_the_last_device_confirms() {
         "upper-case hex names the same key"
     );
     server.wait_until_served(&new.0).await;
-    let audit = server.state.inner.read().await.audit.clone();
+    let audit = server
+        .state
+        .operator_audit_entries()
+        .expect("operator audit");
     assert!(
         audit.iter().any(
             |entry| entry.kind == "operator.server_certificate.switch_approved"
                 && entry.target == new_pin
         ),
-        "the approval is audited"
+        "the approval is audited in the operator chain"
+    );
+    assert!(
+        server
+            .state
+            .inner
+            .read()
+            .await
+            .audit
+            .iter()
+            .all(|entry| !entry.kind.starts_with("operator.")),
+        "the approval never reaches the tenant audit log"
+    );
+}
+
+/// Reads the rotation over Connect GET, revalidating with `if_none_match` when given.
+async fn read_rotation(app: &Router, if_none_match: Option<&str>) -> (StatusCode, String) {
+    let mut request = Request::get(format!("{ROTATION_RPC}?encoding=json"))
+        .header(header::AUTHORIZATION, format!("Bearer {READER_TOKEN}"));
+    if let Some(tag) = if_none_match {
+        request = request.header(header::IF_NONE_MATCH, tag);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .and_then(|tag| tag.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    (response.status(), etag)
+}
+
+async fn approve_if_match(app: &Router, next_pin: &str, if_match: &str) -> (StatusCode, Value) {
+    let request = Request::post(APPROVE_RPC)
+        .header(header::AUTHORIZATION, format!("Bearer {OPERATOR_TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header("x-grdr-confirm", "confirmed")
+        .header(header::IF_MATCH, if_match)
+        .body(Body::from(json!({ "nextPin": next_pin }).to_string()))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
+    let ca = issuer("etag fleet CA");
+    let (old, new) = (server_leaf(&ca), server_leaf(&ca));
+    let (old_pin, new_pin) = (pin(&old), pin(&new));
+    let files = Files::new(&old);
+    let server = Replica::start(&ca, &files, memory()).await;
+    let laptop = server.enrol("rotation-etag").await;
+    server.check_in(&laptop, &[&old_pin]).await;
+    let operator = operator_router(&server.state);
+    files.stage(&new);
+    server.wait_until_staged(&new_pin).await;
+
+    let (status, before) = read_rotation(&operator, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!before.is_empty(), "the rotation read carries an ETag");
+    let (status, _) = read_rotation(&operator, Some(&before)).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+
+    let (status, body) = approve_if_match(&operator, &new_pin, "\"0000000000000000-v0\"").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a stale If-Match is refused: {body}"
+    );
+    assert!(
+        !server
+            .state
+            .server_certificate_rotation()
+            .expect("progress")
+            .switch_approved
+    );
+
+    let (status, body) = approve_if_match(&operator, &new_pin, &before).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, after) = read_rotation(&operator, Some(&before)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a cached read does not outlive the approval"
+    );
+    assert_ne!(after, before);
+    let (status, body) = approve_if_match(&operator, &new_pin, &before).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "the earlier ETag is stale: {body}"
+    );
+
+    let stored = |kv: &crate::store::kv::DurableKv| {
+        kv.get::<Value>(SERVER_TLS_ROTATION, "switch")
+            .expect("read switch")
+            .is_some()
+    };
+    assert!(
+        stored(&server.state.operator_plane.kv),
+        "the decision is operator state"
+    );
+    assert!(
+        !stored(&server.state.kv),
+        "the decision never reaches tenant_kv"
     );
 }
 

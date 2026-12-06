@@ -150,14 +150,19 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
             continue;
         }
         for svc in &file.services {
+            let served_subset = svc.name == "OperatorPlaneService";
             if file.package == "grdr.operator.v1alpha1"
                 && !matches!(svc.name.as_str(), "OperatorService" | "OrganisationService")
+                && !served_subset
             {
                 continue;
             }
             let svc_fqn = format!("{}.{}", file.package, svc.name);
             for method in &svc.methods {
                 let key = (svc_fqn.as_str(), method.name.as_str());
+                if served_subset && !rust_methods.contains_key(&key) {
+                    continue;
+                }
                 ensure(
                     proto_methods.insert((svc_fqn.clone(), method.name.clone())),
                     format!("duplicate proto method {}.{}", svc_fqn, method.name),

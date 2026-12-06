@@ -906,3 +906,54 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
     let issuer = fed.issuer_url().await;
     assert_eq!(meta_json["authorization_servers"], json!([issuer]));
 }
+
+#[tokio::test]
+async fn mcp_follows_the_organisation_lifecycle() {
+    use crate::store::organisation::LifecycleChange;
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, tokens, _fed) = mcp_app(state.clone()).await;
+    let token = &tokens["tok-mcp-full"];
+    let read = json!({ "name": "call_read_method", "arguments": { "method": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" } });
+    let propose = json!({
+        "name": "propose_policy_change",
+        "arguments": { "title": "While suspended", "pack": "default", "rules": [] }
+    });
+
+    state
+        .organisation_directory
+        .change(state.org_id(), LifecycleChange::Suspend, "opr_a")
+        .unwrap();
+    let (status, _, body) = mcp_rpc(&app, token, "tools/call", read.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["result"]["structuredContent"]["totalDevices"].is_number(),
+        "a suspended organisation still reads: {body}"
+    );
+    let (_, _, body) = mcp_rpc(&app, token, "tools/call", propose).await;
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("read-only"),
+        "a suspended organisation refuses proposals: {body}"
+    );
+
+    let past = Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    state
+        .organisation_directory
+        .change(
+            state.org_id(),
+            LifecycleChange::RequestDeletion { shred_after: past },
+            "opr_a",
+        )
+        .unwrap();
+    let (status, _, _) = mcp_rpc(&app, token, "tools/call", read).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "nothing is served past the write fence"
+    );
+}

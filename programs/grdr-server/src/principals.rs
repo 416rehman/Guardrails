@@ -45,7 +45,7 @@ struct PrincipalEntry {
     step_up_public_key: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PlaneName {
     Console,
@@ -115,11 +115,8 @@ pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {
                     | "operator:read"
                     | "operator:write"
                     | "operator:backup"
-                    | "keys:read"
-                    | "policy:read"
-                    | "policy:write"
-                    | "policy:propose"
-                    | "policy:approve"
+                    | "operator:audit:read"
+                    | "operator:step-up"
             ),
             AuthPlane::Device => false,
         }
@@ -248,7 +245,7 @@ mod tests {
 
     fn file(extra: &str) -> String {
         format!(
-            r#"{{"schema":"{SCHEMA}","principals":[{{"id":"op-1","tenant":"operator-realm","plane":"operator","scopes":["policy:write"],"token_sha256":"{DIGEST}"{extra}}}]}}"#
+            r#"{{"schema":"{SCHEMA}","principals":[{{"id":"op-1","tenant":"operator-realm","plane":"operator","scopes":["operator:write"],"token_sha256":"{DIGEST}"{extra}}}]}}"#
         )
     }
 
@@ -267,7 +264,7 @@ mod tests {
             .public_key_b64();
         let entry = |id: &str, digest: &str| {
             format!(
-                r#"{{"id":"{id}","tenant":"t","plane":"operator","scopes":["policy:write"],"token_sha256":"{digest}","step_up_public_key":"{key}"}}"#
+                r#"{{"id":"{id}","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"{digest}","step_up_public_key":"{key}"}}"#
             )
         };
         let other = DIGEST.replace('1', "2");
@@ -290,11 +287,43 @@ mod tests {
         assert!(parse_principals(&file(r#","token":"plain""#)).is_err());
         assert!(parse_principals(&file("").replace(DIGEST, "abc")).is_err());
         assert!(parse_principals(&file(r#","step_up_public_key":"not-a-key""#)).is_err());
-        let entry = r#"{"id":"op-1","tenant":"t","plane":"operator","scopes":["policy:write"],"token_sha256":"DIGEST"}"#
+        let entry = r#"{"id":"op-1","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"DIGEST"}"#
             .replace("DIGEST", DIGEST);
         let doubled = format!(r#"{{"schema":"{SCHEMA}","principals":[{entry},{entry}]}}"#);
         assert!(parse_principals(&doubled).is_err());
         assert!(parse_principals(&file("").replace(SCHEMA, "other")).is_err());
+        let bad_op_tenant = r#"{"id":"op-t","tenant":"org-1","plane":"operator","scopes":["operator:read"],"token_sha256":"DIGEST"}"#
+            .replace("DIGEST", DIGEST);
+        assert!(
+            parse_principals(&format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{bad_op_tenant}]}}"#
+            ))
+            .is_err()
+        );
+        let bad_console_tenant = r#"{"id":"c-t","tenant":"operator-realm","plane":"console","scopes":["overview:read"],"token_sha256":"DIGEST"}"#
+            .replace("DIGEST", DIGEST);
+        assert!(
+            parse_principals(&format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{bad_console_tenant}]}}"#
+            ))
+            .is_err()
+        );
+        let cross_op = r#"{"id":"op-x","tenant":"operator-realm","plane":"operator","scopes":["policy:write"],"token_sha256":"DIGEST"}"#
+            .replace("DIGEST", DIGEST);
+        assert!(
+            parse_principals(&format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{cross_op}]}}"#
+            ))
+            .is_err()
+        );
+        let cross_console = r#"{"id":"c-x","tenant":"org-1","plane":"console","scopes":["operator:write"],"token_sha256":"DIGEST"}"#
+            .replace("DIGEST", DIGEST);
+        assert!(
+            parse_principals(&format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{cross_console}]}}"#
+            ))
+            .is_err()
+        );
     }
 
     #[test]

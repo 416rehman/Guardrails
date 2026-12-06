@@ -78,7 +78,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
                 principal_id: principal.into(),
                 tenant_id: "operator-realm".into(),
                 plane: AuthPlane::Operator,
-                scopes: vec!["policy:read".into(), "policy:write".into()],
+                scopes: vec!["operator:read".into(), "operator:write".into()],
                 assurance,
             },
         );
@@ -493,8 +493,48 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
     .await;
     assert_eq!(st_b, StatusCode::OK);
 
-    let (st_b2, _) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
-    assert_eq!(st_b2, StatusCode::FORBIDDEN);
+    let (st_other, _) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
+    assert_eq!(st_other, StatusCode::FORBIDDEN);
+    let (st_b2, b2) = send_req(
+        &app,
+        "GET",
+        "/v1/gitops-binding",
+        "human-normal",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_b2, StatusCode::OK);
+    assert_eq!(b2["binding"]["source"], "git");
+    for operator_field in [
+        "lockedBy",
+        "editAnywayApprovers",
+        "signers",
+        "repoUrl",
+        "branch",
+        "path",
+        "commit",
+    ] {
+        assert!(
+            b2["binding"].get(operator_field).is_none(),
+            "console GET /v1/gitops-binding leaked operator field `{operator_field}`"
+        );
+    }
+    let (st_op_bind, op_bind) = send_req(
+        &op_app,
+        "GET",
+        "/v1/operator/gitops-binding",
+        "op-alice",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_op_bind, StatusCode::OK);
+    assert_eq!(op_bind["binding"]["lockedBy"], "op-alice");
+    assert_eq!(
+        op_bind["binding"]["repoUrl"],
+        "https://git.example/security-policy"
+    );
 
     // Org-1 PolicyChange cannot bypass GITOPS_LOCKED via :apply, and org-2 cannot access it.
     let (_, c1) = send_req(

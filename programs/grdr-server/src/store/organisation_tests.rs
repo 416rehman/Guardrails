@@ -867,7 +867,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         );
         multi
             .operator_plane
-            .register_deployment_keys(&second.id, vec![kp2_info.clone()])
+            .register_deployment_keys(&second.id, std::slice::from_ref(&kp2_info))
             .unwrap();
         let (st, multi_list_raw) = post(
             &multi_op,
@@ -960,12 +960,12 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
     let drill: RunBackupDrillResponse = serde_json::from_value(drill_raw).unwrap();
     assert!(drill.drill.is_some());
 
-    // Operator sqlite must never hold tenant canary content.
-    let op_bytes = std::fs::read(dir.join("operator.sqlite3")).unwrap();
+    // The operator store beside the directory must never hold tenant canary content.
+    let op_bytes = std::fs::read(dir.join("organisation.sqlite3")).unwrap();
     let op_text = String::from_utf8_lossy(&op_bytes);
     assert!(
         !op_text.contains("SECRET_TENANT_CANARY"),
-        "operator.sqlite3 must never serialize tenant StoreData"
+        "operator_kv must never serialize tenant StoreData"
     );
 
     // Tenant audit log must have ZERO operator.* entries.
@@ -1018,10 +1018,7 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         "a deletion inside its cancel window keeps the organisation's deployment key"
     );
 
-    let op_audit = app.operator_plane.audit_snapshot().unwrap();
-    assert!(super::operator_state::verify_operator_audit_chain(
-        &op_audit
-    ));
+    let op_audit = app.operator_plane.operator_audit_entries().unwrap();
     for kind in [
         "operator.config.staged",
         "operator.drill.backup",
@@ -1029,10 +1026,8 @@ async fn operator_plane_isolates_tenant_store_audits_chain_and_lists_all_org_key
         "operator.organisation.deletion_requested",
     ] {
         assert!(
-            op_audit
-                .iter()
-                .any(|e| e.kind == kind && e.realm == "operator"),
-            "missing hash-chained operator audit entry `{kind}`"
+            op_audit.iter().any(|e| e.kind == kind),
+            "missing signed operator audit entry `{kind}`"
         );
     }
 

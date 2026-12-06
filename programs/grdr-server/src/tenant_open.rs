@@ -176,10 +176,10 @@ impl TenantListener {
         }
         security
             .principal_tokens
-            .retain(|_, p| p.plane == AuthPlane::Operator || p.tenant_id == id.as_str());
+            .retain(|_, p| p.plane == AuthPlane::Console && p.tenant_id == id.as_str());
         security
             .principal_token_hashes
-            .retain(|_, p| p.plane == AuthPlane::Operator || p.tenant_id == id.as_str());
+            .retain(|_, p| p.plane == AuthPlane::Console && p.tenant_id == id.as_str());
         let router =
             build_console_router_with_federation(app, self.web_dir.clone(), security, federation);
         self.others.lock().await.insert(id, router.clone());

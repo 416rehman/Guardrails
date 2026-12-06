@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::CodedError;
-use grdr_ports::OrgId;
+use grdr_ports::{OperatorKvRepo, OrgId};
 
 use crate::config::{CODE_PG_RLS, PostgresConfig};
 use crate::store::PostgresRelationalStore;
@@ -53,7 +53,7 @@ const TENANT_SCOPE: &str = "EXISTS (
     SELECT FROM pg_catalog.pg_class AS dir CROSS JOIN reachable_roles AS role
     WHERE (dir.relnamespace = to_regnamespace(current_schema()) OR pg_table_is_visible(dir.oid))
       AND dir.relkind = 'r'
-      AND dir.relname = 'organisation'
+      AND dir.relname IN ('organisation', 'operator_kv')
       AND (
           has_any_column_privilege(role.oid, dir.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
           OR has_table_privilege(role.oid, dir.oid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
@@ -135,6 +135,41 @@ impl PostgresOrganisationDirectory {
             .flatten()
             .filter_map(|row| row.into_iter().next().flatten())
             .collect())
+    }
+}
+
+/// The operator realm's records, read and written only through the operator role.
+impl OperatorKvRepo for PostgresOrganisationDirectory {
+    fn put_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), CodedError> {
+        self.0.put_operator_kv(namespace, key, value_json)
+    }
+
+    fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        self.0
+            .put_operator_kv_if_unchanged(namespace, key, expected, value_json)
+    }
+
+    fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
+        self.0.get_operator_kv(namespace, key)
+    }
+
+    fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
+        self.0.list_operator_kv(namespace)
+    }
+
+    fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.0.delete_operator_kv(namespace, key)
     }
 }
 

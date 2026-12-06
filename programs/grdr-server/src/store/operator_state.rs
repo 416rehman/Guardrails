@@ -1,25 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Isolated BIOS state for the Operator Plane (`opr_`, `grdr.operator.v1alpha1`).
+//! State of the Operator Plane (`opr_`, `grdr.operator.v1alpha1`): governance, the signed audit
+//! ledger and deployment keys in `operator_kv`, which sits beside the organisation directory and
+//! is reached only through the operator's own store.
 //!
-//! Never holds a reference to tenant `StoreData`, tenant `EmbeddedStorage`, or tenant `DurableKv`.
+//! Never holds tenant `StoreData`, a tenant store or tenant `DurableKv`. Tenant work an
+//! organisation's deletion needs runs behind [`TenantPort`], which reports hold ids only.
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
-use grdr_model::error::{CODE_NOT_FOUND, CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_model::error::CODE_STORE_IO;
 use grdr_model::proto_conv::server_health_to_proto;
-use grdr_model::{CodedError, IdentityMode, TrustedKeyInfo};
+use grdr_model::{CodedError, TrustedKeyInfo};
 use grdr_ports::OrgId;
+use grdr_ports::operator_namespaces::OPERATOR_DEPLOYMENT_KEYS;
 use grdr_proto::api::overview::GetHealthResponse;
 use grdr_proto::common::{CollectionKind, RevisionMeta};
 use grdr_schema::limits::LimitsConfig;
@@ -28,158 +31,56 @@ use crate::aip::revision::RevisionTable;
 use crate::auth::AuthContext;
 use crate::rpc::RpcState;
 
-pub(crate) use super::operator_audit::{
-    OperatorAuditEntry, append_operator_audit, verify_operator_audit_chain,
-};
-
-use super::kv::{DurableKv, Expect, KvError, ProcessMap};
+use super::StorageBackend;
+use super::kv::{DurableKv, Expect, KvError};
+use super::operator_ceiling::{CeilingCell, OperatorCeiling};
+use super::operator_realm::OperatorRealmStore;
 use super::organisation::{OrganisationDirectory, OrganisationState};
-use super::persistence::EmbeddedStorage;
-use super::surfaces_types::{
-    ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState, OperatorRevisionRecord,
-};
-use super::{AppState, LiveStreamTicket, StorageBackend, StoreData};
 
-const NS_OPERATOR_BIOS: &str = "operator.bios";
-const KEY_OPERATOR_STATE: &str = "state";
 const OPERATOR_COOKIE_REALM: &str = "bff.operator.v1";
 
-pub(crate) trait TenantPurgeControl: Send + Sync {
-    fn release_and_clear<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+pub(crate) type PortFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, CodedError>> + Send + 'a>>;
 
-    fn evict_cache_if_primary<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
-
-    /// Legal holds of an organisation whose records live only in this process's memory.
-    fn legal_holds<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> Pin<Box<dyn Future<Output = Vec<grdr_comply::Hold>> + Send + 'a>>;
+/// What the tenant plane did when asked to shred an organisation's data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShredOutcome {
+    /// Credentials, key material and rows are gone. Relational rows are deleted, not
+    /// crypto-shredded (#143): they stay in backups and WAL until those expire.
+    RowsDeleted,
+    /// Another replica serves the organisation's event store and shreds it there.
+    ServedElsewhere,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct OperatorPlaneData {
-    pub governance: OperatorGovernanceState,
-    #[serde(default)]
-    pub audit: Vec<OperatorAuditEntry>,
-    #[serde(default)]
-    pub active_deployment_keys: BTreeMap<OrgId, Vec<TrustedKeyInfo>>,
+/// The narrow tenant-plane port the operator needs to delete an organisation. It reports hold
+/// ids and outcomes, never tenant content, and the tenant plane does the work with its own role.
+pub(crate) trait TenantPort: Send + Sync {
+    /// Ids of the legal holds that pin the organisation's data.
+    fn hold_ids<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, Vec<String>>;
+
+    /// Stops serving the organisation, destroys its credentials and key, and deletes its rows,
+    /// files and blobs. Refuses while a hold pins it.
+    fn shred<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ShredOutcome>;
+
+    /// Drops what this replica still holds for an organisation that is already deleted.
+    fn forget<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ()>;
 }
 
 #[derive(Clone)]
 pub struct OperatorPlaneState {
     pub(crate) organisation_directory: Arc<OrganisationDirectory>,
     pub(crate) kv: DurableKv,
-    pub(crate) inner: Arc<RwLock<OperatorPlaneData>>,
+    pub(crate) realm: Arc<OperatorRealmStore>,
+    pub(crate) ceiling: CeilingCell,
     pub(crate) revisions: Arc<RevisionTable>,
     pub(crate) cookie_key: AeadKey,
     pub(crate) limits: Arc<LimitsConfig>,
     pub(crate) backend: StorageBackend,
-    pub(crate) primary_org_id: OrgId,
-    pub(crate) boot_ca_pem: Option<String>,
-    pub(crate) boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
-    pub(crate) purge_control: Arc<Mutex<Option<Arc<dyn TenantPurgeControl>>>>,
+    /// Names this process in deployment-wide claims, such as an organisation's shred.
+    pub(crate) replica_id: String,
+    pub(crate) tenant_port: Arc<Mutex<Option<Arc<dyn TenantPort>>>>,
     pub(crate) delete_locks: Arc<Mutex<BTreeMap<OrgId, Arc<tokio::sync::Mutex<()>>>>>,
     pub(crate) org_lifecycle_tx: broadcast::Sender<OrgId>,
-}
-
-struct AppTenantPurgeControl {
-    primary_org: OrgId,
-    inner: Weak<tokio::sync::RwLock<StoreData>>,
-    live_tickets: Weak<Mutex<BTreeMap<String, LiveStreamTicket>>>,
-    tenant_routers: Weak<tokio::sync::Mutex<BTreeMap<OrgId, axum::Router>>>,
-    primary_storage: Option<Weak<EmbeddedStorage>>,
-    active_storages: Weak<Mutex<BTreeMap<OrgId, Weak<EmbeddedStorage>>>>,
-    process_kv: Option<Weak<Mutex<ProcessMap>>>,
-}
-
-impl AppTenantPurgeControl {
-    fn from_app(app: &AppState) -> Self {
-        Self {
-            primary_org: app.org_id().clone(),
-            inner: Arc::downgrade(&app.inner),
-            live_tickets: Arc::downgrade(&app.live_tickets),
-            tenant_routers: Arc::downgrade(&app.tenant_routers),
-            primary_storage: app.storage.as_ref().map(Arc::downgrade),
-            active_storages: Arc::downgrade(&app.active_storages),
-            process_kv: app.kv.process_map_weak(),
-        }
-    }
-}
-
-impl TenantPurgeControl for AppTenantPurgeControl {
-    fn release_and_clear<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            if let Some(routers) = self.tenant_routers.upgrade() {
-                let evicted = routers.lock().await.remove(org);
-                drop(evicted);
-            }
-            if org == &self.primary_org
-                && let Some(storage) = self.primary_storage.as_ref().and_then(Weak::upgrade)
-            {
-                storage.retire_key();
-            }
-            if let Some(active) = self.active_storages.upgrade()
-                && let Ok(mut guard) = active.lock()
-                && let Some(weak) = guard.remove(org)
-                && let Some(store) = weak.upgrade()
-            {
-                store.retire_key();
-            }
-        })
-    }
-
-    fn evict_cache_if_primary<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            if org == &self.primary_org {
-                if let Some(inner) = self.inner.upgrade() {
-                    *inner.write().await = StoreData::default();
-                }
-                if let Some(tickets) = self.live_tickets.upgrade()
-                    && let Ok(mut guard) = tickets.lock()
-                {
-                    guard.clear();
-                }
-                if let Some(map) = self.process_kv.as_ref().and_then(Weak::upgrade)
-                    && let Ok(mut guard) = map.lock()
-                {
-                    guard.clear();
-                }
-            }
-        })
-    }
-
-    fn legal_holds<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> Pin<Box<dyn Future<Output = Vec<grdr_comply::Hold>> + Send + 'a>> {
-        Box::pin(async move {
-            if org != &self.primary_org {
-                return Vec::new();
-            }
-            let Some(inner) = self.inner.upgrade() else {
-                return Vec::new();
-            };
-            let guard = inner.read().await;
-            guard
-                .surfaces
-                .compliance
-                .as_ref()
-                .map(|c| c.legal_holds.clone())
-                .unwrap_or_default()
-        })
-    }
 }
 
 impl RpcState for OperatorPlaneState {
@@ -192,94 +93,69 @@ impl OperatorPlaneState {
     pub(crate) fn open(
         backend: &StorageBackend,
         organisation_directory: Arc<OrganisationDirectory>,
-        primary_org_id: OrgId,
         limits: Arc<LimitsConfig>,
-        boot_ca_pem: Option<&str>,
-        boot_bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
-        let state_dir = match backend {
-            StorageBackend::Disk(dir) => Some(dir.as_path()),
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
-            StorageBackend::Memory => None,
-        };
-        let kv = match state_dir {
-            Some(dir) => DurableKv::new_sqlite_file(
-                &dir.join(grdr_server_config::state_layout::OPERATOR_STATE_FILE),
-            )?,
-            None => DurableKv::new(None)?,
-        };
-        let operator_key = match state_dir {
+        let state_dir = state_dir(backend);
+        let operator_key = match &state_dir {
             Some(dir) => load_or_create_keypair(
                 &dir.join(grdr_server_config::state_layout::OPERATOR_KEY_FILE),
             )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing isolated operator keypair: {e}"),
-                    "Check permissions on the server state directory.",
-                )
-            })?,
-            None => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral operator keypair: {e}"),
-                    "Check OS entropy source.",
-                )
-            })?,
+            .map_err(|e| key_error(format!("Failed loading the operator keypair: {e}")))?,
+            None => SigningKeypair::generate()
+                .map_err(|e| key_error(format!("Failed generating the operator keypair: {e}")))?,
         };
-        let cookie_key = operator_key.derive_aead_key(OPERATOR_COOKIE_REALM);
-        let stored = kv
-            .get::<OperatorPlaneData>(NS_OPERATOR_BIOS, KEY_OPERATOR_STATE)
-            .map_err(kv_to_coded)?;
-        let data = match stored {
-            Some(entry) => {
-                if !verify_operator_audit_chain(&entry.value.audit) {
-                    return Err(CodedError::new(
-                        CODE_STORE_CORRUPT,
-                        "Operator audit hash chain verification failed.",
-                        "Inspect operator.sqlite3 for tampering before restarting.",
-                    ));
-                }
-                entry.value
-            }
-            None => {
-                let initial = default_operator_data(Timestamp::now());
-                kv.put(NS_OPERATOR_BIOS, KEY_OPERATOR_STATE, Expect::Any, &initial)
-                    .map_err(kv_to_coded)?;
-                initial
-            }
-        };
+        let jobs = Arc::new(match &state_dir {
+            Some(dir) => grdr_jobs::SqliteJobJournal::open(
+                &dir.join(grdr_server_config::state_layout::OPERATOR_JOBS_FILE),
+            )?,
+            None => grdr_jobs::SqliteJobJournal::open_in_memory()?,
+        });
+        let kv = DurableKv::new_operator(organisation_directory.clone(), jobs);
+        let realm = Arc::new(OperatorRealmStore::load_or_init(
+            &kv,
+            &operator_key,
+            limits.server.operator.max_audit_entries,
+        )?);
+        let (_, governance) = realm.snapshot_governance(&kv)?;
         Ok(Self {
             organisation_directory,
             kv,
-            inner: Arc::new(RwLock::new(data)),
+            realm,
+            ceiling: CeilingCell::new(OperatorCeiling::from_snapshot(&governance.current)),
             revisions: Arc::new(RevisionTable::new()),
-            cookie_key,
+            cookie_key: operator_key.derive_aead_key(OPERATOR_COOKIE_REALM),
             limits,
             backend: backend.clone(),
-            primary_org_id,
-            boot_ca_pem: boot_ca_pem.map(ToString::to_string),
-            boot_bus_credentials: boot_bus_credentials
-                .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
-            purge_control: Arc::new(Mutex::new(None)),
+            replica_id: format!("grdr-server/{}", uuid::Uuid::new_v4()),
+            tenant_port: Arc::new(Mutex::new(None)),
             delete_locks: Arc::new(Mutex::new(BTreeMap::new())),
             org_lifecycle_tx: broadcast::channel(64).0,
         })
     }
 
-    pub(crate) fn attach_purge_control(&self, app: &AppState) {
-        if let Ok(mut guard) = self.purge_control.lock() {
-            *guard = Some(Arc::new(AppTenantPurgeControl::from_app(app)));
+    pub(crate) fn attach_tenant_port(&self, port: Arc<dyn TenantPort>) {
+        if let Ok(mut guard) = self.tenant_port.lock() {
+            *guard = Some(port);
         }
     }
 
-    pub(crate) fn org_id(&self) -> &OrgId {
-        &self.primary_org_id
+    pub(crate) fn tenant_port(&self) -> Result<Arc<dyn TenantPort>, CodedError> {
+        self.tenant_port
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .ok_or_else(|| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    "The tenant plane is not ready to delete organisations.",
+                    "Retry once the server has finished starting.",
+                )
+            })
     }
 
-    pub(crate) fn bump_revision(&self, collection: CollectionKind) -> u64 {
-        self.revisions.bump(collection)
+    /// The deployment-wide ceiling every organisation's effective settings are narrowed by.
+    pub(crate) fn ceiling(&self) -> OperatorCeiling {
+        self.ceiling.get()
     }
 
     pub(crate) fn revision_for(
@@ -301,95 +177,40 @@ impl OperatorPlaneState {
         }
     }
 
-    pub(crate) fn persist_data(&self, data: &OperatorPlaneData) -> Result<(), CodedError> {
-        self.kv
-            .put(NS_OPERATOR_BIOS, KEY_OPERATOR_STATE, Expect::Any, data)
-            .map(|_| ())
-            .map_err(kv_to_coded)
-    }
-
-    pub(crate) fn read_data(&self) -> Result<RwLockReadGuard<'_, OperatorPlaneData>, CodedError> {
-        self.inner.read().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Operator BIOS state lock poisoned.",
-                "Restart the server.",
-            )
-        })
-    }
-
-    pub(crate) fn write_data(&self) -> Result<RwLockWriteGuard<'_, OperatorPlaneData>, CodedError> {
-        self.inner.write().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Operator BIOS state lock poisoned.",
-                "Restart the server.",
-            )
-        })
-    }
-
     pub(crate) fn register_deployment_keys(
         &self,
         org: &OrgId,
-        keys: Vec<TrustedKeyInfo>,
+        keys: &[TrustedKeyInfo],
     ) -> Result<(), CodedError> {
-        let mut guard = self.write_data()?;
-        guard.active_deployment_keys.insert(org.clone(), keys);
-        self.persist_data(&guard)
+        self.kv
+            .put(OPERATOR_DEPLOYMENT_KEYS, org.as_str(), Expect::Any, &keys)
+            .map(|_| ())
+            .map_err(kv_error)
     }
 
     pub(crate) fn remove_deployment_keys(&self, org: &OrgId) -> Result<(), CodedError> {
-        let mut guard = self.write_data()?;
-        if guard.active_deployment_keys.remove(org).is_some() {
-            self.persist_data(&guard)?;
-        }
-        Ok(())
+        self.kv
+            .delete(OPERATOR_DEPLOYMENT_KEYS, org.as_str())
+            .map_err(kv_error)
     }
 
     pub(crate) fn list_deployment_keys(&self) -> Result<Vec<TrustedKeyInfo>, CodedError> {
-        let orgs = self.organisation_directory.list()?;
-        let guard = self.read_data()?;
         let mut keys = Vec::new();
-        for org in orgs {
+        for org in self.organisation_directory.list()? {
             if org.state == OrganisationState::Deleted {
                 continue;
             }
-            if let Some(org_keys) = guard.active_deployment_keys.get(&org.id) {
-                for key in org_keys {
-                    if !keys.contains(key) {
-                        keys.push(key.clone());
-                    }
+            let stored = self
+                .kv
+                .get::<Vec<TrustedKeyInfo>>(OPERATOR_DEPLOYMENT_KEYS, org.id.as_str())
+                .map_err(kv_error)?;
+            for key in stored.map(|entry| entry.value).unwrap_or_default() {
+                if !keys.contains(&key) {
+                    keys.push(key);
                 }
             }
         }
         Ok(keys)
-    }
-
-    pub(crate) fn record_org_audit(
-        &self,
-        kind: &str,
-        actor: &str,
-        target: &OrgId,
-        summary: String,
-    ) -> Result<(), CodedError> {
-        let mut guard = self.write_data()?;
-        let mut next = guard.clone();
-        append_operator_audit(
-            &mut next.audit,
-            kind,
-            actor,
-            target.as_str(),
-            summary,
-            Timestamp::now(),
-        );
-        self.persist_data(&next)?;
-        *guard = next;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn audit_snapshot(&self) -> Result<Vec<OperatorAuditEntry>, CodedError> {
-        Ok(self.read_data()?.audit.clone())
     }
 
     pub(crate) fn delete_lock_for(&self, org: &OrgId) -> Arc<tokio::sync::Mutex<()>> {
@@ -402,94 +223,47 @@ impl OperatorPlaneState {
         Arc::new(tokio::sync::Mutex::new(()))
     }
 
-    pub(crate) fn infrastructure_blob_dir(&self) -> Option<&Path> {
+    /// The object store root, checked for reachability without reading any organisation's data.
+    pub(crate) fn object_store_root(&self) -> Option<PathBuf> {
         match &self.backend {
-            StorageBackend::Disk(_) => None,
+            StorageBackend::Memory => None,
+            StorageBackend::Disk(dir) => {
+                Some(dir.join(grdr_server_config::state_layout::BLOBS_DIR))
+            }
             StorageBackend::Ha {
                 object_store_dir, ..
             }
             | StorageBackend::Distributed {
                 object_store_dir, ..
-            } => Some(object_store_dir.as_path()),
-            StorageBackend::Memory => None,
-        }
-    }
-
-    pub(crate) fn state_dir(&self) -> Option<&Path> {
-        match &self.backend {
-            StorageBackend::Disk(dir) => Some(dir.as_path()),
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
-            StorageBackend::Memory => None,
-        }
-    }
-
-    pub(crate) async fn require_purge_control(&self, org: &OrgId, release_only: bool) {
-        let ctrl = self.purge_control.lock().ok().and_then(|g| g.clone());
-        if let Some(ctrl) = ctrl {
-            if release_only {
-                ctrl.release_and_clear(org).await;
-            } else {
-                ctrl.evict_cache_if_primary(org).await;
-            }
+            } => Some(object_store_dir.clone()),
         }
     }
 }
 
-pub(crate) fn default_operator_data(now: Timestamp) -> OperatorPlaneData {
-    let baseline = OperatorConfigSnapshot {
-        revision_id: "cfg-rev-1".to_owned(),
-        version: 1,
-        capture_level: "metadata-only".to_owned(),
-        privacy_profile: profile_for_identity(IdentityMode::default()).to_owned(),
-        retention_preset: "default".to_owned(),
-        hot_days: 30,
-        activity_days: 184,
-        decision_days: 396,
-        audit_days: 396,
-        otlp_enabled: false,
-        release_channel: "stable".to_owned(),
-        summary: "Initial applied operator runtime profile".to_owned(),
-    };
-    OperatorPlaneData {
-        governance: OperatorGovernanceState {
-            current: baseline.clone(),
-            revisions: vec![OperatorRevisionRecord {
-                revision_id: "cfg-rev-1".to_owned(),
-                version: 1,
-                state: ConfigRevLifecycle::Applied,
-                author: "system".to_owned(),
-                summary: baseline.summary.clone(),
-                created_at: now.to_string(),
-                applied_at: Some(now.to_string()),
-                diff_lines: Vec::new(),
-                config: baseline,
-            }],
-            target_upgrade_version: "0.2.0".to_owned(),
-            targets: Vec::new(),
-            drills: Vec::new(),
-        },
-        audit: Vec::new(),
-        active_deployment_keys: BTreeMap::new(),
+fn state_dir(backend: &StorageBackend) -> Option<PathBuf> {
+    match backend {
+        StorageBackend::Disk(dir) => Some(dir.clone()),
+        StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
+            Some(state_dir.clone())
+        }
+        StorageBackend::Memory => None,
     }
 }
 
-fn profile_for_identity(mode: IdentityMode) -> &'static str {
-    match mode {
-        IdentityMode::Pseudonymous => "works-council",
-        IdentityMode::Named => "standard",
-    }
+fn key_error(message: String) -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        message,
+        "Check permissions on the server state directory and the OS entropy source.",
+    )
 }
 
-fn kv_to_coded(err: KvError) -> CodedError {
+fn kv_error(err: KvError) -> CodedError {
     match err {
         KvError::Storage(coded) => coded,
-        KvError::Mismatch { current } => CodedError::new(
-            CODE_NOT_FOUND,
-            format!(
-                "Operator BIOS state conflict (current version {:?}).",
-                current
-            ),
+        KvError::Mismatch { .. } => CodedError::new(
+            grdr_model::error::CODE_CONFLICT,
+            "The operator record changed while it was written.",
             "Retry the operator request.",
         ),
     }
