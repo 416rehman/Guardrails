@@ -40,6 +40,7 @@ pub struct HsmSettings {
     pub pin_file: PathBuf,
     pub key_label: String,
     pub max_versions: u32,
+    pub max_pin_bytes: usize,
 }
 
 pub struct HsmRoot {
@@ -182,7 +183,7 @@ impl HsmRoot {
             key_ref: String::new(),
             state: Mutex::new(State {
                 link: None,
-                pin: PinFile::new(settings.pin_file),
+                pin: PinFile::new(settings.pin_file, settings.max_pin_bytes),
             }),
         }
     }
@@ -252,14 +253,12 @@ impl HsmRoot {
     fn connect(&self, pins: &mut PinFile) -> Result<Link, KeyError> {
         let pin = pins.read()?;
         let ctx = Pkcs11::new(&self.module).map_err(|e| hsm_error("load", e))?;
-        let session = ctx
-            .initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
-            .map_err(|e| hsm_error("initialise", e))
-            .and_then(|()| find_slot(&ctx, &self.token_label))
-            .and_then(|slot| {
-                ctx.open_rw_session(slot)
-                    .map_err(|e| hsm_error("open a session", e))
-            });
+        ctx.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
+            .map_err(|e| hsm_error("initialise", e))?;
+        let session = find_slot(&ctx, &self.token_label).and_then(|slot| {
+            ctx.open_rw_session(slot)
+                .map_err(|e| hsm_error("open a session", e))
+        });
         let session = match session {
             Ok(session) => session,
             Err(e) => {

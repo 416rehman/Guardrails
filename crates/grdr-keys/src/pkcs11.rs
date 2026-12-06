@@ -130,11 +130,14 @@ impl KeyPort for Pkcs11Helper {
 /// One request and its reply, all within `request_timeout_ms` from the connect.
 #[cfg(unix)]
 fn exchange(endpoint: &Pkcs11Endpoint, request: &HelperRequest) -> Result<HelperReply, KeyError> {
+    use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
-    use crate::pkcs11_wire::{DeadlineStream, FrameError, read_frame, write_frame};
+    use crate::pkcs11_wire::{DeadlineStream, FrameError, encode_frame, read_frame};
 
+    let frame =
+        encode_frame(request, endpoint.max_frame_bytes).map_err(|e| request_frame_failure(&e))?;
     let timeout = Duration::from_millis(endpoint.request_timeout_ms.max(1));
     let stream = UnixStream::connect(&endpoint.socket).map_err(|e| {
         KeyError::unavailable(
@@ -149,7 +152,9 @@ fn exchange(endpoint: &Pkcs11Endpoint, request: &HelperRequest) -> Result<Helper
         .checked_add(timeout)
         .ok_or_else(|| frame_failure(&FrameError::Io(std::io::ErrorKind::InvalidInput.into())))?;
     let mut io = DeadlineStream::new(&stream, deadline);
-    write_frame(&mut io, request, endpoint.max_frame_bytes).map_err(|e| frame_failure(&e))?;
+    io.write_all(&frame)
+        .and_then(|()| io.flush())
+        .map_err(|e| frame_failure(&FrameError::Io(e)))?;
     read_frame(&mut io, endpoint.max_frame_bytes).map_err(|e| frame_failure(&e))
 }
 
@@ -159,6 +164,20 @@ fn exchange(_endpoint: &Pkcs11Endpoint, _request: &HelperRequest) -> Result<Help
         "The pkcs11 Keys back end needs a Unix socket to its helper.",
         "Run the server and the grdr-keys-pkcs11 helper on Linux.",
     ))
+}
+
+/// Local request encoding failures (oversized secret/aad or unserializable input) are
+/// permanent input errors rather than a missing helper.
+#[cfg(unix)]
+fn request_frame_failure(err: &crate::pkcs11_wire::FrameError) -> KeyError {
+    match err {
+        crate::pkcs11_wire::FrameError::TooLarge { .. }
+        | crate::pkcs11_wire::FrameError::Malformed => KeyError::invalid(
+            format!("The request for the PKCS#11 helper could not be framed: {err}."),
+            "Reduce the secret or binding size, or raise server.keys.kms_max_response_bytes.",
+        ),
+        crate::pkcs11_wire::FrameError::Io(_) => frame_failure(err),
+    }
 }
 
 /// A broken, slow or garbled exchange is transient: the helper may be restarting.

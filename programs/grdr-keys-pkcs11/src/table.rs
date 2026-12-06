@@ -27,16 +27,31 @@ const READ_ATTRIBUTES: &[AttributeType] = &[
     AttributeType::Id,
     AttributeType::KeyType,
     AttributeType::ValueLen,
+    AttributeType::Private,
     AttributeType::Sensitive,
     AttributeType::AlwaysSensitive,
     AttributeType::Extractable,
     AttributeType::NeverExtractable,
     AttributeType::Local,
+    AttributeType::Modifiable,
     AttributeType::Encrypt,
     AttributeType::Decrypt,
+    AttributeType::Wrap,
+    AttributeType::Unwrap,
 ];
-/// The facts `is_safe` requires; `READ_ATTRIBUTES` without the ID.
-const REQUIRED_FACTS: usize = 9;
+const ALL_SAFETY_FACTS: u32 = SafetyFact::KeyType.mask()
+    | SafetyFact::ValueLen.mask()
+    | SafetyFact::Private.mask()
+    | SafetyFact::Sensitive.mask()
+    | SafetyFact::AlwaysSensitive.mask()
+    | SafetyFact::Extractable.mask()
+    | SafetyFact::NeverExtractable.mask()
+    | SafetyFact::Local.mask()
+    | SafetyFact::Modifiable.mask()
+    | SafetyFact::Encrypt.mask()
+    | SafetyFact::Decrypt.mask()
+    | SafetyFact::Wrap.mask()
+    | SafetyFact::Unwrap.mask();
 
 /// One root key's identity: its version and the random part of its `CKA_ID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,6 +65,23 @@ pub struct KeyTable {
     /// Every key handle under the label, sorted, to notice keys another helper added.
     handles: Vec<ObjectHandle>,
     keys: BTreeMap<KeyId, ObjectHandle>,
+}
+
+#[derive(Clone, Copy)]
+enum SafetyFact {
+    KeyType,
+    ValueLen,
+    Private,
+    Sensitive,
+    AlwaysSensitive,
+    Extractable,
+    NeverExtractable,
+    Local,
+    Modifiable,
+    Encrypt,
+    Decrypt,
+    Wrap,
+    Unwrap,
 }
 
 impl KeyId {
@@ -73,16 +105,6 @@ impl KeyTable {
     /// Reads every key under `label` and checks each is a safe root key version.
     pub fn load(s: &Session, label: &str, max_versions: u32) -> Result<Self, KeyError> {
         let handles = find_all(s, label)?;
-        if u32::try_from(handles.len()).unwrap_or(u32::MAX) > max_versions {
-            return Err(KeyError::invalid(
-                format!(
-                    "The token holds {} keys labelled `{label}`, more than \
-                     server.keys.max_root_key_versions.",
-                    handles.len()
-                ),
-                "Remove keys that are not root key versions, or raise the limit.",
-            ));
-        }
         let mut keys = BTreeMap::new();
         for handle in &handles {
             let attrs = s
@@ -102,8 +124,8 @@ impl KeyTable {
             if !is_safe(&attrs) {
                 return Err(unsafe_token(&format!(
                     "holds root key version {} that is not an AES-256 key generated inside \
-                     the HSM, always sensitive, never extractable and allowed to encrypt and \
-                     decrypt",
+                     the HSM, private, always sensitive, never extractable, non-modifiable and \
+                     limited to encrypt and decrypt",
                     id.version
                 )));
             }
@@ -116,6 +138,16 @@ impl KeyTable {
                     "Remove the copy that the helper did not generate.",
                 ));
             }
+        }
+        let version_count = versions(&keys);
+        if u32::try_from(version_count).unwrap_or(u32::MAX) > max_versions {
+            return Err(KeyError::invalid(
+                format!(
+                    "The token holds {version_count} root key versions labelled `{label}`, more \
+                     than server.keys.max_root_key_versions.",
+                ),
+                "Remove keys that are not root key versions, or raise the limit.",
+            ));
         }
         Ok(Self {
             handles: sorted(&handles),
@@ -151,11 +183,45 @@ impl KeyTable {
     }
 }
 
+impl SafetyFact {
+    const fn mask(self) -> u32 {
+        match self {
+            Self::KeyType => 1 << 0,
+            Self::ValueLen => 1 << 1,
+            Self::Private => 1 << 2,
+            Self::Sensitive => 1 << 3,
+            Self::AlwaysSensitive => 1 << 4,
+            Self::Extractable => 1 << 5,
+            Self::NeverExtractable => 1 << 6,
+            Self::Local => 1 << 7,
+            Self::Modifiable => 1 << 8,
+            Self::Encrypt => 1 << 9,
+            Self::Decrypt => 1 << 10,
+            Self::Wrap => 1 << 11,
+            Self::Unwrap => 1 << 12,
+        }
+    }
+}
+
 /// Generates root key `version` inside the HSM under a fresh random ID.
 pub fn create_version(s: &Session, label: &str, version: u32) -> Result<KeyId, KeyError> {
-    let mut nonce = [0u8; NONCE_BYTES];
-    s.generate_random_slice(&mut nonce)
+    let nonce_len = u32::try_from(NONCE_BYTES)
+        .map_err(|e| hsm_error("size a key ID", cryptoki::error::Error::TryFromInt(e)))?;
+    let raw_nonce = s
+        .generate_random_vec(nonce_len)
         .map_err(|e| hsm_error("generate a key ID", e))?;
+    let nonce: [u8; NONCE_BYTES] = raw_nonce.try_into().map_err(|_| {
+        KeyError::unavailable(
+            "The HSM returned a key ID nonce of the wrong length.",
+            "Check that the PKCS#11 token RNG is working.",
+        )
+    })?;
+    if nonce.iter().all(|&b| b == 0) {
+        return Err(KeyError::unavailable(
+            "The HSM returned an all-zero key ID nonce.",
+            "Check that the PKCS#11 token RNG is working.",
+        ));
+    }
     let id = KeyId { version, nonce };
     let len = Ulong::try_from(KEY_BYTES).map_err(|e| hsm_error("size a key", e))?;
     let template = vec![
@@ -216,9 +282,15 @@ fn first_of<T: Copy>(keys: &BTreeMap<KeyId, T>, version: u32) -> Option<(KeyId, 
 }
 
 fn versions<T>(keys: &BTreeMap<KeyId, T>) -> usize {
-    let mut all: Vec<u32> = keys.keys().map(|id| id.version).collect();
-    all.dedup();
-    all.len()
+    let mut count = 0usize;
+    let mut prev = None;
+    for id in keys.keys() {
+        if prev != Some(id.version) {
+            count = count.saturating_add(1);
+            prev = Some(id.version);
+        }
+    }
+    count
 }
 
 fn sorted(handles: &[ObjectHandle]) -> Vec<ObjectHandle> {
@@ -228,26 +300,42 @@ fn sorted(handles: &[ObjectHandle]) -> Vec<ObjectHandle> {
 }
 
 /// An AES-256 key that was generated inside the HSM and has never been sensitive-off or
-/// extractable, so nobody can know its value, and that may encrypt and decrypt. A key
-/// imported with `C_CreateObject` or `C_UnwrapKey` is not `CKA_LOCAL`, and one that was
-/// ever extractable is not `CKA_NEVER_EXTRACTABLE`. A fact the token does not report fails.
+/// extractable, so nobody can know its value, and that is private, non-modifiable, and may
+/// only encrypt and decrypt. A key imported with `C_CreateObject` or `C_UnwrapKey` is not
+/// `CKA_LOCAL`, and one that was ever extractable is not `CKA_NEVER_EXTRACTABLE`. Any
+/// missing, duplicate or weaker attribute fails.
 fn is_safe(attrs: &[Attribute]) -> bool {
-    let satisfied = attrs
-        .iter()
-        .filter(|attr| match attr {
-            Attribute::KeyType(t) => *t == KeyType::AES,
-            Attribute::ValueLen(len) => usize::from(*len) == KEY_BYTES,
-            Attribute::Sensitive(v)
-            | Attribute::AlwaysSensitive(v)
-            | Attribute::NeverExtractable(v)
-            | Attribute::Local(v)
-            | Attribute::Encrypt(v)
-            | Attribute::Decrypt(v) => *v,
-            Attribute::Extractable(v) => !*v,
-            _ => false,
-        })
-        .count();
-    satisfied == REQUIRED_FACTS
+    let mut valid_mask: u32 = 0;
+    for attr in attrs {
+        let Some((fact, ok)) = classify_safety_attribute(attr) else {
+            continue;
+        };
+        let bit = fact.mask();
+        if !ok || (valid_mask & bit) != 0 {
+            return false;
+        }
+        valid_mask |= bit;
+    }
+    valid_mask == ALL_SAFETY_FACTS
+}
+
+fn classify_safety_attribute(attr: &Attribute) -> Option<(SafetyFact, bool)> {
+    match attr {
+        Attribute::KeyType(t) => Some((SafetyFact::KeyType, *t == KeyType::AES)),
+        Attribute::ValueLen(len) => Some((SafetyFact::ValueLen, usize::from(*len) == KEY_BYTES)),
+        Attribute::Private(v) => Some((SafetyFact::Private, *v)),
+        Attribute::Sensitive(v) => Some((SafetyFact::Sensitive, *v)),
+        Attribute::AlwaysSensitive(v) => Some((SafetyFact::AlwaysSensitive, *v)),
+        Attribute::Extractable(v) => Some((SafetyFact::Extractable, !*v)),
+        Attribute::NeverExtractable(v) => Some((SafetyFact::NeverExtractable, *v)),
+        Attribute::Local(v) => Some((SafetyFact::Local, *v)),
+        Attribute::Modifiable(v) => Some((SafetyFact::Modifiable, !*v)),
+        Attribute::Encrypt(v) => Some((SafetyFact::Encrypt, *v)),
+        Attribute::Decrypt(v) => Some((SafetyFact::Decrypt, *v)),
+        Attribute::Wrap(v) => Some((SafetyFact::Wrap, !*v)),
+        Attribute::Unwrap(v) => Some((SafetyFact::Unwrap, !*v)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -260,28 +348,40 @@ mod tests {
             Attribute::Id(vec![0; ID_BYTES]),
             Attribute::KeyType(KeyType::AES),
             Attribute::ValueLen(len),
+            Attribute::Private(true),
             Attribute::Sensitive(true),
             Attribute::AlwaysSensitive(true),
             Attribute::Extractable(false),
             Attribute::NeverExtractable(true),
             Attribute::Local(true),
+            Attribute::Modifiable(false),
             Attribute::Encrypt(true),
             Attribute::Decrypt(true),
+            Attribute::Wrap(false),
+            Attribute::Unwrap(false),
         ]
     }
 
     #[test]
     fn only_keys_generated_inside_and_never_exposed_are_safe() {
-        assert_eq!(REQUIRED_FACTS, READ_ATTRIBUTES.len() - 1);
+        assert_eq!(
+            usize::try_from(ALL_SAFETY_FACTS.count_ones()).unwrap(),
+            READ_ATTRIBUTES.len() - 1
+        );
         assert!(is_safe(&generated()));
         let short = Ulong::try_from(16usize).unwrap();
         for weaken in [
+            Attribute::Private(false),
             Attribute::Local(false),
             Attribute::AlwaysSensitive(false),
             Attribute::NeverExtractable(false),
             Attribute::Extractable(true),
             Attribute::Sensitive(false),
+            Attribute::Modifiable(true),
+            Attribute::Encrypt(false),
             Attribute::Decrypt(false),
+            Attribute::Wrap(true),
+            Attribute::Unwrap(true),
             Attribute::ValueLen(short),
             Attribute::KeyType(KeyType::DES3),
         ] {
@@ -302,6 +402,17 @@ mod tests {
             .filter(|a| !matches!(a, Attribute::Local(_)))
             .collect();
         assert!(!is_safe(&unreported));
+
+        let missing_private: Vec<Attribute> = generated()
+            .into_iter()
+            .filter(|a| !matches!(a, Attribute::Private(_)))
+            .collect();
+        assert!(!is_safe(&missing_private));
+
+        let mut spoofed_with_duplicate = missing_private;
+        spoofed_with_duplicate.push(Attribute::Local(true));
+        assert_eq!(spoofed_with_duplicate.len(), READ_ATTRIBUTES.len());
+        assert!(!is_safe(&spoofed_with_duplicate));
     }
 
     #[test]
@@ -330,5 +441,20 @@ mod tests {
         assert_eq!(first_of(&keys, 3), None);
         assert_eq!(versions(&keys), 2);
         assert_eq!(current(&BTreeMap::<KeyId, char>::new()), None);
+    }
+
+    #[test]
+    fn concurrent_keys_for_one_version_count_as_one_version() {
+        let id = |version, n| KeyId {
+            version,
+            nonce: [n; NONCE_BYTES],
+        };
+        let mut keys = BTreeMap::new();
+        for v in 1..=64 {
+            keys.insert(id(v, 1), v);
+        }
+        keys.insert(id(2, 2), 2);
+        assert_eq!(keys.len(), 65);
+        assert_eq!(versions(&keys), 64);
     }
 }

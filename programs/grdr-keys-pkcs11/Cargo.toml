@@ -20,6 +20,7 @@ grdr-keys = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }
+grdr-wire = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]

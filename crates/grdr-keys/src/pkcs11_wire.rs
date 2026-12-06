@@ -252,13 +252,12 @@ pub fn is_valid_key_ref(key_ref: &str) -> bool {
         && key_ref.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// Writes one frame. The body is measured first and then serialised into a buffer of exactly
-/// that size, so the secret it may carry is never copied by a growing buffer.
-pub fn write_frame<W: Write, T: Serialize>(
-    writer: &mut W,
+/// Encodes one frame into an exact-sized buffer, so the secret it may carry is never
+/// copied by a growing buffer.
+pub fn encode_frame<T: Serialize>(
     message: &T,
     max_bytes: usize,
-) -> Result<(), FrameError> {
+) -> Result<Zeroizing<Vec<u8>>, FrameError> {
     let mut count = ByteCount(0);
     serde_json::to_writer(&mut count, message).map_err(|_| FrameError::Malformed)?;
     let len = u32::try_from(count.0)
@@ -268,11 +267,28 @@ pub fn write_frame<W: Write, T: Serialize>(
             declared: u64::try_from(count.0).unwrap_or(u64::MAX),
             max: max_bytes,
         })?;
-    let mut body = FixedBuffer(Zeroizing::new(Vec::with_capacity(count.0)));
-    serde_json::to_writer(&mut body, message).map_err(|_| FrameError::Malformed)?;
+    let total = LEN_PREFIX_BYTES
+        .checked_add(count.0)
+        .ok_or(FrameError::TooLarge {
+            declared: u64::try_from(count.0).unwrap_or(u64::MAX),
+            max: max_bytes,
+        })?;
+    let mut frame = FixedBuffer(Zeroizing::new(Vec::with_capacity(total)));
+    frame.0.extend_from_slice(&len.to_be_bytes());
+    serde_json::to_writer(&mut frame, message).map_err(|_| FrameError::Malformed)?;
+    Ok(frame.0)
+}
+
+/// Writes one frame. The body is measured first and then serialised into a buffer of exactly
+/// that size, so the secret it may carry is never copied by a growing buffer.
+pub fn write_frame<W: Write, T: Serialize>(
+    writer: &mut W,
+    message: &T,
+    max_bytes: usize,
+) -> Result<(), FrameError> {
+    let frame = encode_frame(message, max_bytes)?;
     writer
-        .write_all(&len.to_be_bytes())
-        .and_then(|()| writer.write_all(&body.0))
+        .write_all(&frame)
         .and_then(|()| writer.flush())
         .map_err(FrameError::Io)
 }

@@ -4,10 +4,13 @@
 
 //! A fresh SoftHSM2 token per test and the helper process serving it.
 
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
@@ -25,6 +28,24 @@ const MAX_FRAME: usize = 65_536;
 const START_WAIT: Duration = Duration::from_secs(20);
 /// Version 1 followed by a 16-byte random part, in hex.
 const VERSION_1_ID: &str = "000000015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn short_private_base_dir() -> PathBuf {
+    for key in ["XDG_RUNTIME_DIR", "HOME"] {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = PathBuf::from(val);
+            if !candidate.as_os_str().is_empty()
+                && candidate.is_absolute()
+                && candidate.is_dir()
+                && candidate.to_string_lossy().len() <= 70
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
 
 pub struct Token {
     dir: PathBuf,
@@ -56,9 +77,14 @@ impl Token {
     /// when the module is not configured, so an ignored test run without SoftHSM2 fails loudly.
     pub fn empty(why: &str) -> Self {
         let module = PathBuf::from(std::env::var_os("GRDR_TEST_PKCS11_MODULE").expect(why));
-        let dir = std::env::temp_dir().join(format!("grdr-pkcs11-{}", uuid::Uuid::now_v7()));
+        let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = short_private_base_dir().join(format!("gp-{}-{seq}", std::process::id()));
         let tokens = dir.join("tokens");
-        std::fs::create_dir_all(&tokens).unwrap();
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&tokens)
+            .unwrap();
         let conf = dir.join("softhsm2.conf");
         std::fs::write(
             &conf,
@@ -87,7 +113,33 @@ impl Token {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.dir.join("pkcs11.sock")
+        self.socket_named("k.sock")
+    }
+
+    pub fn socket_named(&self, name: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        assert!(
+            path.to_string_lossy().len() < 100,
+            "test socket path exceeds 100 bytes: {}",
+            path.display()
+        );
+        path
+    }
+
+    pub fn run_setup(&self, mode: &str) {
+        let exe = std::env::current_exe().unwrap();
+        let out = Command::new(exe)
+            .args(["--ignored", "--exact", "softhsm_token_setup_child"])
+            .env("SOFTHSM2_CONF", &self.conf)
+            .env("GRDR_TEST_PKCS11_MODULE", &self.module)
+            .env("GRDR_TEST_SOFTHSM_SETUP", mode)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "setup `{mode}` failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     pub fn start(&self) -> RunningHelper {

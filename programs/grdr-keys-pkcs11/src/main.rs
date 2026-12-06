@@ -6,19 +6,6 @@
 //! the HSM vendor's PKCS#11 module in its own process and serves wrap, unwrap and rotate to
 //! the server over a local Unix socket, so the vendor library never runs inside the server.
 
-#[cfg(unix)]
-mod gcm;
-#[cfg(unix)]
-mod hsm;
-#[cfg(unix)]
-mod pin;
-#[cfg(unix)]
-mod rv;
-#[cfg(unix)]
-mod serve;
-#[cfg(unix)]
-mod table;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -71,7 +58,8 @@ struct ServeArgs {
     /// Unix socket the server connects to: the `socket` of the server's `pkcs11` Keys back end.
     #[arg(long, env = "GRDR_KEYS_PKCS11_SOCKET")]
     socket: PathBuf,
-    /// Further users allowed to connect, by uid; the helper's own user always may.
+    /// Further users allowed to connect, by uid (requires group access to the 0660 socket);
+    /// the helper's own user always may.
     #[arg(long, env = "GRDR_PKCS11_ALLOW_UIDS", value_delimiter = ',')]
     allow_uid: Vec<u32>,
 }
@@ -94,24 +82,24 @@ fn run(command: Command) -> Result<(), KeyError> {
     use grdr_peer_os::unix_peer::current_effective_ids;
     use grdr_schema::limits::load_embedded_limits;
 
-    use crate::hsm::{HsmRoot, HsmSettings};
-    use crate::serve::{ServeSettings, bind, serve};
+    use grdr_keys_pkcs11::hsm::{HsmRoot, HsmSettings};
+    use grdr_keys_pkcs11::serve::{ServeSettings, bind, serve};
 
-    let limits = load_embedded_limits()
-        .map_err(|e| {
-            KeyError::invalid(
-                format!("The built-in limits are unreadable: {e}."),
-                "Reinstall grdr-keys-pkcs11 from a release.",
-            )
-        })?
-        .server
-        .keys;
+    let all_limits = load_embedded_limits().map_err(|e| {
+        KeyError::invalid(
+            format!("The built-in limits are unreadable: {e}."),
+            "Reinstall grdr-keys-pkcs11 from a release.",
+        )
+    })?;
+    let limits = all_limits.server.keys;
+    let max_pin_bytes = usize::try_from(all_limits.airgap.max_key_file_bytes).unwrap_or(usize::MAX);
     let settings = |token: Token| HsmSettings {
         module: token.module,
         token_label: token.token_label,
         pin_file: token.pin_file,
         key_label: token.key_label,
         max_versions: limits.max_root_key_versions,
+        max_pin_bytes,
     };
     match command {
         Command::Init(token) => {

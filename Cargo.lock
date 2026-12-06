@@ -2813,6 +2813,7 @@ dependencies = [
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-schema",
+ "grdr-wire",
  "jiff 1.1.0",
  "uuid",
  "zeroize",

@@ -12,6 +12,7 @@
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -29,18 +30,56 @@ const BINDING: RootBinding<'static> = RootBinding {
 
 type Handler = Box<dyn FnOnce(UnixStream) + Send>;
 
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn short_socket_dir() -> PathBuf {
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::path::Path::new("/tmp");
+    let base = if tmp.is_dir() {
+        tmp.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = base.join(format!("gk-{}-{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct TempSocketDir(PathBuf);
+
+impl TempSocketDir {
+    fn new() -> Self {
+        Self(short_socket_dir())
+    }
+
+    fn socket(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        assert!(
+            path.to_string_lossy().len() < 100,
+            "test socket path exceeds 100 bytes: {}",
+            path.display()
+        );
+        path
+    }
+}
+
+impl Drop for TempSocketDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A helper that answers each connection with the next handler, then reports how many it saw.
 struct Stub {
-    dir: PathBuf,
+    _dir: TempSocketDir,
     socket: PathBuf,
     served: Option<JoinHandle<usize>>,
 }
 
 impl Stub {
     fn new(handlers: Vec<Handler>) -> Self {
-        let dir = std::env::temp_dir().join(format!("grdr-pkcs11-stub-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("helper.sock");
+        let dir = TempSocketDir::new();
+        let socket = dir.socket("h.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let served = std::thread::spawn(move || {
@@ -63,7 +102,7 @@ impl Stub {
             count
         });
         Self {
-            dir,
+            _dir: dir,
             socket,
             served: Some(served),
         }
@@ -79,12 +118,6 @@ impl Stub {
 
     fn connections(mut self) -> usize {
         self.served.take().unwrap().join().unwrap()
-    }
-}
-
-impl Drop for Stub {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -129,13 +162,30 @@ fn frame(body: &[u8]) -> Vec<u8> {
 
 #[test]
 fn a_stopped_helper_is_unavailable() {
+    let dir = TempSocketDir::new();
     let endpoint = Pkcs11Endpoint {
-        socket: std::env::temp_dir().join(format!("grdr-absent-{}.sock", uuid::Uuid::now_v7())),
+        socket: dir.socket("absent.sock"),
         request_timeout_ms: 1_000,
         max_frame_bytes: MAX,
     };
     let err = Pkcs11Helper::connect(endpoint).err().unwrap();
     assert_eq!(err.failure, KeyFailure::Unavailable);
+}
+
+#[test]
+fn oversized_requests_are_invalid_before_any_call() {
+    let stub = Stub::new(vec![described(), failed(WireFailure::Unavailable)]);
+    let mut endpoint = stub.endpoint(1_000);
+    endpoint.max_frame_bytes = 256;
+    let helper = Pkcs11Helper::connect(endpoint).unwrap();
+    let err = helper.root_wrap(&BINDING, &[0xAB; 512]).unwrap_err();
+    assert_eq!(err.failure, KeyFailure::Invalid);
+    drop(helper);
+    assert_eq!(
+        stub.connections(),
+        1,
+        "oversized request should not reach the helper"
+    );
 }
 
 #[test]

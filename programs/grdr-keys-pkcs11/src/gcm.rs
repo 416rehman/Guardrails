@@ -20,6 +20,7 @@ use crate::rv::hsm_error;
 
 pub const IV_BYTES: usize = 12;
 const TAG_BITS: usize = 128;
+pub const TAG_BYTES: usize = TAG_BITS / 8;
 
 /// Encrypts `secret` under `handle`, bound to `aad`.
 pub fn seal(
@@ -28,14 +29,41 @@ pub fn seal(
     aad: &[u8],
     secret: &[u8],
 ) -> Result<Vec<u8>, KeyError> {
-    let mut iv = [0u8; IV_BYTES];
-    s.generate_random_slice(&mut iv)
+    let iv_len =
+        u32::try_from(IV_BYTES).map_err(|e| hsm_error("size an IV", Error::TryFromInt(e)))?;
+    let raw_iv = s
+        .generate_random_vec(iv_len)
         .map_err(|e| hsm_error("generate an IV", e))?;
+    let iv: [u8; IV_BYTES] = raw_iv.try_into().map_err(|_| {
+        KeyError::unavailable(
+            "The HSM returned an IV of the wrong length.",
+            "Check that the PKCS#11 token RNG is working.",
+        )
+    })?;
+    if iv.iter().all(|&b| b == 0) {
+        return Err(KeyError::unavailable(
+            "The HSM returned an all-zero IV.",
+            "Check that the PKCS#11 token RNG is working.",
+        ));
+    }
     sealed_with(iv, |iv| {
         let params = gcm(iv, aad)?;
         s.encrypt(&Mechanism::AesGcm(params), handle, secret)
             .map_err(|e| hsm_error("encrypt", e))
     })
+}
+
+/// Splits the 12-byte IV from ciphertext and tag, rejecting truncated bodies shorter than the
+/// 128-bit GCM tag before calling the HSM.
+pub fn split_iv_and_body(sealed: &[u8]) -> Result<([u8; IV_BYTES], &[u8]), KeyError> {
+    let (iv, body) = sealed
+        .split_at_checked(IV_BYTES)
+        .ok_or_else(malformed_envelope_error)?;
+    if body.len() < TAG_BYTES {
+        return Err(malformed_envelope_error());
+    }
+    let iv: [u8; IV_BYTES] = iv.try_into().map_err(|_| malformed_envelope_error())?;
+    Ok((iv, body))
 }
 
 /// Decrypts IV, ciphertext and tag. The outer error is a malformed envelope; the inner one is
@@ -46,10 +74,7 @@ pub fn open(
     aad: &[u8],
     sealed: &[u8],
 ) -> Result<Result<Zeroizing<Vec<u8>>, Error>, KeyError> {
-    let (iv, body) = sealed
-        .split_at_checked(IV_BYTES)
-        .ok_or_else(malformed_envelope_error)?;
-    let mut iv: [u8; IV_BYTES] = iv.try_into().map_err(|_| malformed_envelope_error())?;
+    let (mut iv, body) = split_iv_and_body(sealed)?;
     let params = gcm(&mut iv, aad)?;
     Ok(s.decrypt(&Mechanism::AesGcm(params), handle, body)
         .map(Zeroizing::new))
@@ -64,7 +89,7 @@ pub fn round_trips(s: &Session, handle: ObjectHandle, aad: &[u8], probe: &[u8]) 
 }
 
 /// Runs `encrypt` with the IV buffer, then records the IV as it stands afterwards.
-fn sealed_with(
+pub fn sealed_with(
     mut iv: [u8; IV_BYTES],
     encrypt: impl FnOnce(&mut [u8; IV_BYTES]) -> Result<Vec<u8>, KeyError>,
 ) -> Result<Vec<u8>, KeyError> {
@@ -78,26 +103,4 @@ fn sealed_with(
 fn gcm<'a>(iv: &'a mut [u8; IV_BYTES], aad: &'a [u8]) -> Result<GcmParams<'a>, KeyError> {
     let tag_bits = Ulong::try_from(TAG_BITS).map_err(|e| hsm_error("size the tag", e))?;
     GcmParams::new(iv, aad, tag_bits).map_err(|e| hsm_error("prepare AES-GCM", e))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_envelope_keeps_the_iv_the_token_wrote_back() {
-        let sealed = sealed_with([1; IV_BYTES], |iv| {
-            *iv = [7; IV_BYTES];
-            Ok(vec![0xC0, 0xDE])
-        })
-        .unwrap();
-        assert_eq!(sealed.get(..IV_BYTES), Some(&[7; IV_BYTES][..]));
-        assert_eq!(sealed.get(IV_BYTES..), Some(&[0xC0, 0xDE][..]));
-    }
-
-    #[test]
-    fn the_envelope_keeps_an_iv_the_token_left_alone() {
-        let sealed = sealed_with([3; IV_BYTES], |_| Ok(vec![1])).unwrap();
-        assert_eq!(sealed, [[3; IV_BYTES].as_slice(), &[1]].concat());
-    }
 }
