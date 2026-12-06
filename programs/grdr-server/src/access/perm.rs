@@ -2,17 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! The catalogue permissions server code names directly, beyond the `permission` of each RPC
-//! method and REST manifest entry. Code names a permission only through these constants; a test
-//! fails any other permission literal in the server's sources and any constant missing from the
-//! catalogue, so a typo cannot become a silent deny.
+//! method, REST manifest entry and federation route. Code names a permission only through these
+//! constants; a test fails any other permission literal in the server's sources and any constant
+//! missing from the catalogue, so a typo cannot become a silent deny.
 
-pub(crate) const ACCESS_EVALUATE: &str = "access.evaluate";
 pub(crate) const ACCESS_EVALUATE_ANY: &str = "access.evaluate.any";
 pub(crate) const ACCOUNT_READ: &str = "account.read";
-pub(crate) const DEVICE_ENROL: &str = "device.enrol";
 pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";
 pub(crate) const FINDING_READ: &str = "finding.read";
-pub(crate) const IDP_MANAGE: &str = "idp.manage";
 pub(crate) const IDP_READ: &str = "idp.read";
 pub(crate) const INVENTORY_READ: &str = "inventory.read";
 pub(crate) const POLICY_CHANGE_APPROVE: &str = "policy.change.approve";
@@ -30,13 +27,10 @@ pub(crate) const SETTING_WRITE: &str = "setting.write";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    ACCESS_EVALUATE,
     ACCESS_EVALUATE_ANY,
     ACCOUNT_READ,
-    DEVICE_ENROL,
     EXCEPTION_APPROVE,
     FINDING_READ,
-    IDP_MANAGE,
     IDP_READ,
     INVENTORY_READ,
     POLICY_CHANGE_APPROVE,

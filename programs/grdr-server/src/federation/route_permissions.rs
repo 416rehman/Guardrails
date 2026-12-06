@@ -92,7 +92,8 @@ mod tests {
         assert!(!routes.is_empty());
         for route in &routes {
             assert!(
-                crate::access::perm::ALL.contains(&route.permission.as_str()),
+                grdr_schema::access::catalogue()
+                    .is_ok_and(|c| c.permission(&route.permission).is_some()),
                 "{} {}",
                 route.method,
                 route.path
