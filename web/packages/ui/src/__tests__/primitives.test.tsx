@@ -76,9 +76,9 @@ describe("@grdr/ui & @grdr/kit theme, RTL, and P14 icons", () => {
     expect(badges[1]?.getAttribute("data-variant")).toBe("warning");
     const quotedBdis = container.querySelectorAll(".grdr-ui-quoted bdi");
     expect(quotedBdis[0]?.textContent).toBe("line1 line2 line3");
-    expect(quotedBdis[1]?.textContent).toBe("rm-rf ~/.ssh");
+    expect(quotedBdis[1]?.textContent).toBe("rm‹U+202E›-rf ~/.ssh");
     expect(quotedBdis[1]?.textContent).not.toContain("\u202E");
-    const bidiStatuses = screen.getAllByText("تمت إزالة محارف التحكم");
+    const bidiStatuses = screen.getAllByText(/hidden character/);
     expect(bidiStatuses).toHaveLength(1);
     expect(bidiStatuses[0]?.closest("[role='status']")).not.toBeNull();
     expect(screen.getByRole("button", { name: /إغلاق/ })).toBeTruthy();
