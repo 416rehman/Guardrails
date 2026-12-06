@@ -58,6 +58,8 @@ const REQUIRED_FILES = [
   "deploy/packaging/deb/nfpm.yaml",
   "deploy/packaging/deb/scripts/postinstall.sh",
   "deploy/packaging/deb/scripts/preremove.sh",
+  "deploy/packaging/deb/scripts/postrm.sh",
+  "deploy/packaging/uninstall.toml",
   "deploy/packaging/rpm/nfpm.yaml",
   "deploy/packaging/rpm/scripts/postinstall.sh",
   "deploy/packaging/rpm/scripts/preremove.sh",

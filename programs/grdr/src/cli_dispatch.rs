@@ -11,7 +11,7 @@ use grdr_wire::peer_auth::Profile;
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, import,
-    mcp_proxy, runner, server_cmd, status, support_bundle,
+    mcp_proxy, runner, server_cmd, status, support_bundle, uninstall,
 };
 
 /// The name and verb the contract table lists this command under.
@@ -45,6 +45,7 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
         Command::Update { .. } => ("update", Some("import")),
         Command::Join(_) => ("join", None),
         Command::Leave(_) => ("leave", None),
+        Command::Uninstall(_) => ("uninstall", None),
         Command::Protect(_) => ("protect", None),
         Command::Server { .. } => ("server", None),
         Command::Policy { action } => (
@@ -188,6 +189,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Update { action } => airgap::airgap_site_cmd::handle_update_command(action),
         Command::Join(args) => enrol::handle_join_args(args),
         Command::Leave(args) => enrol::handle_leave_args(args),
+        Command::Uninstall(args) => uninstall::handle_uninstall_args(args),
         Command::Protect(args) => enrol::handle_protect_args(args),
         Command::Server { action } => server_cmd::handle_server_command(action),
         Command::Init(args) => cli_commands::handle_init(args),
