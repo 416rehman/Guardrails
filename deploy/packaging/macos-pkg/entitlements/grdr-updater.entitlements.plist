@@ -10,9 +10,5 @@
   <false/>
   <key>com.apple.security.cs.disable-library-validation</key>
   <false/>
-  <key>keychain-access-groups</key>
-  <array>
-    <string>__APPLE_TEAM_ID__.com.guardrailshq.grdr.updater</string>
-  </array>
 </dict>
 </plist>

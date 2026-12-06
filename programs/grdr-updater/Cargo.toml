@@ -13,6 +13,9 @@ renders = "none"
 [features]
 default = []
 fips = ["grdr-crypto/fips"]
+# Lets a test that runs the real binary pin the journal key store probe. Only the test build of
+# this package turns it on (the dev-dependency below); no workflow, release or install command does.
+test-journal-key-store = []
 
 [dependencies]
 base64 = { workspace = true }
@@ -37,6 +40,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+grdr-updater = { path = ".", features = ["test-journal-key-store"] }
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-model = { workspace = true, features = ["testkit"] }
 uuid = { workspace = true }

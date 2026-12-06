@@ -45,6 +45,9 @@ pub struct MemoryStore {
     curve: Curve,
     keys: Mutex<BTreeMap<String, MemoryKey>>,
     faults: Mutex<BTreeMap<Op, DeviceKeyError>>,
+    /// Fail a create after the new key is kept, as a TPM that stops answering between sealing
+    /// and loading does.
+    fault_after_create: Mutex<Option<DeviceKeyError>>,
     /// Sign with a fresh key instead of the stored one, as a swapped store key would.
     sign_with_stranger: Mutex<bool>,
 }
@@ -153,6 +156,14 @@ impl MemoryStore {
         };
     }
 
+    /// Make every later create keep the key and then fail with `error`, or succeed with `None`.
+    pub fn fail_after_keeping_key(&self, error: Option<DeviceKeyError>) {
+        *self
+            .fault_after_create
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = error;
+    }
+
     pub fn sign_with_stranger(&self, on: bool) {
         *self
             .sign_with_stranger
@@ -207,6 +218,14 @@ impl DeviceKeyStore for MemoryStore {
         let created = MemoryKey::generate(self.curve)?;
         let descriptor = created.describe();
         keys.insert(store_name(label, scope), created);
+        if let Some(error) = self
+            .fault_after_create
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Err(error);
+        }
         Ok(descriptor)
     }
 

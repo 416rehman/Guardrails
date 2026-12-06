@@ -273,10 +273,10 @@ fn a_stray_key_file_before_any_journal_gives_way_to_the_store_key() {
 }
 
 #[test]
-fn a_store_that_cannot_create_the_key_leaves_it_in_the_key_file() {
-    let root = make_dir("create-unavailable").unwrap();
+fn a_store_the_host_cannot_create_in_leaves_the_key_in_the_key_file() {
+    let root = make_dir("create-precondition").unwrap();
     let store = Arc::new(MemoryStore::default());
-    store.fail(Op::Create, Some(not_answering()));
+    store.fail(Op::Create, Some(precondition_unmet()));
     let worker = open(&root, with_store(&store)).unwrap();
     assert_eq!(
         worker.journal_key_custody(),

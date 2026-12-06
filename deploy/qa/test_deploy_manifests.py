@@ -303,16 +303,13 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn('REMOVE~="ALL"', custom.attrib["Condition"])
         self.assertIn("NOT UPGRADINGPRODUCTCODE", custom.attrib["Condition"])
 
-    def test_each_macos_program_signs_into_its_own_keychain_access_group(self) -> None:
+    def test_macos_programs_claim_no_restricted_keychain_entitlement(self) -> None:
+        # A bare command-line binary cannot embed the provisioning profile this entitlement
+        # needs, and macOS kills it at launch.
         entitlements = ROOT / "deploy/packaging/macos-pkg/entitlements"
-        groups = {}
         for name in ("grdr.entitlements.plist", "grdr-updater.entitlements.plist"):
             plist = plistlib.loads((entitlements / name).read_bytes())
-            declared = plist["keychain-access-groups"]
-            self.assertEqual(len(declared), 1, name)
-            self.assertTrue(declared[0].startswith("__APPLE_TEAM_ID__."), name)
-            groups[name] = declared[0]
-        self.assertNotEqual(groups["grdr.entitlements.plist"], groups["grdr-updater.entitlements.plist"])
+            self.assertNotIn("keychain-access-groups", plist, name)
 
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (

@@ -99,7 +99,7 @@ fn probe_failures_split_into_unusable_hosts_and_stores_that_did_not_answer() {
     ));
     assert!(matches!(
         JournalKeyStoreProbe::from_store_error(&broken()),
-        JournalKeyStoreProbe::NotAnswering { .. }
+        JournalKeyStoreProbe::Unusable { .. }
     ));
     let JournalKeyStoreProbe::NotAnswering { reason } = busy() else {
         panic!("a busy TPM must be retried");

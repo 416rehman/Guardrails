@@ -3398,6 +3398,7 @@ dependencies = [
  "grdr-schema",
  "grdr-store-local",
  "grdr-update",
+ "grdr-updater",
  "grdr-wire",
  "jiff 1.1.0",
  "serde",

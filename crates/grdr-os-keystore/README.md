@@ -23,7 +23,7 @@ cargo test -p grdr-os-keystore --locked
 
 ## Limits
 
-- The Secure Enclave keeps each key in the first group of the signed program's own `keychain-access-groups` entitlement, so programs signed with different groups cannot use each other's keys. A build signed without one gets `PreconditionUnmet` and the caller keeps a file key.
+- The Secure Enclave keeps each key in the first group of the signed program's own `keychain-access-groups` entitlement, so programs signed with different groups cannot use each other's keys. A build signed without one gets `PreconditionUnmet` and the caller keeps a file key. The entitlement is restricted: a binary claiming it needs an embedded provisioning profile or macOS refuses to launch it, so the macOS package signs its command-line programs without it until they ship as app-bundle helpers.
 - Non-exportable is not the same as usable only by one program: a per-user Windows or Linux TPM key can be used by any process of that user.
 - Linux needs read and write access to `/dev/tpmrm0`; a per-user install usually lacks it.
 

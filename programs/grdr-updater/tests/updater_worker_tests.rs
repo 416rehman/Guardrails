@@ -15,7 +15,8 @@ use grdr_update::{
     canonical_sha256, sign_dsse_envelope, sign_metadata,
 };
 use grdr_updater::journal_key::{
-    JournalKeyStoreProbe, platform_journal_key_store, remove_journal_key,
+    JournalKeyStoreProbe, TEST_JOURNAL_KEY_STORE_ENV, platform_journal_key_store,
+    remove_journal_key,
 };
 use grdr_updater::slots::UpdateAuthority;
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
@@ -34,13 +35,40 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Which journal key store the real binary sees.
+#[derive(Clone, Copy)]
+enum HostStore {
+    /// No hardware store, whatever the host has, so the run is the same on every host.
+    None,
+    /// The host's own TPM or Secure Enclave.
+    Platform,
+}
+
+impl HostStore {
+    fn command(self, exe: &str) -> Command {
+        let mut command = Command::new(exe);
+        match self {
+            Self::None => command.env(TEST_JOURNAL_KEY_STORE_ENV, "none"),
+            Self::Platform => command.env_remove(TEST_JOURNAL_KEY_STORE_ENV),
+        };
+        command
+    }
+
+    fn probe(self, root: &std::path::Path) -> JournalKeyStoreProbe {
+        match self {
+            Self::None => JournalKeyStoreProbe::NotOnThisHost,
+            Self::Platform => platform_journal_key_store(root),
+        }
+    }
+}
+
 /// Deletes the state and any journal key the worker put in the host's store, however the test
 /// ends, so a failed run leaves no hardware key behind.
-struct StateGuard(std::path::PathBuf);
+struct StateGuard(std::path::PathBuf, HostStore);
 
 impl Drop for StateGuard {
     fn drop(&mut self) {
-        let probe = platform_journal_key_store(&self.0);
+        let probe = self.1.probe(&self.0);
         let _ = remove_journal_key(InstallProfile::User, &self.0, &probe);
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -48,7 +76,14 @@ impl Drop for StateGuard {
 
 #[test]
 fn updater_daemon_worker_handles_handshake_slots_p7_reject_and_handover_marker() {
-    let res = run_updater_worker_test();
+    let res = run_updater_worker_test(HostStore::None);
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+#[ignore = "writes a non-exportable journal key into this host's TPM or Secure Enclave"]
+fn updater_daemon_worker_keeps_its_journal_key_in_the_host_store() {
+    let res = run_updater_worker_test(HostStore::Platform);
     assert!(res.is_ok(), "{res:?}");
 }
 
@@ -86,12 +121,12 @@ fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
     private_test_base_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7().simple()))
 }
 
-fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
+fn run_updater_worker_test(store: HostStore) -> Result<(), Box<dyn Error>> {
     let exe = env!("CARGO_BIN_EXE_grdr-updater");
     let root = unique_test_dir("grdr-updater-it");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;
-    let _state = StateGuard(root.clone());
+    let _state = StateGuard(root.clone(), store);
 
     let cand_bin = root.join("candidate-slot-b.bin");
     std::fs::write(&cand_bin, b"untrusted-candidate")?;
@@ -99,7 +134,8 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
     let init_sha = canonical_sha256(b"grdr-initial-slot-a");
 
     let mut child = ChildGuard(
-        Command::new(exe)
+        store
+            .command(exe)
             .args(["daemon-worker", "--install-profile", "user", "--state-root"])
             .arg(&root)
             .stdin(Stdio::piped())
@@ -287,7 +323,8 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
     drop(chan);
     drop(child);
     // Uninstall: deletes the journal key, from the host's TPM too, once the worker has stopped.
-    let removed = Command::new(exe)
+    let removed = store
+        .command(exe)
         .args([
             "remove-journal-key",
             "--install-profile",

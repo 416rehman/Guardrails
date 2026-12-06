@@ -23,6 +23,7 @@ mod signed_state;
 mod slot_journal;
 pub mod slots;
 mod state_lock;
+mod state_path;
 mod tuf_freshness;
 mod tuf_journal;
 pub mod verify;
