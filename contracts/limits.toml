@@ -102,6 +102,7 @@ tray_menu_wrap_px = 360
 desktop_receipt_fetch_limit = 64
 desktop_cluster_cap = 25
 desktop_chip_max_chars = 84
+console_quoted_max_chars = 512
 
 [packs]
 essentials_max_kb = 512
