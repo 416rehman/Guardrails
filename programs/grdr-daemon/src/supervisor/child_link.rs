@@ -296,6 +296,14 @@ impl ChildLink {
             .ok_or_else(|| LinkFault::UnexpectedFrame.error(self.role))
     }
 
+    fn wake_io(&self) {
+        if !self.shared.wake_queued.swap(true, Ordering::AcqRel)
+            && self.ops.try_send(Queued::Wake).is_err()
+        {
+            self.shared.wake_queued.store(false, Ordering::Release);
+        }
+    }
+
     /// Places a heartbeat in the priority slot unless one is still waiting or in flight. Never
     /// blocks, and a queued heartbeat never expires.
     pub(crate) fn queue_heartbeat(&self, heartbeat: HeartbeatFrame) -> bool {
@@ -315,11 +323,7 @@ impl ChildLink {
                 reply: None,
             }));
         }
-        if !self.shared.wake_queued.swap(true, Ordering::AcqRel)
-            && self.ops.try_send(Queued::Wake).is_err()
-        {
-            self.shared.wake_queued.store(false, Ordering::Release);
-        }
+        self.wake_io();
         true
     }
 
@@ -341,9 +345,10 @@ impl ChildLink {
     }
 
     /// Refuses every later request with `cause`, unless the link already faulted for another
-    /// reason; the I/O thread ends once the child's pipe closes.
+    /// reason; the I/O thread wakes to drain queued requests and ends once the channel closes.
     pub(crate) fn close(&self, cause: LinkFault) {
         self.shared.set_fault(cause);
+        self.wake_io();
     }
 
     pub(crate) fn forward_to_engine(

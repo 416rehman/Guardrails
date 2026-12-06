@@ -18,6 +18,11 @@ pub(crate) const ENGINE_UPDATE_PENDING: &str = "GRDR-DAEM-0017";
 /// Proof that the caller holds `bundle_push`, so pushes reach the engine in epoch order.
 pub(crate) type BundleOrder<'a> = MutexGuard<'a, ()>;
 
+/// Formats an engine-confirmation failure with [`ENGINE_UPDATE_PENDING`].
+pub(crate) fn engine_update_pending(cause: String) -> String {
+    format!("{ENGINE_UPDATE_PENDING}: change saved, not yet confirmed by the engine: {cause}")
+}
+
 impl DaemonState {
     /// Takes the bundle push order. A change that advances the epoch takes it first and pushes
     /// with [`Self::push_bundle_in_order`], so nothing sees the new epoch without a push under way.
@@ -25,6 +30,15 @@ impl DaemonState {
         self.bundle_push
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the bundle push order if no push is currently running.
+    pub(crate) fn try_bundle_order(&self) -> Option<BundleOrder<'_>> {
+        match self.bundle_push.try_lock() {
+            Ok(order) => Some(order),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Sends the current bundle to the running engine; see [`Self::push_bundle_in_order`].
@@ -55,13 +69,9 @@ impl DaemonState {
         let Some(child) = crate::child_loop::live_link(&self.engine) else {
             return Ok(());
         };
-        let unconfirmed = |cause: String| {
-            format!(
-                "{ENGINE_UPDATE_PENDING}: change saved, not yet confirmed by the engine: {cause}"
-            )
-        };
         if child.bundle().needs_trust_keys() {
-            crate::engine_snapshot::sync_child_trust_keys(&child, self).map_err(unconfirmed)?;
+            crate::engine_snapshot::sync_child_trust_keys(&child, self)
+                .map_err(engine_update_pending)?;
             child.bundle().record_trust_keys_synced();
         }
         let (bundle, data_dir, state_dir, signing_key, device_id, epoch, dir_trust, in_recovery) = {
@@ -84,7 +94,7 @@ impl DaemonState {
             if !in_recovery {
                 child.bundle().record_export_owed();
             }
-            return Err(unconfirmed(err.to_string()));
+            return Err(engine_update_pending(err.to_string()));
         }
         if in_recovery {
             child.bundle().record_confirmed();
@@ -105,9 +115,32 @@ impl DaemonState {
             }
             Err(err) => {
                 child.bundle().record_export_owed();
-                Err(unconfirmed(err))
+                Err(engine_update_pending(err))
             }
         }
+    }
+
+    pub(crate) fn resend_pending_in_order(&self, order: &BundleOrder<'_>) -> Result<(), String> {
+        let Some(child) = crate::child_loop::live_link(&self.engine) else {
+            return Ok(());
+        };
+        if child.bundle().needs_trust_keys() {
+            crate::engine_snapshot::sync_child_trust_keys(&child, self)
+                .map_err(engine_update_pending)?;
+            child.bundle().record_trust_keys_synced();
+        }
+        let daemon_epoch = self.inner.lock().map_or(0, |g| g.epoch);
+        let still_owes = self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|g| g.child.as_ref().map(|c| c.owes_bundle(daemon_epoch)))
+            .unwrap_or_else(|| child.bundle().missing(daemon_epoch, None));
+        if !still_owes {
+            child.bundle().record_confirmed();
+            return Ok(());
+        }
+        self.push_bundle_in_order(order)
     }
 
     /// Whether a bundle push holds `bundle_push`; until it ends, the engine trailing the daemon's
@@ -143,7 +176,7 @@ impl DaemonState {
             .spawn(move || {
                 let order = state.bundle_order();
                 if let Some(current) = crate::child_loop::live_link(&state.engine)
-                    && let Err(err) = state.push_bundle_in_order(&order)
+                    && let Err(err) = state.resend_pending_in_order(&order)
                 {
                     let budget = current.budget();
                     current.bundle().record_resend_failed(

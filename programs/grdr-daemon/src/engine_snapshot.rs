@@ -329,13 +329,15 @@ pub(crate) fn sync_child_trust_keys(child: &ChildLink, state: &DaemonState) -> R
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> {
-    let _order = state.bundle_order();
+pub(crate) fn sync_engine_trust_keys(
+    state: &DaemonState,
+    _order: &crate::engine_bundle::BundleOrder<'_>,
+) -> Result<(), String> {
     let Some(link) = crate::child_loop::live_link(&state.engine) else {
         return Ok(());
     };
     link.bundle().record_trust_keys_owed(false);
-    sync_child_trust_keys(&link, state)?;
+    sync_child_trust_keys(&link, state).map_err(crate::engine_bundle::engine_update_pending)?;
     link.bundle().record_trust_keys_synced();
     Ok(())
 }

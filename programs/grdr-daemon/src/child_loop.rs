@@ -53,6 +53,13 @@ pub(crate) struct UplinkArgSpec<'a> {
     pub tls_ca_file: Option<&'a Path>,
 }
 
+/// A child command ready to start, with the checked binary handle it must be started from.
+pub(crate) struct PreparedChild {
+    pub(crate) command: Command,
+    pub(crate) sandbox_partial_reason: Option<String>,
+    pub(crate) binary: VerifiedBinary,
+}
+
 pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
     SAFE_ENV_ALLOWLIST
         .iter()
@@ -63,13 +70,6 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
                 .map(|val| (key.to_string(), val))
         })
         .collect()
-}
-
-/// A child command ready to start, with the checked binary handle it must be started from.
-pub(crate) struct PreparedChild {
-    pub(crate) command: Command,
-    pub(crate) sandbox_partial_reason: Option<String>,
-    pub(crate) binary: VerifiedBinary,
 }
 
 pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, SupervisorError> {

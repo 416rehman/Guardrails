@@ -49,6 +49,8 @@ enum EngineBehaviour {
     },
 }
 
+type FakeCheckinSlot = Arc<Mutex<Option<(UplinkEventFrame, Option<Arc<AtomicBool>>)>>>;
+
 struct FakeEngine {
     thread: JoinHandle<()>,
     release: SyncSender<()>,
@@ -57,6 +59,7 @@ struct FakeEngine {
     bundle_grants: Receiver<usize>,
     refuse_commands: Arc<AtomicBool>,
     events: Receiver<String>,
+    checkin_reply: FakeCheckinSlot,
 }
 
 fn budget(frame_io: Duration) -> LinkBudget {
@@ -83,6 +86,7 @@ struct FakeEngineChannels {
     grants: mpsc::Sender<usize>,
     events: mpsc::Sender<String>,
     refuse_commands: Arc<AtomicBool>,
+    checkin_reply: FakeCheckinSlot,
 }
 
 /// Opens a daemon channel to an in-process child of `role` that follows `behaviour`.
@@ -98,12 +102,14 @@ fn connect_fake(
     let (grants_tx, bundle_grants) = mpsc::channel::<usize>();
     let (events_tx, events) = mpsc::channel::<String>();
     let refuse_commands = Arc::new(AtomicBool::new(false));
+    let checkin_reply = Arc::new(Mutex::new(None));
     let hooks = FakeEngineChannels {
         release: release_rx,
         bundles: bundle_tx,
         grants: grants_tx,
         events: events_tx,
         refuse_commands: Arc::clone(&refuse_commands),
+        checkin_reply: Arc::clone(&checkin_reply),
     };
     let thread = std::thread::spawn(move || {
         run_fake_engine(
@@ -124,6 +130,7 @@ fn connect_fake(
             bundle_grants,
             refuse_commands,
             events,
+            checkin_reply,
         },
     )
 }
@@ -236,10 +243,22 @@ fn run_fake_engine(
                 if !answers_request() {
                     return;
                 }
-                WirePayload::UplinkEvent(UplinkEventFrame {
-                    command_id: cmd.command_id,
-                    ..UplinkEventFrame::default()
-                })
+                let _ = hooks.events.send(format!("uplink:{}", cmd.action));
+                if cmd.action == "check_in"
+                    && let Some((mut ev, flip_refuse)) =
+                        hooks.checkin_reply.lock().expect("checkin").clone()
+                {
+                    if let Some(flag) = flip_refuse {
+                        flag.store(true, Ordering::Release);
+                    }
+                    ev.command_id = cmd.command_id;
+                    WirePayload::UplinkEvent(ev)
+                } else {
+                    WirePayload::UplinkEvent(UplinkEventFrame {
+                        command_id: cmd.command_id,
+                        ..UplinkEventFrame::default()
+                    })
+                }
             }
             Some(WirePayload::LocalRequest(req)) => {
                 let refused = hooks.refuse_commands.load(Ordering::Acquire)
@@ -607,7 +626,14 @@ fn a_request_queued_behind_a_failed_heartbeat_reports_the_cause() {
     let link = ChildLink::start(ChildRole::Engine, channel, budget).expect("link");
 
     assert!(link.queue_heartbeat(heartbeat(1)));
-    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    while matches!(link.shared.status().phase, LinkPhase::Idle) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the heartbeat must enter flight"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let err = link
         .send_control_request("snapshot_export", Vec::new())
         .expect_err("frozen engine");
@@ -1961,10 +1987,11 @@ fn repeated_bundle_sync_failures_escalate_to_an_engine_restart() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-#[test]
-fn a_failed_trust_key_sync_on_checkin_reports_pending_and_resyncs_before_sending_the_bundle() {
+fn signed_checkin_fixture(
+    state: &DaemonState,
+) -> (Vec<u8>, String, String, Vec<grdr_model::TrustedKeyInfo>) {
     use grdr_model::SigningKeypairExt as _;
-    let (base, state) = test_state("checkin-trust-sync");
+
     let fleet = grdr_crypto::SigningKeypair::generate().expect("fleet");
     let response = grdr_crypto::SigningKeypair::generate().expect("response");
     let now = jiff::Timestamp::now();
@@ -1984,21 +2011,7 @@ fn a_failed_trust_key_sync_on_checkin_reports_pending_and_resyncs_before_sending
         guard.trusted_keys = vec![fleet.public_info()];
         crate::pinned_keys::apply_pins(&mut guard, Vec::new());
     }
-    let older = state.inner.lock().expect("state").epoch;
-    let (engine, _link, _pid) = install_engine_at_epoch(
-        &state,
-        &base,
-        EngineBehaviour::AtEpoch {
-            initial: older,
-            applies_bundles: true,
-            hold_first: false,
-        },
-        budget(Duration::from_secs(5)),
-    );
-    engine.refuse_commands.store(true, Ordering::Release);
-
     let (bytes, sig) = {
-        use grdr_model::SigningKeypairExt as _;
         let guard = state.inner.lock().expect("state");
         let mut pack = grdr_model::PolicyPack {
             id: "pack.fleet".to_owned(),
@@ -2042,6 +2055,25 @@ fn a_failed_trust_key_sync_on_checkin_reports_pending_and_resyncs_before_sending
         let sig = grdr_wire::checkin_reply::sign_checkin_reply(&response, &bytes);
         (bytes, sig)
     };
+    (bytes, sig, cert, vec![fleet.public_info()])
+}
+
+#[test]
+fn a_failed_trust_key_sync_on_checkin_reports_pending_and_resyncs_before_sending_the_bundle() {
+    let (base, state) = test_state("checkin-trust-sync");
+    let (bytes, sig, cert, _) = signed_checkin_fixture(&state);
+    let older = state.inner.lock().expect("state").epoch;
+    let (engine, _link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+    engine.refuse_commands.store(true, Ordering::Release);
 
     let err = crate::uplink::apply_checkin_reply(
         &state,
@@ -2086,6 +2118,633 @@ fn a_failed_trust_key_sync_on_checkin_reports_pending_and_resyncs_before_sending
     );
 
     state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn dispatch_local(
+    state: &DaemonState,
+    kind: grdr_wire::messages::LocalCommandKind,
+    argument: String,
+    payload: Vec<u8>,
+    caller: &crate::state::CallerPrincipal,
+) -> LocalResponseFrame {
+    crate::local_dispatch::dispatch_local_command(
+        &grdr_wire::messages::LocalRequestFrame {
+            request_id: format!("req-{}", uuid::Uuid::now_v7().simple()),
+            kind: kind as i32,
+            argument,
+            payload,
+            limit: 0,
+        },
+        state,
+        true,
+        caller,
+    )
+}
+
+#[test]
+fn mutating_local_commands_preserve_engine_update_pending_error_code() {
+    use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
+    use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, SigningKeypairExt as _};
+    use grdr_wire::approval::{
+        FREEZE_TARGET, RELOAD_TARGET, SpecialActionClass, StatementPurpose, rule_id_for_class,
+    };
+    use grdr_wire::messages::{LocalCommandKind, SetRuleModeFrame};
+    use prost::Message as _;
+
+    let (base, state) = test_state("ipc-pending-codes");
+    let caller = crate::state::CallerPrincipal {
+        uid: Some(601),
+        windows_sid: None,
+        containment: crate::types::Containment::Standard,
+    };
+    let answer = crate::approvals::tests::approvable(&state, &caller);
+
+    let (engine, _link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::RefusesCommands,
+        budget(Duration::from_secs(5)),
+    );
+
+    let answer_resp = dispatch_local(
+        &state,
+        LocalCommandKind::AnswerApproval,
+        String::new(),
+        answer,
+        &caller,
+    );
+    assert!(!answer_resp.ok);
+    assert_eq!(answer_resp.error_code, ENGINE_UPDATE_PENDING);
+    assert!(answer_resp.message.starts_with(ENGINE_UPDATE_PENDING));
+    assert!(engine_owes_bundle(&state));
+
+    let rule_resp = dispatch_local(
+        &state,
+        LocalCommandKind::SetRuleMode,
+        String::new(),
+        SetRuleModeFrame {
+            rule_id: "essentials.secret-exfil-egress".to_owned(),
+            mode: "block".to_owned(),
+        }
+        .encode_to_vec(),
+        &caller,
+    );
+    assert!(!rule_resp.ok);
+    assert_eq!(rule_resp.error_code, ENGINE_UPDATE_PENDING);
+    assert_eq!(
+        state.rule_mode("essentials.secret-exfil-egress"),
+        Some(grdr_model::Mode::Block)
+    );
+
+    let grant_signer = grdr_crypto::SigningKeypair::generate().expect("grant key");
+    let now = jiff::Timestamp::now();
+    let device_id = {
+        let mut guard = state.inner.lock().expect("state");
+        guard
+            .trusted_keys
+            .push(grant_signer.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+        guard.device_id.clone()
+    };
+    let mut grant = Grant {
+        grant_id: "grant-ipc-pending".to_owned(),
+        rule_id: "essentials.secret-exfil-egress".to_owned(),
+        session_id: "sess-ipc".to_owned(),
+        device_id,
+        action_class: ActionClass::Exec,
+        target_pattern: "echo *".to_owned(),
+        scope: GrantScope::OneHour,
+        grade: ApprovalGrade::G2,
+        granted_at: now,
+        expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
+        remaining_uses: None,
+        note: String::new(),
+        key_id: None,
+        signature: None,
+    };
+    grant_signer.sign_grant(&mut grant).expect("sign grant");
+    let grant_bytes = grdr_store_local::daemon_codecs::encode_grant_json(&grant).expect("json");
+    let issue_resp = dispatch_local(
+        &state,
+        LocalCommandKind::IssueGrant,
+        String::new(),
+        grant_bytes,
+        &caller,
+    );
+    assert!(!issue_resp.ok);
+    assert_eq!(issue_resp.error_code, ENGINE_UPDATE_PENDING);
+
+    let (revoke_arg, freeze_arg, reload_arg, enrolled_reload_arg) = {
+        let mut guard = state.inner.lock().expect("state");
+        let approver = install_approver(&mut guard, ApprovalGrade::G1);
+        let revoke_stmt = command_statement(
+            &guard,
+            StatementPurpose::RevokeGrant,
+            "",
+            &grant.grant_id,
+            ApprovalGrade::G0,
+            now,
+        );
+        let revoke_note = signed_note(&mut guard, &revoke_stmt, &approver, &caller, now);
+        let ks_rule = rule_id_for_class(SpecialActionClass::KillSwitch).expect("ks rule");
+        let freeze_stmt = command_statement(
+            &guard,
+            StatementPurpose::KillSwitch,
+            ks_rule,
+            FREEZE_TARGET,
+            ApprovalGrade::G0,
+            now,
+        );
+        let freeze_note = signed_note(&mut guard, &freeze_stmt, &approver, &caller, now);
+        let reload_stmt = command_statement(
+            &guard,
+            StatementPurpose::Reload,
+            "",
+            RELOAD_TARGET,
+            ApprovalGrade::G0,
+            now,
+        );
+        let reload_note = signed_note(&mut guard, &reload_stmt, &approver, &caller, now);
+        let enrolled_stmt = command_statement(
+            &guard,
+            StatementPurpose::Reload,
+            "",
+            RELOAD_TARGET,
+            ApprovalGrade::G0,
+            now,
+        );
+        let enrolled_note = signed_note(&mut guard, &enrolled_stmt, &approver, &caller, now);
+        (
+            serde_json::to_string(&revoke_note).expect("json"),
+            serde_json::to_string(&freeze_note).expect("json"),
+            serde_json::to_string(&reload_note).expect("json"),
+            serde_json::to_string(&enrolled_note).expect("json"),
+        )
+    };
+
+    let revoke_resp = dispatch_local(
+        &state,
+        LocalCommandKind::RevokeGrant,
+        revoke_arg,
+        Vec::new(),
+        &caller,
+    );
+    assert!(!revoke_resp.ok);
+    assert_eq!(revoke_resp.error_code, ENGINE_UPDATE_PENDING);
+
+    let ks_resp = dispatch_local(
+        &state,
+        LocalCommandKind::SetKillSwitch,
+        freeze_arg,
+        Vec::new(),
+        &caller,
+    );
+    assert!(!ks_resp.ok);
+    assert_eq!(ks_resp.error_code, ENGINE_UPDATE_PENDING);
+
+    let reload_resp = dispatch_local(
+        &state,
+        LocalCommandKind::Reload,
+        reload_arg,
+        Vec::new(),
+        &caller,
+    );
+    assert!(!reload_resp.ok);
+    assert_eq!(reload_resp.error_code, ENGINE_UPDATE_PENDING);
+
+    // Enrolled reload: recompile succeeds, then check-in apply fails trust_keys_sync with 0017.
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+
+    let (checkin_bytes, checkin_sig, checkin_cert, _) = signed_checkin_fixture(&state);
+    let (engine2, _link2, _pid2) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: state.inner.lock().expect("state").epoch,
+            applies_bundles: true,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+    let (uplink_chan, uplink) = connect_fake(
+        ChildRole::Uplink,
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    *uplink.checkin_reply.lock().expect("checkin") = Some((
+        UplinkEventFrame {
+            ack_lane: "https://fleet.example.test".to_owned(),
+            checkin_blob: checkin_bytes,
+            checkin_signature_b64: checkin_sig,
+            checkin_response_cert_b64: checkin_cert,
+            ..UplinkEventFrame::default()
+        },
+        Some(Arc::clone(&engine2.refuse_commands)),
+    ));
+    let uplink_child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Uplink, &base),
+        idle_child_process(),
+        uplink_chan,
+        budget(Duration::from_secs(5)),
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised uplink");
+    state.uplink_child.lock().expect("slot").child = Some(uplink_child);
+    state.inner.lock().expect("state").fleet = crate::state::FleetEnrollment::Enrolled;
+
+    let enrolled_reload_resp = dispatch_local(
+        &state,
+        LocalCommandKind::Reload,
+        enrolled_reload_arg,
+        Vec::new(),
+        &caller,
+    );
+    assert!(!enrolled_reload_resp.ok);
+    assert_eq!(enrolled_reload_resp.error_code, ENGINE_UPDATE_PENDING);
+    assert!(engine_owes_bundle(&state));
+
+    state.uplink_child.lock().expect("slot").child = None;
+    uplink.thread.join().expect("uplink thread");
+    state.engine.lock().expect("slot").child = None;
+    engine2.thread.join().expect("engine2 thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn reconcile_trusted_keys_distinguishes_engine_pending_from_local_store_failure() {
+    let (base, state) = test_state("reconcile-classify");
+    let (engine, _link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::RefusesCommands,
+        budget(Duration::from_secs(5)),
+    );
+    let enrolled = crate::enrolment_record::EnrolledLink {
+        server_url: crate::enrolment_record::fixtures::SERVER.to_owned(),
+        trust: grdr_model::enrolment::FleetTrust {
+            deployment_id: Some("dep-reconcile".to_owned()),
+            pinned_keys: vec![grdr_model::TrustedKeyInfo::new(
+                "fleet-k1",
+                crate::enrolment_record::fixtures::KEY_B64,
+                &[grdr_model::KeyPurpose::CheckinReply],
+            )],
+            ..Default::default()
+        },
+    };
+
+    let err = crate::fleet_trust::reconcile_trusted_keys(&state, Some(&enrolled), &[])
+        .expect_err("engine refuses trust_keys_sync");
+    assert!(err.starts_with(ENGINE_UPDATE_PENDING), "{err}");
+    assert!(engine_owes_bundle(&state));
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    let data_dir = state.inner.lock().expect("state").data_dir.clone();
+    std::fs::write(data_dir.join("applied-fleet.json"), "{corrupt").expect("corrupt marker");
+    let local_err = crate::fleet_trust::reconcile_trusted_keys(&state, Some(&enrolled), &[])
+        .expect_err("corrupt marker must fail locally");
+    assert!(
+        !local_err.starts_with(ENGINE_UPDATE_PENDING),
+        "local store error must not be classified as engine pending: {local_err}"
+    );
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn runtime_follow_record_local_store_failure_degrades_uplink_without_launching() {
+    use crate::enrolment_record::CODE_ENROLMENT;
+    use crate::enrolment_record::fixtures::{KEY_B64, PIN, SERVER, enrolled, record_json};
+    use crate::types::UplinkState;
+    use crate::uplink_launch::UplinkLauncher;
+    use grdr_model::enrolment::{ENROLMENT_RECORD_FILE, FleetTrust};
+
+    let (base, state) = test_state("follow-local-err");
+    let mut uplink = UplinkLauncher::new(
+        Some(std::path::PathBuf::from("grdr-uplink-missing")),
+        grdr_wire::peer_auth::Profile::Protected,
+        false,
+        crate::enrolment_record::UplinkOverrides::default(),
+    )
+    .expect("launcher");
+    uplink.start(&state, &[]).expect("start unenrolled");
+
+    let (data_dir, state_dir) = {
+        let guard = state.inner.lock().expect("state");
+        (guard.data_dir.clone(), guard.state_dir.clone())
+    };
+    std::fs::write(data_dir.join("applied-fleet.json"), "{corrupt").expect("corrupt marker");
+    let trust = FleetTrust {
+        deployment_id: Some("dep-local-err".to_owned()),
+        spki_pins: vec![PIN.to_owned()],
+        pinned_keys: vec![grdr_model::TrustedKeyInfo::new(
+            "fleet-k1",
+            KEY_B64,
+            &[grdr_model::KeyPurpose::CheckinReply],
+        )],
+        ..FleetTrust::default()
+    };
+    grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
+        &state_dir.join(ENROLMENT_RECORD_FILE),
+        record_json(&enrolled(SERVER, trust)).as_bytes(),
+    )
+    .expect("write record");
+
+    uplink.follow_record(&state);
+
+    assert!(
+        state.uplink_child.lock().expect("slot").spec.is_none(),
+        "local trust-store error must retire uplink instead of launching"
+    );
+    match &state.inner.lock().expect("state").uplink {
+        UplinkState::Degraded { reason } => {
+            assert!(reason.starts_with(CODE_ENROLMENT), "{reason}");
+            assert!(!reason.contains(ENGINE_UPDATE_PENDING), "{reason}");
+        }
+        other => panic!("expected UplinkState::Degraded, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn runtime_trust_key_sync_failure_launches_uplink_sets_applied_and_recovers_with_backoff() {
+    use crate::enrolment_record::fixtures::{KEY_B64, PIN, SERVER, enrolled, record_json};
+    use crate::uplink_launch::UplinkLauncher;
+    use grdr_model::enrolment::{ENROLMENT_RECORD_FILE, FleetTrust};
+
+    let (base, state) = test_state("runtime-trust-recovery");
+    let budget = LinkBudget {
+        bundle_resend_initial_backoff: Duration::from_secs(2),
+        bundle_resend_max_backoff: Duration::from_secs(8),
+        bundle_resend_max_attempts: 4,
+        ..budget(Duration::from_secs(5))
+    };
+    let (engine, _link, _pid) =
+        install_engine_at_epoch(&state, &base, EngineBehaviour::RefusesCommands, budget);
+    let mut uplink = UplinkLauncher::new(
+        Some(std::path::PathBuf::from("grdr-uplink-missing")),
+        grdr_wire::peer_auth::Profile::Protected,
+        false,
+        crate::enrolment_record::UplinkOverrides::default(),
+    )
+    .expect("launcher");
+    uplink.start(&state, &[]).expect("start unenrolled");
+    assert_eq!(
+        engine
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .as_deref(),
+        Ok("ctl:trust_keys_sync:err"),
+        "initial sync failure on startup is handled cleanly as engine update pending"
+    );
+    assert!(engine_owes_bundle(&state));
+
+    let trust = FleetTrust {
+        deployment_id: Some("dep-rt-1".to_owned()),
+        spki_pins: vec![PIN.to_owned()],
+        pinned_keys: vec![grdr_model::TrustedKeyInfo::new(
+            "fleet-k1",
+            KEY_B64,
+            &[grdr_model::KeyPurpose::CheckinReply],
+        )],
+        ..FleetTrust::default()
+    };
+    let state_dir = state.inner.lock().expect("state").state_dir.clone();
+    grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
+        &state_dir.join(ENROLMENT_RECORD_FILE),
+        record_json(&enrolled(SERVER, trust)).as_bytes(),
+    )
+    .expect("write record");
+
+    uplink.follow_record(&state);
+    state.finish_bundle_resend();
+
+    assert_eq!(
+        state.inner.lock().expect("state").fleet,
+        crate::state::FleetEnrollment::Enrolled
+    );
+    assert!(
+        state.uplink_child.lock().expect("slot").spec.is_some(),
+        "uplink must launch even while engine trust-key sync is pending"
+    );
+    assert!(engine_owes_bundle(&state));
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    let first_event = engine.events.recv_timeout(Duration::from_secs(5));
+    assert_eq!(first_event.as_deref(), Ok("ctl:trust_keys_sync:err"));
+
+    let clock = SystemClock::new();
+    for seq in 2..=5u64 {
+        uplink.follow_record(&state);
+        state.finish_bundle_resend();
+        supervise_children(&state, &clock, seq);
+        state.finish_bundle_resend();
+        assert_eq!(
+            engine.events.try_recv().ok(),
+            None,
+            "tick {seq} must neither re-apply nor bypass backoff"
+        );
+    }
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+
+    let short_budget = LinkBudget {
+        bundle_resend_initial_backoff: Duration::from_millis(10),
+        bundle_resend_max_backoff: Duration::from_millis(20),
+        bundle_resend_max_attempts: 4,
+        ..budget
+    };
+    let (rec_engine, _rec_link, _rec_pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        short_budget,
+    );
+    rec_engine.refuse_commands.store(true, Ordering::Release);
+    let trust2 = FleetTrust {
+        deployment_id: Some("dep-rt-2".to_owned()),
+        spki_pins: vec![PIN.to_owned()],
+        pinned_keys: vec![grdr_model::TrustedKeyInfo::new(
+            "fleet-k2",
+            KEY_B64,
+            &[grdr_model::KeyPurpose::CheckinReply],
+        )],
+        ..FleetTrust::default()
+    };
+    grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
+        &state_dir.join(ENROLMENT_RECORD_FILE),
+        record_json(&enrolled(SERVER, trust2)).as_bytes(),
+    )
+    .expect("write updated record");
+
+    uplink.follow_record(&state);
+    state.finish_bundle_resend();
+    assert_eq!(
+        rec_engine
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .as_deref(),
+        Ok("ctl:trust_keys_sync:err")
+    );
+    rec_engine.refuse_commands.store(false, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(25));
+    supervise_children(&state, &clock, 6);
+    state.finish_bundle_resend();
+    assert_eq!(
+        rec_engine
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .as_deref(),
+        Ok("ctl:trust_keys_sync:ok")
+    );
+    assert!(!engine_owes_bundle(&state));
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    state.engine.lock().expect("slot").child = None;
+    rec_engine.thread.join().expect("rec engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
+    use crate::enrolment_record::fixtures::{KEY_B64, PIN, SERVER, enrolled, record_json};
+    use crate::runtime_loops::SchedulerCadence;
+    use crate::uplink_launch::UplinkLauncher;
+    use grdr_model::enrolment::{ENROLMENT_RECORD_FILE, FleetTrust};
+
+    let (base, state) = test_state("nonblocking-loop");
+    let budget = LinkBudget {
+        frame_io: Duration::from_millis(120),
+        queue_wait: Duration::from_millis(120),
+        hang_after: Duration::from_millis(360),
+        ..budget(Duration::from_millis(120))
+    };
+    let (engine, _link, _pid) =
+        install_engine_at_epoch(&state, &base, EngineBehaviour::Frozen, budget);
+    let (checkin_bytes, checkin_sig, checkin_cert, _) = signed_checkin_fixture(&state);
+
+    let mut launcher = UplinkLauncher::new(
+        Some(std::path::PathBuf::from("grdr-uplink-missing")),
+        grdr_wire::peer_auth::Profile::Protected,
+        false,
+        crate::enrolment_record::UplinkOverrides::default(),
+    )
+    .expect("launcher");
+    let (device_id, state_dir) = {
+        let guard = state.inner.lock().expect("state");
+        (guard.device_id.clone(), guard.state_dir.clone())
+    };
+    let trust = FleetTrust {
+        deployment_id: Some("dep-nb".to_owned()),
+        spki_pins: vec![PIN.to_owned()],
+        pinned_keys: vec![grdr_model::TrustedKeyInfo::new(
+            "fleet-k1",
+            KEY_B64,
+            &[grdr_model::KeyPurpose::CheckinReply],
+        )],
+        ..FleetTrust::default()
+    };
+    grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
+        &state_dir.join(ENROLMENT_RECORD_FILE),
+        record_json(&enrolled(SERVER, trust)).as_bytes(),
+    )
+    .expect("write record");
+
+    let held_order = state.bundle_order();
+    let deferred_elapsed = Instant::now();
+    launcher.follow_record(&state);
+    assert!(
+        deferred_elapsed.elapsed() < Duration::from_millis(150),
+        "follow_record blocked while bundle_order was held: {:?}",
+        deferred_elapsed.elapsed()
+    );
+    assert_eq!(
+        state.inner.lock().expect("state").fleet,
+        crate::state::FleetEnrollment::Unenrolled
+    );
+    drop(held_order);
+
+    let follow_elapsed = Instant::now();
+    launcher.follow_record(&state);
+    assert!(
+        follow_elapsed.elapsed() < Duration::from_millis(300),
+        "follow_record blocked supervision loop on frozen engine for {:?}",
+        follow_elapsed.elapsed()
+    );
+    assert_eq!(
+        state.inner.lock().expect("state").fleet,
+        crate::state::FleetEnrollment::Enrolled
+    );
+
+    let (uplink_chan, uplink_proc) = connect_fake(
+        ChildRole::Uplink,
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    *uplink_proc.checkin_reply.lock().expect("checkin") = Some((
+        UplinkEventFrame {
+            ack_lane: "https://fleet.example.test".to_owned(),
+            checkin_blob: checkin_bytes,
+            checkin_signature_b64: checkin_sig,
+            checkin_response_cert_b64: checkin_cert,
+            ..UplinkEventFrame::default()
+        },
+        None,
+    ));
+    let uplink_child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Uplink, &base),
+        idle_child_process(),
+        uplink_chan,
+        budget,
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised uplink");
+    state.uplink_child.lock().expect("slot").child = Some(uplink_child);
+
+    let mut scheduler = SchedulerCadence::new(&device_id);
+    let tick_elapsed = Instant::now();
+    scheduler.tick(10, &state, &state_dir);
+    assert!(
+        tick_elapsed.elapsed() < Duration::from_millis(300),
+        "scheduler.tick blocked supervision loop for {:?}",
+        tick_elapsed.elapsed()
+    );
+    assert_eq!(
+        uplink_proc
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .as_deref(),
+        Ok("uplink:check_in")
+    );
+
+    let clock = SystemClock::new();
+    let started = Instant::now();
+    let mut seq = 1u64;
+    while state.engine.lock().expect("slot").child.is_some() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "supervise_children must detect hang_after and stop the frozen engine"
+        );
+        supervise_children(&state, &clock, seq);
+        seq = seq.saturating_add(1);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let _ = engine.release.try_send(());
+    state.finish_bundle_resend();
+    state.uplink_child.lock().expect("slot").child = None;
+    scheduler.finish_checkin();
+    uplink_proc.thread.join().expect("uplink thread");
     engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);
 }
