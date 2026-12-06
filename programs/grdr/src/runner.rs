@@ -18,7 +18,7 @@ pub fn check_spawn_policy(
     command: &[String],
     agent: &str,
     session_id: &str,
-    daemon_url: &str,
+    endpoint_override: Option<&str>,
 ) -> Result<DecisionReceipt, String> {
     let device_name = detect_hostname();
     let target = command.join(" ");
@@ -35,7 +35,7 @@ pub fn check_spawn_policy(
         timestamp: Timestamp::now(),
         ..Default::default()
     };
-    evaluate_via_daemon_or_offline(&attempt, daemon_url).map(|(receipt, _)| receipt)
+    evaluate_via_daemon_or_offline(&attempt, endpoint_override).map(|(receipt, _)| receipt)
 }
 
 pub fn run_contained_command(
@@ -43,7 +43,7 @@ pub fn run_contained_command(
     workdir: Option<PathBuf>,
     agent: &str,
     session_id: &str,
-    daemon_url: &str,
+    endpoint_override: Option<&str>,
     allow_env: &[String],
     command: &[String],
 ) -> ExitCode {
@@ -52,11 +52,16 @@ pub fn run_contained_command(
         return ExitCode::FAILURE;
     };
 
-    let receipt = match check_spawn_policy(command, agent, session_id, daemon_url) {
+    if let Err(err) = crate::brand::sanitize_endpoint_override(endpoint_override) {
+        eprintln!("{err}");
+        return ExitCode::from(2);
+    }
+
+    let receipt = match check_spawn_policy(command, agent, session_id, endpoint_override) {
         Ok(r) => r,
         Err(err) => {
             eprintln!("{err}");
-            return ExitCode::from(2);
+            return ExitCode::from(1);
         }
     };
     if matches!(
@@ -68,7 +73,7 @@ pub fn run_contained_command(
             "Guardrails ADR {:?} [{rule}]: {}\nNext step: {}\nReceipt: {}",
             receipt.verdict, receipt.reason, receipt.next_step, receipt.receipt_id
         );
-        return ExitCode::from(2);
+        return ExitCode::from(1);
     }
 
     let mode = if contain {
@@ -128,14 +133,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocked_command_returns_exit_2_without_spawning() {
+    fn blocked_command_returns_exit_1_without_spawning() {
         let cmd = vec![
             "claude".to_string(),
             "--dangerously-skip-permissions".to_string(),
         ];
         let code =
-            run_contained_command(true, None, "claude-code", "sess-run-block", "", &[], &cmd);
-        assert_eq!(code, ExitCode::from(2));
+            run_contained_command(true, None, "claude-code", "sess-run-block", None, &[], &cmd);
+        assert_eq!(code, ExitCode::from(1));
     }
 
     #[test]
@@ -146,7 +151,7 @@ mod tests {
             None,
             "claude-code",
             "sess-run-bad-ep",
-            "http://127.0.0.1:19999",
+            Some("http://127.0.0.1:19999"),
             &[],
             &cmd,
         );

@@ -21,6 +21,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::brand::{brand_paths, ipc_budget_ms, user_proposals_dir};
+use crate::cli_term::ExitStatusCode;
 use crate::fs_safe::atomic_write_bytes;
 pub(crate) use crate::lineage::{caller_in_agent_lineage, refuse_mutating_command_from_agent};
 use crate::status::{
@@ -91,10 +92,10 @@ pub(crate) fn active_default_profile() -> Profile {
 
 pub(crate) fn evaluate_via_daemon_or_offline(
     attempt: &ActionAttempt,
-    daemon_override: &str,
+    endpoint_override: Option<&str>,
 ) -> Result<(DecisionReceipt, &'static str), String> {
     let profile = active_default_profile();
-    let override_opt = sanitize_endpoint_override(Some(daemon_override))?;
+    let override_opt = sanitize_endpoint_override(endpoint_override)?;
     if profile == Profile::Protected && override_opt.is_some() {
         return Err(
             "GRDR-CLI-0005: Protected profile prohibits daemon endpoint overrides.".to_owned(),
@@ -211,9 +212,13 @@ pub(crate) fn run_check_with_host_profile(
             );
             (r, "offline-essentials")
         }
-        Err(IpcCallError::Unreachable(err) | IpcCallError::FailClosed(err)) => {
+        Err(IpcCallError::Unreachable(err)) => {
+            eprintln!("GRDR-CLI-0005: Protected daemon unreachable for decide: {err}");
+            return ExitStatusCode::Unreachable.into_exit_code();
+        }
+        Err(IpcCallError::FailClosed(err)) => {
             eprintln!("GRDR-CLI-0005: daemon decide failed closed: {err}");
-            return ExitCode::from(2);
+            return ExitStatusCode::NegativeAnswer.into_exit_code();
         }
     };
 
@@ -234,7 +239,7 @@ pub(crate) fn run_check_with_host_profile(
             Ok(out) => println!("{out}"),
             Err(err) => {
                 eprintln!("GRDR-CLI-0004: failed serializing verdict JSON: {err}");
-                return ExitCode::from(2);
+                return ExitStatusCode::NegativeAnswer.into_exit_code();
             }
         }
     } else {
@@ -251,7 +256,9 @@ pub(crate) fn run_check_with_host_profile(
 
     match receipt.verdict {
         Verdict::Allow | Verdict::Modify => ExitCode::SUCCESS,
-        Verdict::Deny | Verdict::StepUp | Verdict::Defer => ExitCode::from(2),
+        Verdict::Deny | Verdict::StepUp | Verdict::Defer => {
+            ExitStatusCode::NegativeAnswer.into_exit_code()
+        }
     }
 }
 
@@ -454,7 +461,7 @@ mod tests {
             timestamp: Timestamp::UNIX_EPOCH,
             ..Default::default()
         };
-        assert!(evaluate_via_daemon_or_offline(&attempt, "http://127.0.0.1:8788").is_err());
+        assert!(evaluate_via_daemon_or_offline(&attempt, Some("http://127.0.0.1:8788")).is_err());
 
         // B-5: Protected host must refuse explicit `--profile user` downgrade fail-closed.
         assert!(resolve_requested_profile(Some(Profile::User), Profile::Protected).is_err());

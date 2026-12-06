@@ -20,6 +20,8 @@
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
   <string>15.0</string>
+  <key>NSEndpointSecurityMachServiceName</key>
+  <string>com.guardrailshq.grdr.esext</string>
   <key>NSSystemExtensionUsageDescription</key>
   <string>Guardrails ADR Endpoint Security monitors agent process trees and protects sensitive configuration paths.</string>
 </dict>

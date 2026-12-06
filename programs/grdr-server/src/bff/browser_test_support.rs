@@ -11,7 +11,7 @@ use grdr_crypto::sha256_hex;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use super::tests::security_audit_e2e::SoftPasskey;
+use super::soft_passkey::SoftPasskey;
 use super::{Account, Bff, CSRF_HEADER, FETCH_SITE};
 
 pub(crate) struct BrowserPerson {

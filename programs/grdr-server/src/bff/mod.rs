@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 mod bootstrap;
+mod bootstrap_delivery;
 #[cfg(test)]
 mod break_glass_tests;
 #[cfg(test)]
@@ -15,6 +16,8 @@ mod pending;
 mod saml;
 mod session;
 #[cfg(test)]
+mod soft_passkey;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
@@ -25,6 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 pub(crate) use bootstrap::{BOOTSTRAP_PRINCIPAL_ID, first_operator_enrolled};
+pub(crate) use bootstrap_delivery::Notice;
 use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -80,6 +84,7 @@ pub(super) enum BrowserPlane {
     Operator,
 }
 
+#[derive(Clone)]
 pub(crate) struct Bff {
     app: AppState,
     kv: DurableKv,
@@ -93,13 +98,14 @@ pub(crate) struct Bff {
     rate_limit: TenantRateLimiter,
     oidc: Option<Arc<oidc::Rp>>,
     saml: Option<Arc<saml::Service>>,
-    bootstrap_enabled: bool,
+    bootstrap: Option<bootstrap::Delivery>,
     configured_origin: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
     Invalid,
+    BootstrapExpired,
     Forbidden,
     Unavailable,
 }
@@ -181,7 +187,7 @@ impl Bff {
             cookie_name,
             oidc: None,
             saml: None,
-            bootstrap_enabled: false,
+            bootstrap: None,
             configured_origin: true,
         })
     }
@@ -214,15 +220,15 @@ impl Bff {
     }
 
     pub(crate) fn has_sign_in(&self) -> bool {
-        self.oidc.is_some() || self.saml.is_some() || self.bootstrap_enabled
+        self.oidc.is_some() || self.saml.is_some() || self.bootstrap.is_some()
     }
 
-    pub(crate) fn bootstrap_token(&self) -> Result<Option<zeroize::Zeroizing<String>>, Error> {
-        if self.bootstrap_enabled {
-            bootstrap::initialize(self)
-        } else {
-            Ok(None)
-        }
+    pub(crate) fn bootstrap_notice(&self) -> Result<Option<bootstrap::Notice>, Error> {
+        bootstrap::initialize(self)
+    }
+
+    pub(crate) fn check_bootstrap_record(&self) -> Result<(), Error> {
+        bootstrap::check_readable(self)
     }
 
     pub(crate) async fn auth(
@@ -301,7 +307,7 @@ impl Bff {
                         && account.id == crate::console_launch::LAUNCH_PRINCIPAL_ID
                 }
                 SignIn::OperatorBootstrap => {
-                    self.bootstrap_enabled && bootstrap::is_bootstrap_account(account)
+                    self.bootstrap.is_some() && bootstrap::is_bootstrap_account(account)
                 }
                 SignIn::Oidc(binding) => {
                     self.oidc.as_ref().and_then(|rp| rp.account(binding)) == Some(account)
@@ -316,6 +322,23 @@ impl Bff {
 
     pub(crate) fn origin(&self) -> &Url {
         &self.origin
+    }
+
+    /// This realm on `address`, refused when its origin cannot take an IP host and a port.
+    pub(super) fn on_address(&self, address: std::net::SocketAddr) -> Result<Self, Error> {
+        let mut moved = self.clone();
+        moved
+            .origin
+            .set_ip_host(address.ip())
+            .map_err(|()| Error::Invalid)?;
+        moved
+            .origin
+            .set_port(Some(address.port()))
+            .map_err(|()| Error::Invalid)?;
+        moved.origin_text = moved.origin.origin().ascii_serialization();
+        let (_, authority) = moved.origin_text.split_once("://").ok_or(Error::Invalid)?;
+        moved.authority = authority.to_owned();
+        Ok(moved)
     }
 
     fn cookie_header(
@@ -339,6 +362,11 @@ impl IntoResponse for Error {
                 StatusCode::UNAUTHORIZED,
                 grdr_model::error::CODE_UNAUTHORIZED,
                 "Sign-in required.",
+            ),
+            Self::BootstrapExpired => (
+                StatusCode::UNAUTHORIZED,
+                bootstrap::CODE_BOOTSTRAP_TOKEN,
+                "The bootstrap token has expired. The server issues a new one shortly; read the token again.",
             ),
             Self::Forbidden => (
                 StatusCode::FORBIDDEN,

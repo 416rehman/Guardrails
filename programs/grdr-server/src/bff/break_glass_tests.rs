@@ -12,7 +12,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 
 use super::browser_test_support::{BrowserPerson, browser, send};
-use super::tests::security_audit_e2e::SoftPasskey;
+use super::soft_passkey::SoftPasskey;
 use super::{Account, Bff, CSRF_HEADER, FETCH_SITE, OPERATOR_TENANT};
 use crate::auth::{
     AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, ServerSecurityConfig,
@@ -49,12 +49,13 @@ fn operator_with(bootstrap: bool, named: bool) -> (Operator, String) {
         format!("https://{HOST}").parse().unwrap(),
     )
     .unwrap();
-    bff.bootstrap_enabled = bootstrap;
-    let token = bff
-        .bootstrap_token()
-        .unwrap()
-        .map(|t| t.to_string())
-        .unwrap_or_default();
+    if bootstrap {
+        bff.bootstrap = Some(super::bootstrap_delivery::Delivery::Terminal);
+    }
+    let token = match bff.bootstrap_notice().unwrap() {
+        Some(super::Notice::Terminal { token, .. }) => token.as_str().to_owned(),
+        _ => String::new(),
+    };
     let bff = Arc::new(bff);
     let principal_tokens = if named {
         BTreeMap::from([

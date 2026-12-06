@@ -107,12 +107,10 @@ public enum GrdrEsExtensionBootstrap {
     }
 }
 
-#if GRDR_ES_EXECUTABLE
 @main
 enum GrdrEsSystemExtensionEntry {
     static func main() {
         GrdrEsExtensionBootstrap.runMain()
     }
 }
-#endif
 #endif
