@@ -9,6 +9,7 @@
 use grdr_schema::access::catalogue;
 
 use crate::access::Target;
+use crate::auth::DEFAULT_TENANT;
 use crate::routes::gitops::store::{NS_CHANGES, tenant_key};
 use crate::routes::gitops::types::PolicyChangeRecord;
 use crate::store::AppState;
@@ -74,9 +75,23 @@ pub(crate) async fn resolve<'a>(
     Some(Resolved { id, owner })
 }
 
-/// Records kept in the organisation's store.
+/// Records kept in the store. Re-identification requests name their organisation; every other
+/// record belongs to the organisation the store holds, so it exists for no other.
 async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> Option<Owner> {
     let data = app.inner.read().await;
+    if resource_type == "Reidentification" {
+        return data
+            .surfaces
+            .compliance
+            .as_ref()?
+            .reid_requests
+            .iter()
+            .find(|r| r.request_id == id && r.organisation == tenant)
+            .map(|r| Owner::Requester(r.requester.clone()));
+    }
+    if tenant != DEFAULT_TENANT {
+        return None;
+    }
     let found = match resource_type {
         "Device" => data.devices.iter().any(|d| d.id == id),
         "Finding" => data.findings.iter().any(|f| f.id == id),
@@ -92,16 +107,6 @@ async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> 
                 .iter()
                 .find(|a| a.id == id)
                 .map(|a| Owner::Requester(a.session_id.clone()));
-        }
-        "Reidentification" => {
-            return data
-                .surfaces
-                .compliance
-                .as_ref()?
-                .reid_requests
-                .iter()
-                .find(|r| r.request_id == id && r.organisation == tenant)
-                .map(|r| Owner::Requester(r.requester.clone()));
         }
         _ => false,
     };

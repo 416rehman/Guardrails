@@ -129,40 +129,24 @@ async fn ingest(state: &AppState, endpoint: &EndpointRequest, req: IngestBatchRe
         )
             .into_response();
     }
-    let mut attempts = Vec::with_capacity(req.attempts.len().min(max_events));
-    for a in req.attempts {
-        match proto_to_attempt(a) {
-            Ok(parsed) => attempts.push(parsed),
-            Err(msg) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "code": "invalid_argument",
-                        "reason": "INVALID_ATTEMPT",
-                        "message": msg,
-                    })),
-                )
-                    .into_response();
-            }
-        }
-    }
-    let mut receipts = Vec::with_capacity(req.receipts.len().min(max_events));
-    for r in req.receipts {
-        match proto_to_receipt(r) {
-            Ok(parsed) => receipts.push(parsed),
-            Err(msg) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "code": "invalid_argument",
-                        "reason": "INVALID_RECEIPT",
-                        "message": msg,
-                    })),
-                )
-                    .into_response();
-            }
-        }
-    }
+    let attempts = match req
+        .attempts
+        .into_iter()
+        .map(proto_to_attempt)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(attempts) => attempts,
+        Err(msg) => return invalid_event("INVALID_ATTEMPT", msg),
+    };
+    let receipts = match req
+        .receipts
+        .into_iter()
+        .map(proto_to_receipt)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(receipts) => receipts,
+        Err(msg) => return invalid_event("INVALID_RECEIPT", msg),
+    };
     let result = state
         .ingest_batch(
             endpoint,
@@ -191,6 +175,18 @@ async fn ingest(state: &AppState, endpoint: &EndpointRequest, req: IngestBatchRe
         }
         Err(err) => api_error_json_response(&err),
     }
+}
+
+fn invalid_event(reason: &str, message: String) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "code": "invalid_argument",
+            "reason": reason,
+            "message": message,
+        })),
+    )
+        .into_response()
 }
 
 async fn run_guard(state: &AppState, input: DecideInput) -> Response {

@@ -376,6 +376,14 @@ widens = false
 summary = "Read the Operator Plane audit log"
 
 [[permission]]
+id = "operator_step_up.request"
+realm = "operator"
+resource = "Deployment"
+kind = "read"
+widens = false
+summary = "Ask for a step-up challenge to sign with an approval key"
+
+[[permission]]
 id = "key.read"
 realm = "operator"
 resource = "SigningKey"

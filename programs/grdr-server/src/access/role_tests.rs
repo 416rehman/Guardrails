@@ -142,3 +142,42 @@ async fn every_role_change_leaves_exactly_one_audit_record() {
     );
     assert_eq!(role_audit(&app).await.len(), 3);
 }
+
+#[tokio::test]
+async fn a_role_record_names_its_organisation_realm_and_actor_kind() {
+    let app = app();
+    let owner = caller(&["owner"], true);
+    custom_roles::create(&app, &owner, 10, draft("help-desk", &["audit.read"]))
+        .await
+        .unwrap();
+    let data = app.inner.read().await;
+    let record = data
+        .audit
+        .iter()
+        .find(|e| e.kind == "access.role.created")
+        .unwrap();
+    assert_eq!(
+        record.target,
+        format!("org/{DEFAULT_TENANT}/role/help-desk")
+    );
+    assert!(
+        record
+            .summary
+            .ends_with("realm: organisation; actor kind: human"),
+        "{}",
+        record.summary
+    );
+}
+
+#[tokio::test]
+async fn another_organisation_cannot_write_roles_into_this_store() {
+    let app = app();
+    let other = AuthContext {
+        tenant_id: "org-other".into(),
+        ..caller(&["owner"], true)
+    };
+    let created = custom_roles::create(&app, &other, 10, draft("help-desk", &["audit.read"])).await;
+    assert!(created.is_err());
+    assert!(custom_roles::list(&app.kv, "org-other").unwrap().is_empty());
+    assert!(role_audit(&app).await.is_empty());
+}

@@ -132,7 +132,14 @@
       "post": {
         "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key",
         "operationId": "issue_step_up_challenge",
-        "x-grdr-permission": "step_up.request",
+        "x-grdr-planes": [
+          "console",
+          "operator"
+        ],
+        "x-grdr-permission": {
+          "console": "step_up.request",
+          "operator": "operator_step_up.request"
+        },
         "responses": {
           "200": {
             "description": "Success",
@@ -2217,6 +2224,41 @@
         }
       }
     },
+    "/operator/gitops-binding": {
+      "get": {
+        "summary": "Get full operator GitOps repository binding, signers, and drift state",
+        "operationId": "get_operator_gitops_binding",
+        "x-grdr-plane": "operator",
+        "x-grdr-permission": "setting.read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/gitops-bundle": {
       "get": {
         "summary": "Export the signed policy bundle for Git or Terraform",
@@ -3648,6 +3690,14 @@
       "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
       "permission": "baseline.assign",
       "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.operator.v1alpha1.OperatorPlaneService",
+      "method": "ListOperatorAudit",
+      "connectPath": "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+      "permission": "operator_audit.read",
+      "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
     {

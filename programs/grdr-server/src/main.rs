@@ -29,6 +29,8 @@ mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod listeners;
+#[cfg(test)]
+mod operator_ha_pg_tests;
 mod pollers;
 mod principals;
 mod routes;
@@ -410,6 +412,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    access::custom_roles::recover_pending_audit(&state).await;
     access::custom_roles::warn_unresolved(&state);
     let console_sign_in = browser
         .console

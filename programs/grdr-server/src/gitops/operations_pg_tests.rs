@@ -10,8 +10,10 @@ use grdr_model::eval::FourBucketSummary;
 use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, OrgId, SingleCtx};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
-use crate::store::{DurableKv, EmbeddedStorage, LeaseConfig};
+use grdr_schema::access::Realm;
+
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
+use crate::store::{EmbeddedStorage, LeaseConfig};
 
 use super::store::GitopsStore;
 
@@ -20,7 +22,9 @@ fn operator(tenant: &str) -> AuthContext {
         principal_id: format!("{tenant}-admin"),
         tenant_id: tenant.into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: PrincipalKind::ServiceAccount,
+        roles: crate::access::all_builtin_roles(Realm::Console),
+        token_scopes: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }
@@ -55,7 +59,7 @@ async fn operations_stay_inside_their_organisation_on_postgres() {
     };
     let storage = Arc::new(EmbeddedStorage::open_on_jobs(&dir, jobs, lease).unwrap());
     let limits = Arc::new(grdr_schema::limits::load_embedded_limits().unwrap());
-    let store = GitopsStore::new(DurableKv::new(Some(storage.clone())).unwrap(), limits);
+    let store = GitopsStore::over_storage(Some(storage.clone()), limits).unwrap();
     let suffix = uuid::Uuid::now_v7().simple().to_string();
     let (tenant_a, tenant_b) = (format!("org-a-{suffix}"), format!("org-b-{suffix}"));
     let (alice, bob) = (operator(&tenant_a), operator(&tenant_b));

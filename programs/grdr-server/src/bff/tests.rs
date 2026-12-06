@@ -1372,7 +1372,7 @@ mod security_audit_e2e {
             token_scopes: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
-        let challenge = issue_challenge(&app.kv, 60, &cli_auth).unwrap();
+        let challenge = issue_challenge(&app.operator_kv, 60, &cli_auth).unwrap();
         let mut principals = BTreeMap::new();
         principals.insert(
             "cli-op-token".into(),

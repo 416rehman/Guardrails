@@ -71,6 +71,7 @@ pub struct EndpointLimits {
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub local_identity: EndpointLocalIdentityLimits,
+    pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
 }
@@ -472,6 +473,8 @@ pub struct ServerTenancyLimits {
     pub free_inactive_days: u32,
     pub structural_default_retention_days: u32,
     pub custom_roles_max: u32,
+    pub custom_role_name_max_chars: u32,
+    pub custom_role_summary_max_chars: u32,
     pub custom_role_cache_secs: u32,
     pub custom_role_cache_entries: u32,
 }

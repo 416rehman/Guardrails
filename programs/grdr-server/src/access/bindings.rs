@@ -44,25 +44,39 @@ impl BindingSource {
     }
 }
 
-/// Two sources bound one principal id differently.
+/// Why a binding was not recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BindingConflict {
-    pub tenant: String,
-    pub principal: String,
-    pub first: BindingSource,
-    pub second: BindingSource,
+pub(crate) enum BindingError {
+    /// Two sources bound one principal id differently.
+    Conflict {
+        tenant: String,
+        principal: String,
+        first: BindingSource,
+        second: BindingSource,
+    },
+    /// The bindings could not be read, so a conflict could not be ruled out.
+    Unavailable,
 }
 
-impl fmt::Display for BindingConflict {
+impl fmt::Display for BindingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "principal `{}` of `{}` is bound by {} and differently by {}; give one id one set of roles",
-            self.principal,
-            self.tenant,
-            self.first.as_str(),
-            self.second.as_str()
-        )
+        match self {
+            Self::Conflict {
+                tenant,
+                principal,
+                first,
+                second,
+            } => write!(
+                f,
+                "principal `{principal}` of `{tenant}` is bound by {} and differently by {}; give one id one set of roles",
+                first.as_str(),
+                second.as_str()
+            ),
+            Self::Unavailable => write!(
+                f,
+                "the role bindings are unavailable after an earlier failure; restart the server"
+            ),
+        }
     }
 }
 
@@ -79,15 +93,13 @@ impl RoleBindings {
         tenant: &str,
         principal: &str,
         binding: Binding,
-    ) -> Result<(), BindingConflict> {
-        let Ok(mut map) = self.0.write() else {
-            return Ok(());
-        };
+    ) -> Result<(), BindingError> {
+        let mut map = self.0.write().map_err(|_| BindingError::Unavailable)?;
         let key = (tenant.to_owned(), principal.to_owned());
         if let Some((first, existing)) = map.get(&key)
             && *existing != binding
         {
-            return Err(BindingConflict {
+            return Err(BindingError::Conflict {
                 tenant: key.0,
                 principal: key.1,
                 first: *first,
@@ -102,7 +114,7 @@ impl RoleBindings {
     pub(crate) fn bind_principals<'a>(
         &self,
         identities: impl Iterator<Item = &'a PrincipalIdentity>,
-    ) -> Result<(), BindingConflict> {
+    ) -> Result<(), BindingError> {
         for identity in identities.filter(|id| id.plane != AuthPlane::Device) {
             self.bind(
                 BindingSource::PrincipalsFile,
@@ -219,8 +231,15 @@ mod tests {
                 binding(PrincipalKind::ServiceAccount, &["auditor"]),
             )
             .unwrap_err();
-        assert_eq!(conflict.first, BindingSource::BrowserSignIn);
-        assert_eq!(conflict.second, BindingSource::PrincipalsFile);
+        assert_eq!(
+            conflict,
+            BindingError::Conflict {
+                tenant: "org".into(),
+                principal: "acc_a".into(),
+                first: BindingSource::BrowserSignIn,
+                second: BindingSource::PrincipalsFile,
+            }
+        );
         assert!(
             bindings
                 .bind(
@@ -235,5 +254,26 @@ mod tests {
         assert_eq!(bindings.roles("org", "acc_missing"), Vec::<String>::new());
         assert_eq!(bindings.holders("org", "auditor"), vec!["acc_a".to_owned()]);
         assert!(bindings.holders("other", "auditor").is_empty());
+    }
+
+    #[test]
+    fn a_poisoned_store_refuses_bindings_instead_of_dropping_them() {
+        let bindings = std::sync::Arc::new(RoleBindings::default());
+        let poisoner = std::sync::Arc::clone(&bindings);
+        let poisoned = std::thread::spawn(move || {
+            let _held = poisoner.0.write();
+            panic!("poison the bindings lock");
+        })
+        .join();
+        assert!(poisoned.is_err());
+        assert_eq!(
+            bindings.bind(
+                BindingSource::PrincipalsFile,
+                "org",
+                "acc_a",
+                binding(PrincipalKind::Person, &["auditor"]),
+            ),
+            Err(BindingError::Unavailable)
+        );
     }
 }

@@ -4,6 +4,7 @@
 //! The REST `/v1` endpoint manifest: the single declaration behind the OpenAPI document, the
 //! generated SDKs, idempotency enforcement and traffic classification.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use axum::http::Method;
@@ -70,7 +71,7 @@ pub enum EtagSource {
     Keys,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EndpointPlane {
     Device,
@@ -78,6 +79,39 @@ pub enum EndpointPlane {
     #[default]
     Console,
     Operator,
+}
+
+/// The catalogue permission an operation needs: one id, or one per plane for an operation served
+/// on several planes, since each permission belongs to one realm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EndpointPermission {
+    One(String),
+    PerPlane(BTreeMap<EndpointPlane, String>),
+}
+
+impl EndpointPermission {
+    pub fn for_plane(&self, plane: EndpointPlane) -> Option<&str> {
+        match self {
+            Self::One(id) => Some(id),
+            Self::PerPlane(ids) => ids.get(&plane).map(String::as_str),
+        }
+    }
+}
+
+impl EndpointPlane {
+    fn realm(self) -> Option<Realm> {
+        match self {
+            Self::Public => None,
+            Self::Console => Some(Realm::Console),
+            Self::Operator => Some(Realm::Operator),
+            Self::Device => Some(Realm::Device),
+        }
+    }
+}
+
+fn console_only() -> Vec<EndpointPlane> {
+    vec![EndpointPlane::Console]
 }
 
 // grdr:allow-s4 deserialized REST endpoint manifest schema flags
@@ -88,8 +122,8 @@ pub struct EndpointSpec {
     pub method: EndpointMethod,
     pub path: String,
     pub summary: String,
-    #[serde(default)]
-    pub plane: EndpointPlane,
+    #[serde(default = "console_only")]
+    pub planes: Vec<EndpointPlane>,
     #[serde(default)]
     pub route: Option<String>,
     #[serde(default)]
@@ -110,7 +144,7 @@ pub struct EndpointSpec {
     pub traffic_class: Option<TrafficClass>,
     /// The catalogue permission a caller needs; every non-public operation names one.
     #[serde(default)]
-    pub permission: Option<String>,
+    pub permission: Option<EndpointPermission>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,6 +238,77 @@ impl EndpointSpec {
         self.handler.as_deref().unwrap_or(&self.operation_id)
     }
 
+    pub fn has_plane(&self, plane: EndpointPlane) -> bool {
+        self.planes.contains(&plane)
+    }
+
+    /// The plane an endpoint is served on when it has exactly one.
+    pub fn sole_plane(&self) -> Option<EndpointPlane> {
+        match self.planes.as_slice() {
+            [plane] => Some(*plane),
+            _ => None,
+        }
+    }
+
+    fn validate_planes(&self) -> Result<(), EndpointManifestError> {
+        let invalid = |why: &str| {
+            Err(EndpointManifestError(format!(
+                "endpoint `{}` {why}",
+                self.operation_id
+            )))
+        };
+        if self.planes.is_empty() {
+            return invalid("declares an empty planes list");
+        }
+        for (i, plane) in self.planes.iter().enumerate() {
+            if self
+                .planes
+                .iter()
+                .skip(i.saturating_add(1))
+                .any(|p| p == plane)
+            {
+                return invalid("lists a plane more than once");
+            }
+        }
+        let shared = self.planes.len() > 1;
+        if shared
+            && self
+                .planes
+                .iter()
+                .any(|p| matches!(p, EndpointPlane::Public | EndpointPlane::Device))
+        {
+            return invalid("shares a public or device route with another plane");
+        }
+        Ok(())
+    }
+
+    /// The permission a caller on `plane` needs, if the operation names one for it.
+    pub fn permission_for(&self, plane: EndpointPlane) -> Option<&str> {
+        self.permission.as_ref()?.for_plane(plane)
+    }
+
+    fn validate_permission(&self) -> Result<(), EndpointManifestError> {
+        let realm_of = |id: &str| Some(catalogue().ok()?.permission(id)?.realm);
+        let fits = self
+            .planes
+            .iter()
+            .all(|plane| self.permission_for(*plane).and_then(realm_of) == plane.realm());
+        let extra = match &self.permission {
+            Some(EndpointPermission::PerPlane(ids)) => {
+                self.planes.len() < 2 || ids.keys().any(|plane| !self.has_plane(*plane))
+            }
+            Some(EndpointPermission::One(_)) => self.planes.len() > 1,
+            None => false,
+        };
+        if fits && !extra {
+            return Ok(());
+        }
+        Err(EndpointManifestError(format!(
+            "`{}` must name a catalogue permission of each plane it is served on (one per plane when it has several), and only a non-public operation names one",
+            self.operation_id
+        )))
+    }
+
     fn literal_weight(&self) -> usize {
         self.path
             .split('/')
@@ -222,23 +327,8 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
         )));
     }
     for endpoint in &manifest.endpoints {
-        let realm = match endpoint.plane {
-            EndpointPlane::Public => None,
-            EndpointPlane::Console => Some(Realm::Console),
-            EndpointPlane::Operator => Some(Realm::Operator),
-            EndpointPlane::Device => Some(Realm::Device),
-        };
-        let declared = endpoint
-            .permission
-            .as_deref()
-            .and_then(|id| catalogue().ok()?.permission(id))
-            .map(|p| p.realm);
-        if declared != realm {
-            return Err(EndpointManifestError(format!(
-                "`{}` must name a catalogue permission of its plane, and only a non-public operation names one",
-                endpoint.operation_id
-            )));
-        }
+        endpoint.validate_planes()?;
+        endpoint.validate_permission()?;
         for binding in &endpoint.terraform {
             binding.validate(&endpoint.operation_id)?;
         }
@@ -345,7 +435,7 @@ mod tests {
     fn every_operation_names_a_permission_of_its_plane() {
         let entry = |plane: &str, permission: &str| {
             format!(
-                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s","plane":"{plane}"{permission}}}]}}"#
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s","planes":["{plane}"]{permission}}}]}}"#
             )
         };
         assert!(parse_manifest(&entry("console", r#","permission":"audit.read""#)).is_ok());
@@ -356,6 +446,7 @@ mod tests {
             entry("console", r#","permission":"setting.write""#),
             entry("operator", r#","permission":"audit.read""#),
             entry("public", r#","permission":"audit.read""#),
+            entry("console", r#","permission":{"console":"audit.read"}"#),
         ] {
             assert!(parse_manifest(&bad).is_err(), "{bad}");
         }
@@ -442,5 +533,49 @@ mod tests {
     fn path_parameters_are_listed_in_order() {
         let spec = find_endpoint(&Method::POST, "/v1/webhook-endpoints/w1:rotate-key");
         assert_eq!(spec.map(|e| e.path_parameters()), Some(vec!["id"]));
+    }
+
+    #[test]
+    fn planes_default_to_console_and_must_be_distinct() {
+        let with = |planes: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s","permission":"audit.read"{planes}}}]}}"#
+            )
+        };
+        let parsed = parse_manifest(&with("")).unwrap();
+        assert_eq!(parsed[0].planes, vec![EndpointPlane::Console]);
+        assert!(parse_manifest(&with(r#","planes":[]"#)).is_err());
+        assert!(parse_manifest(&with(r#","planes":["console","console"]"#)).is_err());
+        assert!(parse_manifest(&with(r#","planes":["public","console"]"#)).is_err());
+        assert!(parse_manifest(&with(r#","plane":"console""#)).is_err());
+    }
+
+    #[test]
+    fn a_shared_operation_names_one_permission_per_plane() {
+        let shared = |permission: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"post","path":"/a","summary":"s","planes":["console","operator"],"permission":{permission}}}]}}"#
+            )
+        };
+        let parsed = parse_manifest(&shared(
+            r#"{"console":"step_up.request","operator":"operator_step_up.request"}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            parsed[0].permission_for(EndpointPlane::Operator),
+            Some("operator_step_up.request")
+        );
+        assert_eq!(
+            parsed[0].permission_for(EndpointPlane::Console),
+            Some("step_up.request")
+        );
+        for bad in [
+            r#""step_up.request""#,
+            r#"{"console":"step_up.request"}"#,
+            r#"{"console":"step_up.request","operator":"step_up.request"}"#,
+            r#"{"console":"step_up.request","operator":"operator_step_up.request","device":"device.self.ingest"}"#,
+        ] {
+            assert!(parse_manifest(&shared(bad)).is_err(), "{bad}");
+        }
     }
 }

@@ -4,7 +4,7 @@
 //! A rollout must act on the change as it is under the store lock, not as it was when the
 //! request began: a concurrent check, deny or approval requirement must win over a stale apply.
 
-use std::sync::Arc;
+use std::time::Duration;
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::store::{AppState, StorageBackend};
@@ -61,7 +61,7 @@ async fn checked_change(
 
 fn fixture() -> (AppState, GitopsStore) {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let store = GitopsStore::new(state.kv.clone(), Arc::clone(&state.limits));
+    let store = GitopsStore::new(&state);
     (state, store)
 }
 
@@ -196,7 +196,7 @@ async fn resuming_a_halted_widening_requires_a_distinct_approver() {
 
     let writer = AuthContext {
         kind: crate::auth::PrincipalKind::Person,
-        roles: vec!["policy-author".into()],
+        roles: vec!["gitops-operator".into()],
         token_scopes: None,
         ..human("bob", true)
     };
@@ -232,13 +232,13 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
         kind: crate::auth::PrincipalKind::Person,
-        roles: vec!["policy-author".into()],
+        roles: vec!["gitops-operator".into()],
         token_scopes: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let binding = serde_json::from_value(git_binding_body()).unwrap();
     store
-        .upsert_binding(&state, &operator, binding)
+        .upsert_binding(&state, &operator, binding, None)
         .await
         .unwrap();
 
@@ -258,4 +258,85 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         before,
         "no pack may be written under an active lock"
     );
+}
+
+fn operator() -> AuthContext {
+    AuthContext {
+        principal_id: "op-alice".into(),
+        tenant_id: "operator-realm".into(),
+        plane: AuthPlane::Operator,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        confirmation: ConfirmAssertion::ConfirmedIntent,
+    }
+}
+
+async fn approved_change(
+    state: &AppState,
+    store: &GitopsStore,
+    owner: &AuthContext,
+) -> (String, u64) {
+    let checked = checked_change(state, store, owner).await;
+    let mut loaded = store.load_change(owner, &checked.id).unwrap();
+    loaded.value.requires_human_approval = false;
+    store
+        .save_change(&mut loaded.value, loaded.version)
+        .unwrap();
+    (checked.id, loaded.value.version)
+}
+
+#[tokio::test]
+async fn a_binding_waits_for_an_in_flight_console_rollout() {
+    let (state, console) = fixture();
+    let operator_store = GitopsStore::new(&state);
+    let held = console.lock_policy_writes().await;
+    let binding = serde_json::from_value(git_binding_body()).unwrap();
+    let op = operator();
+    let bind = operator_store.upsert_binding(&state, &op, binding, None);
+    tokio::pin!(bind);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut bind)
+            .await
+            .is_err(),
+        "the operator binding must wait on the policy write gate the rollout holds"
+    );
+    drop(held);
+    bind.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_rollout_and_binding_never_leave_the_lock_pinned_to_stale_packs() {
+    for _ in 0..16 {
+        let (state, console) = fixture();
+        let operator_store = GitopsStore::new(&state);
+        let alice = human("alice", true);
+        let (change_id, seen) = approved_change(&state, &console, &alice).await;
+        let before = compute_effective_hash(&state.inner.read().await.packs).unwrap();
+        let binding = serde_json::from_value(git_binding_body()).unwrap();
+        let op = operator();
+        let (rolled, bound) = tokio::join!(
+            console.commit_rollout(
+                &state,
+                &alice,
+                &change_id,
+                None,
+                RolloutIntent::Apply { seen_version: seen },
+            ),
+            operator_store.upsert_binding(&state, &op, binding, None),
+        );
+        let bound = bound.unwrap();
+        let after = compute_effective_hash(&state.inner.read().await.packs).unwrap();
+        match rolled {
+            Ok(_) => assert_ne!(after, before, "an applied rollout changes the packs"),
+            Err(err) => {
+                assert_eq!(err.reason(), "GITOPS_LOCKED");
+                assert_eq!(after, before, "no pack may be written under an active lock");
+            }
+        }
+        assert_eq!(
+            bound.expected_effective_hash, after,
+            "the lock pins the packs that are actually enforced"
+        );
+    }
 }

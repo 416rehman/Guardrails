@@ -9,11 +9,13 @@
 // catalogue gives the realm no such permission, so no Operator policy or role can name one, and a
 // Console permission is never decided for an Operator principal.
 
-// Applying or rolling back a configuration revision needs a person's passkey proof from the last
-// five minutes (design/21 section 17).
+// Applying or rolling back a configuration revision from an Operator browser session needs a
+// person's passkey proof from the last five minutes (design/21 section 17); the session's request
+// names the `revision` resource. An Operator API token caller is decided on the setting
+// collection, and applying a revision that widens a setting needs its request-bound step-up proof.
 @id("forbid-revision-without-recent-passkey")
 @reason("PASSKEY_STEP_UP_REQUIRED")
-@message("Applying or rolling back a configuration revision needs a passkey confirmation from the last five minutes.")
+@message("Applying or rolling back a configuration revision from the Operator console needs a passkey confirmation from the last five minutes.")
 @fix("Confirm with your passkey, then try again.")
 forbid (
   principal,

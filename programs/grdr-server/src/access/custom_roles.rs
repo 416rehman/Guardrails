@@ -3,14 +3,17 @@
 
 //! Custom roles: sets of Console catalogue permissions an organisation defines for itself,
 //! stored per organisation. The base forbids apply to them as to any role. Every change is
-//! checked against the caller (`role_guard`) and written to the audit log with the role it
-//! changed; a change whose audit record cannot be written is undone.
+//! checked against the caller (`role_guard`) and stored in one write with its audit record, which
+//! then moves to the audit log (an outbox, design/21 section 12), so no change exists without its
+//! record.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use grdr_model::AuditEntry;
 use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_proto::common::ErrorClass;
 use grdr_schema::access::{Realm, catalogue, is_role_id};
+use grdr_schema::limits::ServerTenancyLimits;
 use serde::{Deserialize, Serialize};
 
 use super::role_guard::{self, RoleChange};
@@ -20,8 +23,6 @@ use crate::store::AppState;
 use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
 const NS_ROLES: &str = "access.custom_roles";
-const NAME_MAX_CHARS: usize = 80;
-const SUMMARY_MAX_CHARS: usize = 280;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +31,16 @@ pub(crate) struct CustomRole {
     pub name: String,
     pub summary: String,
     pub permissions: Vec<String>,
+}
+
+/// A role as stored: the role, or none once deleted, with the audit record of its last change
+/// until that record is in the audit log.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredRole {
+    role: Option<CustomRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_audit: Option<AuditEntry>,
 }
 
 /// A request to store a custom role, before it is checked.
@@ -58,16 +69,25 @@ pub(crate) fn get(
     if !is_role_id(id) {
         return Ok(None);
     }
-    kv.get(NS_ROLES, &key(tenant, id))
+    Ok(kv
+        .get::<StoredRole>(NS_ROLES, &key(tenant, id))?
+        .and_then(live))
 }
 
 /// The organisation's custom roles, ordered by id.
 pub(crate) fn list(kv: &DurableKv, tenant: &str) -> Result<Vec<Versioned<CustomRole>>, ApiError> {
     Ok(kv
-        .list::<CustomRole>(NS_ROLES, &tenant_prefix(tenant))?
+        .list::<StoredRole>(NS_ROLES, &tenant_prefix(tenant))?
         .into_iter()
-        .map(|(_, role)| role)
+        .filter_map(|(_, stored)| live(stored))
         .collect())
+}
+
+fn live(stored: Versioned<StoredRole>) -> Option<Versioned<CustomRole>> {
+    Some(Versioned {
+        version: stored.version,
+        value: stored.value.role?,
+    })
 }
 
 pub(crate) async fn create(
@@ -76,15 +96,16 @@ pub(crate) async fn create(
     max_roles: u32,
     draft: RoleDraft,
 ) -> Result<Versioned<CustomRole>, ApiError> {
-    let role = checked(draft)?;
+    let role = checked(draft, &state.limits.server.tenancy)?;
     if catalogue().is_ok_and(|c| c.role(&role.id).is_some()) {
         return Err(invalid(
             "ROLE_ID_RESERVED",
             format!("`{}` is a built-in role.", role.id),
         ));
     }
-    let tenant = auth.tenant_id.as_str();
+    let tenant = writable_tenant(auth)?;
     let _guard = state.kv.lock().await;
+    deliver_pending(state, &tenant_prefix(tenant)).await?;
     let count = list(&state.kv, tenant)?.len();
     if u32::try_from(count).map_or(true, |n| n >= max_roles) {
         return Err(conflict(
@@ -94,11 +115,8 @@ pub(crate) async fn create(
         ));
     }
     role_guard::check(state, auth, &role.id, &[], &role.permissions)?;
-    let version = match state
-        .kv
-        .put(NS_ROLES, &key(tenant, &role.id), Expect::Absent, &role)
-    {
-        Ok(version) => version,
+    let entry = role_guard::audit_entry(auth, &RoleChange::Created(&role));
+    let version = match commit(state, tenant, &role.id, Expect::Absent, Some(&role), entry).await {
         Err(KvError::Mismatch { .. }) => {
             return Err(conflict(
                 "ROLE_EXISTS",
@@ -106,13 +124,8 @@ pub(crate) async fn create(
                 "Choose another id, or update the existing role.",
             ));
         }
-        Err(other) => return Err(other.into()),
+        other => other?,
     };
-    let change = RoleChange::Created(&role);
-    audit_or_undo(state, auth, change, || {
-        state.kv.delete(NS_ROLES, &key(tenant, &role.id))
-    })
-    .await?;
     Ok(Versioned {
         version,
         value: role,
@@ -125,9 +138,10 @@ pub(crate) async fn update(
     draft: RoleDraft,
     version: u64,
 ) -> Result<Versioned<CustomRole>, ApiError> {
-    let role = checked(draft)?;
-    let tenant = auth.tenant_id.as_str();
+    let role = checked(draft, &state.limits.server.tenancy)?;
+    let tenant = writable_tenant(auth)?;
     let _guard = state.kv.lock().await;
+    deliver_pending(state, &tenant_prefix(tenant)).await?;
     let before = get(&state.kv, tenant, &role.id)?.ok_or_else(|| not_found(&role.id))?;
     role_guard::check(
         state,
@@ -136,75 +150,140 @@ pub(crate) async fn update(
         &before.value.permissions,
         &role.permissions,
     )?;
-    let stored = state.kv.put(
-        NS_ROLES,
-        &key(tenant, &role.id),
-        Expect::Version(version),
-        &role,
-    )?;
     let change = RoleChange::Updated {
         before: &before.value,
         after: &role,
     };
-    audit_or_undo(state, auth, change, || {
-        state
-            .kv
-            .put(
-                NS_ROLES,
-                &key(tenant, &role.id),
-                Expect::Version(stored),
-                &before.value,
-            )
-            .map(|_| ())
-    })
+    let entry = role_guard::audit_entry(auth, &change);
+    let version = commit(
+        state,
+        tenant,
+        &role.id,
+        Expect::Version(version),
+        Some(&role),
+        entry,
+    )
     .await?;
     Ok(Versioned {
-        version: stored,
+        version,
         value: role,
     })
 }
 
 pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Result<(), ApiError> {
-    let tenant = auth.tenant_id.as_str();
+    let tenant = writable_tenant(auth)?;
     let _guard = state.kv.lock().await;
+    deliver_pending(state, &tenant_prefix(tenant)).await?;
     let before = get(&state.kv, tenant, id)?.ok_or_else(|| not_found(id))?;
     role_guard::check(state, auth, id, &before.value.permissions, &[])?;
-    state.kv.delete(NS_ROLES, &key(tenant, id))?;
-    audit_or_undo(state, auth, RoleChange::Deleted(&before.value), || {
-        state
-            .kv
-            .put(NS_ROLES, &key(tenant, id), Expect::Absent, &before.value)
-            .map(|_| ())
-    })
-    .await
+    let entry = role_guard::audit_entry(auth, &RoleChange::Deleted(&before.value));
+    commit(
+        state,
+        tenant,
+        id,
+        Expect::Version(before.version),
+        None,
+        entry,
+    )
+    .await?;
+    Ok(())
 }
 
-/// Writes the change's audit record; when that fails the change is undone, so no role change
-/// exists without its record. Decisions on this replica see the change at once.
-async fn audit_or_undo(
+/// Custom roles are organisation data: they are kept in the store of the organisation whose
+/// Console administers them, and their changes in that organisation's audit log.
+fn writable_tenant(auth: &AuthContext) -> Result<&str, ApiError> {
+    crate::device_auth::require_tenant_console(auth).map_err(ApiError::from_coded)?;
+    Ok(&auth.tenant_id)
+}
+
+/// Stores the change and its audit record in one write, then moves the record to the audit log,
+/// returning the role's version. The change stands once stored: a record the log could not take
+/// stays with the role and moves before the organisation's next role change, or at start.
+async fn commit(
     state: &AppState,
-    auth: &AuthContext,
-    change: RoleChange<'_>,
-    undo: impl FnOnce() -> Result<(), KvError>,
-) -> Result<(), ApiError> {
-    state
-        .role_cache
-        .invalidate(&auth.tenant_id, change.role_id());
-    let Err(err) = role_guard::append_audit(state, auth, &change).await else {
-        return Ok(());
+    tenant: &str,
+    id: &str,
+    expect: Expect,
+    role: Option<&CustomRole>,
+    entry: AuditEntry,
+) -> Result<u64, KvError> {
+    let stored = StoredRole {
+        role: role.cloned(),
+        pending_audit: Some(entry),
     };
-    if let Err(undo_err) = undo() {
+    let key = key(tenant, id);
+    let version = state.kv.put(NS_ROLES, &key, expect, &stored)?;
+    state.role_cache.invalidate(tenant, id);
+    let stored = Versioned {
+        version,
+        value: stored,
+    };
+    match deliver(state, &key, stored).await {
+        Ok(delivered) => Ok(delivered),
+        Err(err) => {
+            tracing::warn!(
+                code = %grdr_model::error::CODE_STORE_IO,
+                reason = err.reason(),
+                role = id,
+                "A custom role change is stored; its audit record moves to the log on the next role change or at start"
+            );
+            Ok(version)
+        }
+    }
+}
+
+/// Moves a stored role's pending audit record to the audit log, then clears it (or drops a
+/// deleted role), returning the role's version. The log skips a record it already holds, so a
+/// record is delivered again safely after a failure between the two steps.
+async fn deliver(
+    state: &AppState,
+    key: &str,
+    stored: Versioned<StoredRole>,
+) -> Result<u64, ApiError> {
+    let Some(entry) = stored.value.pending_audit else {
+        return Ok(stored.version);
+    };
+    state
+        .record_audit(entry)
+        .await
+        .map_err(ApiError::from_coded)?;
+    match stored.value.role {
+        Some(role) => Ok(state.kv.put(
+            NS_ROLES,
+            key,
+            Expect::Version(stored.version),
+            &StoredRole {
+                role: Some(role),
+                pending_audit: None,
+            },
+        )?),
+        None => {
+            state.kv.delete(NS_ROLES, key)?;
+            Ok(0)
+        }
+    }
+}
+
+/// Delivers every pending audit record under `prefix`; the caller holds the store lock.
+async fn deliver_pending(state: &AppState, prefix: &str) -> Result<(), ApiError> {
+    for (key, stored) in state.kv.list::<StoredRole>(NS_ROLES, prefix)? {
+        if stored.value.pending_audit.is_some() {
+            deliver(state, &key, stored).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Delivers, at start, the audit records of role changes a stop interrupted.
+pub(crate) async fn recover_pending_audit(state: &AppState) {
+    let _guard = state.kv.lock().await;
+    if let Err(err) = deliver_pending(state, "").await {
         tracing::error!(
             code = %grdr_model::error::CODE_STORE_IO,
-            role = change.role_id(),
-            error = ?undo_err,
-            "A custom role change could not be audited or undone"
+            reason = err.reason(),
+            "Custom role audit records are still pending; role changes are refused until they reach the audit log"
         );
     }
-    state
-        .role_cache
-        .invalidate(&auth.tenant_id, change.role_id());
-    Err(err)
 }
 
 /// Logs each custom role a configured binding names that its organisation has not defined, so a
@@ -228,7 +307,7 @@ pub(crate) fn warn_unresolved(state: &AppState) {
 }
 
 /// A custom role names Console permissions from the catalogue, each once, in catalogue order.
-fn checked(draft: RoleDraft) -> Result<CustomRole, ApiError> {
+fn checked(draft: RoleDraft, limits: &ServerTenancyLimits) -> Result<CustomRole, ApiError> {
     if !is_role_id(&draft.id) {
         return Err(invalid(
             "ROLE_ID_INVALID",
@@ -237,15 +316,19 @@ fn checked(draft: RoleDraft) -> Result<CustomRole, ApiError> {
     }
     let name = draft.name.trim();
     let summary = draft.summary.trim();
+    let name_max = limits.custom_role_name_max_chars;
+    let summary_max = limits.custom_role_summary_max_chars;
+    let longer =
+        |text: &str, max: u32| usize::try_from(max).is_ok_and(|max| text.chars().count() > max);
     if name.is_empty()
-        || name.chars().count() > NAME_MAX_CHARS
-        || summary.chars().count() > SUMMARY_MAX_CHARS
+        || longer(name, name_max)
+        || longer(summary, summary_max)
         || name.chars().chain(summary.chars()).any(char::is_control)
     {
         return Err(invalid(
             "ROLE_TEXT_INVALID",
             format!(
-                "A role needs a name of up to {NAME_MAX_CHARS} characters and a summary of up to {SUMMARY_MAX_CHARS}."
+                "A role needs a name of up to {name_max} characters and a summary of up to {summary_max}."
             ),
         ));
     }
@@ -317,6 +400,107 @@ fn not_found(id: &str) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::auth::DEFAULT_TENANT;
+    use crate::store::StorageBackend;
+
+    fn entry(id: &str) -> AuditEntry {
+        AuditEntry {
+            id: id.into(),
+            timestamp: jiff::Timestamp::now(),
+            kind: "access.role.created".into(),
+            actor: "acc_owner".into(),
+            summary: "Custom role `help-desk`".into(),
+            target: "org/org-default/role/help-desk".into(),
+        }
+    }
+
+    fn stored(role: Option<CustomRole>, pending: &str) -> StoredRole {
+        StoredRole {
+            role,
+            pending_audit: Some(entry(pending)),
+        }
+    }
+
+    async fn records(state: &AppState, id: &str) -> usize {
+        state
+            .inner
+            .read()
+            .await
+            .audit
+            .iter()
+            .filter(|e| e.id == id)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_change_stored_before_a_stop_reaches_the_audit_log_exactly_once() {
+        let state = AppState::init(StorageBackend::Memory, false).unwrap();
+        let role = CustomRole {
+            id: "help-desk".into(),
+            name: "Help desk".into(),
+            summary: String::new(),
+            permissions: vec!["audit.read".into()],
+        };
+        let live_key = key(DEFAULT_TENANT, "help-desk");
+        let gone_key = key(DEFAULT_TENANT, "retired");
+        state
+            .kv
+            .put(
+                NS_ROLES,
+                &live_key,
+                Expect::Absent,
+                &stored(Some(role.clone()), "aud_live"),
+            )
+            .unwrap();
+        state
+            .kv
+            .put(
+                NS_ROLES,
+                &gone_key,
+                Expect::Absent,
+                &stored(None, "aud_gone"),
+            )
+            .unwrap();
+        assert_eq!(
+            get(&state.kv, DEFAULT_TENANT, "help-desk")
+                .unwrap()
+                .map(|r| r.value),
+            Some(role.clone()),
+            "a stored change stands before its record moves"
+        );
+        assert!(get(&state.kv, DEFAULT_TENANT, "retired").unwrap().is_none());
+
+        recover_pending_audit(&state).await;
+        assert_eq!(records(&state, "aud_live").await, 1);
+        assert_eq!(records(&state, "aud_gone").await, 1);
+        let cleared = state
+            .kv
+            .get::<StoredRole>(NS_ROLES, &live_key)
+            .unwrap()
+            .unwrap();
+        assert!(cleared.value.pending_audit.is_none());
+        assert!(
+            state
+                .kv
+                .get::<StoredRole>(NS_ROLES, &gone_key)
+                .unwrap()
+                .is_none()
+        );
+
+        // A record delivered but not yet cleared when the server stopped is not added twice.
+        state
+            .kv
+            .put(
+                NS_ROLES,
+                &live_key,
+                Expect::Version(cleared.version),
+                &stored(Some(role), "aud_live"),
+            )
+            .unwrap();
+        recover_pending_audit(&state).await;
+        assert_eq!(records(&state, "aud_live").await, 1);
+    }
 
     #[test]
     fn one_organisation_key_range_never_holds_another_organisations_roles() {

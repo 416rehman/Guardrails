@@ -98,3 +98,48 @@ async fn an_author_is_never_told_they_may_approve_their_own_change() {
         "a change that does not exist in the organisation is refused"
     );
 }
+
+#[tokio::test]
+async fn another_organisation_learns_nothing_about_this_stores_records() {
+    let app = AppState::init(StorageBackend::Memory, true).unwrap();
+    let device = app.inner.read().await.devices.first().map(|d| d.id.clone());
+    let device = device.expect("the seeded store has a device");
+    let ask = |tenant: &str| AuthContext {
+        principal_id: "acc_reader".into(),
+        tenant_id: tenant.into(),
+        plane: AuthPlane::Console,
+        kind: PrincipalKind::Person,
+        roles: vec!["auditor".into()],
+        token_scopes: None,
+        confirmation: ConfirmAssertion::None,
+    };
+    let question = AuthZenEvaluationRequest {
+        subject: AuthZenSubject {
+            subject_type: "user".into(),
+            id: "acc_reader".into(),
+        },
+        action: AuthZenAction {
+            name: "inventory.read".into(),
+        },
+        resource: AuthZenResource {
+            resource_type: "Device".into(),
+            id: device,
+        },
+        context: json!({}),
+    };
+    let bindings = RoleBindings::default();
+    for (tenant, expected) in [(DEFAULT_TENANT, true), ("org-other", false)] {
+        let caller = ask(tenant);
+        let subjects = Subjects {
+            tenant: None,
+            bindings: &bindings,
+            caller: &caller,
+            delegated: false,
+        };
+        assert_eq!(
+            evaluate_authzen_decision(&app, &subjects, &question).await,
+            expected,
+            "{tenant}"
+        );
+    }
+}

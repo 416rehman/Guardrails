@@ -7,7 +7,7 @@ use crate::connect_error::ApiError;
 use crate::step_up::require_step_up;
 use crate::store::AppState;
 
-use super::binding::{apply_packs_to_store, failed_precondition};
+use super::binding::{PackChange, apply_packs_to_store, failed_precondition};
 use super::operations::{agent_propose_only_err, gitops_locked_err};
 use super::store::{GitopsStore, NS_CANDIDATES, tenant_key};
 use super::types::{
@@ -261,6 +261,7 @@ impl GitopsStore {
         note: Option<&str>,
         intent: RolloutIntent,
     ) -> Result<PolicyChangeRecord, ApiError> {
+        let _policy = self.lock_policy_writes().await;
         let _gate = self.kv.lock().await;
         if let Some(binding) = self.active_binding()? {
             return Err(gitops_locked_err(&binding));
@@ -293,9 +294,10 @@ impl GitopsStore {
             app_state,
             candidate_packs,
             Some(&diff.effective_hash_before),
-            &auth.principal_id,
-            &audit_summary,
-            None,
+            PackChange::Console {
+                actor: &auth.principal_id,
+                summary: &audit_summary,
+            },
         )
         .await
         {

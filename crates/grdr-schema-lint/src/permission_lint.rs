@@ -7,6 +7,7 @@
 //! catalogue (`GRDR-LINT-0010`). Agent sessions are refused only non-`read` permissions, so a
 //! mutating operation tagged `read` would slip past that refusal.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use grdr_proto::descriptor::{DescriptorSet, read_string_option, read_varint_option};
@@ -36,9 +37,26 @@ struct RestEndpoint {
     operation_id: String,
     method: String,
     #[serde(default)]
-    plane: Option<String>,
+    planes: Option<Vec<String>>,
     #[serde(default)]
-    permission: Option<String>,
+    permission: Option<RestPermission>,
+}
+
+/// One permission id, or one per plane for an operation served on several planes.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RestPermission {
+    One(String),
+    PerPlane(BTreeMap<String, String>),
+}
+
+impl RestEndpoint {
+    fn permission_for(&self, plane: &str) -> Option<&str> {
+        match self.permission.as_ref()? {
+            RestPermission::One(id) => Some(id),
+            RestPermission::PerPlane(ids) => ids.get(plane).map(String::as_str),
+        }
+    }
 }
 
 fn finding(target: String, message: String) -> LintFinding {
@@ -169,44 +187,43 @@ pub(crate) fn check_rest_permissions(
     };
     for endpoint in &manifest.endpoints {
         let target = format!("{REST_MANIFEST}#{}", endpoint.operation_id);
-        let realm = match endpoint.plane.as_deref() {
-            Some("public") => {
-                if endpoint.permission.is_some() {
-                    findings.push(finding(
-                        target,
-                        "a public operation needs no permission".into(),
-                    ));
-                }
-                continue;
+        let planes = endpoint
+            .planes
+            .clone()
+            .unwrap_or_else(|| vec!["console".into()]);
+        for plane in &planes {
+            if let Some(why) = rest_refusal(catalogue, endpoint, plane) {
+                findings.push(finding(target.clone(), why));
             }
-            None | Some("console") => Realm::Console,
-            Some("operator") => Realm::Operator,
-            Some("device") => Realm::Device,
-            Some(other) => {
-                findings.push(finding(target, format!("unknown plane `{other}`")));
-                continue;
-            }
-        };
-        let read_only = matches!(
-            endpoint.method.to_ascii_lowercase().as_str(),
-            "get" | "head"
-        );
-        let why = refusal(catalogue, endpoint.permission.as_deref(), &[realm]).or_else(|| {
-            (!read_only)
-                .then(|| {
-                    side_effect_refusal(
-                        catalogue,
-                        &endpoint.operation_id,
-                        endpoint.permission.as_deref(),
-                    )
-                })
-                .flatten()
-        });
-        if let Some(why) = why {
-            findings.push(finding(target, why));
         }
     }
     Ok(())
+}
+
+/// Why `endpoint` cannot be served on `plane` with the permission it names for it, if it cannot.
+fn rest_refusal(catalogue: &Catalogue, endpoint: &RestEndpoint, plane: &str) -> Option<String> {
+    let permission = endpoint.permission_for(plane);
+    let realm = match plane {
+        "public" => {
+            return endpoint
+                .permission
+                .is_some()
+                .then(|| "a public operation needs no permission".into());
+        }
+        "console" => Realm::Console,
+        "operator" => Realm::Operator,
+        "device" => Realm::Device,
+        other => return Some(format!("unknown plane `{other}`")),
+    };
+    let read_only = matches!(
+        endpoint.method.to_ascii_lowercase().as_str(),
+        "get" | "head"
+    );
+    refusal(catalogue, permission, &[realm]).or_else(|| {
+        (!read_only)
+            .then(|| side_effect_refusal(catalogue, &endpoint.operation_id, permission))
+            .flatten()
+    })
 }
 
 #[cfg(test)]
@@ -223,6 +240,24 @@ mod tests {
         assert!(refusal(catalogue, Some(""), &console).is_some());
         assert!(refusal(catalogue, Some("setting.write"), &console).is_some());
         assert!(refusal(catalogue, Some("setting.write"), &[Realm::Operator]).is_none());
+    }
+
+    #[test]
+    fn a_shared_rest_operation_names_a_permission_of_each_plane() {
+        let catalogue = catalogue().unwrap();
+        let endpoint = |permission: &str| -> RestEndpoint {
+            serde_json::from_str(&format!(
+                r#"{{"operation_id":"issue_step_up_challenge","method":"post","planes":["console","operator"],"permission":{permission}}}"#
+            ))
+            .unwrap()
+        };
+        let shared =
+            endpoint(r#"{"console":"step_up.request","operator":"operator_step_up.request"}"#);
+        assert!(rest_refusal(catalogue, &shared, "console").is_none());
+        assert!(rest_refusal(catalogue, &shared, "operator").is_none());
+        let one = endpoint(r#""step_up.request""#);
+        assert!(rest_refusal(catalogue, &one, "console").is_none());
+        assert!(rest_refusal(catalogue, &one, "operator").is_some());
     }
 
     #[test]

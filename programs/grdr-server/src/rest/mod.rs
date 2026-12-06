@@ -91,6 +91,10 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
         .layer(Extension(auth_state.clone()))
         .layer(middleware::from_fn_with_state(
             auth_state.app.clone(),
+            if_match_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
             idempotency_middleware,
         ))
         .layer(middleware::from_fn_with_state(
@@ -135,11 +139,11 @@ async fn permission_middleware(
         AuthPlane::Operator => EndpointPlane::Operator,
         AuthPlane::Device => EndpointPlane::Device,
     };
-    if endpoint.plane != own_plane {
+    if !endpoint.has_plane(own_plane) {
         // Not mounted on this listener: the router answers it.
         return next.run(request).await;
     }
-    let Some(permission) = endpoint.permission.as_deref() else {
+    let Some(permission) = endpoint.permission_for(own_plane) else {
         return idempotency_error_response(
             "PERMISSION_UNDECLARED",
             StatusCode::FORBIDDEN,

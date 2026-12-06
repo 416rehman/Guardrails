@@ -147,7 +147,7 @@ name = "Platform operator"
 summary = "Runs the deployment: settings, health, upgrades, backups and keys."
 permissions = [
   "deployment.read", "deployment.manage", "setting.read", "setting.write", "backup.run",
-  "operator_audit.read", "key.read",
+  "operator_audit.read", "key.read", "operator_step_up.request",
 ]
 
 [[role]]
@@ -155,7 +155,7 @@ id = "gitops-operator"
 realm = "operator"
 name = "GitOps operator"
 summary = "Binds the policy GitOps source and signs lock changes with a registered approval key."
-permissions = ["deployment.read", "setting.read", "gitops.manage"]
+permissions = ["deployment.read", "setting.read", "gitops.manage", "operator_step_up.request"]
 
 [[role]]
 id = "platform-observer"

@@ -123,6 +123,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
+        let ceiling = guard.operator_ceiling;
 
         let directory_clone = guard.user_directory.clone();
         let comp = guard.surfaces.compliance.as_mut().ok_or_else(|| {
@@ -171,7 +172,7 @@ impl AppState {
         let mut newly_resolved = false;
         if updated_rec.approvers.len() >= 2 && updated_rec.status != ReidLifecycle::Approved {
             let quorum_policy = CoApproverQuorumPolicy {
-                profile: comp.privacy_profile,
+                profile: ceiling.privacy_profile(comp.privacy_profile),
                 co_approver_group: comp.co_approver_group.iter().cloned().collect(),
             };
             validate_works_council_quorum(req_id, &updated_rec.approvers, &quorum_policy)

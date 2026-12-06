@@ -5,21 +5,22 @@
 //!
 //! A caller never changes a role it holds itself, so `role.assign` cannot raise its own access.
 //! A change that adds a widening permission, or one the caller does not hold, needs a fresh
-//! step-up proof (design/21 section 6, D-31). Every change is recorded with the role's permission
-//! digests before and after and whether it widened (design/21 section 12).
+//! step-up proof (design/21 section 6, D-31). Every change is recorded with its organisation, realm
+//! and kind of actor, the role's permission digests before and after and whether it widened
+//! (design/21 section 12).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::sha256_hex;
 use grdr_model::AuditEntry;
 use grdr_model::error::CODE_POLICY_DENIED;
-use grdr_proto::common::{CollectionKind, ErrorClass};
+use grdr_proto::common::ErrorClass;
 use grdr_schema::access::catalogue;
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::custom_roles::CustomRole;
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, PrincipalKind};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::step_up::require_step_up;
 use crate::store::AppState;
@@ -92,32 +93,20 @@ pub(crate) fn check(
     Ok(())
 }
 
-/// Writes the audit record of `change`, durably, or returns why it could not.
-pub(crate) async fn append_audit(
-    state: &AppState,
-    auth: &AuthContext,
-    change: &RoleChange<'_>,
-) -> Result<(), ApiError> {
-    let entry = AuditEntry {
+/// The audit record of `change`: the organisation, realm and kind of actor, the role's permission
+/// digests before and after, and whether it widened.
+pub(crate) fn audit_entry(auth: &AuthContext, change: &RoleChange<'_>) -> AuditEntry {
+    AuditEntry {
         id: format!("aud_{}", Uuid::now_v7().simple()),
         timestamp: Timestamp::now(),
         kind: change.operation().to_owned(),
         actor: auth.principal_id.clone(),
-        summary: summary(change),
-        target: format!("role/{}", change.role_id()),
-    };
-    let mut data = state.inner.write().await;
-    data.audit.insert(0, entry);
-    if let Err(err) = state.persist_store(&data) {
-        data.audit.remove(0);
-        return Err(ApiError::from_coded(err));
+        summary: summary(auth, change),
+        target: format!("org/{}/role/{}", auth.tenant_id, change.role_id()),
     }
-    drop(data);
-    state.bump_revision(CollectionKind::AuditEvents);
-    Ok(())
 }
 
-fn summary(change: &RoleChange<'_>) -> String {
+fn summary(auth: &AuthContext, change: &RoleChange<'_>) -> String {
     let added = added(change.before(), change.after());
     let widening: Vec<&str> = added.iter().copied().filter(|p| widens(p)).collect();
     let widening = if widening.is_empty() {
@@ -125,8 +114,13 @@ fn summary(change: &RoleChange<'_>) -> String {
     } else {
         format!("yes ({})", widening.join(", "))
     };
+    let actor_kind = match auth.kind {
+        PrincipalKind::Person => "human",
+        PrincipalKind::ServiceAccount | PrincipalKind::Device => "service",
+        PrincipalKind::AgentSession => "agent",
+    };
     format!(
-        "Custom role `{}`: permissions {} -> {}; widening: {widening}",
+        "Custom role `{}`: permissions {} -> {}; widening: {widening}; realm: organisation; actor kind: {actor_kind}",
         change.role_id(),
         digest(change.before()),
         digest(change.after()),

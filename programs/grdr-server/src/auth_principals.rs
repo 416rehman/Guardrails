@@ -187,7 +187,12 @@ pub(crate) async fn with_step_up_proof(
         if_match,
         body_sha256: &body_sha256,
     };
-    if crate::step_up::proves_step_up(&auth_state.app.kv, &ctx, public_key, &parts.headers, scope) {
+    let step_up_kv = if ctx.plane == AuthPlane::Operator {
+        &auth_state.app.operator_kv
+    } else {
+        &auth_state.app.kv
+    };
+    if crate::step_up::proves_step_up(step_up_kv, &ctx, public_key, &parts.headers, scope) {
         ctx.confirmation = ConfirmAssertion::StepUpVerified;
     }
     Ok((

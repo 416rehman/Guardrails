@@ -6,14 +6,14 @@
       "method": "get",
       "path": "/openapi.json",
       "summary": "OpenAPI 3.1 specification document",
-      "plane": "public"
+      "planes": ["public"]
     },
     {
       "operation_id": "get_health",
       "method": "get",
       "path": "/health",
       "summary": "Service health status",
-      "plane": "public"
+      "planes": ["public"]
     },
     {
       "operation_id": "get_overview",
@@ -26,8 +26,9 @@
       "operation_id": "issue_step_up_challenge",
       "method": "post",
       "path": "/step-up:challenge",
+      "planes": ["console", "operator"],
       "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key",
-      "permission": "step_up.request"
+      "permission": { "console": "step_up.request", "operator": "operator_step_up.request" }
     },
     {
       "operation_id": "guard",
@@ -43,7 +44,7 @@
       "path": "/ingest",
       "summary": "Ingest authenticated device telemetry",
       "permission": "device.self.ingest",
-      "plane": "device",
+      "planes": ["device"],
       "agent_runtime": true,
       "traffic_class": "ingest"
     },
@@ -391,7 +392,7 @@
       "summary": "Bind tenant policy writes to Git or Terraform",
       "permission": "gitops.manage",
       "idempotent": true,
-      "plane": "operator",
+      "planes": ["operator"],
       "terraform": {
         "resource": "grdr_gitops_binding",
         "role": "create",
@@ -405,7 +406,7 @@
       "summary": "Request a policy edit that bypasses the GitOps lock; two operators must prove it",
       "permission": "gitops.manage",
       "idempotent": true,
-      "plane": "operator"
+      "planes": ["operator"]
     },
     {
       "operation_id": "reconcile_gitops_binding",
@@ -414,7 +415,15 @@
       "summary": "Reconcile GitOps bundle commit hash",
       "permission": "gitops.manage",
       "idempotent": true,
-      "plane": "operator"
+      "planes": ["operator"]
+    },
+    {
+      "operation_id": "get_operator_gitops_binding",
+      "method": "get",
+      "path": "/operator/gitops-binding",
+      "summary": "Get full operator GitOps repository binding, signers, and drift state",
+      "permission": "setting.read",
+      "planes": ["operator"]
     },
     {
       "operation_id": "get_gitops_bundle",
@@ -586,7 +595,7 @@
       }
     },
     {
-      "plane": "operator",
+      "planes": ["operator"],
       "idempotent": true,
       "method": "post",
       "operation_id": "request_binding_change",
@@ -595,7 +604,7 @@
       "permission": "gitops.manage"
     },
     {
-      "plane": "operator",
+      "planes": ["operator"],
       "idempotent": true,
       "method": "post",
       "operation_id": "challenge_gitops_operation",
@@ -606,7 +615,7 @@
       "permission": "gitops.manage"
     },
     {
-      "plane": "operator",
+      "planes": ["operator"],
       "idempotent": true,
       "method": "post",
       "operation_id": "attest_gitops_operation",

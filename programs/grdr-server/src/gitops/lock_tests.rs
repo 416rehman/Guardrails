@@ -286,6 +286,29 @@ async fn edit_anyway_applies_only_after_both_operators_prove_it_with_their_own_k
     assert_eq!(st_bob, StatusCode::OK);
     assert_eq!(bob["binding"]["driftStatus"], "DRIFTED");
     assert_eq!(bob["operation"]["state"], "applied");
+    {
+        // The tenant sees the effect under a realm-neutral actor, with no operator identity,
+        // and a drift Finding for the bypass; the operators are named only in their own ledger.
+        let guard = state.inner.read().await;
+        let applied = guard
+            .audit
+            .iter()
+            .find(|a| a.kind == "policy.gitops.applied")
+            .expect("tenant audit records the pack change");
+        assert_eq!(applied.actor, super::binding_verify::OPERATOR_GITOPS_ACTOR);
+        assert!(!applied.summary.contains("op-alice") && !applied.summary.contains("op-bob"));
+        assert!(
+            guard.findings.iter().any(|f| f.session_id == "gitops-drift"
+                && f.target == compute_effective_hash(&guard.packs).unwrap()),
+            "an EditAnyway bypass raises a drift Finding"
+        );
+    }
+    let ledger = state.operator_audit_entries().unwrap();
+    let operator_entry = ledger
+        .iter()
+        .find(|e| e.kind == "policy.gitops.applied")
+        .expect("operator ledger names the operators");
+    assert!(operator_entry.actor.contains("op-alice") && operator_entry.actor.contains("op-bob"));
 
     let (st_late, late) = send_req(
         &op_app,
@@ -356,11 +379,18 @@ async fn removing_the_lock_takes_two_operators_and_leaves_an_audit_entry() {
     let (_, gone) = send_req(&app, "GET", "/v1/gitops-binding", "human-admin", None, None).await;
     assert_eq!(gone["binding"]["source"], "none");
 
-    let audit = state.inner.read().await.audit.clone();
-    let entry = audit
+    let customer_audit = state.inner.read().await.audit.clone();
+    assert!(
+        !customer_audit
+            .iter()
+            .any(|a| a.kind == "policy.gitops.binding.changed"),
+        "operator binding changes must not leak into customer audit"
+    );
+    let operator_audit = state.operator_audit_entries().unwrap();
+    let entry = operator_audit
         .iter()
         .find(|a| a.kind == "policy.gitops.binding.changed")
-        .expect("the removal is audited");
+        .expect("the removal is audited in operator realm");
     assert!(entry.actor.contains("op-alice") && entry.actor.contains("op-bob"));
 }
 
@@ -379,8 +409,15 @@ fn ci_signed(exported: &Value, version: u64) -> Value {
 
 #[tokio::test]
 async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
-    let (_state, app, op_app) = bound_apps().await;
-    let (_, exported) = send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    let (state, app, op_app) = bound_apps().await;
+    // The bundle is the tenant's own enforced policy: a console read, with no operator route.
+    let (st_operator_bundle, _) =
+        send_req(&op_app, "GET", "/v1/gitops-bundle", "op-alice", None, None).await;
+    assert_eq!(st_operator_bundle, StatusCode::NOT_FOUND);
+
+    let (st_export, exported) =
+        send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    assert_eq!(st_export, StatusCode::OK, "{exported}");
     assert_eq!(exported["version"], 1);
 
     // The server signs its own export, but the server key is not a configured signer.
@@ -444,6 +481,21 @@ async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
     .await;
     assert_eq!(st_ok, StatusCode::OK, "{ok}");
     assert_eq!(ok["binding"]["bundleVersion"], 1);
+    {
+        let guard = state.inner.read().await;
+        assert!(
+            guard.audit.iter().any(|a| a.kind == "policy.gitops.applied"
+                && a.actor == super::binding_verify::OPERATOR_GITOPS_ACTOR),
+            "a reconcile is visible in the tenant audit"
+        );
+        assert!(
+            !guard
+                .findings
+                .iter()
+                .any(|f| f.session_id == "gitops-drift"),
+            "a signed reconcile is not drift"
+        );
+    }
 
     let (st_replay, replay) = send_req(
         &op_app,
@@ -461,17 +513,35 @@ async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
 #[tokio::test]
 async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_lock() {
     let token = "operator-token-from-the-file";
-    let digest = grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(token.as_bytes()));
+    let read_only_token = "operator-readonly-token-from-file";
+    let keyless_token = "operator-keyless-token-from-file";
+    let hex = |t: &str| grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(t.as_bytes()));
     let raw = json!({
         "schema": "grdr.principals.v1alpha1",
-        "principals": [{
-            "id": "op-file",
-            "tenant": "operator-realm",
-            "plane": "operator",
-            "roles": ["gitops-operator"],
-            "token_sha256": digest,
-            "step_up_public_key": operator_key("op-file").public_key_b64(),
-        }],
+        "principals": [
+            {
+                "id": "op-file",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "roles": ["gitops-operator"],
+                "token_sha256": hex(token),
+                "step_up_public_key": operator_key("op-file").public_key_b64(),
+            },
+            {
+                "id": "op-reader",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "roles": ["platform-observer"],
+                "token_sha256": hex(read_only_token),
+            },
+            {
+                "id": "op-keyless",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "roles": ["gitops-operator"],
+                "token_sha256": hex(keyless_token),
+            },
+        ],
     })
     .to_string();
     let loaded = crate::principals::parse_principals(&raw).unwrap();
@@ -485,20 +555,25 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     let body = git_binding_body();
     let op_app = crate::routes::build_operator_router_with_security(state, None, security);
 
-    let (st_built_in, _) = send_req(
-        &op_app,
-        "PUT",
-        "/v1/gitops-binding",
-        "built-in-operator",
-        Some("idem-bi"),
-        Some(body.clone()),
-    )
-    .await;
-    assert_eq!(
-        st_built_in,
-        StatusCode::FORBIDDEN,
-        "the built-in operator does not hold gitops.manage"
-    );
+    for (who, caller) in [
+        ("read-only operator", read_only_token),
+        ("built-in operator", "built-in-operator"),
+    ] {
+        let (status, _) = send_req(
+            &op_app,
+            "PUT",
+            "/v1/gitops-binding",
+            caller,
+            Some(&format!("idem-{caller}")),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "the {who} does not hold gitops.manage"
+        );
+    }
     let (st_file, bound) = send_req(
         &op_app,
         "PUT",
@@ -509,4 +584,30 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     )
     .await;
     assert_eq!(st_file, StatusCode::OK, "{bound}");
+    let (st_keyless, pending) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:change",
+        keyless_token,
+        Some("idem-keyless"),
+        Some(json!({ "reason": "rotate", "binding": { "source": "none" } })),
+    )
+    .await;
+    assert_eq!(st_keyless, StatusCode::OK, "{pending}");
+    let op_id = pending["operation"]["id"].as_str().unwrap();
+    let (st_chal, chal_body) = send_req(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{op_id}:challenge"),
+        keyless_token,
+        Some("idem-keyless-chal"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_chal,
+        StatusCode::PRECONDITION_FAILED,
+        "an operator without an approval key cannot challenge a lock operation: {chal_body}"
+    );
+    assert_eq!(reason(&chal_body), "STEP_UP_KEY_NOT_REGISTERED");
 }

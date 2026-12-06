@@ -246,6 +246,34 @@ fn entities(
         principal_attrs.insert("deployment_credential".into(), Value::Bool(true));
     }
     out.push(json!({ "uid": principal, "attrs": principal_attrs, "parents": principal_parents }));
-    out.extend(resource.entity.clone());
+    if let Some(entity) = &resource.entity {
+        add_or_merge(&mut out, entity);
+    }
     Value::Array(out)
+}
+
+/// Adds the resource entity, or folds it into the role or principal entity of the same uid (a
+/// question about one's own account, or a role one holds): Cedar refuses an entity list that names
+/// one uid twice.
+fn add_or_merge(out: &mut Vec<Value>, entity: &Value) {
+    let Some(existing) = out.iter_mut().find(|e| e.get("uid") == entity.get("uid")) else {
+        out.push(entity.clone());
+        return;
+    };
+    if let (Some(Value::Object(into)), Some(Value::Object(from))) =
+        (existing.get_mut("attrs"), entity.get("attrs"))
+    {
+        for (key, value) in from {
+            into.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    if let (Some(Value::Array(into)), Some(Value::Array(from))) =
+        (existing.get_mut("parents"), entity.get("parents"))
+    {
+        for parent in from {
+            if !into.contains(parent) {
+                into.push(parent.clone());
+            }
+        }
+    }
 }

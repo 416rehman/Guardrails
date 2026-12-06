@@ -11,14 +11,19 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
 
+use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
 use grdr_proto::api::operator::{
     ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, GetOperatorStateRequest,
-    GetOperatorStateResponse, ResetTargetBreakerRequest, ResetTargetBreakerResponse,
-    RollbackConfigRevisionRequest, RollbackConfigRevisionResponse, RunBackupDrillRequest,
-    RunBackupDrillResponse, RunUpgradePreflightRequest, RunUpgradePreflightResponse,
-    StageConfigRevisionRequest, StageConfigRevisionResponse,
+    GetOperatorStateResponse, ListDeploymentKeysRequest, ListDeploymentKeysResponse,
+    ResetTargetBreakerRequest, ResetTargetBreakerResponse, RollbackConfigRevisionRequest,
+    RollbackConfigRevisionResponse, RunBackupDrillRequest, RunBackupDrillResponse,
+    RunUpgradePreflightRequest, RunUpgradePreflightResponse, StageConfigRevisionRequest,
+    StageConfigRevisionResponse,
 };
-use grdr_proto::api::overview::{IssueLiveTicketRequest, IssueLiveTicketResponse};
+use grdr_proto::api::overview::{
+    ExportAuditJsonlRequest, ExportAuditJsonlResponse, IssueLiveTicketRequest,
+    IssueLiveTicketResponse,
+};
 use grdr_proto::api::surfaces::{
     AdvanceProviderRingRequest, AdvanceProviderRingResponse, ApproveLegalHoldRequest,
     ApproveLegalHoldResponse, ApproveReidentificationRequest, ApproveReidentificationResponse,
@@ -84,7 +89,7 @@ fn test_security() -> ServerSecurityConfig {
             tenant_id: "operator-realm".to_owned(),
             plane: AuthPlane::Operator,
             kind: crate::auth::PrincipalKind::ServiceAccount,
-            roles: vec!["platform-operator".into()],
+            roles: vec!["platform-operator".into(), "gitops-operator".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -109,6 +114,38 @@ fn test_security() -> ServerSecurityConfig {
         principal_tokens,
         ..Default::default()
     }
+}
+
+/// Applies the most private runtime profile, so a later revision in a test is a widening that
+/// needs step-up. A narrowing apply needs none.
+async fn narrow_operator_baseline(operator_app: &Router, token: &str) {
+    let (st, staged): (_, StageConfigRevisionResponse) = post_json(
+        operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        token,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "works-council".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Narrow the runtime profile".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        token,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: staged.revision.expect("narrowing revision").revision_id,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "a narrowing apply needs no step-up");
 }
 
 async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
@@ -199,7 +236,8 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     state.ephemeral_outbox = true;
     let sec = test_security();
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
-    let operator_app = routes::build_operator_router_with_security(state.clone(), None, sec);
+    let operator_app =
+        routes::build_operator_router_with_security(state.clone(), None, sec.clone());
 
     let (st, queue): (_, ListReviewQueueResponse) = post_json(
         &console_app,
@@ -489,6 +527,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert!(!ticket.ticket.is_empty());
 
     // Operator Plane isolated router workflows
+    narrow_operator_baseline(&operator_app, OP_TOK).await;
     let (st, op_state): (_, GetOperatorStateResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
@@ -581,10 +620,11 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     let otlp_off_id = otlp_off_staged.revision.expect("otlp off").revision_id;
 
+    // Standard privacy widens the works-council baseline, so this apply needs step-up.
     let (st, otlp_off_applied): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
-        OP_TOK,
+        OP_STEPUP_TOK,
         true,
         &ApplyConfigRevisionRequest {
             revision_id: otlp_off_id.clone(),
@@ -677,22 +717,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(otlp_restored.runtime_config.expect("cfg").otlp_enabled);
-
-    if !baseline_otlp {
-        let (st, baseline_restored): (_, RollbackConfigRevisionResponse) = post_json(
-            &operator_app,
-            "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
-            OP_TOK,
-            true,
-            &RollbackConfigRevisionRequest {
-                target_revision_id: Some(otlp_off_id),
-                reason: "Restore baseline after OTLP test".into(),
-            },
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-        assert!(!baseline_restored.runtime_config.expect("cfg").otlp_enabled);
-    }
+    let _ = (baseline_otlp, otlp_off_id);
 
     let (st, preflight): (_, RunUpgradePreflightResponse) = post_json(
         &operator_app,
@@ -784,13 +809,13 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         OP_TOK,
         true,
         &RunBackupDrillRequest {
-            kind: "restore".into(),
+            kind: "backup".into(),
             note: Some("Pre-upgrade verification".into()),
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(drill.drill.expect("drill").kind, "restore");
+    assert_eq!(drill.drill.expect("drill").kind, "backup");
 }
 
 #[tokio::test]
@@ -816,7 +841,8 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         ..test_security()
     };
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
-    let operator_app = routes::build_operator_router_with_security(state.clone(), None, sec);
+    let operator_app =
+        routes::build_operator_router_with_security(state.clone(), None, sec.clone());
 
     // 1. Fail-closed auth on both planes (missing and wrong tokens -> 401)
     let (st, _) = post_raw_json(
@@ -1264,5 +1290,1414 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         assert_eq!(st, StatusCode::OK);
         assert!(op.revisions.iter().any(|r| r.revision_id == rev_id));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() {
+    let state = AppState::init(StorageBackend::Memory, true).expect("init store");
+    let sec = test_security();
+    let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
+    let operator_app =
+        routes::build_operator_router_with_security(state.clone(), None, sec.clone());
+
+    let (
+        privacy_before,
+        compliance_before,
+        devices_before,
+        receipts_before,
+        otlp_before,
+        audit_before,
+        audit_snap_before,
+    ) = {
+        let guard = state.inner.read().await;
+        (
+            guard.privacy.clone(),
+            guard.surfaces.compliance.clone(),
+            guard.devices.clone(),
+            guard.receipts.clone(),
+            guard.otlp_config.clone(),
+            guard.audit.clone(),
+            state.audit_snapshot(&guard).expect("audit snapshot"),
+        )
+    };
+    let (st, audit_export_before): (_, ExportAuditJsonlResponse) = post_json(
+        &console_app,
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        CONSOLE_TOK,
+        false,
+        &ExportAuditJsonlRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let rev_priv_before = state
+        .revisions
+        .current(grdr_proto::common::CollectionKind::PrivacyConfig);
+    let rev_audit_before = state
+        .revisions
+        .current(grdr_proto::common::CollectionKind::AuditEvents);
+
+    let (st, keys_resp): (_, ListDeploymentKeysResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+        OP_TOK,
+        false,
+        &ListDeploymentKeysRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!keys_resp.keys.is_empty());
+
+    let (st, staged_wc): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-and-signals".into(),
+            privacy_profile: "works-council".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: true,
+            release_channel: "canary".into(),
+            summary: "Stage operator works-council and OTLP config".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rev_wc_id = staged_wc.revision.expect("wc revision").revision_id;
+
+    let (st, applied_wc): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: rev_wc_id,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        applied_wc.runtime_config.expect("cfg").privacy_profile,
+        "works-council"
+    );
+    {
+        // D-11: the applied operator narrowing is the tenant's effective ceiling, while the
+        // tenant's own stored setting is left untouched.
+        let guard = state.inner.read().await;
+        assert_eq!(guard.privacy, privacy_before);
+        let effective = guard.effective_privacy();
+        assert_eq!(
+            effective.identity_mode,
+            grdr_model::IdentityMode::Pseudonymous
+        );
+        assert!(!effective.user_risk_scoring);
+        if let Some(comp) = guard.effective_compliance() {
+            assert_eq!(
+                comp.privacy_profile,
+                grdr_comply::PrivacyCeilingProfile::WorksCouncil
+            );
+        }
+    }
+    assert_eq!(
+        state.privacy_config().await.identity_mode,
+        grdr_model::IdentityMode::Pseudonymous
+    );
+    assert!(
+        state
+            .revisions
+            .current(grdr_proto::common::CollectionKind::PrivacyConfig)
+            != rev_priv_before,
+        "tenant privacy readers are told the effective value changed"
+    );
+
+    let (st, staged_std): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Stage operator standard config".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rev_std_id = staged_std.revision.expect("std revision").revision_id;
+
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: rev_std_id,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _): (_, RollbackConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &RollbackConfigRevisionRequest {
+            target_revision_id: None,
+            reason: "Verify isolated rollback".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, drill): (_, RunBackupDrillResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        OP_TOK,
+        true,
+        &RunBackupDrillRequest {
+            kind: "backup".into(),
+            note: Some("Operator metadata drill".into()),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(drill.drill.expect("drill").record_count > 0);
+
+    let (st, restore): (_, serde_json::Value) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        OP_TOK,
+        true,
+        &RunBackupDrillRequest {
+            kind: "restore".into(),
+            note: None,
+        },
+    )
+    .await;
+    assert_ne!(
+        st,
+        StatusCode::OK,
+        "a restore drill is never reported as passed"
+    );
+    assert!(restore.to_string().contains("GRDR-OPERATOR-0002"));
+
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(guard.privacy, privacy_before);
+        assert_eq!(guard.surfaces.compliance, compliance_before);
+        assert_eq!(guard.devices, devices_before);
+        assert_eq!(guard.receipts, receipts_before);
+        assert_eq!(guard.otlp_config, otlp_before);
+        assert_eq!(guard.audit, audit_before);
+        assert_eq!(
+            state.audit_snapshot(&guard).expect("audit snapshot"),
+            audit_snap_before
+        );
+    }
+
+    assert_eq!(
+        state
+            .revisions
+            .current(grdr_proto::common::CollectionKind::AuditEvents),
+        rev_audit_before
+    );
+
+    let (st, audit_export_after): (_, ExportAuditJsonlResponse) = post_json(
+        &console_app,
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        CONSOLE_TOK,
+        false,
+        &ExportAuditJsonlRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(audit_export_after.payload, audit_export_before.payload);
+
+    let op_audit = state
+        .operator_audit_entries()
+        .expect("verified operator ledger");
+    assert!(op_audit.iter().any(|e| e.kind == "operator.config.staged"));
+    assert!(op_audit.iter().any(|e| e.kind == "operator.config.applied"));
+    assert!(
+        op_audit
+            .iter()
+            .any(|e| e.kind == "operator.config.rolled_back")
+    );
+    assert!(op_audit.iter().any(|e| e.kind == "operator.drill.backup"));
+
+    let (st, listed): (
+        _,
+        grdr_proto::canonical::operator::ListOperatorAuditResponse,
+    ) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        OP_TOK,
+        false,
+        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+            page_size: 2,
+            page_token: String::new(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(listed.entries.len(), 2);
+    assert_eq!(
+        listed.entries[0].entry_id, op_audit[0].id,
+        "newest entry first"
+    );
+    assert!(!listed.entries[0].chain_digest.is_empty());
+    let next = listed.page_info.expect("page info").next_page_token;
+    assert!(!next.is_empty(), "the ledger has more than one page");
+    let (st, _) = post_raw_json(
+        &console_app,
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        Some(CONSOLE_TOK),
+        false,
+        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+            page_size: 2,
+            page_token: String::new(),
+        },
+    )
+    .await;
+    assert_ne!(
+        st,
+        StatusCode::OK,
+        "the console realm has no route to the operator ledger"
+    );
+
+    // Empty/unseeded customer store must not break operator preflight or backup drill.
+    let clean_state = AppState::init(StorageBackend::Memory, false).expect("init unseeded store");
+    let clean_operator =
+        routes::build_operator_router_with_security(clean_state.clone(), None, test_security());
+    let (st, clean_drill): (_, RunBackupDrillResponse) = post_json(
+        &clean_operator,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        OP_TOK,
+        true,
+        &RunBackupDrillRequest {
+            kind: "backup".into(),
+            note: Some("Clean operator drill".into()),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(clean_drill.drill.expect("drill").record_count > 0);
+    assert!(clean_state.inner.read().await.surfaces.compliance.is_none());
+    assert!(clean_state.inner.read().await.audit.is_empty());
+}
+
+struct SignedOperatorRequest<'a> {
+    path: &'a str,
+    if_match: Option<&'a str>,
+    sign_method: &'a str,
+    sign_path: &'a str,
+    sign_if_match: &'a str,
+    sign_body: Option<&'a [u8]>,
+}
+
+async fn issue_operator_step_up_challenge(app: &Router, token: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/step-up:challenge")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    json["challenge"]["challenge"]
+        .as_str()
+        .expect("challenge nonce")
+        .to_owned()
+}
+
+async fn post_signed_operator_raw<Req: Serialize>(
+    app: &Router,
+    token: &str,
+    principal: &str,
+    nonce: &str,
+    signer: &SigningKeypair,
+    spec: &SignedOperatorRequest<'_>,
+    req: &Req,
+) -> (StatusCode, String) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let body_sha256 = sha256_hex(spec.sign_body.unwrap_or(&body_bytes));
+    let proof = signer.sign_bytes(
+        crate::step_up::STEP_UP_DOMAIN,
+        &crate::step_up::proof_payload(
+            principal,
+            nonce,
+            crate::step_up::ProofScope {
+                method: spec.sign_method,
+                path: spec.sign_path,
+                if_match: spec.sign_if_match,
+                body_sha256: &body_sha256,
+            },
+        ),
+    );
+    let mut builder = Request::post(spec.path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header("x-grdr-confirm", "confirmed")
+        .header(crate::step_up::CHALLENGE_HEADER, nonce)
+        .header(crate::step_up::PROOF_HEADER, proof);
+    if let Some(tag) = spec.if_match {
+        builder = builder.header(header::IF_MATCH, tag);
+    }
+    let resp = app
+        .clone()
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn post_signed_operator_apply(
+    app: &Router,
+    token: &str,
+    principal: &str,
+    nonce: &str,
+    signer: &SigningKeypair,
+    req: &ApplyConfigRevisionRequest,
+) -> StatusCode {
+    let path = "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision";
+    post_signed_operator_raw(
+        app,
+        token,
+        principal,
+        nonce,
+        signer,
+        &SignedOperatorRequest {
+            path,
+            if_match: None,
+            sign_method: "POST",
+            sign_path: path,
+            sign_if_match: "",
+            sign_body: None,
+        },
+        req,
+    )
+    .await
+    .0
+}
+
+async fn send_rest_json(
+    app: &Router,
+    path: &str,
+    token: &str,
+    idem: &str,
+    step_up: Option<(&str, &str)>,
+    body: &[u8],
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::post(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", idem);
+    if let Some((nonce, proof)) = step_up {
+        builder = builder
+            .header(crate::step_up::CHALLENGE_HEADER, nonce)
+            .header(crate::step_up::PROOF_HEADER, proof);
+    }
+    let resp = app
+        .clone()
+        .oneshot(builder.body(Body::from(body.to_vec())).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, parsed)
+}
+
+#[tokio::test]
+async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_in_realm() {
+    let op_key = SigningKeypair::from_seed(sha256_digest(b"op-su-key"));
+    let con_key = SigningKeypair::from_seed(sha256_digest(b"con-su-key"));
+    let op_tok = "op-stepup-principal-tok";
+    let ro_tok = "op-readonly-principal-tok";
+    let con_tok = "con-stepup-principal-tok";
+    let agent_tok = "console-agent-principal-tok";
+    let raw = serde_json::json!({
+        "schema": "grdr.principals.v1alpha1",
+        "principals": [
+            {
+                "id": "op-su",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "roles": ["platform-operator"],
+                "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(op_tok.as_bytes())),
+                "step_up_public_key": op_key.public_key_b64(),
+            },
+            {
+                "id": "op-ro",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "roles": ["platform-observer"],
+                "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(ro_tok.as_bytes())),
+            },
+            {
+                "id": "con-su",
+                "tenant": "org-default",
+                "plane": "console",
+                "roles": ["policy-author", "policy-approver"],
+                "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(con_tok.as_bytes())),
+                "step_up_public_key": con_key.public_key_b64(),
+            },
+            {
+                "id": "con-viewer",
+                "tenant": "org-default",
+                "plane": "console",
+                "roles": ["auditor"],
+                "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(agent_tok.as_bytes())),
+            }
+        ]
+    });
+    let loaded = crate::principals::parse_principals(&raw.to_string()).expect("parse principals");
+
+    let security = ServerSecurityConfig {
+        api_token: Some(CONSOLE_TOK.into()),
+        operator_token: Some(OP_TOK.into()),
+        enroll_token: Some("enroll-tok-test".into()),
+        principal_token_hashes: loaded.by_token_sha256,
+        step_up_public_keys: loaded.step_up_public_keys,
+        ..Default::default()
+    };
+
+    let state = AppState::init(StorageBackend::Memory, true).expect("init store");
+    let resolved = crate::auth_principals::resolve_operator_principal(
+        &security,
+        OP_TOK,
+        &axum::http::HeaderMap::new(),
+    )
+    .expect("resolve operator token");
+    assert_eq!(resolved.plane, AuthPlane::Operator);
+    assert_eq!(resolved.roles, vec!["platform-operator".to_owned()]);
+    for console_permission in [
+        "overview.read",
+        "keys.read",
+        "audit.read",
+        "audit.export",
+        "policy.draft.write",
+        "step_up.request",
+    ] {
+        assert!(!crate::access::permits(
+            &state,
+            &resolved,
+            console_permission
+        ));
+    }
+    for operator_permission in [
+        "deployment.read",
+        "setting.write",
+        "backup.run",
+        "operator_step_up.request",
+    ] {
+        assert!(crate::access::permits(
+            &state,
+            &resolved,
+            operator_permission
+        ));
+    }
+
+    let console_app =
+        routes::build_console_router_with_security(state.clone(), None, security.clone());
+    let operator_app = routes::build_operator_router_with_security(state, None, security);
+
+    // Operator token must not pass Console endpoints.
+    for path in [
+        "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        "/v1/step-up:challenge",
+    ] {
+        let (st, _) = post_raw_json(
+            &console_app,
+            path,
+            Some(OP_TOK),
+            true,
+            &serde_json::json!({}),
+        )
+        .await;
+        assert!(
+            matches!(st, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+            "operator token unexpectedly authorized Console {path}: {st}"
+        );
+    }
+
+    // Read-only operator, Console, agent, and device tokens cannot issue Operator step-up challenges.
+    let (st_ro, _) = post_raw_json(
+        &operator_app,
+        "/v1/step-up:challenge",
+        Some(ro_tok),
+        false,
+        &serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(st_ro, StatusCode::FORBIDDEN);
+    for bad_tok in [con_tok, agent_tok, "enroll-tok-test"] {
+        let (st_cross, _) = post_raw_json(
+            &operator_app,
+            "/v1/step-up:challenge",
+            Some(bad_tok),
+            false,
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(st_cross, StatusCode::UNAUTHORIZED);
+    }
+    let (st_op_on_console, _) = post_raw_json(
+        &console_app,
+        "/v1/step-up:challenge",
+        Some(op_tok),
+        false,
+        &serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(st_op_on_console, StatusCode::UNAUTHORIZED);
+
+    // Stage a widening revision (otlp_enabled: true) and verify step-up works strictly inside Operator plane.
+    narrow_operator_baseline(&operator_app, op_tok).await;
+    let (st, staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        op_tok,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: true,
+            release_channel: "stable".into(),
+            summary: "Test operator step-up".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rev_id = staged.revision.expect("rev").revision_id;
+    let apply_req = ApplyConfigRevisionRequest {
+        revision_id: rev_id,
+    };
+    let apply_path = "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision";
+    let rollback_path = "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision";
+
+    let (st_no_su, _) =
+        post_raw_json(&operator_app, apply_path, Some(op_tok), true, &apply_req).await;
+    assert_eq!(st_no_su, StatusCode::FORBIDDEN);
+
+    let nonce = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    let bad_key = SigningKeypair::from_seed(sha256_digest(b"wrong-op-key"));
+    assert_eq!(
+        post_signed_operator_apply(&operator_app, op_tok, "op-su", &nonce, &bad_key, &apply_req)
+            .await,
+        StatusCode::FORBIDDEN
+    );
+    // Reusing the spent nonce with the real key must fail closed.
+    assert_eq!(
+        post_signed_operator_apply(&operator_app, op_tok, "op-su", &nonce, &op_key, &apply_req)
+            .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Wrong nonce burns an unspent Operator challenge slot.
+    let nonce_burn = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    let unissued_nonce = uuid::Uuid::now_v7().simple().to_string();
+    assert_eq!(
+        post_signed_operator_apply(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &unissued_nonce,
+            &op_key,
+            &apply_req
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_signed_operator_apply(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &nonce_burn,
+            &op_key,
+            &apply_req
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Console challenge nonce cannot satisfy Operator ApplyConfigRevision.
+    let console_nonce = issue_operator_step_up_challenge(&console_app, con_tok).await;
+    assert_eq!(
+        post_signed_operator_apply(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &console_nonce,
+            &op_key,
+            &apply_req
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    let (st_cur, cur_op_state): (_, GetOperatorStateResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
+        op_tok,
+        false,
+        &GetOperatorStateRequest {},
+    )
+    .await;
+    assert_eq!(st_cur, StatusCode::OK);
+    let current_op_etag = cur_op_state.revision.expect("current op rev").etag;
+
+    // Tampered request binding (method, path, body, If-Match) fails closed.
+    for tamper in [
+        SignedOperatorRequest {
+            path: apply_path,
+            if_match: None,
+            sign_method: "PUT",
+            sign_path: apply_path,
+            sign_if_match: "",
+            sign_body: None,
+        },
+        SignedOperatorRequest {
+            path: apply_path,
+            if_match: None,
+            sign_method: "POST",
+            sign_path: "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+            sign_if_match: "",
+            sign_body: None,
+        },
+        SignedOperatorRequest {
+            path: apply_path,
+            if_match: None,
+            sign_method: "POST",
+            sign_path: apply_path,
+            sign_if_match: "",
+            sign_body: Some(b"{\"revisionId\":\"tampered\"}"),
+        },
+        SignedOperatorRequest {
+            path: apply_path,
+            if_match: Some(current_op_etag.as_str()),
+            sign_method: "POST",
+            sign_path: apply_path,
+            sign_if_match: "",
+            sign_body: None,
+        },
+    ] {
+        let fresh = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+        let (st_tamper, _) = post_signed_operator_raw(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &fresh,
+            &op_key,
+            &tamper,
+            &apply_req,
+        )
+        .await;
+        assert_eq!(st_tamper, StatusCode::FORBIDDEN);
+    }
+
+    // Stale If-Match triggers optimistic concurrency failure even with a matching signed scope.
+    let stale_nonce = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    let (st_stale, _) = post_signed_operator_raw(
+        &operator_app,
+        op_tok,
+        "op-su",
+        &stale_nonce,
+        &op_key,
+        &SignedOperatorRequest {
+            path: apply_path,
+            if_match: Some("\"999\""),
+            sign_method: "POST",
+            sign_path: apply_path,
+            sign_if_match: "\"999\"",
+            sign_body: None,
+        },
+        &apply_req,
+    )
+    .await;
+    assert!(matches!(
+        st_stale,
+        StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT
+    ));
+
+    // Genuine Operator step-up applies the widening revision.
+    let nonce2 = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    assert_eq!(
+        post_signed_operator_apply(&operator_app, op_tok, "op-su", &nonce2, &op_key, &apply_req)
+            .await,
+        StatusCode::OK
+    );
+
+    // Operator step-up nonce cannot approve a Console policy change.
+    let op_nonce_for_console = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    let create_pc = serde_json::to_vec(&serde_json::json!({
+        "title": "Cross-plane check",
+        "operations": [{
+            "kind": "update_rule_mode",
+            "rule_id": "essentials.credential-stores",
+            "mode": "off"
+        }]
+    }))
+    .unwrap();
+    let (st_pc, pc_created) = send_rest_json(
+        &console_app,
+        "/v1/policy-changes",
+        CONSOLE_TOK,
+        "idem-cross-pc-1",
+        None,
+        &create_pc,
+    )
+    .await;
+    assert_eq!(st_pc, StatusCode::OK);
+    let pc_id = pc_created["change"]["id"].as_str().expect("pc id");
+    let (st_pc_apply, pc_applied) = send_rest_json(
+        &console_app,
+        &format!("/v1/policy-changes/{pc_id}:apply"),
+        CONSOLE_TOK,
+        "idem-cross-pc-apply",
+        None,
+        b"{}",
+    )
+    .await;
+    assert_eq!(st_pc_apply, StatusCode::OK);
+    assert_eq!(pc_applied["change"]["state"], "AWAITING_APPROVAL");
+    let approve_path = format!("/v1/policy-changes/{pc_id}:approve");
+    let approve_proof = con_key.sign_bytes(
+        crate::step_up::STEP_UP_DOMAIN,
+        &crate::step_up::proof_payload(
+            "con-su",
+            &op_nonce_for_console,
+            crate::step_up::ProofScope {
+                method: "POST",
+                path: &approve_path,
+                if_match: "",
+                body_sha256: &sha256_hex(b"{}"),
+            },
+        ),
+    );
+    let (st_cross_approve, _) = send_rest_json(
+        &console_app,
+        &approve_path,
+        con_tok,
+        "idem-cross-pc-approve",
+        Some((&op_nonce_for_console, &approve_proof)),
+        b"{}",
+    )
+    .await;
+    assert_eq!(st_cross_approve, StatusCode::FORBIDDEN);
+
+    // Retention preset widening requires Operator step-up; Rollback that reduces audit_days also requires step-up.
+    let (st, pci_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        op_tok,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "pci-dss-4".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Widen telemetry via pci-dss-4".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pci_id = pci_staged.revision.expect("pci rev").revision_id;
+    let (st_pci_no_su, _) = post_raw_json(
+        &operator_app,
+        apply_path,
+        Some(op_tok),
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: pci_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st_pci_no_su, StatusCode::FORBIDDEN);
+    let pci_nonce = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    assert_eq!(
+        post_signed_operator_apply(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &pci_nonce,
+            &op_key,
+            &ApplyConfigRevisionRequest {
+                revision_id: pci_id,
+            },
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    let (st, sox_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        op_tok,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "sox-itgc".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Extend audit floor to sox-itgc".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sox_id = sox_staged.revision.expect("sox rev").revision_id;
+    let sox_nonce = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    assert_eq!(
+        post_signed_operator_apply(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &sox_nonce,
+            &op_key,
+            &ApplyConfigRevisionRequest {
+                revision_id: sox_id.clone(),
+            },
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // Rolling back from sox-itgc reduces audit_days (widening safety change) and requires step-up.
+    let (st_rb_no_su, _) = post_raw_json(
+        &operator_app,
+        rollback_path,
+        Some(op_tok),
+        true,
+        &RollbackConfigRevisionRequest {
+            target_revision_id: None,
+            reason: "Attempt audit reduction without step-up".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_rb_no_su, StatusCode::FORBIDDEN);
+
+    let rb_console_nonce = issue_operator_step_up_challenge(&console_app, con_tok).await;
+    let (st_rb_cross, _) = post_signed_operator_raw(
+        &operator_app,
+        op_tok,
+        "op-su",
+        &rb_console_nonce,
+        &op_key,
+        &SignedOperatorRequest {
+            path: rollback_path,
+            if_match: None,
+            sign_method: "POST",
+            sign_path: rollback_path,
+            sign_if_match: "",
+            sign_body: None,
+        },
+        &RollbackConfigRevisionRequest {
+            target_revision_id: None,
+            reason: "Cross-plane probe".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_rb_cross, StatusCode::FORBIDDEN);
+
+    // Rollback to Validated (unapplied) or Applied (current) revision is rejected with INVALID_ARGUMENT (400).
+    let (st, unapplied_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        op_tok,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Never applied candidate".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let unapplied_id = unapplied_staged.revision.expect("unapplied").revision_id;
+    for bad_target in [unapplied_id, sox_id] {
+        let su = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+        let (st_bad_rb, _) = post_signed_operator_raw(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &su,
+            &op_key,
+            &SignedOperatorRequest {
+                path: rollback_path,
+                if_match: None,
+                sign_method: "POST",
+                sign_path: rollback_path,
+                sign_if_match: "",
+                sign_body: None,
+            },
+            &RollbackConfigRevisionRequest {
+                target_revision_id: Some(bad_target),
+                reason: "Invalid target state".into(),
+            },
+        )
+        .await;
+        assert_eq!(st_bad_rb, StatusCode::BAD_REQUEST);
+    }
+
+    let rb_nonce = issue_operator_step_up_challenge(&operator_app, op_tok).await;
+    assert_eq!(
+        post_signed_operator_raw(
+            &operator_app,
+            op_tok,
+            "op-su",
+            &rb_nonce,
+            &op_key,
+            &SignedOperatorRequest {
+                path: rollback_path,
+                if_match: None,
+                sign_method: "POST",
+                sign_path: rollback_path,
+                sign_if_match: "",
+                sign_body: None,
+            },
+            &RollbackConfigRevisionRequest {
+                target_revision_id: None,
+                reason: "Authorized rollback".into(),
+            },
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // RunBackupDrill needs backup.run, which the platform observer lacks; size bounds and
+    // sanitized errors hold.
+    let (st_drill_denied, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        Some(ro_tok),
+        true,
+        &RunBackupDrillRequest {
+            kind: "backup".into(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_drill_denied, StatusCode::FORBIDDEN);
+    let (st_drill_con, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        Some(con_tok),
+        true,
+        &RunBackupDrillRequest {
+            kind: "backup".into(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_drill_con, StatusCode::UNAUTHORIZED);
+
+    let too_long = "x".repeat(513);
+    let (st_long_stage, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        Some(op_tok),
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: too_long.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st_long_stage, StatusCode::BAD_REQUEST);
+    let (st_long_rb, _) = post_raw_json(
+        &operator_app,
+        rollback_path,
+        Some(op_tok),
+        true,
+        &RollbackConfigRevisionRequest {
+            target_revision_id: None,
+            reason: too_long.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st_long_rb, StatusCode::BAD_REQUEST);
+    let (st_long_drill, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        Some(OP_TOK),
+        true,
+        &RunBackupDrillRequest {
+            kind: "backup".into(),
+            note: Some(too_long),
+        },
+    )
+    .await;
+    assert_eq!(st_long_drill, StatusCode::BAD_REQUEST);
+
+    let (st_reset_err, reset_body) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        Some(op_tok),
+        true,
+        &ResetTargetBreakerRequest {
+            target_id: "   ".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_reset_err, StatusCode::BAD_REQUEST);
+    assert!(!reset_body.contains("KvError"));
+    assert!(!reset_body.contains("Serialization"));
+}
+
+#[tokio::test]
+async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-op-sqlite-iso-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init sqlite");
+    let sec = test_security();
+    let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
+    let operator_app =
+        routes::build_operator_router_with_security(state.clone(), None, sec.clone());
+
+    let (st, s1): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Applied rev 1".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rev1_id = s1.revision.expect("rev1").revision_id;
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: rev1_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, s2): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "works-council".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Applied rev 2".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rev2_id = s2.revision.expect("rev2").revision_id;
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: rev2_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    for i in 0..35_usize {
+        let (st, _): (_, StageConfigRevisionResponse) = post_json(
+            &operator_app,
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+            OP_TOK,
+            true,
+            &StageConfigRevisionRequest {
+                capture_level: "metadata-only".into(),
+                privacy_profile: "works-council".into(),
+                retention_preset: "default".into(),
+                otlp_enabled: false,
+                release_channel: "stable".into(),
+                summary: format!("Pruned stage {i}"),
+            },
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    for i in 0..70_usize {
+        let (st, _): (_, RunBackupDrillResponse) = post_json(
+            &operator_app,
+            "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+            OP_TOK,
+            true,
+            &RunBackupDrillRequest {
+                kind: "backup".into(),
+                note: Some(format!("Pruned drill {i}")),
+            },
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let (st, op_state): (_, GetOperatorStateResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
+        OP_TOK,
+        false,
+        &GetOperatorStateRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        op_state.revisions.len(),
+        state.limits.server.operator.max_config_revisions
+    );
+    assert!(op_state.revisions.iter().any(|r| r.revision_id == rev2_id));
+    assert!(op_state.revisions.iter().any(|r| r.revision_id == rev1_id));
+    assert_eq!(
+        op_state.drills.len(),
+        state.limits.server.operator.max_backup_drills
+    );
+
+    // Exceed max_audit_entries so rotation checkpoint signing activates and verifies cleanly.
+    for i in 0..420_usize {
+        let (st, _): (_, StageConfigRevisionResponse) = post_json(
+            &operator_app,
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+            OP_TOK,
+            true,
+            &StageConfigRevisionRequest {
+                capture_level: "metadata-only".into(),
+                privacy_profile: "works-council".into(),
+                retention_preset: "default".into(),
+                otlp_enabled: false,
+                release_channel: "stable".into(),
+                summary: format!("Audit rotation {i}"),
+            },
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let rotated = state
+        .operator_audit_entries()
+        .expect("rotated ledger still verifies");
+    assert!(rotated.len() <= state.limits.server.operator.max_audit_entries);
+
+    // Drive operator GitOps binding, operator step-up challenge, and console state on disk.
+    let bind_resp = operator_app
+        .clone()
+        .oneshot(
+            Request::put("/v1/gitops-binding")
+                .header(header::AUTHORIZATION, format!("Bearer {OP_STEPUP_TOK}"))
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-sqlite-bind")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"source":"none"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bind_resp.status(), StatusCode::OK);
+
+    let (st, _): (_, CreateLegalHoldResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
+        ALICE_TOK,
+        true,
+        &CreateLegalHoldRequest {
+            matter_ref: "MATTER-SQLITE-ISO".into(),
+            reason: "SQLite isolation test".into(),
+            pseudonym_or_session: "prn_iso_01".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let conn = rusqlite::Connection::open_with_flags(
+        dir.join("relational.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .expect("open relational.sqlite3");
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT namespace FROM operator_kv ORDER BY namespace")
+        .unwrap();
+    let op_namespaces: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(op_namespaces.iter().any(|n| n == "operator.governance"));
+    assert!(op_namespaces.iter().any(|n| n == "operator.audit"));
+    assert!(op_namespaces.iter().any(|n| n == "gitops.binding"));
+
+    let leaked_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tenant_kv WHERE namespace LIKE 'operator.%' OR namespace LIKE 'bff.operator.%' OR namespace IN ('gitops.binding', 'gitops.operations')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(leaked_count, 0);
+
+    drop(stmt);
+    drop(conn);
+
+    // The embedded store admits one server per directory, so a second instance sees operator
+    // state only through what the first persisted: reopen the directory and check its ETags.
+    let (st_a1, state_a1): (_, GetOperatorStateResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
+        OP_TOK,
+        false,
+        &GetOperatorStateRequest {},
+    )
+    .await;
+    assert_eq!(st_a1, StatusCode::OK);
+    let etag_a1 = state_a1.revision.expect("etag_a1").etag;
+
+    let (st_stage_a, _): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "canary".into(),
+            summary: "Restart propagation check".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_stage_a, StatusCode::OK);
+
+    let in_use = AppState::init(StorageBackend::Disk(dir.clone()), false)
+        .err()
+        .expect("a second server on the same directory is refused");
+    assert_eq!(in_use.code, grdr_server_config::dir_lock::CODE_DIR_IN_USE);
+    drop(console_app);
+    drop(operator_app);
+    drop(state);
+
+    let replica_b =
+        AppState::init(StorageBackend::Disk(dir.clone()), false).expect("init replica_b");
+    let operator_b =
+        routes::build_operator_router_with_security(replica_b.clone(), None, sec.clone());
+    let (st_b2, state_b2): (_, GetOperatorStateResponse) = post_json(
+        &operator_b,
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
+        OP_TOK,
+        false,
+        &GetOperatorStateRequest {},
+    )
+    .await;
+    assert_eq!(st_b2, StatusCode::OK);
+    let etag_b2 = state_b2.revision.expect("etag_b2").etag;
+    assert_ne!(etag_b2, etag_a1);
+    assert!(
+        state_b2
+            .revisions
+            .iter()
+            .any(|r| r.summary == "Restart propagation check")
+    );
+
+    let stage_stale_on_b = operator_b
+        .clone()
+        .oneshot(
+            Request::post("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
+                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("connect-protocol-version", "1")
+                .header("x-grdr-confirm", "confirmed")
+                .header(header::IF_MATCH, etag_a1.as_str())
+                .body(Body::from(
+                    serde_json::to_vec(&StageConfigRevisionRequest {
+                        capture_level: "metadata-only".into(),
+                        privacy_profile: "standard".into(),
+                        retention_preset: "default".into(),
+                        otlp_enabled: false,
+                        release_channel: "stable".into(),
+                        summary: "Stale replica ETag".into(),
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stage_stale_on_b.status(),
+        StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED
+    ));
+
+    let drill_fresh_on_b = operator_b
+        .clone()
+        .oneshot(
+            Request::post("/grdr.operator.v1alpha1.OperatorService/RunBackupDrill")
+                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("connect-protocol-version", "1")
+                .header("x-grdr-confirm", "confirmed")
+                .header(header::IF_MATCH, etag_b2.as_str())
+                .body(Body::from(
+                    serde_json::to_vec(&RunBackupDrillRequest {
+                        kind: "backup".into(),
+                        note: Some("HA replica drill".into()),
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(drill_fresh_on_b.status(), StatusCode::OK);
+
+    drop(operator_b);
+    drop(replica_b);
     let _ = std::fs::remove_dir_all(&dir);
 }

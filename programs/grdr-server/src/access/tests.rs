@@ -180,6 +180,40 @@ async fn custom_roles_are_checked_and_bounded() {
     );
 }
 
+#[tokio::test]
+async fn a_resource_that_is_also_the_caller_or_its_role_is_decided_not_refused() {
+    let app = app();
+    let owner = owner();
+    assert_eq!(
+        decide(&app, &owner, "role.read", Target::Named { id: "owner" }),
+        Ok(()),
+        "a role the caller holds"
+    );
+    assert_eq!(
+        decide(
+            &app,
+            &owner,
+            "account.read",
+            Target::Named { id: "acc_owner" }
+        ),
+        Ok(()),
+        "the caller's own account"
+    );
+    custom_roles::create(&app, &owner, 10, draft(DEFAULT_TENANT, &["role.read"]))
+        .await
+        .unwrap();
+    let holder = person(&[DEFAULT_TENANT]);
+    assert_eq!(
+        decide(&app, &holder, "role.read", Target::Collection),
+        Ok(()),
+        "a custom role named after its organisation"
+    );
+    assert_eq!(
+        decide(&app, &holder, "account.read", Target::Collection),
+        Err(Denial::Missing)
+    );
+}
+
 #[test]
 fn an_agent_session_proposes_but_never_writes() {
     let kv = kv();

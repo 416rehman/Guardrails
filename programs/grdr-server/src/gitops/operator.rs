@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::auth::{AuthContext, AuthLayerState};
 use crate::routes::rest::authz::{ActorRule, AssuranceRule, PlaneRule, RestPolicy, authorize_rest};
-use crate::routes::rest::etag::{check_if_match, with_etag};
+use crate::routes::rest::etag::{expected_version, with_etag};
 use crate::routes::rest::json_scan::JsonBounds;
 use crate::store::AppState;
 
@@ -22,11 +22,31 @@ use super::types::{
 };
 use super::{GitopsStore, api_error_json_response};
 
+const OPERATOR_READ: RestPolicy = RestPolicy {
+    assurance: AssuranceRule::None,
+    actor: ActorRule::HumanOnly,
+    plane: PlaneRule::OperatorOnly,
+};
+
 const OPERATOR_WRITE: RestPolicy = RestPolicy {
     assurance: AssuranceRule::Confirmed,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::OperatorOnly,
 };
+
+pub(crate) async fn get_binding(
+    State(state): State<AppState>,
+    Extension(gitops): Extension<GitopsStore>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    if let Err(err) = authorize_rest(&auth, OPERATOR_READ) {
+        return api_error_json_response(&err);
+    }
+    match gitops.get_binding(&state).await {
+        Ok(binding) => binding_response(binding),
+        Err(err) => api_error_json_response(&err),
+    }
+}
 
 fn binding_response(binding: super::types::GitopsBinding) -> Response {
     let version = binding.version;
@@ -54,15 +74,11 @@ pub(crate) async fn upsert_binding(
     if let Err(err) = authorize_rest(&auth, OPERATOR_WRITE) {
         return api_error_json_response(&err);
     }
-    match gitops.get_binding(&state).await {
-        Ok(current) => {
-            if let Err(err) = check_if_match(&headers, current.version) {
-                return api_error_json_response(&err);
-            }
-        }
+    let expected = match expected_version(&headers) {
+        Ok(v) => v,
         Err(err) => return api_error_json_response(&err),
-    }
-    match gitops.upsert_binding(&state, &auth, req).await {
+    };
+    match gitops.upsert_binding(&state, &auth, req, expected).await {
         Ok(binding) => binding_response(binding),
         Err(err) => api_error_json_response(&err),
     }
@@ -72,12 +88,17 @@ pub(crate) async fn reconcile_bundle(
     State(state): State<AppState>,
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
     Json(req): Json<ReconcileBundleRequest>,
 ) -> Response {
     if let Err(err) = authorize_rest(&auth, OPERATOR_WRITE) {
         return api_error_json_response(&err);
     }
-    match gitops.reconcile_bundle(&state, &auth, req).await {
+    let expected = match expected_version(&headers) {
+        Ok(v) => v,
+        Err(err) => return api_error_json_response(&err),
+    };
+    match gitops.reconcile_bundle(&state, &auth, req, expected).await {
         Ok(binding) => binding_response(binding),
         Err(err) => api_error_json_response(&err),
     }
@@ -119,6 +140,7 @@ pub(crate) async fn gitops_operation_action(
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
     Extension(auth_state): Extension<AuthLayerState>,
+    headers: HeaderMap,
     Path(action_path): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
@@ -144,6 +166,10 @@ pub(crate) async fn gitops_operation_action(
             Err(err) => api_error_json_response(&err),
         },
         "attest" => {
+            let expected = match expected_version(&headers) {
+                Ok(v) => v,
+                Err(err) => return api_error_json_response(&err),
+            };
             let bounds = JsonBounds::request(&state.limits.server.rest);
             let req: AttestRequest = match super::parse_optional_json_object(&body, bounds)
                 .map_err(|m| m.to_string())
@@ -154,7 +180,10 @@ pub(crate) async fn gitops_operation_action(
                 Ok(req) => req,
                 Err(msg) => return super::bad_request(&msg),
             };
-            match gitops.attest(&state, &auth, key, operation_id, req).await {
+            match gitops
+                .attest(&state, &auth, key, operation_id, req, expected)
+                .await
+            {
                 Ok(outcome) => {
                     let version = outcome.operation.version;
                     with_etag(

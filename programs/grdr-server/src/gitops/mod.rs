@@ -56,9 +56,10 @@ pub async fn enforce_gitops_lock_middleware(
         );
         return encode_connect_error(WireEncoding::Json, "gitops-lock", &err);
     };
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return encode_connect_error(WireEncoding::Json, "gitops-lock", &err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return encode_connect_error(WireEncoding::Json, "gitops-lock", &err),
+    };
     next.run(request).await
 }
 
@@ -234,10 +235,10 @@ pub(crate) async fn get_binding(
     }
     match gitops.get_binding(&state).await {
         Ok(binding) => {
-            let version = binding.version;
+            let status = types::ConsoleGitopsStatus::from_binding(&binding);
             with_etag(
-                (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
-                version,
+                (StatusCode::OK, Json(json!({ "binding": status }))).into_response(),
+                status.version,
             )
         }
         Err(err) => api_error_json_response(&err),

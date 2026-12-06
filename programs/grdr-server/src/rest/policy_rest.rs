@@ -78,9 +78,10 @@ pub async fn update_browser_policy(
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     let Ok(Value::Object(obj)) =
         parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
     else {
@@ -133,9 +134,10 @@ pub async fn create_rule(
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     let Some(mode) = proto_to_mode(req.mode) else {
         return bad_arg("Invalid mode");
     };
@@ -175,9 +177,10 @@ pub async fn update_rule(
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     let matcher = match req.matcher.map(proto_to_rule_match).transpose() {
         Ok(m) => m,
         Err(msg) => return bad_arg(&msg),
@@ -215,9 +218,10 @@ pub async fn delete_rule(
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
-    if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-        return api_error_json_response(&err);
-    }
+    let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+        Ok(guard) => guard,
+        Err(err) => return api_error_json_response(&err),
+    };
     match state.delete_rule(&id).await {
         Ok(rule) => {
             state.bump_revision(CollectionKind::Packs);
@@ -244,9 +248,10 @@ pub async fn rule_action(
             {
                 return api_error_json_response(&err);
             }
-            if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
-                return api_error_json_response(&err);
-            }
+            let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
+                Ok(guard) => guard,
+                Err(err) => return api_error_json_response(&err),
+            };
             let Ok(Value::Object(obj)) =
                 parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
             else {
