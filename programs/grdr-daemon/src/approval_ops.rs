@@ -14,8 +14,7 @@ use grdr_wire::messages::{DecideRequestFrame, LocalRequestFrame, LocalResponseFr
 use jiff::Timestamp;
 
 use crate::grant_ops::{fresh_grant_time, minimum_grade};
-use crate::local_dispatch::{local_err, local_ok};
-use crate::p8_scrub::scrub_p8_text;
+use crate::local_dispatch::{local_err, local_err_for_message, local_ok};
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
@@ -454,12 +453,7 @@ pub(crate) fn handle_prepare_approval(
 }
 
 fn approval_error(req: &LocalRequestFrame, err: &str) -> LocalResponseFrame {
-    let code = if err.starts_with("GRDR-DAEM-0004:") {
-        "GRDR-DAEM-0004"
-    } else {
-        "GRDR-DAEM-0002"
-    };
-    local_err(req, code, &scrub_p8_text(err))
+    local_err_for_message(req, "GRDR-DAEM-0002", err)
 }
 
 pub(crate) fn handle_kill_switch(

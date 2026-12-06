@@ -51,11 +51,12 @@ mod vpa;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
+use grdr_server_config::BootReferences;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -64,7 +65,7 @@ use crate::boot_config::BootFlags;
 use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::Transport;
 
-const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
+pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
 pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 
 #[derive(Parser)]
@@ -136,21 +137,6 @@ struct Args {
     max_body_bytes: usize,
 }
 
-fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
-    [
-        &security.api_token,
-        &security.operator_token,
-        &security.enroll_token,
-    ]
-    .into_iter()
-    .flatten()
-    .any(|token| {
-        security
-            .principal_token_hashes
-            .contains_key(&grdr_crypto::sha256_hex(token.as_bytes()))
-    })
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -174,13 +160,7 @@ async fn main() -> ExitCode {
     };
     let browser_cfg = match bff::config::read(args.browser_auth_file.as_deref()) {
         Ok(cfg) => cfg,
-        Err(_) => {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Invalid or unavailable browser sign-in configuration"
-            );
-            return ExitCode::FAILURE;
-        }
+        Err(_) => return startup::invalid_browser_sign_in(),
     };
     if !settings.has_public_url()
         && let Some(origin) = browser_cfg.console_origin()
@@ -267,6 +247,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let _release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
     state.outbox_key_file = boot.outbox_key_file.clone();
     if args.apply_outbox_config {
@@ -290,14 +271,6 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
-    let bound = match listeners::bind(&boot).await {
-        Ok(bound) => bound,
-        Err(failure) => {
-            error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed binding a listener");
-            return ExitCode::FAILURE;
-        }
-    };
-
     let principals = match principals::load_principals(&boot) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -326,7 +299,7 @@ async fn main() -> ExitCode {
         step_up_public_keys: principals.step_up_public_keys,
     };
 
-    if token_overlaps_principal(&security) {
+    if startup::token_overlaps_principal(&security) {
         error!(
             code = CODE_STARTUP_AUTH,
             "Console, Operator and enrollment credentials must be distinct from each other and from configured principal credentials"
@@ -346,20 +319,15 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (Ok(console_address), Ok(operator_address)) =
-        (bound.console.local_addr(), bound.operator.local_addr())
-    else {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Failed resolving the bound listener addresses"
-        );
-        return ExitCode::FAILURE;
+    let planned = match listeners::resolve(&boot).await {
+        Ok(planned) => planned,
+        Err(failure) => return failure.refuse("Failed resolving a listen address"),
     };
 
     let (console_transport, operator_transport) = match startup::configure_transports(
         &boot,
-        console_address,
-        operator_address,
+        planned.console.addr(),
+        planned.operator.addr(),
         &fips_report,
         &tls_policy,
     ) {
@@ -370,113 +338,139 @@ async fn main() -> ExitCode {
         Err(code) => return code,
     };
 
-    let has_console_credential = security.api_token.is_some()
-        || security
-            .principal_token_hashes
-            .values()
-            .any(|id| id.plane == AuthPlane::Console);
-    let has_operator_credential = security.operator_token.is_some()
-        || security
-            .principal_token_hashes
-            .values()
-            .any(|id| id.plane == AuthPlane::Operator);
     let allows_launch =
         profile == ProfileKind::Embedded && matches!(console_transport, Transport::LoopbackHttp);
-    let browser = match browser_cfg.build(
+    let has_console_credential = startup::has_credential(&security, AuthPlane::Console);
+    let local_launch = allows_launch && !has_console_credential;
+    let mut browser = match browser_cfg.build(
         &state,
         profile,
-        console_address,
-        operator_address,
-        allows_launch && !has_console_credential,
+        planned.console.addr(),
+        planned.operator.addr(),
     ) {
         Ok(browser) => browser,
-        Err(_) => {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Invalid or unavailable browser sign-in configuration"
-            );
-            return ExitCode::FAILURE;
-        }
+        Err(_) => return startup::invalid_browser_sign_in(),
     };
-    let console_sign_in = browser
-        .console
-        .as_deref()
-        .is_some_and(bff::Bff::has_sign_in);
-    let operator_sign_in = browser
-        .operator
-        .as_deref()
-        .is_some_and(bff::Bff::has_sign_in);
-    if !has_console_credential && !console_sign_in && !allows_launch {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
-        );
-        return ExitCode::FAILURE;
+    if local_launch
+        && browser
+            .attach_local_console(&state, profile, planned.console.addr())
+            .is_err()
+    {
+        return startup::invalid_browser_sign_in();
     }
-    if !has_operator_credential && !operator_sign_in && !operator_address.ip().is_loopback() {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
-        );
-        return ExitCode::FAILURE;
+    let sign_in = startup::SignIn::of(&browser);
+    if let Err(code) =
+        startup::check_credentials(&security, sign_in, allows_launch, planned.operator.addr())
+    {
+        return code;
     }
-    if !has_operator_credential && !operator_sign_in {
-        info!(
-            "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
-        );
+    let needs_launch_link = local_launch && !sign_in.console;
+    if needs_launch_link
+        && let Err(code) = startup::check_console_launch(&browser, &planned.console)
+    {
+        return code;
     }
-    if security.step_up_public_keys.is_empty() {
-        tracing::warn!(
-            code = step_up::CODE_STEP_UP_KEY,
-            "Step-up approvals require step_up_public_key for each approver in --principals-file."
-        );
-    }
-    let public_origin = match bff::config::console_public_url(&browser, &boot, console_address) {
+    let public_origin = match startup::console_origin(&browser, &boot, &planned.console) {
         Ok(origin) => origin,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Invalid Console origin");
-            return ExitCode::FAILURE;
-        }
+        Err(code) => return code,
     };
-    let federation = match federation::FederationState::try_new(
-        state.clone(),
-        public_origin,
-        args.federation_limits_file.as_deref(),
-    ) {
-        Ok(federation) => federation,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed initializing federation state");
-            return ExitCode::FAILURE;
-        }
-    };
+    let federation =
+        match federation::load_limits(args.federation_limits_file.as_deref()).and_then(|limits| {
+            federation::FederationState::try_new(state.clone(), public_origin.url, limits)
+        }) {
+            Ok(federation) => federation,
+            Err(err) => return startup::federation_failure(&err),
+        };
     let feed_console_url = args
         .console_url
         .as_deref()
         .or_else(|| boot.public_url_https());
-    if let Err(code) =
-        startup::start_runtime_services(&state, feed_console_url, security.enroll_token.as_deref())
-            .await
-    {
+    if let Err(code) = startup::set_console_url(&state, feed_console_url) {
         return code;
     }
-
-    let launch_link = if has_console_credential || console_sign_in {
-        None
-    } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
-        console_address,
-        &state.limits.server.rest,
-        boot.api.web_dir.as_deref(),
-        browser.console.clone(),
-    ) {
-        security.console_launch = Some(launch);
-        Some(link)
+    let launch_code = if needs_launch_link {
+        match console_launch::LaunchCode::new(&state.limits.server.rest) {
+            Some(code) => Some(code),
+            None => {
+                error!(
+                    code = CODE_STARTUP_AUTH,
+                    "Failed generating the Console launch link"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
     } else {
+        None
+    };
+    // Opening the delivery store writes, so it comes after every step that only checks.
+    let integrations = match startup::prepare_integrations(
+        &state,
+        browser.operator.as_deref(),
+        security.enroll_token.as_deref(),
+    ) {
+        Ok(integrations) => integrations,
+        Err(code) => return code,
+    };
+
+    let bound = match listeners::bind(&planned).await {
+        Ok(bound) => bound,
+        Err(failure) => return failure.refuse("Failed binding a listener"),
+    };
+    let (Ok(console_address), Ok(operator_address)) =
+        (bound.console.local_addr(), bound.operator.local_addr())
+    else {
         error!(
             code = CODE_STARTUP_AUTH,
-            "Failed generating the Console launch link"
+            "Failed resolving the bound listener addresses"
         );
         return ExitCode::FAILURE;
     };
+    // A port-0 listen learns its port once bound, and a listen name may bind a later address.
+    // The checks judged every such address, and the launch realm was proved movable.
+    match startup::follow_bound_console(
+        &mut browser,
+        &boot,
+        public_origin.follows_listen,
+        planned.console.addr(),
+        console_address,
+    ) {
+        Ok(Some(issuer)) => federation.set_issuer(issuer).await,
+        Ok(None) => {}
+        Err(code) => return code,
+    }
+    let launch_link = if let Some(code) = launch_code {
+        let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
+            console_address,
+            code,
+            boot.api.web_dir.as_deref(),
+            browser.console.clone(),
+        ) else {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed generating the Console launch link"
+            );
+            return ExitCode::FAILURE;
+        };
+        security.console_launch = Some(Arc::clone(&launch));
+        Some((launch, link))
+    } else {
+        None
+    };
+    let services = match startup::prepare_runtime_services(
+        &state,
+        browser.operator.as_deref(),
+        security.enroll_token.as_deref(),
+        integrations,
+    )
+    .await
+    {
+        Ok(services) => services,
+        Err(code) => return code,
+    };
+    let bootstrap_notice = services.start(&state);
+    if let Some(operator) = &browser.operator {
+        operator.start_bootstrap_worker();
+    }
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
@@ -489,24 +483,6 @@ async fn main() -> ExitCode {
         },
         federation,
     );
-    let bootstrap_notice = match browser
-        .operator
-        .as_deref()
-        .map(bff::Bff::bootstrap_notice)
-        .transpose()
-    {
-        Ok(notice) => notice.flatten(),
-        Err(_) => {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Failed initializing the Operator bootstrap credential"
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Some(operator) = &browser.operator {
-        operator.start_bootstrap_worker();
-    }
     security.bff = browser.operator;
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),
@@ -530,7 +506,8 @@ async fn main() -> ExitCode {
     if let Some(notice) = bootstrap_notice {
         notice.announce();
     }
-    if let Some(link) = launch_link {
+    if let Some((launch, link)) = launch_link {
+        launch.start_expiry();
         eprintln!(
             "Open the Console once within {} seconds: {}",
             state.limits.server.rest.console_launch_secs,
@@ -558,9 +535,6 @@ async fn main() -> ExitCode {
     };
     let drain = std::time::Duration::from_millis(state.limits.server.rest.shutdown_drain_ms);
     let served = shutdown.serve(servers, drain).await;
-    // Free the event-store lease however the listeners ended, so the next process writes
-    // at once instead of waiting for the lease to lapse.
-    state.release_store_writer();
     if let Err(err) = served {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;
