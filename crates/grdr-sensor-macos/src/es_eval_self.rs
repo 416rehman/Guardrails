@@ -139,7 +139,14 @@ impl EsCoordinatorRuntime {
             EsAuthAction::FileUnlink { target_path } => {
                 self.eval_self_protection_path(actor, &[target_path], ActionClass::FileDelete, true)
             }
+            EsAuthAction::FileSetMode { target_path } => {
+                self.eval_self_protection_path(actor, &[target_path], ActionClass::FileWrite, true)
+            }
             EsAuthAction::FileRename {
+                source_path,
+                dest_path,
+            }
+            | EsAuthAction::FileExchange {
                 source_path,
                 dest_path,
             } => self.eval_self_protection_path(
@@ -170,7 +177,9 @@ impl EsCoordinatorRuntime {
         if touches_self && (write_requested || action_class != ActionClass::FileRead || protected) {
             return self.eval_self_protection_path(actor, raw_paths, action_class, write_requested);
         }
-        if member.is_none() && !protected {
+        // Outside a session container only self-protection paths (handled above) deny;
+        // a person's own apps are never blocked by agent rules or the path guard.
+        if member.is_none() {
             return EsGovernanceEvaluation {
                 decision: EsAuthDecision::Allow {
                     should_cache: false,
@@ -185,8 +194,7 @@ impl EsCoordinatorRuntime {
 
         let agent = session_id
             .as_deref()
-            .map(|s| self.agent_for_session(s))
-            .unwrap_or("");
+            .map_or("", |s| self.agent_for_session(s));
         let fast_class = match action_class {
             ActionClass::FileRead => FastActionClass::FileRead,
             ActionClass::FileDelete => FastActionClass::FileDelete,
@@ -214,11 +222,11 @@ impl EsCoordinatorRuntime {
                 }
             }
         }
-        if protected && (member.is_some() || actor.uid != 0) {
+        if protected {
             return EsGovernanceEvaluation {
                 decision: EsAuthDecision::Deny,
                 action_class,
-                governed_member: member.is_some(),
+                governed_member: true,
                 session_id,
                 matched_rule_id: Some("macos.es.protected_path_guard".to_string()),
                 unmuted_target: None,
@@ -237,7 +245,7 @@ impl EsCoordinatorRuntime {
             };
         }
 
-        let decision = if member.is_some() && default_deny {
+        let decision = if default_deny {
             EsAuthDecision::Deny
         } else {
             EsAuthDecision::Allow {
@@ -260,6 +268,7 @@ impl EsCoordinatorRuntime {
         actor: &EsAuditToken,
         action: EsAuthAction<'_>,
         floor: FloorEvaluator<'_>,
+        default_deny: bool,
     ) -> EsGovernanceEvaluation {
         if concern == EsClientConcern::SelfProtection
             || matches!(
@@ -283,7 +292,7 @@ impl EsCoordinatorRuntime {
                 target,
                 executable_path,
                 floor,
-                false,
+                default_deny,
                 false,
                 true,
             );
@@ -294,7 +303,7 @@ impl EsCoordinatorRuntime {
             actor,
             action,
             floor,
-            false,
+            default_deny,
             0,
             u64::MAX,
             false,
@@ -347,6 +356,8 @@ pub(crate) const fn action_class_for_auth(action: &EsAuthAction<'_>) -> ActionCl
         }
         EsAuthAction::FileCreate { .. }
         | EsAuthAction::FileTruncate { .. }
+        | EsAuthAction::FileSetMode { .. }
+        | EsAuthAction::FileExchange { .. }
         | EsAuthAction::FileLink { .. }
         | EsAuthAction::FileClone { .. }
         | EsAuthAction::FileRename { .. } => ActionClass::FileWrite,

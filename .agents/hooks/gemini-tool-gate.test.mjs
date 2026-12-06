@@ -3,10 +3,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { reconsiderReviewApproach, recordReviewRound } from "../../.claude/hooks/review-check.mjs";
 import { handleGeminiPayload, toClaudePayload } from "./gemini-tool-gate.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -75,4 +77,55 @@ test("Gemini CLI registers the gate before and after its tools", () => {
   for (const tool of ["run_shell_command", "write_file", "replace"]) assert.ok(before.some((re) => re.test(tool)), tool);
   const after = registered("AfterTool").map(matcher);
   for (const tool of ["read_file", "activate_skill"]) assert.ok(after.some((re) => re.test(tool)), tool);
+});
+
+test("enforces 3-round reconsider gate on Gemini replace and git commit until reconsider", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-gemini-review-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
+  writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "pub fn v1() {}\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "chore: base");
+  git("switch", "-c", "feat/gemini-review");
+  writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "pub fn v2() {}\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "feat: v2");
+
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+
+  const editBlocked = handleGeminiPayload({
+    session_id: randomUUID(),
+    cwd: dir,
+    hook_event_name: "BeforeTool",
+    tool_name: "replace",
+    tool_input: { file_path: "crates/grdr-core/src/lib.rs", old_string: "v2", new_string: "v3" },
+  });
+  assert.equal(editBlocked.decision, "deny");
+  assert.match(editBlocked.reason, /--reconsider/);
+
+  const cmdBlocked = handleGeminiPayload({
+    session_id: randomUUID(),
+    cwd: dir,
+    hook_event_name: "BeforeTool",
+    tool_name: "run_shell_command",
+    tool_input: { command: 'git commit -m "fix: patch 4"' },
+  });
+  assert.equal(cmdBlocked.decision, "deny");
+  assert.match(cmdBlocked.reason, /3\/3 failed review rounds/);
+
+  reconsiderReviewApproach({ cwd: dir, reason: "split module cleanly" });
+  const cmdAllowed = handleGeminiPayload({
+    session_id: randomUUID(),
+    cwd: dir,
+    hook_event_name: "BeforeTool",
+    tool_name: "run_shell_command",
+    tool_input: { command: "git push origin feat/gemini-review" },
+  });
+  assert.deepEqual(cmdAllowed, {});
 });

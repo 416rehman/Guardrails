@@ -112,3 +112,4 @@ contents:
 scripts:
   postinstall: "deploy/packaging/deb/scripts/postinstall.sh"
   preremove: "deploy/packaging/deb/scripts/preremove.sh"
+  postremove: "deploy/packaging/deb/scripts/postrm.sh"

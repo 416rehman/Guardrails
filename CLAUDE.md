@@ -8,4 +8,5 @@
 - Use subagents to parallelise disjoint worktrees only; never let two writers edit the same files at once. Before editing a subsystem you have not mapped, start the read-only `subsystem-mapper` agent and edit with its map; when you hand the edit to an implementer, paste the map into its prompt. Implementers cannot start agents, so they map themselves (`grdr-start-item`).
 - Use the LSP tool (definition, references, hover, symbols) from the `grdr-dev` plugin (`.claude/skills/grdr-dev/`) before falling back to Grep for a symbol.
 - Skills with `paths` are offered only after you touch a matching file; for issue-kind skills, see "Issue-kind skills" in `grdr-work-issue`.
+- Review gates: `review-check.mjs` runs in Claude Code `PreToolUse` (`Bash|PowerShell` and `Edit|Write|MultiEdit`) plus `githooks/pre-commit` to enforce the 3-round reconsider gate; use `node .claude/hooks/review-check.mjs --scope` and `--record` for delta-only follow-up reviews and bug grouping per `.claude/hooks/review-rules.json`.
 - The end-of-turn context hook stays quiet in SDK and `claude -p` runs (`CLAUDE_CODE_ENTRYPOINT` starting `sdk`).

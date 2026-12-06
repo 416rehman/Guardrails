@@ -44,6 +44,7 @@ struct EsEvaluatedMessage {
     let targetPid: UInt32
     let targetPidVersion: UInt32
     let targetUid: UInt32
+    let execDetail: GrdrEsExecDetail?
 }
 
 enum GrdrEsEventAdapter {
@@ -159,15 +160,17 @@ enum GrdrEsEventAdapter {
         var alwaysEmit = false
         var isLifecycleDelta = false
         var isAuthExec = false
+        var execDetail: GrdrEsExecDetail?
 
         switch msg.event_type {
         case ES_EVENT_TYPE_AUTH_EXEC:
             kindCode = UInt8(GRDR_MAC_ES_AUTH_EXEC.rawValue)
             targetProc = msg.event.exec.target.pointee
             primaryPath = stringFromEsToken(targetProc.executable.pointee.path)
-            if hasImmutableSigningFlags(targetProc.codesigning_flags) {
+            if GrdrEsExecDetail.isImmutableExecutable(targetProc) {
                 eventFlags |= GRDR_MAC_ES_FLAG_IMMUTABLE_CDHASH
             }
+            execDetail = GrdrEsExecDetail.extract(from: message)
             isLifecycleDelta = true
             isAuthExec = true
         case ES_EVENT_TYPE_NOTIFY_EXEC:
@@ -224,6 +227,21 @@ enum GrdrEsEventAdapter {
         case ES_EVENT_TYPE_NOTIFY_CREATE:
             kindCode = UInt8(GRDR_MAC_ES_NOTIFY_CREATE.rawValue)
             primaryPath = resolveDestinationCreatePath(msg.event.create)
+        case ES_EVENT_TYPE_AUTH_SETMODE:
+            kindCode = UInt8(GRDR_MAC_ES_AUTH_SETMODE.rawValue)
+            primaryPath = stringFromEsToken(msg.event.setmode.target.pointee.path)
+        case ES_EVENT_TYPE_AUTH_EXCHANGEDATA:
+            kindCode = UInt8(GRDR_MAC_ES_AUTH_EXCHANGEDATA.rawValue)
+            primaryPath = stringFromEsToken(msg.event.exchangedata.file1.pointee.path)
+            secondaryPath = stringFromEsToken(msg.event.exchangedata.file2.pointee.path)
+        case ES_EVENT_TYPE_NOTIFY_CS_INVALIDATED:
+            kindCode = UInt8(GRDR_MAC_ES_NOTIFY_CS_INVALIDATED.rawValue)
+            primaryPath = stringFromEsToken(actorProc.executable.pointee.path)
+            alwaysEmit = true
+        case ES_EVENT_TYPE_NOTIFY_MMAP where (msg.event.mmap.protection & PROT_EXEC) != 0:
+            // Only executable mappings load code; data mappings are not recorded.
+            kindCode = UInt8(GRDR_MAC_ES_NOTIFY_MMAP.rawValue)
+            primaryPath = stringFromEsToken(msg.event.mmap.source.pointee.path)
         case ES_EVENT_TYPE_AUTH_UIPC_CONNECT:
             kindCode = UInt8(GRDR_MAC_ES_AUTH_UIPC_CONNECT.rawValue)
             primaryPath = stringFromEsToken(msg.event.uipc_connect.file.pointee.path)
@@ -280,7 +298,8 @@ enum GrdrEsEventAdapter {
                     targetKey: 0,
                     targetPid: 0,
                     targetPidVersion: 0,
-                    targetUid: 0
+                    targetUid: 0,
+                    execDetail: nil
                 )
             }
         }
@@ -368,7 +387,8 @@ enum GrdrEsEventAdapter {
             targetKey: processKey(pid: targetPid, pidversion: targetPidver),
             targetPid: targetPid,
             targetPidVersion: targetPidver,
-            targetUid: targetUid
+            targetUid: targetUid,
+            execDetail: execDetail
         )
     }
 
@@ -406,12 +426,6 @@ enum GrdrEsEventAdapter {
         }
         let raw = UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self)
         return String(bytes: UnsafeBufferPointer(start: raw, count: token.length), encoding: .utf8) ?? ""
-    }
-
-    private static func hasImmutableSigningFlags(_ flags: UInt32) -> Bool {
-        let required: UInt32 = 0x0001 | 0x0100 | 0x0200
-        let forbidden: UInt32 = 0x0002 | 0x0004 | 0x0010
-        return (flags & required) == required && (flags & forbidden) == 0
     }
 
     private static func joinDirAndName(_ dirTok: es_string_token_t, _ fileTok: es_string_token_t) -> String {

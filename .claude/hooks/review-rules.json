@@ -1,0 +1,11 @@
+{
+  "maxFailedRounds": 3,
+  "subsequentReviewsDeltaOnly": true,
+  "groupSimilarBugs": true,
+  "stateFileName": "grdr-review-rounds.json",
+  "rules": {
+    "reconsiderAfterFailedRounds": "After 3 failed review rounds on the same approach, stop incremental patching, reconsider the design or decomposition from first principles, and run `node .claude/hooks/review-check.mjs --reconsider --reason \"<new approach>\"` before editing or committing again.",
+    "focusSubsequentOnNewCode": "Round 1 reviews origin/main...HEAD. Round 2+ reviews only newly modified code (<lastReviewedSha>..HEAD), directly affected callers/invariants, and closure of prior findings; never raise new findings on code unchanged since the last round.",
+    "flagSimilarBugsTogether": "When you find a bug or pattern defect, sweep the rest of the diff in scope and group every matching file:line instance into one finding with one shared fix instead of drip-feeding instances across rounds."
+  }
+}
