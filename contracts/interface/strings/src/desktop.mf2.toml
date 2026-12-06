@@ -452,6 +452,13 @@ max = 24
 risk = "normal"
 msg = "Unknown"
 
+["desktop.kit.hidden_chars_flagged"]
+rust_variant = "DesktopKitHiddenCharsFlagged"
+desc = "Desktop kit text under untrusted agent text that held hidden or direction-changing characters, which are shown as spaces"
+max = 56
+risk = "safety"
+msg = "Hidden characters were found and replaced by spaces"
+
 ["desktop.kit.copy_full_text"]
 rust_variant = "DesktopKitCopyFullText"
 desc = "Desktop kit text: copy full text"

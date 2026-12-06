@@ -155,6 +155,10 @@ impl AppState {
         for change in &changes {
             self.audit_egress_change(change, actor).await?;
             worker.commit_org_egress(&change.org_id, &change.current)?;
+            if self.outbox_mode().supports_live_feed() {
+                let guard = self.inner.read().await;
+                self.observe_live_feed(&guard);
+            }
         }
         Ok(changes.len())
     }
@@ -191,7 +195,7 @@ impl AppState {
                 timestamp: Timestamp::now(),
             },
         );
-        self.persist_store(&guard)
+        self.persist_store_snapshot(&guard)
     }
 }
 
