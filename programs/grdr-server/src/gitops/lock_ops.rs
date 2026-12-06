@@ -30,6 +30,7 @@ use super::types::{
 
 const DIFF_HASH_DOMAIN: &str = "grdr.gitops.lock-change.v1";
 pub(crate) const ATTEST_DOMAIN: &str = "grdr.gitops.attest.v1";
+const SERVER_ACTOR: &str = "server";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,7 +196,7 @@ impl GitopsStore {
 
         let _gate = self.op_kv.lock().await;
         let mut op = self
-            .load_open_operation(app_state, &auth.principal_id, operation_id, now)
+            .load_open_operation(app_state, operation_id, now)
             .await?;
         let version = op.version;
         op.challenges
@@ -248,7 +249,7 @@ impl GitopsStore {
         let _policy = self.lock_policy_writes().await;
         let _gate = self.op_kv.lock().await;
         let mut op = self
-            .load_open_operation(app_state, &auth.principal_id, operation_id, now)
+            .load_open_operation(app_state, operation_id, now)
             .await?;
         let version = op.version;
         if let Some(want) = expected_version
@@ -357,47 +358,48 @@ impl GitopsStore {
         })
     }
 
-    /// Records how an applying operation ended. The operation was claimed as `Applying` before
-    /// the change, so it can never be replayed. If this write fails, the caller still gets the
-    /// change's own result; the operator audit trail records the outcome that could not be
-    /// stored, and the operation is settled as `Expired` once its approval window ends.
+    /// Records how an applying operation ended, audited write-ahead: the outcome entry is
+    /// committed first, then the operation. The operation was claimed as `Applying` before the
+    /// change, so it can never be replayed. If either write fails, the caller still gets the
+    /// change's own result, the operation stays `Applying`, and it is settled as
+    /// `OutcomeUnrecorded` once its approval window ends.
     async fn settle_operation(&self, app_state: &AppState, actor: &str, op: &mut GitopsOperation) {
-        let err = match self
+        let (kind, summary) = if op.state == GitopsOperationState::Applied {
+            (
+                "policy.gitops.operation.applied",
+                "Applied a two-operator GitOps change",
+            )
+        } else {
+            (
+                "policy.gitops.operation.expired",
+                "A two-operator GitOps change could not be applied and expired",
+            )
+        };
+        let intent = match audit_operation(app_state, actor, kind, summary, &op.id).await {
+            Ok(intent) => intent,
+            Err(err) => {
+                tracing::error!(operation = %op.id, reason = err.reason(), "GitOps operation outcome could not be audited");
+                return;
+            }
+        };
+        match self
             .op_kv
             .put(NS_OPERATIONS, &op.id, Expect::Version(op.version), &*op)
         {
-            Ok(stored) => {
-                op.version = stored;
-                return;
+            Ok(stored) => op.version = stored,
+            Err(err) => {
+                tracing::error!(operation = %op.id, error = ?err, "GitOps operation outcome could not be recorded");
+                app_state.record_operator_abort(&intent).await;
             }
-            Err(err) => err,
-        };
-        tracing::error!(operation = %op.id, error = ?err, "GitOps operation outcome could not be recorded");
-        let summary = format!(
-            "The outcome ({:?}) of a two-operator GitOps change could not be recorded; the \
-             operation stays Applying until its approval window ends",
-            op.state
-        );
-        if let Err(err) = audit_operation(
-            app_state,
-            actor,
-            "policy.gitops.operation.settle_failed",
-            &summary,
-            &op.id,
-        )
-        .await
-        {
-            tracing::error!(operation = %op.id, reason = err.reason(), "settle failure could not be audited");
         }
     }
 
     /// Loads an operation that still takes challenges and proofs. An operation left `Applying`
-    /// past its approval window (its outcome write failed) is settled as `Expired` here, audited
-    /// first, so it never stays indistinguishable from an apply in progress.
+    /// past its approval window (its outcome write failed) is settled as `OutcomeUnrecorded`
+    /// here, audited first, so it never stays indistinguishable from an apply in progress.
     async fn load_open_operation(
         &self,
         app_state: &AppState,
-        actor: &str,
         operation_id: &str,
         now: i64,
     ) -> Result<GitopsOperation, ApiError> {
@@ -413,7 +415,7 @@ impl GitopsStore {
         let age = now.saturating_sub(op.created_unix);
         let expired = u64::try_from(age).is_ok_and(|age| age >= ttl);
         if op.state == GitopsOperationState::Applying && expired {
-            self.settle_stale(app_state, actor, op).await?;
+            self.settle_stale(app_state, op).await?;
         } else if op.state == GitopsOperationState::AwaitingAttestations && !expired {
             return Ok(op);
         }
@@ -423,21 +425,22 @@ impl GitopsStore {
         ))
     }
 
+    /// The server, not the operator who happened to load the operation, settles it.
     async fn settle_stale(
         &self,
         app_state: &AppState,
-        actor: &str,
         mut op: GitopsOperation,
     ) -> Result<(), ApiError> {
         let intent = audit_operation(
             app_state,
-            actor,
+            SERVER_ACTOR,
             "policy.gitops.operation.settled_stale",
-            "Settled a two-operator GitOps change whose outcome was never recorded as Expired",
+            "A two-operator GitOps change was left applying and its outcome was never recorded; \
+             it may or may not have taken effect",
             &op.id,
         )
         .await?;
-        op.state = GitopsOperationState::Expired;
+        op.state = GitopsOperationState::OutcomeUnrecorded;
         if let Err(err) = self
             .op_kv
             .put(NS_OPERATIONS, &op.id, Expect::Version(op.version), &op)

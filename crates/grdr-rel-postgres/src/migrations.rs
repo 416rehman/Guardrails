@@ -301,6 +301,9 @@ CREATE TABLE IF NOT EXISTS operator_kv (
 
 /// Only a transaction that declared the operator realm (`SET LOCAL grdr.realm = 'operator'`)
 /// sees or changes a row, so a tenant query, which sets only its organisation, reads nothing.
+/// This is defence in depth only: tenant and operator queries share the `grdr_runtime` role,
+/// which may set `grdr.realm` itself, so an injected tenant statement could still declare the
+/// realm. The dedicated operator database role (#907) is the boundary.
 const OPERATOR_KV_REALM_POSTGRES_SQL: &str = r#"
 ALTER TABLE operator_kv ENABLE ROW LEVEL SECURITY;
 ALTER TABLE operator_kv FORCE ROW LEVEL SECURITY;

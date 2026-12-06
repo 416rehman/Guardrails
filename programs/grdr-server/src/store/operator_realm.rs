@@ -50,7 +50,7 @@ pub(crate) struct OperatorRealmStore {
     audit_key: SigningKeypair,
     max_audit_entries: usize,
     audit_segment_entries: usize,
-    archive: history::VerifiedArchive,
+    archive: archive::VerifiedArchive,
     gate: Mutex<()>,
 }
 
@@ -85,7 +85,7 @@ impl OperatorRealmStore {
             audit_key: ledger::derive_audit_key(server_key),
             max_audit_entries: limits.max_audit_entries.max(1),
             audit_segment_entries: limits.audit_archive_segment_entries.max(1),
-            archive: history::VerifiedArchive::default(),
+            archive: archive::VerifiedArchive::default(),
             gate: Mutex::new(()),
         };
         if let Err(err) = store.verified_history(kv) {
@@ -214,7 +214,7 @@ impl OperatorRealmStore {
             segment_entries: self.audit_segment_entries,
             retention: audit_retention(kv)?,
         };
-        ledger::append_entry(kv, &self.audit_key, &policy, spec)
+        ledger::append_entry(kv, &self.archive, &self.audit_key, &policy, spec)
     }
 
     /// Records that an audited change did not land. A failure here is logged: the intent entry

@@ -1,39 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Reading the operator audit history. The ledger row and the newest archive segment are checked
-//! on every read; the whole archive chain is verified once per archive boundary the signed head
-//! commits to and reused until an append moves that boundary, so a page read costs the row plus a
-//! slice, not the retained history.
+//! Reading the operator audit history. Every read verifies the ledger row and walks the whole
+//! archive chain; segments whose stored bytes did not change since they were last verified are
+//! reused from memory, so a read costs one listing of the archive plus the slice it returns.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use grdr_model::CodedError;
 
 use crate::store::kv::DurableKv;
 
-use super::archive;
-use super::ledger::{self, ArchiveBoundary, OperatorAuditRecord, tampered};
+use super::archive::{VerifiedArchive, VerifiedSegment};
+use super::ledger::{self, OperatorAuditRecord};
 
-/// Every retained entry, newest first: the ledger row, then the archive.
+/// Every retained entry, newest first: the ledger row, then the archive segments.
 #[derive(Debug, Clone)]
 pub(crate) struct AuditHistory {
     row: Vec<OperatorAuditRecord>,
-    archive: Arc<[OperatorAuditRecord]>,
-}
-
-#[derive(Default)]
-pub(crate) struct VerifiedArchive {
-    held: Mutex<Option<(ArchiveBoundary, Arc<[OperatorAuditRecord]>)>>,
+    archive: Vec<Arc<VerifiedSegment>>,
 }
 
 impl AuditHistory {
     pub(crate) fn len(&self) -> usize {
-        self.row.len().saturating_add(self.archive.len())
+        self.archive
+            .iter()
+            .fold(self.row.len(), |n, s| n.saturating_add(s.entries.len()))
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &OperatorAuditRecord> {
-        self.row.iter().chain(self.archive.iter())
+        self.row
+            .iter()
+            .chain(self.archive.iter().flat_map(|s| s.entries.iter()))
     }
 
     pub(crate) fn first(&self) -> Option<&OperatorAuditRecord> {
@@ -59,28 +57,11 @@ impl VerifiedArchive {
         kv: &DurableKv,
         public_key_b64: &str,
     ) -> Result<AuditHistory, CodedError> {
-        let row = ledger::verify_stored(kv, public_key_b64)?;
-        let boundary = row.archive_boundary();
-        let cached = self
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .filter(|(held, _)| *held == boundary)
-            .map(|(_, entries)| Arc::clone(entries));
-        let archive = match cached {
-            Some(entries) => entries,
-            None => {
-                let mut entries = archive::verified_entries(kv, &row).map_err(|e| tampered(&e))?;
-                entries.reverse();
-                let entries: Arc<[OperatorAuditRecord]> = entries.into();
-                *self.held.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((boundary, Arc::clone(&entries)));
-                entries
-            }
-        };
+        let verified = ledger::verify_stored(kv, self, public_key_b64)?;
+        let mut archive = verified.archive;
+        archive.reverse();
         Ok(AuditHistory {
-            row: row.into_entries(),
+            row: verified.row.into_entries(),
             archive,
         })
     }

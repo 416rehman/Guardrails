@@ -346,6 +346,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_operator_transactions_declare_the_operator_realm() {
+        use grdr_ports::OrgId;
+
+        let org = OrgId::new("org-a").unwrap();
+        let tenant = rls_session_statements(&TenantCtx::Single(SingleCtx::new(org))).unwrap();
+        assert!(tenant.iter().all(|sql| !sql.contains("grdr.realm")));
+        assert_eq!(
+            operator_realm_statements(),
+            vec!["SET LOCAL grdr.realm = 'operator'".to_owned()]
+        );
+        let policy = crate::POSTGRES_MIGRATIONS
+            .iter()
+            .map(|m| m.sql)
+            .find(|sql| sql.contains("operator_kv_realm_rls"))
+            .unwrap();
+        assert!(policy.contains("FORCE ROW LEVEL SECURITY"));
+        assert!(policy.contains("USING (current_setting('grdr.realm', true) = 'operator')"));
+        assert!(policy.contains("WITH CHECK (current_setting('grdr.realm', true) = 'operator')"));
+    }
+
+    #[test]
     fn operator_kv_cas_sql_compares_canonical_jsonb() {
         let sql = PostgresSqlRegistry::sql_for(PostgresStatementId::PutOperatorKvIfUnchanged);
         assert!(sql.contains("AND value_json = $4::jsonb"));

@@ -53,6 +53,12 @@ pub enum KvError {
     Mismatch { current: Option<u64> },
 }
 
+/// A record as stored, before it is decoded.
+pub struct RawRecord {
+    pub key: String,
+    raw: String,
+}
+
 #[derive(serde::Deserialize)]
 struct VersionOnly {
     version: u64,
@@ -143,6 +149,20 @@ impl DurableKv {
             .into_iter()
             .map(|(key, raw)| decode(namespace, &key, &raw).map(|v| (key, v)))
             .collect()
+    }
+
+    /// Every record under `key_prefix` as stored, so a caller can compare a record's fingerprint
+    /// with one it already decoded before paying for decoding it again.
+    pub fn list_records(
+        &self,
+        namespace: &str,
+        key_prefix: &str,
+    ) -> Result<Vec<RawRecord>, KvError> {
+        Ok(self
+            .list_raw(namespace, key_prefix)?
+            .into_iter()
+            .map(|(key, raw)| RawRecord { key, raw })
+            .collect())
     }
 
     /// Like `list`, but skips records that no longer decode and returns how many it skipped.
@@ -361,6 +381,17 @@ impl DurableKv {
                 Ok(true)
             }
         }
+    }
+}
+
+impl RawRecord {
+    /// SHA-256 of the stored bytes, version included: any rewrite of the record changes it.
+    pub fn fingerprint(&self) -> String {
+        grdr_crypto::sha256_hex(self.raw.as_bytes())
+    }
+
+    pub fn decode<T: DeserializeOwned>(&self, namespace: &str) -> Result<Versioned<T>, KvError> {
+        decode(namespace, &self.key, &self.raw)
     }
 }
 

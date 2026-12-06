@@ -219,6 +219,21 @@ impl AppState {
 /// replica that did not serve the apply keeps its previous ceiling; after `ceiling_stale_after_ms`
 /// without a successful read it enforces the most private ceiling until a read succeeds.
 pub(crate) async fn run_operator_ceiling_sync(state: AppState) {
+    let reader = state.clone();
+    keep_ceiling_current(&state, move || {
+        let reader = reader.clone();
+        async move { reader.sync_operator_ceiling().await }
+    })
+    .await;
+}
+
+/// Each read is bounded by `ceiling_stale_after_ms`, so a read that hangs (a pool checkout, a
+/// slow statement, a saturated blocking pool) counts as failed and never postpones the fallback.
+async fn keep_ceiling_current<F, R>(state: &AppState, read: F)
+where
+    F: Fn() -> R,
+    R: Future<Output = Result<(), CodedError>>,
+{
     let limits = &state.limits.server.operator;
     let stale_after = std::time::Duration::from_millis(limits.ceiling_stale_after_ms);
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(
@@ -228,14 +243,15 @@ pub(crate) async fn run_operator_ceiling_sync(state: AppState) {
     let mut last_read = tokio::time::Instant::now();
     loop {
         interval.tick().await;
-        match state.sync_operator_ceiling().await {
-            Ok(()) => last_read = tokio::time::Instant::now(),
-            Err(err) => {
+        match tokio::time::timeout(stale_after, read()).await {
+            Ok(Ok(())) => last_read = tokio::time::Instant::now(),
+            Ok(Err(err)) => {
                 tracing::warn!(code = %err.code, message = %err.message, "Operator ceiling refresh failed");
-                if last_read.elapsed() >= stale_after {
-                    state.mark_operator_ceiling_stale().await;
-                }
             }
+            Err(_) => tracing::warn!("Operator ceiling refresh did not finish in time"),
+        }
+        if last_read.elapsed() >= stale_after {
+            state.mark_operator_ceiling_stale().await;
         }
     }
 }
@@ -396,6 +412,33 @@ mod tests {
             IdentityMode::Named,
             "a successful read of the same version restores the applied ceiling"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_hangs_falls_back_to_the_most_private_after_the_stale_window() {
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        a.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        let limits = &a.limits.server.operator;
+        let stale_after = std::time::Duration::from_millis(limits.ceiling_stale_after_ms);
+        let tick = std::time::Duration::from_millis(limits.ceiling_refresh_interval_ms);
+        let state = a.clone();
+        let sync = tokio::spawn(async move {
+            keep_ceiling_current(&state, std::future::pending::<Result<(), CodedError>>).await;
+        });
+
+        tokio::time::sleep(stale_after.saturating_sub(tick)).await;
+        assert_eq!(
+            a.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Named,
+            "inside the window the held ceiling stays"
+        );
+        tokio::time::sleep(tick.saturating_mul(3)).await;
+        assert_eq!(
+            a.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous,
+            "a hanging read does not postpone the fallback"
+        );
+        sync.abort();
     }
 
     #[test]

@@ -621,7 +621,7 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
 }
 
 #[tokio::test]
-async fn an_operation_left_applying_past_its_window_is_settled_expired_and_audited() {
+async fn an_operation_left_applying_past_its_window_is_settled_as_outcome_unrecorded() {
     use super::store::NS_OPERATIONS;
     use super::types::{GitopsOperation, GitopsOperationState};
     use crate::store::kv::Expect;
@@ -680,12 +680,64 @@ async fn an_operation_left_applying_past_its_window_is_settled_expired_and_audit
         .unwrap()
         .unwrap()
         .value;
-    assert_eq!(settled.state, GitopsOperationState::Expired);
+    assert_eq!(settled.state, GitopsOperationState::OutcomeUnrecorded);
     assert!(
         state
             .operator_audit_entries()
             .unwrap()
             .iter()
-            .any(|e| e.kind == "policy.gitops.operation.settled_stale" && e.target == op_id)
+            .any(|e| e.kind == "policy.gitops.operation.settled_stale"
+                && e.target == op_id
+                && e.actor == "server")
     );
+}
+
+#[tokio::test]
+async fn an_operation_whose_apply_fails_after_both_proofs_is_audited_expired() {
+    use super::store::{BINDING_KEY, NS_BINDING, NS_OPERATIONS};
+    use super::types::{GitopsOperation, GitopsOperationState};
+
+    let (state, _app, op_app) = bound_apps().await;
+    let (st, requested) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:edit-anyway",
+        "op-alice",
+        Some(&idem("fails")),
+        Some(json!({
+            "reason": "emergency break-glass",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "watch"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{requested}");
+    let op_id = requested["operation"]["id"].as_str().unwrap().to_owned();
+    let hash = requested["operation"]["diffHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (st_alice, _) = prove(&op_app, "op-alice", "op-alice", &op_id, &hash).await;
+    assert_eq!(st_alice, StatusCode::OK);
+    state.operator_kv.delete(NS_BINDING, BINDING_KEY).unwrap();
+
+    let (st_bob, failed) = prove(&op_app, "op-bob", "op-bob", &op_id, &hash).await;
+    assert_eq!(st_bob, StatusCode::PRECONDITION_FAILED, "{failed}");
+    assert_eq!(reason(&failed), "GITOPS_NOT_LOCKED");
+    let stored = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(stored.state, GitopsOperationState::Expired);
+    let history = state.operator_audit_entries().unwrap();
+    let outcome = history
+        .iter()
+        .find(|e| e.target == op_id && e.kind.starts_with("policy.gitops.operation."))
+        .expect("the newest entry for the operation");
+    assert_eq!(outcome.kind, "policy.gitops.operation.expired");
 }

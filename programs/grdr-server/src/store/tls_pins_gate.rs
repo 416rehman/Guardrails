@@ -25,18 +25,18 @@ impl AppState {
     /// Brings this replica in line with the shared switch: withdraws a switch whose staged key
     /// was removed, and opens the gate once enough devices confirmed the staged key.
     pub(crate) fn refresh_server_certificate_gate(&self) -> Result<(), CodedError> {
-        let stored = self.stored_switch()?;
+        let mut stored = self.stored_switch()?;
         let writer = self.holds_store_writer();
-        let mut record = stored.as_ref().map(|s| s.value.clone());
         if writer
             && let Some(withdrawn) = self.tls_rotation.take_withdrawn()
-            && record
+            && stored
                 .as_ref()
-                .is_some_and(|record| record.opens() == withdrawn)
+                .is_some_and(|stored| stored.value.opens() == withdrawn)
         {
             self.withdraw_switch(stored.as_ref(), "its staged key was removed")?;
-            record = None;
+            stored = self.stored_switch()?;
         }
+        let record = stored.as_ref().map(|s| s.value.clone());
         match (self.tls_rotation.keys(), &record) {
             (Some(ServedKeys::Single(serving)), Some(record)) if record.from == serving.pin => {
                 if writer {

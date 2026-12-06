@@ -75,6 +75,7 @@ grdr-model = { workspace = true, features = ["testkit"] }
 grdr-os-clock = { workspace = true }
 grdr-uplink = { path = "../grdr-uplink" }
 rcgen = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

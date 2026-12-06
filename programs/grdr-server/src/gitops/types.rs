@@ -260,6 +260,9 @@ pub enum GitopsOperationState {
     Applying,
     Applied,
     Expired,
+    /// The operation was left `Applying` past its approval window: its outcome was never
+    /// recorded, so the change may or may not have taken effect.
+    OutcomeUnrecorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

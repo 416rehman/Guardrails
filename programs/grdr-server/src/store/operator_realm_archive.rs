@@ -6,12 +6,15 @@
 //! form one hash chain the signed ledger head commits to. A segment leaves the archive only when
 //! every entry in it is older than the audit retention of the applied operator configuration.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use grdr_model::CodedError;
 use grdr_ports::operator_namespaces::OPERATOR_AUDIT_ARCHIVE;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::store::kv::{DurableKv, Expect, KvError};
+use crate::store::kv::{DurableKv, Expect, KvError, RawRecord};
 
 use super::ledger::{
     OperatorAuditLedger, OperatorAuditRecord, kv_io_error, load_ledger, tampered, verify_chain,
@@ -32,6 +35,31 @@ pub(crate) enum SegmentWrite {
     Conflict,
 }
 
+/// A stored segment whose chain verified, with its entries newest first and the fingerprint of
+/// the stored bytes it was read from.
+#[derive(Debug)]
+pub(crate) struct VerifiedSegment {
+    fingerprint: String,
+    prev_digest: String,
+    pub last_seq: u64,
+    pub last_digest: String,
+    newest_at: Timestamp,
+    pub entries: Arc<[OperatorAuditRecord]>,
+}
+
+/// Checks that the archive chains from the ledger's floor to its checkpoint without a gap and
+/// returns its segments, oldest first. Every segment is read on every call, so a deleted, altered
+/// or reordered segment anywhere in the archive fails; only segments whose stored bytes changed
+/// since they were last verified are decoded and hashed again.
+///
+/// Budget: one listing of the retained archive per call (the operator plane appends a handful of
+/// entries per change), and the retained entries held once in memory, shared with every history
+/// read. Retention (`audit_days`) bounds both.
+#[derive(Default)]
+pub(crate) struct VerifiedArchive {
+    held: Mutex<BTreeMap<u64, Arc<VerifiedSegment>>>,
+}
+
 impl ArchiveSegment {
     pub(crate) fn last_seq(&self) -> u64 {
         self.entries
@@ -43,10 +71,6 @@ impl ArchiveSegment {
         self.entries
             .last()
             .map_or(self.prev_digest.as_str(), |e| e.chain_digest.as_str())
-    }
-
-    fn newest_at(&self) -> Option<Timestamp> {
-        self.entries.last().map(|e| e.recorded_at)
     }
 }
 
@@ -101,96 +125,113 @@ pub(crate) fn store_segment(
     }
 }
 
-/// Checks in one read that the newest segment the signed head names is stored and ends where the
-/// row's chain begins, so an append never extends a ledger whose archive was deleted or altered.
-pub(crate) fn check_newest_segment(
-    kv: &DurableKv,
-    ledger: &OperatorAuditLedger,
-) -> Result<(), CodedError> {
-    if ledger.rotated_count() <= ledger.pruned_count() {
-        return Ok(());
-    }
-    match load_segment(kv, ledger.newest_segment())? {
-        Some((_, newest))
-            if newest.first_seq == ledger.newest_segment()
-                && newest.last_seq() == ledger.rotated_count()
-                && newest.last_digest() == ledger.checkpoint_digest() =>
-        {
-            Ok(())
+impl VerifiedArchive {
+    pub(crate) fn verify(
+        &self,
+        kv: &DurableKv,
+        ledger: &OperatorAuditLedger,
+    ) -> Result<Vec<Arc<VerifiedSegment>>, CodedError> {
+        let stored: BTreeMap<u64, RawRecord> = kv
+            .list_records(OPERATOR_AUDIT_ARCHIVE, "")
+            .map_err(kv_io_error)?
+            .into_iter()
+            .filter_map(|record| Some((record.key.parse().ok()?, record)))
+            .collect();
+        let held = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut seq = ledger.pruned_count();
+        let mut digest = ledger.floor_digest().to_owned();
+        let mut chain = BTreeMap::new();
+        while seq < ledger.rotated_count() {
+            let first_seq = seq.saturating_add(1);
+            let record = stored.get(&first_seq).ok_or_else(|| {
+                tampered(&format!(
+                    "operator audit archive segment {first_seq} is missing"
+                ))
+            })?;
+            let fingerprint = record.fingerprint();
+            let segment = match held.get(&first_seq) {
+                Some(known) if known.fingerprint == fingerprint && known.prev_digest == digest => {
+                    Arc::clone(known)
+                }
+                _ => Arc::new(verify_segment(record, fingerprint, first_seq, &digest)?),
+            };
+            (seq, digest) = (segment.last_seq, segment.last_digest.clone());
+            chain.insert(first_seq, segment);
         }
-        _ => Err(tampered(
-            "the newest operator audit archive segment is missing or altered",
-        )),
-    }
-}
-
-/// The segments the ledger counts as archived, in sequence order. Segments below the pruned
-/// floor (a delete that did not finish) and past the archived range are not part of the chain.
-fn archived_segments(
-    kv: &DurableKv,
-    ledger: &OperatorAuditLedger,
-) -> Result<Vec<ArchiveSegment>, CodedError> {
-    let mut segments: Vec<ArchiveSegment> = kv
-        .list::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "")
-        .map_err(kv_io_error)?
-        .into_iter()
-        .map(|(_, stored)| stored.value)
-        .filter(|s| s.last_seq() > ledger.pruned_count() && s.first_seq <= ledger.rotated_count())
-        .collect();
-    segments.sort_by_key(|s| s.first_seq);
-    Ok(segments)
-}
-
-/// Every archived entry, oldest first, after checking the archive chains from the ledger's
-/// floor to its checkpoint without a gap. A missing, altered or reordered segment fails.
-pub(crate) fn verified_entries(
-    kv: &DurableKv,
-    ledger: &OperatorAuditLedger,
-) -> Result<Vec<OperatorAuditRecord>, String> {
-    let segments = archived_segments(kv, ledger).map_err(|e| e.message)?;
-    let mut seq = ledger.pruned_count();
-    let mut digest = ledger.floor_digest().to_owned();
-    let mut entries = Vec::new();
-    for segment in segments {
-        if segment.first_seq != seq.saturating_add(1) || segment.prev_digest != digest {
-            return Err(format!(
-                "operator audit archive segment {} does not follow entry {seq}",
-                segment.first_seq
+        let newest_matches = chain
+            .last_key_value()
+            .is_none_or(|(first_seq, _)| *first_seq == ledger.newest_segment());
+        if seq != ledger.rotated_count() || digest != ledger.checkpoint_digest() || !newest_matches
+        {
+            return Err(tampered(
+                "the operator audit archive does not end at the checkpoint",
             ));
         }
-        (seq, digest) = verify_chain(segment.entries.iter(), seq, &digest)?;
-        entries.extend(segment.entries);
+        let segments = chain.values().cloned().collect();
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = chain;
+        Ok(segments)
     }
-    if seq != ledger.rotated_count() || digest != ledger.checkpoint_digest() {
-        return Err("operator audit archive is missing entries".into());
-    }
-    Ok(entries)
 }
 
-/// Whether the oldest archived segment aged out: every entry in it is older than `retention`
-/// before `reference`. Returns the new pruned count and the digest it ends at. The floor moves one
-/// segment at a time, so no single append can sweep the archive.
+/// Decodes one stored segment and checks it starts at `first_seq`, follows `prev_digest` and
+/// holds at least one entry whose chain verifies.
+fn verify_segment(
+    record: &RawRecord,
+    fingerprint: String,
+    first_seq: u64,
+    prev_digest: &str,
+) -> Result<VerifiedSegment, CodedError> {
+    let segment = record
+        .decode::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE)
+        .map_err(kv_io_error)?
+        .value;
+    if segment.first_seq != first_seq
+        || segment.prev_digest != prev_digest
+        || segment.entries.is_empty()
+    {
+        return Err(tampered(&format!(
+            "operator audit archive segment {first_seq} does not follow entry {}",
+            first_seq.saturating_sub(1)
+        )));
+    }
+    let (last_seq, last_digest) = verify_chain(
+        segment.entries.iter(),
+        first_seq.saturating_sub(1),
+        prev_digest,
+    )
+    .map_err(|e| tampered(&e))?;
+    let newest_at = segment
+        .entries
+        .iter()
+        .map(|e| e.recorded_at)
+        .max()
+        .unwrap_or_default();
+    let mut entries = segment.entries;
+    entries.reverse();
+    Ok(VerifiedSegment {
+        fingerprint,
+        prev_digest: prev_digest.to_owned(),
+        last_seq,
+        last_digest,
+        newest_at,
+        entries: entries.into(),
+    })
+}
+
+/// Whether the oldest verified segment aged out: every entry in it is older than `retention`
+/// before `reference`. Returns the new pruned count and the digest it ends at. The floor moves
+/// one segment at a time, so no single append can sweep the archive.
 pub(crate) fn aged_out(
-    kv: &DurableKv,
-    ledger: &OperatorAuditLedger,
+    oldest: &VerifiedSegment,
     retention: SignedDuration,
     reference: Timestamp,
-) -> Result<Option<(u64, String)>, CodedError> {
-    if ledger.rotated_count() <= ledger.pruned_count() {
-        return Ok(None);
-    }
-    let Ok(cutoff) = reference.checked_sub(retention) else {
-        return Ok(None);
-    };
-    let Some((_, oldest)) = load_segment(kv, ledger.pruned_count().saturating_add(1))? else {
-        return Ok(None);
-    };
-    let linked =
-        oldest.prev_digest == ledger.floor_digest() && oldest.last_seq() <= ledger.rotated_count();
-    if !linked || oldest.newest_at().is_none_or(|at| at >= cutoff) {
-        return Ok(None);
-    }
-    Ok(Some((oldest.last_seq(), oldest.last_digest().to_owned())))
+) -> Option<(u64, String)> {
+    let cutoff = reference.checked_sub(retention).ok()?;
+    (oldest.newest_at < cutoff).then(|| (oldest.last_seq, oldest.last_digest.clone()))
 }
 
 /// Deletes segments that lie wholly below the pruned floor. A failed delete leaves a segment the
