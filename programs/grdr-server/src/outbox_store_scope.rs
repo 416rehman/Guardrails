@@ -3,11 +3,13 @@
 
 use grdr_model::CodedError;
 use grdr_ports::{CODE_TENANT_SCOPE_MISMATCH, OrgId};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 use super::sql_err;
 
-pub(super) fn check_existing_organisation(conn: &Connection) -> Result<(), CodedError> {
+/// Returns the single organisation named anywhere in the local queue, refusing if queue rows
+/// name more than one. Writes nothing.
+pub(super) fn existing_organisation(conn: &Connection) -> Result<Option<OrgId>, CodedError> {
     let mut stmt = conn
         .prepare(
             "SELECT organisation_id FROM outbox_local_organisation
@@ -24,14 +26,14 @@ pub(super) fn check_existing_organisation(conn: &Connection) -> Result<(), Coded
         )
         .map_err(sql_err)?;
     let mut rows = stmt.query([]).map_err(sql_err)?;
-    if let Some(row) = rows.next().map_err(sql_err)? {
-        let id: String = row.get(0).map_err(sql_err)?;
-        if rows.next().map_err(sql_err)?.is_some() {
-            return Err(single_organisation_error());
-        }
-        bind_local_organisation(conn, &OrgId::new(id)?)?;
+    let Some(row) = rows.next().map_err(sql_err)? else {
+        return Ok(None);
+    };
+    let id: String = row.get(0).map_err(sql_err)?;
+    if rows.next().map_err(sql_err)?.is_some() {
+        return Err(single_organisation_error());
     }
-    Ok(())
+    Ok(Some(OrgId::new(id)?))
 }
 
 pub(super) fn bind_local_organisation(conn: &Connection, org: &OrgId) -> Result<(), CodedError> {
@@ -55,24 +57,17 @@ pub(super) fn bind_local_organisation(conn: &Connection, org: &OrgId) -> Result<
 }
 
 /// Refuses, writing nothing, `declared` organisations that the queue could not serve: more
-/// than one, or one other than the organisation it is bound to.
+/// than one, or one other than the organisation it already serves.
 pub(super) fn check_declared_organisations<'a>(
     conn: &Connection,
     declared: impl IntoIterator<Item = &'a OrgId>,
 ) -> Result<(), CodedError> {
-    let mut served: Option<String> = conn
-        .query_row(
-            "SELECT organisation_id FROM outbox_local_organisation WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sql_err)?;
+    let mut served = existing_organisation(conn)?;
     for org in declared {
         match &served {
-            Some(id) if id != org.as_str() => return Err(single_organisation_error()),
+            Some(id) if id != org => return Err(single_organisation_error()),
             Some(_) => {}
-            None => served = Some(org.as_str().to_owned()),
+            None => served = Some(org.clone()),
         }
     }
     Ok(())

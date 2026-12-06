@@ -137,34 +137,6 @@ struct Args {
     max_body_bytes: usize,
 }
 
-fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
-    [
-        &security.api_token,
-        &security.operator_token,
-        &security.enroll_token,
-    ]
-    .into_iter()
-    .flatten()
-    .any(|token| {
-        security
-            .principal_token_hashes
-            .contains_key(&grdr_crypto::sha256_hex(token.as_bytes()))
-    })
-}
-
-fn invalid_browser_sign_in() -> ExitCode {
-    error!(
-        code = CODE_STARTUP_AUTH,
-        "Invalid or unavailable browser sign-in configuration"
-    );
-    ExitCode::FAILURE
-}
-
-fn federation_failure(err: &grdr_model::CodedError) -> ExitCode {
-    error!(code = %err.code, message = %err.message, "Failed initializing federation state");
-    ExitCode::FAILURE
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -188,7 +160,7 @@ async fn main() -> ExitCode {
     };
     let browser_cfg = match bff::config::read(args.browser_auth_file.as_deref()) {
         Ok(cfg) => cfg,
-        Err(_) => return invalid_browser_sign_in(),
+        Err(_) => return startup::invalid_browser_sign_in(),
     };
     if !settings.has_public_url()
         && let Some(origin) = browser_cfg.console_origin()
@@ -327,7 +299,7 @@ async fn main() -> ExitCode {
         step_up_public_keys: principals.step_up_public_keys,
     };
 
-    if token_overlaps_principal(&security) {
+    if startup::token_overlaps_principal(&security) {
         error!(
             code = CODE_STARTUP_AUTH,
             "Console, Operator and enrollment credentials must be distinct from each other and from configured principal credentials"
@@ -377,14 +349,14 @@ async fn main() -> ExitCode {
         planned.operator.addr(),
     ) {
         Ok(browser) => browser,
-        Err(_) => return invalid_browser_sign_in(),
+        Err(_) => return startup::invalid_browser_sign_in(),
     };
     if local_launch
         && browser
             .attach_local_console(&state, profile, planned.console.addr())
             .is_err()
     {
-        return invalid_browser_sign_in();
+        return startup::invalid_browser_sign_in();
     }
     let sign_in = startup::SignIn::of(&browser);
     if let Err(code) =
@@ -407,7 +379,7 @@ async fn main() -> ExitCode {
             federation::FederationState::try_new(state.clone(), public_origin.url, limits)
         }) {
             Ok(federation) => federation,
-            Err(err) => return federation_failure(&err),
+            Err(err) => return startup::federation_failure(&err),
         };
     let feed_console_url = args
         .console_url
@@ -431,7 +403,11 @@ async fn main() -> ExitCode {
         None
     };
     // Opening the delivery store writes, so it comes after every step that only checks.
-    let integrations = match startup::prepare_integrations(&state, browser.operator.as_deref()) {
+    let integrations = match startup::prepare_integrations(
+        &state,
+        browser.operator.as_deref(),
+        security.enroll_token.as_deref(),
+    ) {
         Ok(integrations) => integrations,
         Err(code) => return code,
     };

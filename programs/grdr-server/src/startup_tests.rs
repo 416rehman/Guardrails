@@ -292,18 +292,15 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
     let (credentials, tenant) = ("device_credentials", crate::auth::DEFAULT_TENANT);
     let (state, browser) = open_bootstrap_server(&dir);
     let operator = browser.operator.as_deref();
+    let integrations = prepare_integrations(&state, operator, Some("enrol-token-878")).unwrap();
+    // A record that becomes unreadable after the pre-bind check refuses the start after bind.
     state
         .kv
         .put(credentials, tenant, Expect::Absent, &"unreadable")
         .unwrap();
 
-    let failed = prepare_runtime_services(
-        &state,
-        operator,
-        Some("enrol-token-878"),
-        prepare_integrations(&state, operator).unwrap(),
-    )
-    .await;
+    let failed =
+        prepare_runtime_services(&state, operator, Some("enrol-token-878"), integrations).await;
     assert!(failed.is_err());
     assert!(
         state
@@ -322,7 +319,7 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         &state,
         operator,
         Some("enrol-token-878"),
-        prepare_integrations(&state, operator).unwrap(),
+        prepare_integrations(&state, operator, Some("enrol-token-878")).unwrap(),
     )
     .await
     .unwrap()
@@ -369,7 +366,7 @@ async fn an_unreadable_bootstrap_record_refuses_the_start_before_bind_writing_no
     let outbox_db = dir
         .join("state")
         .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
-    assert!(prepare_integrations(&state, operator).is_err());
+    assert!(prepare_integrations(&state, operator, None).is_err());
     assert!(!outbox_db.exists());
 
     state
@@ -377,7 +374,36 @@ async fn an_unreadable_bootstrap_record_refuses_the_start_before_bind_writing_no
         .delete(BFF_OPERATOR_REALM, "bootstrap")
         .unwrap();
     // The refused start loaded no hook, so the next attempt can still load them.
-    prepare_integrations(&state, operator).unwrap();
+    prepare_integrations(&state, operator, None).unwrap();
+    assert!(outbox_db.exists());
+    drop(browser);
+    drop(state);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_device_credentials_record_refuses_the_start_before_bind_writing_nothing() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-device-credentials-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let (credentials, tenant) = ("device_credentials", crate::auth::DEFAULT_TENANT);
+    let (state, browser) = open_bootstrap_server(&dir);
+    let operator = browser.operator.as_deref();
+    state
+        .kv
+        .put(credentials, tenant, Expect::Absent, &"unreadable")
+        .unwrap();
+
+    let outbox_db = dir
+        .join("state")
+        .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    assert!(prepare_integrations(&state, operator, Some("enrol-token-878")).is_err());
+    assert!(!outbox_db.exists());
+
+    state.kv.delete(credentials, tenant).unwrap();
+    prepare_integrations(&state, operator, Some("enrol-token-878")).unwrap();
     assert!(outbox_db.exists());
     drop(browser);
     drop(state);
@@ -429,7 +455,7 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
         false,
     )
     .unwrap();
-    let mut integrations = prepare_integrations(&state, browser.operator.as_deref()).unwrap();
+    let mut integrations = prepare_integrations(&state, browser.operator.as_deref(), None).unwrap();
     // A record that becomes unreadable after the check before bind refuses the start after it.
     if !bootstrap_readable {
         state
@@ -471,4 +497,130 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
     assert_eq!(spawned, 3);
+}
+
+struct FakeSeedStore {
+    seed: std::sync::Mutex<Option<String>>,
+    fail_organisations: std::sync::atomic::AtomicBool,
+}
+
+impl FakeSeedStore {
+    fn new() -> Self {
+        Self {
+            seed: std::sync::Mutex::new(None),
+            fail_organisations: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl crate::store::outbox::store::SharedMetadata for FakeSeedStore {
+    fn outbox_signing_seed(&self, sealed: &str) -> Result<String, grdr_model::CodedError> {
+        let mut guard = self.seed.lock().unwrap();
+        Ok(guard.get_or_insert_with(|| sealed.to_owned()).clone())
+    }
+
+    fn outbox_organisations(&self) -> Result<Vec<grdr_ports::OrgId>, grdr_model::CodedError> {
+        if self
+            .fail_organisations
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(grdr_model::CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "injected shared metadata failure",
+                "Retry",
+            ));
+        }
+        Ok(Vec::new())
+    }
+
+    fn outbox_metadata(
+        &self,
+        _ctx: &grdr_ports::SingleCtx,
+        _kind: grdr_rel_postgres::OutboxMetadataKind,
+    ) -> Result<Vec<String>, grdr_model::CodedError> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
+    use std::sync::Arc;
+
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-shared-key-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let pg = Arc::new(grdr_rel_postgres::PostgresRelationalStore::open_offline().unwrap());
+    let seed_store = Arc::new(FakeSeedStore::new());
+
+    let replica_state = |stem: &str, key: [u8; 32]| {
+        let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
+        state.backend = StorageBackend::Ha {
+            postgres_dsn: Zeroizing::new(String::new()),
+            object_store_dir: dir.clone(),
+            state_dir: dir.clone(),
+        };
+        let key_file = dir.join(format!("{stem}.key"));
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&key_file, &key).unwrap();
+        state.outbox_key_file = Some(key_file);
+        state
+    };
+
+    let first = replica_state("first", [71; 32]);
+    let first_integrations = super::services::prepare_integrations_with_shared(
+        &first,
+        None,
+        None,
+        Some((Arc::clone(&pg), seed_store.clone())),
+    )
+    .unwrap();
+    assert!(seed_store.seed.lock().unwrap().is_some());
+
+    let mismatched = replica_state("mismatched", [72; 32]);
+    assert!(
+        super::services::prepare_integrations_with_shared(
+            &mismatched,
+            None,
+            None,
+            Some((Arc::clone(&pg), seed_store.clone())),
+        )
+        .is_err()
+    );
+
+    let matching = replica_state("matching", [71; 32]);
+    let matching_integrations = super::services::prepare_integrations_with_shared(
+        &matching,
+        None,
+        None,
+        Some((Arc::clone(&pg), seed_store.clone())),
+    )
+    .unwrap();
+    let first_pub = first_integrations
+        .outbox
+        .as_ref()
+        .unwrap()
+        .shared_signer_public_key_b64();
+    let matching_pub = matching_integrations
+        .outbox
+        .as_ref()
+        .unwrap()
+        .shared_signer_public_key_b64();
+    assert_eq!(first_pub, matching_pub);
+
+    seed_store
+        .fail_organisations
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let broken_queue = replica_state("broken", [71; 32]);
+    assert!(
+        super::services::prepare_integrations_with_shared(
+            &broken_queue,
+            None,
+            None,
+            Some((pg, seed_store)),
+        )
+        .is_err()
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }

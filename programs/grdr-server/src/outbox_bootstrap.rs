@@ -13,15 +13,17 @@ use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 use grdr_ports::{JobPort, OrgId};
+use grdr_rel_postgres::PostgresRelationalStore;
+use jiff::Timestamp;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::OutboxWorker;
 use super::dispatch::OutboxDestinationSpec;
 use super::egress::DESTINATIONS_FILE_ACTOR;
-use super::engine::egress_policy_for;
+use super::engine::{OutboxEngineState, egress_policy_for};
 use super::secrets::{open_openbao, validate_secret_refs};
-use super::store::OutboxStore;
+use super::store::{OutboxStore, SharedMetadata};
 use super::tuning::tuning;
 use crate::store::{AppState, OutboxMode, StorageBackend};
 
@@ -69,11 +71,13 @@ pub struct OutboxInputs {
     pub(super) declared: DeclaredOutbox,
 }
 
-/// The delivery store, opened before any port opens so a store that cannot open, or a shared
-/// key that cannot open the cluster's signing seed, refuses the start without listening.
+/// The delivery store, opened and loaded before any port opens so a store that cannot open,
+/// an unreadable queue row, or a shared key that cannot open the cluster's signing seed refuses
+/// the start without listening.
 pub struct OpenedOutbox {
     pub(super) journal: Arc<dyn JobPort + Send + Sync>,
     pub(super) store: OutboxStore,
+    pub(super) engine: OutboxEngineState,
     pub(super) openbao: Option<Arc<OpenBaoSecretStore>>,
     pub(super) declared: DeclaredOutbox,
 }
@@ -95,23 +99,46 @@ impl OutboxInputs {
         })
     }
 
-    /// Opens the delivery store. A shared store saves the cluster signing seed when none is
-    /// saved yet (the first replica's wins) and refuses a key that cannot open it.
+    /// Opens the delivery store and loads its queue read-only. A shared store saves the cluster
+    /// signing seed when none is saved yet (the first replica's wins) and refuses a key that
+    /// cannot open it.
     pub fn open(self, state: &AppState) -> Result<OpenedOutbox, CodedError> {
-        let postgres = state
+        let shared = state
             .storage
             .as_ref()
-            .and_then(|storage| storage.postgres());
-        let (journal, store) = match shared_parts(postgres, self.shared_key)? {
-            Some((pg, key)) => {
+            .and_then(|storage| storage.postgres())
+            .cloned()
+            .map(|pg| {
+                let metadata: Arc<dyn SharedMetadata> = pg.clone();
+                (pg, metadata)
+            });
+        self.open_with_shared(state, shared)
+    }
+
+    pub(crate) fn open_with_shared(
+        self,
+        state: &AppState,
+        shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+    ) -> Result<OpenedOutbox, CodedError> {
+        let (journal, store) = match shared_parts(shared, self.shared_key)? {
+            Some(((pg, metadata), key)) => {
                 let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
-                (journal, OutboxStore::shared(pg.clone(), key)?)
+                (
+                    journal,
+                    OutboxStore::shared_with_metadata(pg, metadata, key)?,
+                )
             }
             None => open_journal_and_store(&state.backend)?,
         };
+        let now = Timestamp::now();
+        let cutoff = now
+            .as_second()
+            .saturating_sub(tuning()?.dead_letter_retention_secs());
+        let engine = OutboxEngineState::load_from_store(&store, cutoff, now)?;
         Ok(OpenedOutbox {
             journal,
             store,
+            engine,
             openbao: self.openbao,
             declared: self.declared,
         })
@@ -134,6 +161,13 @@ impl OpenedOutbox {
                 .chain(destinations.iter().map(|(org, _)| org))
                 .chain(pollers),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_signer_public_key_b64(&self) -> Option<String> {
+        self.store
+            .shared_signer()
+            .map(grdr_crypto::SigningKeypair::public_key_b64)
     }
 }
 

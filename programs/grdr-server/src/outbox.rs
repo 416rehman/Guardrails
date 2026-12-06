@@ -164,14 +164,16 @@ impl OutboxWorker {
         let OpenedOutbox {
             journal,
             store,
+            engine,
             openbao,
             declared,
         } = open()?;
-        let mut built = Self::new(
+        let mut built = Self::with_loaded(
             key.clone(),
             journal,
             Arc::new(store),
             state.signing_key.clone(),
+            engine,
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
         built.openbao = openbao;
@@ -191,12 +193,28 @@ impl OutboxWorker {
         signing_key: SigningKeypair,
     ) -> Result<Self, CodedError> {
         let now = Timestamp::now();
+        let cutoff = now
+            .as_second()
+            .saturating_sub(tuning()?.dead_letter_retention_secs());
+        let loaded = OutboxEngineState::load_from_store(&store, cutoff, now)?;
+        Self::with_loaded(storage_key, journal, store, signing_key, loaded)
+    }
+
+    fn with_loaded(
+        storage_key: String,
+        journal: Arc<dyn JobPort + Send + Sync>,
+        store: Arc<OutboxStore>,
+        signing_key: SigningKeypair,
+        loaded: OutboxEngineState,
+    ) -> Result<Self, CodedError> {
+        let now = Timestamp::now();
         let signing_key = store.shared_signer().cloned().unwrap_or(signing_key);
         let cutoff = now
             .as_second()
             .saturating_sub(tuning()?.dead_letter_retention_secs());
+        store.bind_existing_organisation()?;
+        store.prune_local_dead_letters(cutoff)?;
         store.compact_finished_jobs(now)?;
-        let loaded = OutboxEngineState::load_from_store(&store, cutoff, now)?;
         Ok(Self {
             storage_key,
             journal,

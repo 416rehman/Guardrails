@@ -400,6 +400,34 @@ pub(crate) fn set_console_url(
     Ok(())
 }
 
+pub(crate) fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
+    [
+        &security.api_token,
+        &security.operator_token,
+        &security.enroll_token,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|token| {
+        security
+            .principal_token_hashes
+            .contains_key(&grdr_crypto::sha256_hex(token.as_bytes()))
+    })
+}
+
+pub(crate) fn invalid_browser_sign_in() -> ExitCode {
+    error!(
+        code = CODE_STARTUP_AUTH,
+        "Invalid or unavailable browser sign-in configuration"
+    );
+    ExitCode::FAILURE
+}
+
+pub(crate) fn federation_failure(err: &CodedError) -> ExitCode {
+    error!(code = %err.code, message = %err.message, "Failed initializing federation state");
+    ExitCode::FAILURE
+}
+
 #[path = "startup_services.rs"]
 mod services;
 pub(crate) use services::{prepare_integrations, prepare_runtime_services};

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use grdr_model::CodedError;
+use grdr_rel_postgres::PostgresRelationalStore;
 use tracing::{error, info};
 
 use crate::CODE_STARTUP_AUTH;
@@ -14,6 +15,7 @@ use crate::pollers::{Poller, PollerSourceSpec};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::OpenedOutbox;
+use crate::store::outbox::store::SharedMetadata;
 use crate::vpa::declared_instances;
 
 /// The operator's integration files, read, checked and, for vendor hooks and chat callbacks,
@@ -21,7 +23,7 @@ use crate::vpa::declared_instances;
 /// file, organisations the embedded store cannot serve, a store that cannot open or a shared
 /// outbox key that differs from the cluster's refuses the start without listening.
 pub(crate) struct Integrations {
-    outbox: Option<OpenedOutbox>,
+    pub(crate) outbox: Option<OpenedOutbox>,
     pub(super) poller_sources: Vec<PollerSourceSpec>,
 }
 
@@ -44,6 +46,16 @@ fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
 pub(crate) fn prepare_integrations(
     state: &AppState,
     operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+) -> Result<Integrations, ExitCode> {
+    prepare_integrations_with_shared(state, operator, enroll_token, None)
+}
+
+pub(super) fn prepare_integrations_with_shared(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
 ) -> Result<Integrations, ExitCode> {
     if let Some(operator) = operator
         && operator.check_bootstrap_record().is_err()
@@ -53,6 +65,11 @@ pub(crate) fn prepare_integrations(
             "The stored Operator bootstrap credential cannot be read"
         );
         return Err(ExitCode::FAILURE);
+    }
+    if enroll_token.is_some() {
+        state
+            .check_device_credentials()
+            .map_err(failed("The stored device credentials cannot be read"))?;
     }
     let poller_sources = state
         .declared_poller_sources()
@@ -78,7 +95,10 @@ pub(crate) fn prepare_integrations(
         .map_err(failed("Invalid outbox delivery settings"))?;
     // Opened last: opening creates the embedded outbox database or stores the cluster seed.
     let outbox = inputs
-        .map(|inputs| inputs.open(state))
+        .map(|inputs| match shared {
+            Some(shared) => inputs.open_with_shared(state, Some(shared)),
+            None => inputs.open(state),
+        })
         .transpose()
         .map_err(failed("Failed opening the outbox delivery store"))?;
     if let Some(opened) = &outbox {

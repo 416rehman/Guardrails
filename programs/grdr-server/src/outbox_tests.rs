@@ -619,6 +619,7 @@ fn an_embedded_queue_refuses_poller_organisations_it_cannot_serve() {
     let opened = super::bootstrap::OpenedOutbox {
         journal,
         store,
+        engine: Default::default(),
         openbao: None,
         declared: super::bootstrap::DeclaredOutbox {
             organisations: vec![(org_a.clone(), Default::default())],
@@ -637,4 +638,125 @@ fn an_embedded_queue_refuses_poller_organisations_it_cannot_serve() {
         .expect("the destinations' organisation");
     drop(opened);
     std::fs::remove_dir_all(dir).expect("remove");
+}
+
+#[test]
+fn opening_an_embedded_outbox_does_not_backfill_local_organisation_before_bind() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-readonly-open-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let db_path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let org_a = OrgId::new("org_alpha").expect("org a");
+    let org_b = OrgId::new("org_beta").expect("org b");
+
+    let (journal, store) = open_journal_and_store(&state.backend).expect("seed");
+    let ctx = SingleCtx::new(org_a.clone());
+    journal
+        .enqueue(
+            &ctx,
+            &grdr_ports::JobEnqueueRequest {
+                kind: format!("{}.siem", super::OUTBOX_JOB_KIND),
+                idempotency_key: "seed-1".to_owned(),
+                payload_json: "{}".to_owned(),
+                not_before_ms: 0,
+            },
+        )
+        .expect("enqueue");
+    drop(store);
+    drop(journal);
+
+    let bound_count = || -> i64 {
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM outbox_local_organisation",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(bound_count(), 0);
+
+    let opened = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    assert_eq!(bound_count(), 0);
+    assert_eq!(
+        opened
+            .check_declared_organisations(&[org_b])
+            .unwrap_err()
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(bound_count(), 0);
+    opened.check_declared_organisations(&[org_a]).unwrap();
+    assert_eq!(bound_count(), 0);
+
+    let _worker = OutboxWorker::with_opened(&state, || Ok(opened)).unwrap();
+    assert_eq!(bound_count(), 1);
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn opening_the_outbox_loads_its_queue_read_only_before_bind_and_prunes_after_bind() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-preload-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let db_path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let org = OrgId::new("org_alpha").expect("org");
+
+    let (_, store) = open_journal_and_store(&state.backend).expect("seed");
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO outbox_dlq (organisation_id, item_id, entry_json, dead_lettered_at_secs)
+             VALUES (?1, 'expired-1', '{}', 0)",
+            [org.as_str()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO outbox_delivery_stats (organisation_id, destination_id, delivered_count)
+             VALUES (?1, 'siem', 'not-an-integer')",
+            [org.as_str()],
+        )
+        .unwrap();
+    }
+
+    let err = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .err()
+        .expect("corrupt stats row must fail before bind");
+    assert_eq!(err.code, grdr_model::error::CODE_STORE_IO);
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("DELETE FROM outbox_delivery_stats", [])
+            .unwrap();
+    }
+
+    let dlq_count = || -> i64 {
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM outbox_dlq", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    let opened = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    assert_eq!(dlq_count(), 1);
+
+    let _worker = OutboxWorker::with_opened(&state, || Ok(opened)).unwrap();
+    assert_eq!(dlq_count(), 0);
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
 }

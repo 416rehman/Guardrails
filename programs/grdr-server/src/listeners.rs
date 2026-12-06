@@ -375,6 +375,38 @@ listen = \"probes.test:9000\"
         assert_eq!(failure.addr, "console.test");
     }
 
+    #[tokio::test]
+    async fn bind_opens_operator_and_management_before_console() {
+        let held_operator = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held_console = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let operator_addr = held_operator.local_addr().unwrap();
+        let console_addr = held_console.local_addr().unwrap();
+
+        let planned = PlannedListeners {
+            console: ListenAddress::new("console.test", vec![console_addr]).unwrap(),
+            operator: ListenAddress::new("operator.test", vec![operator_addr]).unwrap(),
+            management: None,
+        };
+        let Err(failure) = bind(&planned).await else {
+            panic!("operator bind should fail before console");
+        };
+        assert_eq!(failure.key, "server.operator.listen");
+
+        drop(held_operator);
+        let held_management = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let management_addr = held_management.local_addr().unwrap();
+        let planned = PlannedListeners {
+            console: ListenAddress::new("console.test", vec![console_addr]).unwrap(),
+            operator: ListenAddress::new("operator.test", vec!["127.0.0.1:0".parse().unwrap()])
+                .unwrap(),
+            management: Some(ListenAddress::new("probes.test", vec![management_addr]).unwrap()),
+        };
+        let Err(failure) = bind(&planned).await else {
+            panic!("management bind should fail before console");
+        };
+        assert_eq!(failure.key, "server.management.listen");
+    }
+
     #[test]
     fn unknown_boot_key_stops_the_start() {
         let path = write_boot_file("[server.api]\nlisten = \"127.0.0.1:0\"\nsmtp_host = \"x\"\n");
