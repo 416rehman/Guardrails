@@ -952,6 +952,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.activity.v1alpha1.EventPattern.suppressed",
+      "package": "grdr.api.activity.v1alpha1",
+      "message": "EventPattern",
+      "field": "suppressed",
+      "number": 8,
+      "data_class": "derived",
+      "content_kind": null,
+      "commitment_class": "derived",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.activity.v1alpha1.EventPattern.template",
       "package": "grdr.api.activity.v1alpha1",
       "message": "EventPattern",
@@ -1588,11 +1600,47 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.activity.v1alpha1.ListSavedViewsRequest.page_size",
+      "package": "grdr.api.activity.v1alpha1",
+      "message": "ListSavedViewsRequest",
+      "field": "page_size",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.activity.v1alpha1.ListSavedViewsRequest.page_token",
+      "package": "grdr.api.activity.v1alpha1",
+      "message": "ListSavedViewsRequest",
+      "field": "page_token",
+      "number": 3,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.activity.v1alpha1.ListSavedViewsRequest.route_id",
       "package": "grdr.api.activity.v1alpha1",
       "message": "ListSavedViewsRequest",
       "field": "route_id",
       "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.activity.v1alpha1.ListSavedViewsResponse.page_info",
+      "package": "grdr.api.activity.v1alpha1",
+      "message": "ListSavedViewsResponse",
+      "field": "page_info",
+      "number": 3,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",
