@@ -15,6 +15,7 @@
 /programs/                      @416rehman
 /contracts/                     @416rehman
 /security/                      @416rehman
+/deploy/release/                @416rehman
 /.github/                       @416rehman
 /.claude/hooks/                 @416rehman
 /.agents/hooks/                 @416rehman

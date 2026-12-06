@@ -223,7 +223,7 @@ fn supervise_engine_slot(
                 {
                     data.degraded_reason = format!(
                         "engine-respawn-failed:{}",
-                        crate::dir_guard::scrub_p8_text(&err.to_string())
+                        crate::p8_scrub::scrub_p8_text(&err.to_string())
                     );
                 }
                 slot.retry_not_before_s = now_s.saturating_add(2);

@@ -30,6 +30,7 @@ grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-egress = { workspace = true }
 grdr-ipc-os = { workspace = true }
+grdr-jobs = { workspace = true }
 grdr-integrations = { workspace = true }
 grdr-llm-proto = { workspace = true }
 grdr-model = { workspace = true }
@@ -68,6 +69,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 grdr = { path = ".", features = ["test-caller-override"] }
+grdr-lake = { workspace = true }
 grdr-model = { workspace = true, features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
 

@@ -111,6 +111,13 @@ pub struct LeaseRecord {
     pub state: LeaseState,
 }
 
+/// A job and its steps as one journal holds them, so another journal can take them over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobExport {
+    pub job: JobRecord,
+    pub steps: Vec<JobStepRecord>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeaseAcquireOutcome {
     Acquired(LeaseRecord),
@@ -188,6 +195,17 @@ pub trait JobPort {
         now_ms: i64,
     ) -> Result<(), CodedError>;
 
+    /// Writes a job another journal exported, with its id, state and steps. A job this
+    /// journal already holds under the same id is left as it is.
+    fn import_job(&self, ctx: &SingleCtx, export: &JobExport) -> Result<(), CodedError>;
+
+    /// Makes every fence this journal issues from now on greater than `floor`, so a
+    /// fence from the journal it replaces can never pass for a newer one.
+    fn raise_fence_floor(&self, floor: FencingToken) -> Result<(), CodedError>;
+
+    /// `now_ms` is the caller's clock. A journal shared by several hosts ignores it and
+    /// reads its own clock inside the claiming statement, so clock skew between holders
+    /// never decides who holds a lease; the returned expiry is on that clock.
     fn acquire_lease(
         &self,
         name: &str,
@@ -196,6 +214,7 @@ pub trait JobPort {
         ttl_ms: i64,
     ) -> Result<LeaseAcquireOutcome, CodedError>;
 
+    /// Reads a lease; `now_ms` is treated as in [`JobPort::acquire_lease`].
     fn inspect_lease(&self, name: &str, now_ms: i64) -> Result<LeaseRecord, CodedError>;
 
     fn release_lease(

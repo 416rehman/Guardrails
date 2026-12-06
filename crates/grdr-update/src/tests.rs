@@ -1452,7 +1452,6 @@ fn verify_initial_tuf_and_sigstore_root_fixtures() {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
     use grdr_crypto::sha256_digest;
-    use std::collections::BTreeSet;
 
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let root_path = manifest_dir.join("../../deploy/release/tuf/1.root.json");
@@ -1472,39 +1471,8 @@ fn verify_initial_tuf_and_sigstore_root_fixtures() {
         "1.root.json must not be expired"
     );
 
-    let root_kids: BTreeSet<&str> = parsed
-        .signed
-        .roles
-        .get(&TufRole::Root)
-        .expect("root role")
-        .key_ids
-        .iter()
-        .map(String::as_str)
-        .collect();
-    assert!(root_kids.len() >= 2);
-    let mut online_kids = BTreeSet::new();
-    for online_role in [
-        TufRole::Timestamp,
-        TufRole::Snapshot,
-        TufRole::Content,
-        TufRole::Rollout,
-    ] {
-        let role = parsed
-            .signed
-            .roles
-            .get(&online_role)
-            .expect("online role present");
-        for kid in &role.key_ids {
-            assert!(
-                !root_kids.contains(kid.as_str()),
-                "root key reused by online role {online_role:?}"
-            );
-            assert!(
-                online_kids.insert(kid.as_str()),
-                "online role {online_role:?} reused another online role key"
-            );
-        }
-    }
+    crate::check_project_root_separation(&parsed.signed)
+        .expect("1.root.json keeps the project root separation");
 
     let trust = UpdateTrust::new(parsed, now).expect("verify initial 1.root.json");
     assert_eq!(trust.project_root_version(), 1);
