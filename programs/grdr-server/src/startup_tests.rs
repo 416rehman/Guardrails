@@ -692,7 +692,7 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
         .enqueue(
             &grdr_ports::SingleCtx::new(org_default),
             &grdr_ports::JobEnqueueRequest {
-                kind: format!("{}.siem", crate::store::outbox::OUTBOX_JOB_KIND),
+                kind: format!("{}.siem", grdr_rel_postgres::OUTBOX_JOB_KIND),
                 idempotency_key: "seed-1".to_owned(),
                 payload_json: "{}".to_owned(),
                 not_before_ms: 0,
@@ -823,8 +823,11 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
         .unwrap()
         .open(&state)
         .unwrap();
+    let egress_fail_db = egress_fail_dir
+        .join("state")
+        .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
     {
-        let conn = opened.store.lock().unwrap();
+        let conn = rusqlite::Connection::open(&egress_fail_db).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER fail_org_egress BEFORE INSERT ON outbox_org_egress
              BEGIN
@@ -844,9 +847,6 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
     )
     .await;
     assert!(res.is_err());
-    let egress_fail_db = egress_fail_dir
-        .join("state")
-        .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
     assert_eq!(sqlite_counts(&egress_fail_db), (0, 0, 0, 0));
     drop(browser);
     drop(state);
