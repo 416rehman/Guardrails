@@ -28,6 +28,8 @@ pub(crate) const KEYS_KEYS: &[&str] = &[
     "kms_connect_timeout_ms",
     "kms_request_timeout_ms",
     "kms_max_response_bytes",
+    "kms_rotation_timeout_s",
+    "kms_rotation_poll_ms",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub struct ServerKeysLimits {
     pub kms_connect_timeout_ms: u64,
     pub kms_request_timeout_ms: u64,
     pub kms_max_response_bytes: u64,
+    pub kms_rotation_timeout_s: u64,
+    pub kms_rotation_poll_ms: u64,
 }
 
 pub(crate) fn parse_keys(sections: &SectionMap<'_>) -> Result<ServerKeysLimits, LimitsError> {
@@ -71,6 +75,8 @@ pub(crate) fn parse_keys(sections: &SectionMap<'_>) -> Result<ServerKeysLimits, 
         kms_connect_timeout_ms: req_u64(sections, s, "kms_connect_timeout_ms")?,
         kms_request_timeout_ms: req_u64(sections, s, "kms_request_timeout_ms")?,
         kms_max_response_bytes: req_u64(sections, s, "kms_max_response_bytes")?,
+        kms_rotation_timeout_s: req_u64(sections, s, "kms_rotation_timeout_s")?,
+        kms_rotation_poll_ms: req_u64(sections, s, "kms_rotation_poll_ms")?,
     })
 }
 
@@ -91,6 +97,12 @@ pub(crate) fn validate_keys(k: &ServerKeysLimits) -> Result<(), LimitsError> {
     )?;
     if k.kms_burst < k.kms_calls_per_s {
         return Err(bound("kms_burst", "must be at least kms_calls_per_s"));
+    }
+    if k.kms_rotation_poll_ms > k.kms_rotation_timeout_s.saturating_mul(1_000) {
+        return Err(bound(
+            "kms_rotation_poll_ms",
+            "must not exceed kms_rotation_timeout_s",
+        ));
     }
     if !(2..=1_000).contains(&k.max_root_key_versions) {
         return Err(bound("max_root_key_versions", "must be in 2..=1000"));
@@ -146,6 +158,13 @@ pub(crate) fn validate_keys(k: &ServerKeysLimits) -> Result<(), LimitsError> {
             1_024,
             1_048_576,
         ),
+        (
+            "kms_rotation_timeout_s",
+            k.kms_rotation_timeout_s,
+            10,
+            3_600,
+        ),
+        ("kms_rotation_poll_ms", k.kms_rotation_poll_ms, 100, 60_000),
     ] {
         if !(min..=max).contains(&value) {
             return Err(bound(key, &format!("must be in {min}..={max}")));
@@ -222,6 +241,10 @@ mod tests {
         assert!(validate_keys(&keys).is_err());
         let mut keys = shipped();
         keys.kms_client_threads = 0;
+        assert!(validate_keys(&keys).is_err());
+        let mut keys = shipped();
+        keys.kms_rotation_timeout_s = 10;
+        keys.kms_rotation_poll_ms = 10_001;
         assert!(validate_keys(&keys).is_err());
     }
 }

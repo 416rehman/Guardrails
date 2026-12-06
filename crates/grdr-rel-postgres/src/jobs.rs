@@ -5,8 +5,8 @@ use grdr_crypto::{fill_random, sha256_hex};
 use grdr_model::CodedError;
 use grdr_ports::{
     CODE_JOBS_IO, CODE_JOBS_STALE_FENCE, FencingToken, JobEnqueueOutcome, JobEnqueueRequest,
-    JobPort, JobRecord, JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord,
-    SingleCtx, TenantCtx,
+    JobExport, JobPort, JobRecord, JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome,
+    LeaseRecord, SingleCtx, TenantCtx,
 };
 use serde::de::DeserializeOwned;
 
@@ -322,18 +322,26 @@ impl JobPort for PostgresRelationalStore {
         )
     }
 
+    fn import_job(&self, ctx: &SingleCtx, export: &JobExport) -> Result<(), CodedError> {
+        self.import_exported_job(ctx, export)
+    }
+
+    fn raise_fence_floor(&self, floor: FencingToken) -> Result<(), CodedError> {
+        self.raise_job_fence_floor(floor)
+    }
+
     fn acquire_lease(
         &self,
         name: &str,
         holder: &str,
-        now_ms: i64,
+        _now_ms: i64,
         ttl_ms: i64,
     ) -> Result<LeaseAcquireOutcome, CodedError> {
-        self.acquire_named_lease(name, holder, now_ms, ttl_ms)
+        self.acquire_named_lease(name, holder, ttl_ms)
     }
 
-    fn inspect_lease(&self, name: &str, now_ms: i64) -> Result<LeaseRecord, CodedError> {
-        self.inspect_named_lease(name, now_ms)
+    fn inspect_lease(&self, name: &str, _now_ms: i64) -> Result<LeaseRecord, CodedError> {
+        self.inspect_named_lease(name)
     }
 
     fn release_lease(

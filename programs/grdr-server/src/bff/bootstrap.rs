@@ -313,7 +313,7 @@ fn account() -> Account {
     Account {
         id: BOOTSTRAP_PRINCIPAL_ID.into(),
         tenant: OPERATOR_TENANT.into(),
-        scopes: vec!["operator:*".into(), "keys:read".into()],
+        scopes: vec!["operator:*".into()],
     }
 }
 

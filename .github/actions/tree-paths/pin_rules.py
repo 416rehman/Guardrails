@@ -71,6 +71,7 @@ ACTIONS = {
     "Swatinem/rust-cache": None,
     "actions/attest-build-provenance": None,
     "actions/checkout": CHECKS_OUT,
+    "actions/create-github-app-token": None,
     "actions/upload-artifact": None,
     "github/codeql-action/analyze": None,
     "github/codeql-action/init": None,

@@ -369,7 +369,7 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("GRDR_OUTBOX_KEY_FILE: /run/secrets/grdr_outbox_key", compose_ha)
         self.assertIn("grdr_outbox_key:", compose_ha)
         self.assertEqual(compose_ha.count("GRDR_OBJECT_STORE_DIR:"), 1)
-        self.assertEqual(compose_ha.count("environment: *grdr-server-environment"), 2)
+        self.assertEqual(compose_ha.count("environment: *grdr-server-environment"), 1)
         compose_embedded = (ROOT / "deploy/compose/embedded.yml").read_text("utf-8")
         for shape in (cf_srv, cf_srv_fips, compose_ha, compose_embedded):
             for repeated in ("GRDR_DATA_DIR", "--data-dir", "GRDR_SERVER_BIND", "GRDR_WEB_DIR"):
@@ -379,8 +379,9 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn('gid: "70"', compose_ha)
         self.assertIn("mode: 0400", compose_ha)
         self.assertIn("  GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?", compose_ha)
-        self.assertIn("grdr-server-1:", compose_ha)
-        self.assertGreaterEqual(compose_ha.count("healthcheck:"), 4)
+        self.assertIn("grdr-server:", compose_ha)
+        self.assertNotIn("grdr-server-2:", compose_ha)
+        self.assertGreaterEqual(compose_ha.count("healthcheck:"), 3)
 
         for chart_np in (
             "deploy/helm/grdr-server/templates/networkpolicy.yaml",

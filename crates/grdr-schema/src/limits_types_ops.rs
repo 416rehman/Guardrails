@@ -60,6 +60,10 @@ pub struct ServerOperatorLimits {
     pub boot_file_max_bytes: u64,
     pub bootstrap_ttl_s: u64,
     pub bootstrap_holder_lease_s: u64,
+    pub max_config_revisions: usize,
+    pub max_backup_drills: usize,
+    pub max_operator_note_chars: usize,
+    pub max_audit_entries: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
