@@ -143,6 +143,7 @@
       "verbs": [],
       "desc": "Show current protection mode, daemon health, and assurance levels",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",
@@ -173,6 +174,7 @@
       "verbs": [],
       "desc": "Launch a wrapped coding agent inside the OS boundary",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",
@@ -416,6 +418,7 @@
       "verbs": [],
       "desc": "Evaluate one action attempt against local policy",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",
@@ -500,6 +503,7 @@
       "verbs": [],
       "desc": "Wrap a stdio MCP server and enforce policy on its tool calls",
       "flags": [
+        "--endpoint",
         "--json",
         "--plain",
         "--lang",

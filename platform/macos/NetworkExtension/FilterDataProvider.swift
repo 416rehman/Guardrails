@@ -20,6 +20,17 @@ public final class GrdrFilterDataProvider: NEFilterDataProvider, @unchecked Send
         var tlsBuffer: Data
     }
 
+    /// What one governed flow is: who opened it and where it goes.
+    private struct FlowFacts {
+        let flowId: UInt64
+        let pid: UInt32
+        let pidversion: UInt32
+        let agentName: String
+        let transportCode: UInt8
+        let remotePort: UInt16
+        let host: String
+    }
+
     private let flowLock = NSLock()
     private let hub = GrdrNeProviderHub.shared
     private var pendingFlowMeta: [ObjectIdentifier: PendingFlowState] = [:]
@@ -52,9 +63,11 @@ public final class GrdrFilterDataProvider: NEFilterDataProvider, @unchecked Send
         let snapshot = hub.policySnapshot()
         let fallbackVerdict: NEFilterNewFlowVerdict = (snapshot.defaultDeny != 0) ? .drop() : .allow()
 
-        // Inspect NEFilterFlow audit token lineage BEFORE casting to NEFilterSocketFlow so non-socket agent flows fail closed cleanly.
-        let flowToken = (flow as? NEFilterSocketFlow)?.sourceAppAuditToken ?? flow.sourceAppAuditToken
+        // The process that opened the socket, not the app responsible for it, is the
+        // governed member; fall back to the app token only when the process token is absent.
+        let flowToken = flow.sourceProcessAuditToken ?? flow.sourceAppAuditToken
         let lineage = hub.lookupLineage(auditTokenData: flowToken)
+        let scope = GrdrDnsFlowScope.from(auditTokenData: flowToken)
         if !lineage.governed {
             return .allow()
         }
@@ -66,24 +79,26 @@ public final class GrdrFilterDataProvider: NEFilterDataProvider, @unchecked Send
         let remoteHost = socketFlow.remoteEndpoint as? NWHostEndpoint
         let remotePort = UInt16(remoteHost?.port ?? "0") ?? 0
         let transportCode: UInt8 = (Int32(socketFlow.socketProtocol) == IPPROTO_UDP) ? 1 : 0
-        let rawHost = (remoteHost?.hostname ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedHost = resolveEffectiveHostName(rawHost: rawHost)
+        // remoteHostname is the name the app connected by, when it connected by name.
+        let namedHost = (socketFlow.remoteHostname ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawHost = namedHost.isEmpty
+            ? (remoteHost?.hostname ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : namedHost
+        let resolvedHost = resolveEffectiveHostName(rawHost: rawHost, scope: scope)
+        let flowId = UInt64(bitPattern: Int64(flow.identifier.hashValue))
 
-        // UDP/443 QUIC for governed processes is immediately dropped by Rust evaluator.
+        let facts = FlowFacts(
+            flowId: flowId,
+            pid: lineage.pid,
+            pidversion: lineage.pidversion,
+            agentName: lineage.agentName,
+            transportCode: transportCode,
+            remotePort: remotePort,
+            host: resolvedHost
+        )
+        // UDP/443 QUIC for governed processes is dropped by the Rust evaluator.
         if transportCode == 1 && remotePort == 443 {
-            return evaluateVerdict(
-                flowId: UInt64(bitPattern: Int64(flow.identifier.hashValue)),
-                pid: lineage.pid,
-                pidversion: lineage.pidversion,
-                governed: true,
-                transportCode: 1,
-                remotePort: remotePort,
-                hostName: resolvedHost,
-                tlsSni: "",
-                agentName: lineage.agentName,
-                snapshot: snapshot,
-                fallback: fallbackVerdict
-            )
+            return newFlowVerdict(facts: facts, tlsSni: "", snapshot: snapshot, fallback: fallbackVerdict)
         }
 
         // For TCP outbound flows where hostname is missing or still an IP literal, peek multi-chunk ClientHello SNI.
@@ -106,19 +121,7 @@ public final class GrdrFilterDataProvider: NEFilterDataProvider, @unchecked Send
             )
         }
 
-        return evaluateVerdict(
-            flowId: UInt64(bitPattern: Int64(flow.identifier.hashValue)),
-            pid: lineage.pid,
-            pidversion: lineage.pidversion,
-            governed: true,
-            transportCode: transportCode,
-            remotePort: remotePort,
-            hostName: resolvedHost,
-            tlsSni: "",
-            agentName: lineage.agentName,
-            snapshot: snapshot,
-            fallback: fallbackVerdict
-        )
+        return newFlowVerdict(facts: facts, tlsSni: "", snapshot: snapshot, fallback: fallbackVerdict)
     }
 
     public override func handleOutboundData(
@@ -135,12 +138,13 @@ public final class GrdrFilterDataProvider: NEFilterDataProvider, @unchecked Send
             flowLock.unlock()
             return failClosedVerdict
         }
-        if offset == info.tlsBuffer.count && info.tlsBuffer.count < Self.maxTlsPeekBytes {
+        // With passBytes 0 each callback re-delivers the flow from offset 0, longer each time.
+        if offset == 0 {
+            info.tlsBuffer = Data(readBytes.prefix(Self.maxTlsPeekBytes))
+            pendingFlowMeta[flowKey] = info
+        } else if offset == info.tlsBuffer.count && info.tlsBuffer.count < Self.maxTlsPeekBytes {
             let remaining = Self.maxTlsPeekBytes - info.tlsBuffer.count
             info.tlsBuffer.append(contentsOf: readBytes.prefix(remaining))
-            pendingFlowMeta[flowKey] = info
-        } else if offset == 0 && info.tlsBuffer.isEmpty {
-            info.tlsBuffer = Data(readBytes.prefix(Self.maxTlsPeekBytes))
             pendingFlowMeta[flowKey] = info
         }
         let accumulated = info.tlsBuffer
@@ -154,7 +158,8 @@ public final class GrdrFilterDataProvider: NEFilterDataProvider, @unchecked Send
 
         if peekRc == GRDR_MAC_FFI_OK.rawValue && sniOut.status_code == UInt8(GRDR_MAC_TLS_SNI_NEED_MORE_BYTES.rawValue) {
             if accumulated.count < Self.maxTlsPeekBytes {
-                return .needRules()
+                // Hold the flow and peek further; nothing passes until the ClientHello is whole.
+                return NEFilterDataVerdict(passBytes: 0, peekBytes: Self.maxTlsPeekBytes)
             }
         }
 
@@ -169,74 +174,107 @@ public final class GrdrFilterDataProvider: NEFilterDataProvider, @unchecked Send
             }
         }
 
-        let effectiveHost = resolveEffectiveHostName(rawHost: info.host)
-        guard let verdict = evaluateVerdictCode(
+        let facts = Self.facts(for: flow, pending: info)
+        return dataVerdict(facts: facts, tlsSni: extractedSni, snapshot: snapshot, failClosed: failClosedVerdict)
+    }
+
+    /// The flow ended before a whole ClientHello arrived: decide on what is known, so
+    /// default-deny drops an unnamed destination instead of letting it through.
+    public override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
+        flowLock.lock()
+        let pending = pendingFlowMeta.removeValue(forKey: ObjectIdentifier(flow))
+        flowLock.unlock()
+        guard let info = pending else {
+            return .allow()
+        }
+        let snapshot = hub.policySnapshot()
+        let failClosedVerdict: NEFilterDataVerdict = (snapshot.defaultDeny != 0) ? .drop() : .allow()
+        return dataVerdict(
+            facts: Self.facts(for: flow, pending: info),
+            tlsSni: "",
+            snapshot: snapshot,
+            failClosed: failClosedVerdict
+        )
+    }
+
+    private static func facts(for flow: NEFilterFlow, pending info: PendingFlowState) -> FlowFacts {
+        return FlowFacts(
             flowId: UInt64(bitPattern: Int64(flow.identifier.hashValue)),
             pid: info.pid,
             pidversion: info.pidversion,
-            governed: true,
+            agentName: info.agentName,
             transportCode: 0,
             remotePort: info.port,
-            hostName: effectiveHost,
-            tlsSni: extractedSni,
-            agentName: info.agentName,
-            tableSnapshot: snapshot.floorTableBin,
-            defaultDeny: snapshot.defaultDeny
-        ) else {
-            return failClosedVerdict
-        }
-        if verdict == UInt8(GRDR_MAC_VERDICT_DENY.rawValue) || verdict == UInt8(GRDR_MAC_VERDICT_STEP_UP.rawValue) {
-            return .drop()
-        }
-        return .allow()
+            host: info.host
+        )
     }
 
-    public override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
-        flowLock.lock()
-        pendingFlowMeta.removeValue(forKey: ObjectIdentifier(flow))
-        flowLock.unlock()
-        return .allow()
-    }
-
-    private func resolveEffectiveHostName(rawHost: String) -> String {
-        if rawHost.isEmpty || !isIpLiteral(rawHost) {
-            return rawHost
-        }
-        return hub.lookupCachedDomain(ipAddress: rawHost) ?? rawHost
-    }
-
-    private func evaluateVerdict(
-        flowId: UInt64,
-        pid: UInt32,
-        pidversion: UInt32,
-        governed: Bool,
-        transportCode: UInt8,
-        remotePort: UInt16,
-        hostName: String,
+    private func dataVerdict(
+        facts: FlowFacts,
         tlsSni: String,
-        agentName: String,
+        snapshot: GrdrNePolicySnapshot,
+        failClosed: NEFilterDataVerdict
+    ) -> NEFilterDataVerdict {
+        guard let code = decide(facts: facts, tlsSni: tlsSni, snapshot: snapshot) else {
+            return failClosed
+        }
+        return Self.isBlocking(code) ? .drop() : .allow()
+    }
+
+    private func newFlowVerdict(
+        facts: FlowFacts,
+        tlsSni: String,
         snapshot: GrdrNePolicySnapshot,
         fallback: NEFilterNewFlowVerdict
     ) -> NEFilterNewFlowVerdict {
-        guard let code = evaluateVerdictCode(
-            flowId: flowId,
-            pid: pid,
-            pidversion: pidversion,
-            governed: governed,
-            transportCode: transportCode,
-            remotePort: remotePort,
-            hostName: hostName,
-            tlsSni: tlsSni,
-            agentName: agentName,
-            tableSnapshot: snapshot.floorTableBin,
-            defaultDeny: snapshot.defaultDeny
-        ) else {
+        guard let code = decide(facts: facts, tlsSni: tlsSni, snapshot: snapshot) else {
             return fallback
         }
-        if code == UInt8(GRDR_MAC_VERDICT_DENY.rawValue) || code == UInt8(GRDR_MAC_VERDICT_STEP_UP.rawValue) {
-            return .drop()
+        return Self.isBlocking(code) ? .drop() : .allow()
+    }
+
+    /// Evaluates a governed flow and records the verdict for the daemon.
+    private func decide(facts: FlowFacts, tlsSni: String, snapshot: GrdrNePolicySnapshot) -> UInt8? {
+        let code = evaluateVerdictCode(
+            flowId: facts.flowId,
+            pid: facts.pid,
+            pidversion: facts.pidversion,
+            governed: true,
+            transportCode: facts.transportCode,
+            remotePort: facts.remotePort,
+            hostName: facts.host,
+            tlsSni: tlsSni,
+            agentName: facts.agentName,
+            tableSnapshot: snapshot.floorTableBin,
+            defaultDeny: snapshot.defaultDeny
+        )
+        let recorded = code ?? (snapshot.defaultDeny != 0
+            ? UInt8(GRDR_MAC_VERDICT_DENY.rawValue)
+            : UInt8(GRDR_MAC_VERDICT_ALLOW.rawValue))
+        hub.enqueueTelemetry(GrdrNeTelemetryRecord(
+            kind: .flow,
+            verdictCode: recorded,
+            transportCode: facts.transportCode,
+            pid: facts.pid,
+            pidversion: facts.pidversion,
+            remotePort: facts.remotePort,
+            agentName: facts.agentName,
+            host: facts.host,
+            tlsSni: tlsSni,
+            resolvedIps: []
+        ))
+        return code
+    }
+
+    private static func isBlocking(_ code: UInt8) -> Bool {
+        return code == UInt8(GRDR_MAC_VERDICT_DENY.rawValue) || code == UInt8(GRDR_MAC_VERDICT_STEP_UP.rawValue)
+    }
+
+    private func resolveEffectiveHostName(rawHost: String, scope: GrdrDnsFlowScope?) -> String {
+        if rawHost.isEmpty || !isIpLiteral(rawHost) {
+            return rawHost
         }
-        return .allow()
+        return hub.lookupCachedDomain(ipAddress: rawHost, scope: scope) ?? rawHost
     }
 
     private func evaluateVerdictCode(

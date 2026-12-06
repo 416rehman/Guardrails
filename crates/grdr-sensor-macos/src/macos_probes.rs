@@ -20,6 +20,7 @@ use crate::fsevents_queue::push_unique;
 use crate::fsevents_walk::{Resume, ScanStatus, scan_tree};
 #[cfg(target_os = "macos")]
 use crate::macos_fsevents::DarwinFseventsStream;
+use crate::macos_host_probes::probe_host_extensions_and_services;
 use crate::network_ext::{SlotBrokerState, SlotCapability, SlotProbeReport};
 
 const MAX_PARSED_ARGV_COUNT: usize = 128;
@@ -469,9 +470,10 @@ pub fn evaluate_host_capabilities(
 pub fn probe_local_capabilities(
     live_es_state: Option<&EsClientSetState>,
 ) -> Result<MacOsLiveCapabilities, MacOsSensorError> {
+    let (system_extensions, vpn_dns_proxies) = probe_host_extensions_and_services();
     evaluate_host_capabilities(&MacOsExternalProbeInputs {
-        system_extensions: Vec::new(),
-        vpn_dns_proxies: Vec::new(),
+        system_extensions,
+        vpn_dns_proxies,
         live_es_state: live_es_state.cloned(),
     })
 }

@@ -24,6 +24,8 @@ const RECORDER_EVENTS: &[EsSubscribedEventKind] = &[
     EsSubscribedEventKind::NotifyTccModify,
     EsSubscribedEventKind::NotifyBtmLaunchItemAdd,
     EsSubscribedEventKind::NotifyBootstrapLookup,
+    EsSubscribedEventKind::NotifyCsInvalidated,
+    EsSubscribedEventKind::NotifyMmap,
 ];
 
 const EXEC_AUTH_EVENTS: &[EsSubscribedEventKind] = &[EsSubscribedEventKind::AuthExec];
@@ -37,6 +39,8 @@ const PROTECTED_PATH_EVENTS: &[EsSubscribedEventKind] = &[
     EsSubscribedEventKind::AuthLink,
     EsSubscribedEventKind::AuthClone,
     EsSubscribedEventKind::AuthUipcConnect,
+    EsSubscribedEventKind::AuthSetMode,
+    EsSubscribedEventKind::AuthExchangeData,
 ];
 
 const SELF_PROTECTION_EVENTS: &[EsSubscribedEventKind] = &[
@@ -46,6 +50,7 @@ const SELF_PROTECTION_EVENTS: &[EsSubscribedEventKind] = &[
     EsSubscribedEventKind::AuthOpen,
     EsSubscribedEventKind::AuthUnlink,
     EsSubscribedEventKind::AuthRename,
+    EsSubscribedEventKind::AuthSetMode,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +73,8 @@ pub enum EsSubscribedEventKind {
     AuthUnlink,
     AuthRename,
     AuthUipcConnect,
+    AuthSetMode,
+    AuthExchangeData,
     AuthSignal,
     AuthGetTask,
     AuthProcSuspendResume,
@@ -86,6 +93,8 @@ pub enum EsSubscribedEventKind {
     NotifyTccModify,
     NotifyBtmLaunchItemAdd,
     NotifyBootstrapLookup,
+    NotifyCsInvalidated,
+    NotifyMmap,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

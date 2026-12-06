@@ -66,8 +66,8 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
         hub.configureUpstreamResolver(host: host, port: port)
     }
 
-    public func lookupCachedDomain(ipAddress: String) -> String? {
-        return hub.lookupCachedDomain(ipAddress: ipAddress)
+    public func lookupCachedDomain(ipAddress: String, scope: GrdrDnsFlowScope?) -> String? {
+        return hub.lookupCachedDomain(ipAddress: ipAddress, scope: scope)
     }
 
     public override func startProxy(
@@ -101,7 +101,11 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
 
     public override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
         let lineage = hub.lookupLineage(auditTokenData: flow.metaData.sourceAppAuditToken)
-        let attribution = (governed: lineage.governed, agentName: lineage.agentName)
+        let attribution = GrdrDnsAttribution(
+            governed: lineage.governed,
+            agentName: lineage.agentName,
+            scope: GrdrDnsFlowScope.from(auditTokenData: flow.metaData.sourceAppAuditToken)
+        )
         if let udpFlow = flow as? NEAppProxyUDPFlow {
             udpFlow.open(withLocalEndpoint: nil) { [weak self] openError in
                 if openError != nil {
@@ -158,7 +162,7 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
 
     private func pumpUdpDnsFlow(
         udpFlow: NEAppProxyUDPFlow,
-        attribution: (governed: Bool, agentName: String)
+        attribution: GrdrDnsAttribution
     ) {
         udpFlow.readDatagrams { [weak self] datagrams, endpoints, readErr in
             guard let self = self else {
@@ -193,7 +197,7 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
         queryData: Data,
         originalEndpoint: NWEndpoint,
         udpFlow: NEAppProxyUDPFlow,
-        attribution: (governed: Bool, agentName: String)
+        attribution: GrdrDnsAttribution
     ) {
         let fallback = hub.upstreamResolver()
         let hostStr: String
@@ -239,7 +243,7 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
         tcpFlow: NEAppProxyTCPFlow,
         conn: NWConnection,
         framer: DnsTcpFrameAccumulator,
-        attribution: (governed: Bool, agentName: String)
+        attribution: GrdrDnsAttribution
     ) {
         tcpFlow.readData { [weak self] data, err in
             if let err = err {
@@ -269,7 +273,7 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
         tcpFlow: NEAppProxyTCPFlow,
         conn: NWConnection,
         framer: DnsTcpFrameAccumulator,
-        attribution: (governed: Bool, agentName: String)
+        attribution: GrdrDnsAttribution
     ) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, err in
             if let err = err {
@@ -301,7 +305,7 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
 
     private func parseAndRecordDnsPacket(
         _ rawBytes: Data,
-        attribution: (governed: Bool, agentName: String)
+        attribution: GrdrDnsAttribution
     ) -> String? {
         var dnsOut = GrdrMacDnsParseOutC()
         let rc: Int32 = rawBytes.withUnsafeBytes { buf in
@@ -320,7 +324,21 @@ public final class GrdrDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable
         if dnsOut.is_response != 0 && dnsOut.ip_count > 0 {
             let ips = decodeResolvedIps(out: dnsOut)
             let ttl = max(1, min(86_400, dnsOut.min_ttl_secs))
-            hub.recordResolvedIps(ips, domain: qname, ttl: ttl)
+            hub.recordResolvedIps(ips, domain: qname, ttl: ttl, scope: attribution.scope)
+            if attribution.governed {
+                hub.enqueueTelemetry(GrdrNeTelemetryRecord(
+                    kind: .dns,
+                    verdictCode: UInt8(GRDR_MAC_VERDICT_ALLOW.rawValue),
+                    transportCode: 1,
+                    pid: UInt32(max(0, attribution.scope?.pid ?? 0)),
+                    pidversion: 0,
+                    remotePort: 53,
+                    agentName: attribution.agentName,
+                    host: qname,
+                    tlsSni: "",
+                    resolvedIps: ips
+                ))
+            }
             onDnsObserved?(GrdrDnsObservation(
                 domain: qname,
                 resolvedIps: ips,

@@ -64,6 +64,8 @@ test("buckets mixed wave commits into trust-core-security, architecture-review, 
   const waveDir = writeWaveManifest(plan, { repoRoot: dir, stateDir });
   assert.equal(existsSync(join(waveDir, "manifest.json")), true);
   assert.equal(existsSync(join(waveDir, "trust-core-security.prompt.md")), true);
+  const promptText = readFileSync(join(waveDir, "trust-core-security.prompt.md"), "utf8");
+  assert.match(promptText, /Group similar bugs or pattern defects/);
 
   const dueRes = checkBatchAuditDue({ repoRoot: dir, stateDir, env });
   assert.equal(dueRes.due, true);

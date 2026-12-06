@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkEngineeringContent, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
 import { resolveCommandCwd } from "../../.claude/hooks/command-cwd.mjs";
+import { reconsiderReviewApproach, recordReviewRound } from "../../.claude/hooks/review-check.mjs";
 import { handleHookPayload } from "./agy-pre-tool-use.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -566,4 +567,42 @@ test("resolves worktree/subdirectory CWDs safely without double-shifting and blo
     }),
   );
   assert.equal(badGitDirCommit.decision, "deny");
+});
+
+test("enforces 3-round reconsider gate on Antigravity edit_file and git commit/push/gh pr ready", (t) => {
+  const dir = initTempRepo("feat/agy-review-gate");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "crates.rs"), "pub fn v1() {}\n", "utf8");
+  spawnSync("git", ["add", "crates.rs"], { cwd: dir });
+  spawnSync("git", ["commit", "-m", "feat: v1"], { cwd: dir });
+
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+
+  const editBlocked = handleHookPayload(
+    JSON.stringify({
+      toolCall: { name: "edit_file", args: { Path: join(dir, "crates.rs"), Target: "v1", Replacement: "v2" } },
+      cwd: dir,
+    }),
+  );
+  assert.equal(editBlocked.decision, "deny");
+  assert.match(editBlocked.reason, /--reconsider/);
+
+  for (const cmd of ['git commit -m "fix: r4"', "git push origin feat/agy-review-gate", "gh pr ready 77"]) {
+    const cmdBlocked = handleHookPayload(
+      JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: cmd } }, cwd: dir }),
+    );
+    assert.equal(cmdBlocked.decision, "deny", cmd);
+    assert.match(cmdBlocked.reason, /3\/3 failed review rounds/);
+  }
+
+  reconsiderReviewApproach({ cwd: dir, reason: "redesign state machine" });
+  const editAllowed = handleHookPayload(
+    JSON.stringify({
+      toolCall: { name: "edit_file", args: { Path: join(dir, "crates.rs"), Target: "v1", Replacement: "v2" } },
+      cwd: dir,
+    }),
+  );
+  assert.equal(editAllowed.decision, "allow", editAllowed.reason);
 });

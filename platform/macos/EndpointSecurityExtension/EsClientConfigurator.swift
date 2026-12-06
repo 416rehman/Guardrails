@@ -41,14 +41,18 @@ internal enum GrdrEsClientConfigurator {
             )
         }
 
-        let missRc = es_set_deadline_miss_mode(activeClient, ES_DEADLINE_MISS_MODE_FAIL_OPEN)
-        guard missRc == ES_RETURN_SUCCESS else {
-            es_delete_client(activeClient)
-            return GrdrEsClientStartOutcome(
-                client: nil,
-                state: .internalError,
-                result: ES_NEW_CLIENT_RESULT_ERR_INTERNAL
-            )
+        // Deadline miss modes exist from macOS 27; before that a miss restarts the
+        // extension, which is reported as a sensor health gap (design/09).
+        if #available(macOS 27.0, *) {
+            let missRc = es_set_deadline_miss_mode(activeClient, ES_DEADLINE_MISS_MODE_FAIL_OPEN)
+            guard missRc == ES_RETURN_SUCCESS else {
+                es_delete_client(activeClient)
+                return GrdrEsClientStartOutcome(
+                    client: nil,
+                    state: .internalError,
+                    result: ES_NEW_CLIENT_RESULT_ERR_INTERNAL
+                )
+            }
         }
 
         configureClientMuting(
@@ -115,7 +119,9 @@ internal enum GrdrEsClientConfigurator {
                 ES_EVENT_TYPE_NOTIFY_AUTHORIZATION_PETITION,
                 ES_EVENT_TYPE_NOTIFY_AUTHORIZATION_JUDGEMENT,
                 ES_EVENT_TYPE_NOTIFY_TCC_MODIFY,
-                ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_ADD
+                ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_ADD,
+                ES_EVENT_TYPE_NOTIFY_CS_INVALIDATED,
+                ES_EVENT_TYPE_NOTIFY_MMAP
             ]
             if #available(macOS 27.0, *) {
                 events.append(ES_EVENT_TYPE_NOTIFY_BOOTSTRAP_LOOKUP)
@@ -132,7 +138,9 @@ internal enum GrdrEsClientConfigurator {
                 ES_EVENT_TYPE_AUTH_CLONE,
                 ES_EVENT_TYPE_AUTH_UNLINK,
                 ES_EVENT_TYPE_AUTH_RENAME,
-                ES_EVENT_TYPE_AUTH_UIPC_CONNECT
+                ES_EVENT_TYPE_AUTH_UIPC_CONNECT,
+                ES_EVENT_TYPE_AUTH_SETMODE,
+                ES_EVENT_TYPE_AUTH_EXCHANGEDATA
             ]
         case .selfProtection:
             return [
@@ -141,7 +149,8 @@ internal enum GrdrEsClientConfigurator {
                 ES_EVENT_TYPE_AUTH_PROC_SUSPEND_RESUME,
                 ES_EVENT_TYPE_AUTH_OPEN,
                 ES_EVENT_TYPE_AUTH_UNLINK,
-                ES_EVENT_TYPE_AUTH_RENAME
+                ES_EVENT_TYPE_AUTH_RENAME,
+                ES_EVENT_TYPE_AUTH_SETMODE
             ]
         }
     }
@@ -265,7 +274,8 @@ internal enum GrdrEsClientConfigurator {
         kindCode: UInt8,
         message: UnsafePointer<es_message_t>,
         targetPath: String,
-        verdict: GrdrMacEsVerdictC
+        verdict: GrdrMacEsVerdictC,
+        execDetail: GrdrEsExecDetail? = nil
     ) -> GrdrEsTelemetryEvent {
         let tok = message.pointee.process.pointee.audit_token
         let sid = withUnsafeBytes(of: verdict.session_id) { raw in
@@ -287,7 +297,8 @@ internal enum GrdrEsClientConfigurator {
             tamperAlert: verdict.tamper_alert != 0,
             synthesizedDeniedExec: verdict.synthesized_denied_exec != 0,
             targetPath: targetPath,
-            matchedRuleId: ruleId
+            matchedRuleId: ruleId,
+            execDetail: execDetail
         )
     }
 
