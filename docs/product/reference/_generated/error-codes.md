@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (597 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (614 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -49,7 +49,16 @@ Generated automatically from `contracts/codes/registry.toml` (597 registered cod
 | `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0006` | `grdr` | `programs/grdr/src/airgap_limits.rs` |
 | `GRDR-AIRGAP-0007` | `grdr` | `programs/grdr/src/airgap_state.rs` |
-| `GRDR-AIRGAP-0008` | `grdr` | `programs/grdr/src/airgap.rs` |
+| `GRDR-AIRGAP-0008` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0009` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0010` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0011` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0012` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0013` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0014` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0015` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0016` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0017` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
@@ -82,6 +91,9 @@ Generated automatically from `contracts/codes/registry.toml` (597 registered cod
 | `GRDR-AUTH-0001` | `grdr-server` | `programs/grdr-server/src/console_launch.rs` |
 | `GRDR-AUTH-0002` | `grdr-server` | `programs/grdr-server/src/main.rs` |
 | `GRDR-AUTH-0003` | `grdr-server` | `programs/grdr-server/src/step_up.rs` |
+| `GRDR-AUTH-0004` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap.rs` |
+| `GRDR-AUTH-0005` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
+| `GRDR-AUTH-0006` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -263,6 +275,8 @@ Generated automatically from `contracts/codes/registry.toml` (597 registered cod
 | `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -402,6 +416,8 @@ Generated automatically from `contracts/codes/registry.toml` (597 registered cod
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -471,6 +487,7 @@ Generated automatically from `contracts/codes/registry.toml` (597 registered cod
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |

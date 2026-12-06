@@ -71,6 +71,7 @@ pub struct EndpointLimits {
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub local_identity: EndpointLocalIdentityLimits,
+    pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
 }
@@ -278,6 +279,7 @@ pub struct EndpointUiLimits {
     pub desktop_receipt_fetch_limit: u64,
     pub desktop_cluster_cap: u64,
     pub desktop_chip_max_chars: u64,
+    pub console_quoted_max_chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

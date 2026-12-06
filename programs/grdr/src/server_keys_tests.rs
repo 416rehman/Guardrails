@@ -611,7 +611,7 @@ fn a_foreign_deployment_id_is_refused() {
     std::fs::write(dir.join(DEPLOYMENT_ID_FILE), "dep-other").unwrap();
     let err = place(&site).unwrap_err();
     assert!(err.to_string().contains("dep-other"), "{err}");
-    assert!(err.to_string().starts_with("GRDR-AIRGAP-0008"), "{err}");
+    assert!(err.to_string().starts_with("GRDR-AIRGAP-0017"), "{err}");
     assert!(!dir.join(DEPLOYMENT_KEYS_FILE).exists());
 }
 

@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use grdr_crypto::SigningKeypair;
-use grdr_ports::{KeyError, KeyPort, WrappedRootSecret};
+use grdr_ports::{KeyError, KeyPort, RootBinding, WrappedRootSecret};
 
 use crate::cipher::{AesKey, KEY_LEN, bound_aad};
 
-const KEK_AAD_DOMAIN: &[u8] = b"grdr.keys.deployment-kek.v1";
+const DEPLOYMENT_BINDING_PREFIX: &str = "grdr:deployment:";
+const DEPLOYMENT_KEK_VERSION: u32 = 1;
 const SEED_AAD_DOMAIN: &[u8] = b"grdr.keys.deployment-key.v1";
 const SEED_LEN: usize = 32;
 
@@ -59,7 +60,7 @@ impl OnlineKeySet {
             ));
         }
         let kek = AesKey::generate().map_err(|_| entropy())?;
-        let wrapped = port.root_wrap(&kek_aad(deployment_id), kek.expose())?;
+        let wrapped = wrap_kek(port, deployment_id, &kek)?;
         let mut keys: Vec<OnlineKeyRecord> = Vec::with_capacity(roles.len());
         for role in roles {
             check_label(role, "Role")?;
@@ -143,7 +144,7 @@ impl OnlineKeySet {
     /// Wraps the KEK again under the root back end's current version, after `rotate_root`.
     pub fn rewrap(&self, port: &dyn KeyPort) -> Result<Self, KeyError> {
         let kek = self.unwrap_kek(port)?;
-        let kek_wrapped = port.root_wrap(&kek_aad(&self.deployment_id), kek.expose())?;
+        let kek_wrapped = wrap_kek(port, &self.deployment_id, &kek)?;
         Ok(Self {
             kek: kek_wrapped,
             ..self.clone()
@@ -154,7 +155,12 @@ impl OnlineKeySet {
         if self.kek.backend != port.backend() || self.kek.key_ref != port.key_ref() {
             return Err(crate::foreign_key());
         }
-        let secret = port.root_unwrap(&kek_aad(&self.deployment_id), &self.kek)?;
+        let binding_org = deployment_binding_org(&self.deployment_id);
+        let binding = RootBinding {
+            organisation: &binding_org,
+            kek_version: DEPLOYMENT_KEK_VERSION,
+        };
+        let secret = port.root_unwrap(&binding, &self.kek)?;
         let bytes: &[u8; KEY_LEN] = secret.expose().try_into().map_err(|_| {
             KeyError::integrity(
                 "The deployment KEK has the wrong length.",
@@ -182,8 +188,21 @@ impl std::fmt::Debug for OnlineSigners {
     }
 }
 
-fn kek_aad(deployment_id: &str) -> Vec<u8> {
-    bound_aad(&[KEK_AAD_DOMAIN, deployment_id.as_bytes()])
+fn deployment_binding_org(deployment_id: &str) -> String {
+    format!("{DEPLOYMENT_BINDING_PREFIX}{deployment_id}")
+}
+
+fn wrap_kek(
+    port: &dyn KeyPort,
+    deployment_id: &str,
+    kek: &AesKey,
+) -> Result<WrappedRootSecret, KeyError> {
+    let binding_org = deployment_binding_org(deployment_id);
+    let binding = RootBinding {
+        organisation: &binding_org,
+        kek_version: DEPLOYMENT_KEK_VERSION,
+    };
+    port.root_wrap(&binding, kek.expose())
 }
 
 fn seed_aad(deployment_id: &str, role: &str, key_id: &str) -> Vec<u8> {

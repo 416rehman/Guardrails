@@ -98,10 +98,10 @@ pub use regulatory::{
     generate_vpat_report, render_vpat_markdown, verify_cargo_lock_crypto, verify_crypto_allowlist,
 };
 pub use retention::{
-    CeilingSpec, PresetSpec, PrivacyCeilingProfile, RetentionCatalogue, RetentionPolicy,
-    RetentionPreset, RetentionProposal, ceiling_spec, default_retention_catalogue,
-    load_retention_catalogue_yaml, preset_spec, resolve_retention_policy,
-    resolve_retention_policy_with_catalogue,
+    CeilingSpec, DEPLOYMENT_RETENTION_SCOPE, PresetSpec, PrivacyCeilingProfile, RetentionCatalogue,
+    RetentionPolicy, RetentionPreset, RetentionProposal, ceiling_spec, default_retention_catalogue,
+    load_retention_catalogue_yaml, preset_spec, resolve_deployment_retention_default,
+    resolve_retention_policy, resolve_retention_policy_with_catalogue,
 };
 pub use rfp::{
     BrokerReadiness, CertificationStatus, ConnectorCoverage, DeploymentTopology, ParityItemSpec,

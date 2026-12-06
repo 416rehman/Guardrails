@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+pub mod aws;
+pub mod cloud;
+pub mod gcp;
+pub mod wire;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -10,7 +21,15 @@ use jiff::{SignedDuration, Timestamp};
 
 #[allow(unused_imports)]
 pub use grdr_keys::testkit::TransitServer;
-use grdr_ports::{Clock, KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
+use grdr_ports::{
+    Clock, KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret,
+};
+
+/// The binding the tests wrap under.
+pub const BINDING: RootBinding<'static> = RootBinding {
+    organisation: "org-test",
+    kek_version: 1,
+};
 
 /// Writes an owner-only file, as an OpenBao agent writes its token sink.
 pub fn write_owner_only(path: &Path, content: &[u8]) {
@@ -93,14 +112,18 @@ impl<P: KeyPort> KeyPort for Switchable<P> {
         self.inner.key_ref()
     }
 
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+    fn root_wrap(
+        &self,
+        aad: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
         self.gate()?;
         self.inner.root_wrap(aad, secret)
     }
 
     fn root_unwrap(
         &self,
-        aad: &[u8],
+        aad: &RootBinding<'_>,
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         self.unwraps.fetch_add(1, Ordering::SeqCst);
@@ -151,13 +174,17 @@ impl<P: KeyPort> KeyPort for Stalled<P> {
         self.inner.key_ref()
     }
 
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+    fn root_wrap(
+        &self,
+        aad: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
         self.inner.root_wrap(aad, secret)
     }
 
     fn root_unwrap(
         &self,
-        aad: &[u8],
+        aad: &RootBinding<'_>,
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         self.entered.store(true, Ordering::SeqCst);

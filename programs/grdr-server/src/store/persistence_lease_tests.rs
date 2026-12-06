@@ -108,8 +108,20 @@ fn a_standby_replica_refuses_every_store_write_and_takes_over_after_release() {
     );
     standby(second.kv_delete("server_state", "audit").unwrap_err());
     standby(second.delete_finding("f-1").unwrap_err());
+    let operator_ns = grdr_ports::operator_namespaces::OPERATOR_AUDIT;
+    standby(
+        second
+            .operator_kv_put_if_unchanged(operator_ns, "chain", None, "[]")
+            .unwrap_err(),
+    );
+    standby(second.operator_kv_delete(operator_ns, "chain").unwrap_err());
     let before = second.kv_get("server_state", "audit").unwrap();
     assert!(before.is_none(), "a standby wrote the store");
+    let operator_before = second.operator_kv_get(operator_ns, "chain").unwrap();
+    assert!(
+        operator_before.is_none(),
+        "a standby wrote the operator store"
+    );
 
     let held = first.claim_store_writer().unwrap();
     first.append_and_commit_event("dev-a", b"{}").unwrap();
