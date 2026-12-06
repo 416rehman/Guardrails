@@ -629,9 +629,17 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
     assert!(json.contains(&keystore_key(&org, "hec")));
 }
 
+#[derive(Debug)]
+struct RecordedBatch {
+    after: Option<String>,
+    rows: usize,
+    bytes: usize,
+    is_final: bool,
+}
+
 struct RecordingOutbox {
     inner: MemoryOutboxImport,
-    import_batches: std::sync::Mutex<Vec<(Option<String>, usize, usize, bool)>>,
+    import_batches: std::sync::Mutex<Vec<RecordedBatch>>,
     export_calls: std::sync::Mutex<usize>,
 }
 
@@ -668,12 +676,12 @@ impl OutboxImportPort for RecordingOutbox {
         is_final: bool,
     ) -> Result<(), CodedError> {
         let bytes: usize = rows.iter().map(|r| r.entry_json.len()).sum();
-        self.import_batches.lock().unwrap().push((
-            after_item_id.map(str::to_owned),
-            rows.len(),
+        self.import_batches.lock().unwrap().push(RecordedBatch {
+            after: after_item_id.map(str::to_owned),
+            rows: rows.len(),
             bytes,
             is_final,
-        ));
+        });
         self.inner
             .import_dead_letter_batch(ctx, after_item_id, rows, is_final)
     }
@@ -740,11 +748,16 @@ fn large_dead_letter_queues_move_in_bounded_chunks_and_converge_across_resumes()
         batches.len() >= 3,
         "expected multiple chunks, got {batches:?}"
     );
+    assert!(batches[0].after.is_none(), "{batches:?}");
     assert!(
-        batches.iter().all(|(_, len, _, _)| *len <= 2),
+        batches.iter().skip(1).all(|b| b.after.is_some()),
         "{batches:?}"
     );
-    assert_eq!(batches.last().map(|b| b.3), Some(true));
+    assert!(
+        batches.iter().all(|b| b.rows <= 2 && b.bytes > 0),
+        "{batches:?}"
+    );
+    assert_eq!(batches.last().map(|b| b.is_final), Some(true));
     assert!(*recording.export_calls.lock().unwrap() >= 3);
     drop(batches);
 
