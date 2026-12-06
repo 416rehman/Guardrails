@@ -11,6 +11,7 @@ use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_wire::limits::embedded_limits;
 use serde::{Deserialize, Serialize};
 
+use crate::engine_bundle::BundleOrder;
 use crate::enrolment_record::{EnrolledLink, read_trusted_file};
 use crate::state::DaemonState;
 
@@ -20,6 +21,13 @@ const APPLIED_FLEET_FILE: &str = "applied-fleet.json";
 struct AppliedFleet {
     server_url: String,
     deployment_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustReconcileOutcome {
+    Applied,
+    QueuedEngineSync,
+    Deferred,
 }
 
 impl AppliedFleet {
@@ -33,6 +41,33 @@ impl AppliedFleet {
 
 pub(crate) fn reconcile_trusted_keys(
     state: &DaemonState,
+    next: Option<&EnrolledLink>,
+    cli_pins: &[TrustedKeyInfo],
+) -> Result<(), String> {
+    let order = state.bundle_order();
+    reconcile_trusted_keys_local(state, &order, next, cli_pins)?;
+    crate::engine_snapshot::sync_engine_trust_keys(state, &order)
+}
+
+pub(crate) fn try_reconcile_trusted_keys_queued(
+    state: &DaemonState,
+    next: Option<&EnrolledLink>,
+    cli_pins: &[TrustedKeyInfo],
+) -> Result<TrustReconcileOutcome, String> {
+    let Some(order) = state.try_bundle_order() else {
+        return Ok(TrustReconcileOutcome::Deferred);
+    };
+    reconcile_trusted_keys_local(state, &order, next, cli_pins)?;
+    if let Some(link) = crate::child_loop::live_link(&state.engine) {
+        link.bundle().record_trust_keys_owed(false);
+        return Ok(TrustReconcileOutcome::QueuedEngineSync);
+    }
+    Ok(TrustReconcileOutcome::Applied)
+}
+
+fn reconcile_trusted_keys_local(
+    state: &DaemonState,
+    _order: &BundleOrder<'_>,
     next: Option<&EnrolledLink>,
     cli_pins: &[TrustedKeyInfo],
 ) -> Result<(), String> {
@@ -106,7 +141,7 @@ pub(crate) fn reconcile_trusted_keys(
         }
         _ => {}
     }
-    crate::engine_snapshot::sync_engine_trust_keys(state)
+    Ok(())
 }
 
 fn load_applied(data_dir: &Path) -> Result<Option<AppliedFleet>, String> {
@@ -257,6 +292,25 @@ mod tests {
         daemon.learn_from_check_in("stale");
         reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1"])), &[])
             .expect("join");
+        assert_eq!(daemon.key_ids(), ["a-1"]);
+    }
+
+    #[test]
+    fn reconcile_trusted_keys_waits_for_bundle_order_before_updating_keys() {
+        let daemon = TestDaemon::new();
+        let order = daemon.state.bundle_order();
+        let state = daemon.state.clone();
+        let handle = std::thread::spawn(move || {
+            reconcile_trusted_keys(&state, Some(&link(SERVER, "dep-a", &["a-1"])), &[])
+        });
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(
+            daemon.key_ids().is_empty(),
+            "trusted_keys must not change while bundle_order is held"
+        );
+        assert!(!daemon.root.join("data").join(APPLIED_FLEET_FILE).exists());
+        drop(order);
+        handle.join().expect("join").expect("reconcile");
         assert_eq!(daemon.key_ids(), ["a-1"]);
     }
 }
