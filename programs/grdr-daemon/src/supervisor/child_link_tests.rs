@@ -14,6 +14,7 @@ use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy, accept};
 
 use super::*;
 use crate::child_loop::supervise_children;
+use crate::engine_bundle::ENGINE_UPDATE_PENDING;
 use crate::state::DaemonState;
 use crate::supervisor::bundle_delivery::ENGINE_POLICY_BEHIND;
 use crate::supervisor::link_fault::CHILD_UNRESPONSIVE;
@@ -34,6 +35,8 @@ enum EngineBehaviour {
     StallOnForward,
     /// Answers nothing, like a suspended process, until `release` fires.
     Frozen,
+    /// Loads bundles and answers heartbeats, but refuses every engine command.
+    RefusesCommands,
     /// Answers heartbeats and decisions with its own policy epoch: `initial`, then each bundle's
     /// epoch when `applies_bundles`. With `hold_first` the first decision waits for `release`.
     AtEpoch {
@@ -142,7 +145,7 @@ fn run_fake_engine(
             std::thread::sleep(delay);
             true
         }
-        EngineBehaviour::AtEpoch { .. } => true,
+        EngineBehaviour::AtEpoch { .. } | EngineBehaviour::RefusesCommands => true,
         EngineBehaviour::StallOnForward | EngineBehaviour::Frozen => {
             let _ = release.recv_timeout(Duration::from_secs(20));
             false
@@ -209,7 +212,7 @@ fn run_fake_engine(
             Some(WirePayload::LocalRequest(req)) => {
                 WirePayload::LocalResponse(LocalResponseFrame {
                     request_id: req.request_id,
-                    ok: true,
+                    ok: !matches!(behaviour, EngineBehaviour::RefusesCommands),
                     ..LocalResponseFrame::default()
                 })
             }
@@ -652,6 +655,62 @@ fn requests_beyond_the_pending_bound_are_refused_as_overload() {
 }
 
 #[test]
+fn a_bundle_is_queued_past_a_full_decision_queue_up_to_its_own_bound() {
+    let budget = LinkBudget {
+        pending_max: 1,
+        ..budget(Duration::from_secs(5))
+    };
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::AtEpoch {
+            initial: 1,
+            applies_bundles: true,
+            hold_first: true,
+        },
+        budget.frame_io,
+    );
+    let link = ChildLink::start(ChildRole::Engine, channel, budget).expect("link");
+    let busy = SupervisorError::Overloaded {
+        role: ChildRole::Engine.name(),
+    };
+    let held = {
+        let link = link.clone();
+        std::thread::spawn(move || link.forward_to_engine(forward(1)))
+    };
+    wait_for_pending(&link, 1);
+    assert_eq!(link.forward_to_engine(forward(2)), Err(busy.clone()));
+    let bundle = {
+        let link = link.clone();
+        std::thread::spawn(move || {
+            link.send_bundle(BundleLoadFrame {
+                epoch: 2,
+                ..BundleLoadFrame::default()
+            })
+        })
+    };
+    wait_for_pending(&link, 2);
+    let refused = link.send_bundle(BundleLoadFrame {
+        epoch: 3,
+        ..BundleLoadFrame::default()
+    });
+    assert_eq!(refused, Err(busy));
+    assert!(
+        link.bundle().missing(3, Some(3)),
+        "a refused bundle is owed"
+    );
+
+    let _ = engine.release.try_send(());
+    assert!(held.join().expect("held").is_ok());
+    assert_eq!(bundle.join().expect("bundle"), Ok(()));
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(2)
+    );
+    assert_eq!(link.bundle().written_epoch(), 2);
+    drop(link);
+    engine.thread.join().expect("engine thread");
+}
+
+#[test]
 fn concurrent_bundle_pushes_reach_the_engine_in_epoch_order() {
     let (base, state) = test_state("bundle-order");
     let (channel, engine) = connect_fake_engine(
@@ -996,10 +1055,6 @@ fn link_epoch_behind(state: &DaemonState) -> bool {
         .is_some_and(|link| link.bundle().written_epoch() < current)
 }
 
-fn engine_link_pending(state: &DaemonState) -> u32 {
-    crate::child_loop::live_link(&state.engine).map_or(0, |link| link.pending())
-}
-
 #[test]
 fn a_decision_answered_at_an_older_epoch_fails_closed_without_side_effects() {
     let (base, state) = test_state("stale-answer");
@@ -1055,8 +1110,57 @@ fn a_decision_answered_at_an_older_epoch_fails_closed_without_side_effects() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Queues a decision the engine holds until `release`, and waits until it has reached the engine.
+fn hold_a_decision(link: &ChildLink, epoch: u64) -> JoinHandle<()> {
+    let caller = {
+        let link = link.clone();
+        std::thread::spawn(move || {
+            let _ = link.forward_to_engine(forward(epoch));
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(link.shared.status().phase, LinkPhase::InFlight { .. }) {
+        assert!(
+            Instant::now() < deadline,
+            "the decision must reach the engine"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    caller
+}
+
+/// Waits until `link` holds `count` requests, queued or in flight.
+fn wait_for_pending(link: &ChildLink, count: u32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while link.pending() < count {
+        assert!(Instant::now() < deadline, "{count} requests must be queued");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs a supervision tick and waits for the engine to answer its heartbeat.
+fn ack_a_heartbeat(state: &DaemonState, link: &ChildLink, clock: &SystemClock) {
+    supervise_children(state, clock, 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while link.shared.status().acked.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the engine must answer a heartbeat"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn engine_owes_bundle(state: &DaemonState) -> bool {
+    let epoch = state.inner.lock().expect("state").epoch;
+    let slot = state.engine.lock().expect("slot");
+    slot.child
+        .as_ref()
+        .is_some_and(|child| child.owes_bundle(epoch))
+}
+
 #[test]
-fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
+fn a_bundle_refused_as_busy_fails_the_change_and_is_sent_again() {
     let (base, state) = test_state("epoch-drift");
     let older = state.inner.lock().expect("state").epoch;
     let budget = LinkBudget {
@@ -1074,17 +1178,22 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
         budget,
     );
 
-    let held = std::thread::spawn(move || link.forward_to_engine(forward(older)));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while engine_link_pending(&state) == 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    state
+    let held = hold_a_decision(&link, older);
+    let command = {
+        let link = link.clone();
+        std::thread::spawn(move || link.send_control_request("snapshot_export", Vec::new()))
+    };
+    wait_for_pending(&link, 2);
+    let err = state
         .recompile_floor(None)
-        .expect("a committed change succeeds while the engine is busy");
+        .expect_err("a change the engine refused must not report success");
+    assert!(err.starts_with(ENGINE_UPDATE_PENDING), "{err}");
+    assert!(err.contains("GRDR-DAEM-0013"), "{err}");
     assert!(link_epoch_behind(&state));
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
     let _ = engine.release.try_send(());
-    assert_eq!(held.join().expect("held").expect("answered").epoch, older);
+    held.join().expect("held");
+    command.join().expect("command").expect("answered");
     let current = state.inner.lock().expect("state").epoch;
     assert!(current > older);
 
@@ -1105,6 +1214,7 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
         supervise_children(&state, &clock, seq);
         std::thread::sleep(Duration::from_millis(20));
     }
+    state.finish_bundle_resend();
     assert_eq!(
         engine
             .bundle_epochs
@@ -1113,6 +1223,7 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
         Some(current),
         "the missed bundle must be sent again"
     );
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
     let verdict = state
         .decide_request(&decide_request(2), None)
         .expect("the engine answers under the new policy");
@@ -1128,7 +1239,7 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
 }
 
 #[test]
-fn a_grant_refused_as_busy_still_reaches_the_engine() {
+fn an_approval_answered_behind_queued_decisions_succeeds_once_the_engine_has_its_grant() {
     let (base, state) = test_state("grant-busy");
     let current = state.inner.lock().expect("state").epoch;
     let budget = LinkBudget {
@@ -1152,49 +1263,41 @@ fn a_grant_refused_as_busy_still_reaches_the_engine() {
     };
     let answer = crate::approvals::tests::approvable(&state, &approver);
 
-    let held = std::thread::spawn(move || link.forward_to_engine(forward(current)));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while engine_link_pending(&state) == 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let reply = crate::local_dispatch::dispatch_local_command(
-        &grdr_wire::messages::LocalRequestFrame {
-            kind: grdr_wire::messages::LocalCommandKind::AnswerApproval as i32,
-            payload: answer,
-            ..Default::default()
-        },
-        &state,
-        true,
-        &approver,
-    );
-    assert!(reply.ok, "the committed approval succeeds: {reply:?}");
-    assert_eq!(state.inner.lock().expect("state").epoch, current);
-    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
-    {
-        let _push = state.bundle_push.lock().expect("push lock");
-        assert!(
-            !state.resend_bundle_in_background(),
-            "no resend may start while another push is under way"
-        );
-    }
-
-    let _ = engine.release.try_send(());
-    held.join().expect("held").expect("answered");
-    let clock = SystemClock::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut seq = 0u64;
-    let grants = loop {
-        assert!(
-            Instant::now() < deadline,
-            "the refused bundle must be sent again"
-        );
-        seq = seq.saturating_add(1);
-        supervise_children(&state, &clock, seq);
-        if let Ok(grants) = engine.bundle_grants.recv_timeout(Duration::from_millis(20)) {
-            break grants;
-        }
+    let held = hold_a_decision(&link, current);
+    let answering = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            crate::local_dispatch::dispatch_local_command(
+                &grdr_wire::messages::LocalRequestFrame {
+                    kind: grdr_wire::messages::LocalCommandKind::AnswerApproval as i32,
+                    payload: answer,
+                    ..Default::default()
+                },
+                &state,
+                true,
+                &approver,
+            )
+        })
     };
-    assert_eq!(grants, 1, "the engine must receive the approval's grant");
+    wait_for_pending(&link, 2);
+    assert!(
+        !state.resend_bundle_in_background(),
+        "no resend may start while another push is under way"
+    );
+    let _ = engine.release.try_send(());
+    held.join().expect("held");
+    let reply = answering.join().expect("answering");
+    assert!(
+        reply.ok,
+        "the approval succeeds once the engine has it: {reply:?}"
+    );
+    assert_eq!(link.bundle().written_epoch(), current);
+    assert_eq!(
+        engine.bundle_grants.recv_timeout(Duration::from_secs(5)),
+        Ok(1),
+        "the engine must receive the approval's grant"
+    );
+    assert_eq!(state.inner.lock().expect("state").epoch, current);
     assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
     assert_eq!(engine_pid(&state), Some(pid), "the engine must not restart");
 
@@ -1204,89 +1307,124 @@ fn a_grant_refused_as_busy_still_reaches_the_engine() {
 }
 
 #[test]
-fn a_resend_to_a_stalled_engine_never_holds_up_supervision() {
-    let (base, state) = test_state("resend-stall");
+fn a_bundle_the_engine_loads_but_does_not_confirm_reports_the_change_pending() {
+    let (base, state) = test_state("unconfirmed");
+    let (engine, _link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::RefusesCommands,
+        budget(Duration::from_secs(5)),
+    );
+
+    let err = state
+        .recompile_floor(None)
+        .expect_err("an unconfirmed change must not report success");
+    assert!(err.starts_with(ENGINE_UPDATE_PENDING), "{err}");
+    let current = state.inner.lock().expect("state").epoch;
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_push_in_progress_is_not_reported_as_the_engine_behind() {
+    let (base, state) = test_state("push-in-progress");
     let older = state.inner.lock().expect("state").epoch;
-    let budget = LinkBudget {
-        frame_io: Duration::from_millis(100),
-        queue_wait: Duration::from_millis(100),
-        hang_after: Duration::from_millis(400),
-        ..budget(Duration::from_millis(100))
-    };
-    let (channel, engine) = connect_fake_engine(
+    let (engine, link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
         EngineBehaviour::AtEpoch {
             initial: older,
-            applies_bundles: false,
+            applies_bundles: true,
             hold_first: true,
         },
-        Duration::from_secs(30),
+        budget(Duration::from_secs(5)),
     );
-    let child = SupervisedChild::from_channel(
-        &child_spec(ChildRole::Engine, &base),
-        idle_child_process(),
-        channel,
-        budget,
-        jiff::Timestamp::now(),
-    )
-    .expect("supervised child");
-    let link = child.link().clone();
-    state.engine.lock().expect("slot").child = Some(child);
+    let clock = SystemClock::new();
+    ack_a_heartbeat(&state, &link, &clock);
+    let held = hold_a_decision(&link, older);
+    let pusher = {
+        let state = state.clone();
+        std::thread::spawn(move || state.recompile_floor(None))
+    };
+    wait_for_pending(&link, 2);
+    supervise_children(&state, &clock, 2);
+
+    assert!(state.bundle_push_in_progress());
+    assert!(
+        engine_owes_bundle(&state),
+        "the engine still reports the older epoch"
+    );
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    let _ = engine.release.try_send(());
+    held.join().expect("held");
+    pusher.join().expect("pusher").expect("the push completes");
+    assert!(!link_epoch_behind(&state));
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn supervision_never_waits_on_a_bundle_resend() {
+    let (base, state) = test_state("resend-stall");
+    let older = state.inner.lock().expect("state").epoch;
+    let (engine, link, pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: true,
+        },
+        budget(Duration::from_secs(5)),
+    );
     {
         let mut data = state.inner.lock().expect("state");
         state
             .prepare_engine_bundle_from_data(&mut data)
             .expect("advance the epoch without telling the engine");
     }
-
     let clock = SystemClock::new();
-    supervise_children(&state, &clock, 1);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while link.shared.status().acked.is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "the engine must answer a heartbeat"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let caller = {
-        let link = link.clone();
-        std::thread::spawn(move || link.forward_to_engine(forward(older)))
-    };
-    while !matches!(link.shared.status().phase, LinkPhase::InFlight { .. }) {
-        assert!(
-            Instant::now() < deadline,
-            "the decision must reach the engine"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    ack_a_heartbeat(&state, &link, &clock);
+    let held = hold_a_decision(&link, older);
 
-    let started = Instant::now();
-    let mut detected_after = None;
-    for seq in 2..=30u64 {
-        let tick = Instant::now();
-        supervise_children(&state, &clock, seq);
-        assert!(
-            tick.elapsed() < Duration::from_millis(250),
-            "supervision tick {seq} waited {:?} on a bundle resend",
-            tick.elapsed()
-        );
-        if state.engine.lock().expect("slot").child.is_none() {
-            detected_after = Some(started.elapsed());
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let detected = detected_after.expect("the stalled engine must be detected");
+    supervise_children(&state, &clock, 2);
+    wait_for_pending(&link, 2);
     assert!(
-        detected < budget.hang_after + SUPERVISION_PERIOD,
-        "detected after {detected:?}"
+        state.bundle_push_in_progress(),
+        "the resend waits on the engine while holding the push"
     );
-    let degraded = state.inner.lock().expect("state").degraded_reason.clone();
-    assert_eq!(degraded, CHILD_UNRESPONSIVE);
+    supervise_children(&state, &clock, 3);
+    assert!(
+        state.bundle_push_in_progress(),
+        "the tick must return while the resend still waits on the engine"
+    );
+    assert!(
+        !state.resend_bundle_in_background(),
+        "one resend runs at a time"
+    );
+    assert_eq!(engine_pid(&state), Some(pid));
 
     let _ = engine.release.try_send(());
-    let _ = caller.join().expect("caller");
-    drop(link);
+    held.join().expect("held");
+    state.finish_bundle_resend();
+    let current = state.inner.lock().expect("state").epoch;
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+    assert!(!link_epoch_behind(&state));
+
+    state.engine.lock().expect("slot").child = None;
     engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -1334,5 +1472,9 @@ fn a_helper_that_ends_during_a_request_reports_the_closed_pipe_and_its_exit() {
     assert!(!child.heartbeat_tick(1, 0, 1, jiff::Timestamp::now()));
     let expected = format!("engine-exited:{status}");
     assert_eq!(child.unhealthy_reason.as_deref(), Some(expected.as_str()));
+    let later = link
+        .send_control_request("snapshot_export", Vec::new())
+        .expect_err("the helper ended");
+    assert!(later.to_string().contains(&expected), "{later}");
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -38,6 +38,7 @@ impl DaemonState {
     #[must_use]
     pub fn health_summary(&self) -> DaemonHealthSummary {
         let daemon_epoch = self.inner.lock().map_or(0, |g| g.epoch);
+        let push_in_progress = self.bundle_push_in_progress();
         let (engine_alive, rss_bytes, engine_partial, engine_behind) = self
             .engine
             .lock()
@@ -48,7 +49,7 @@ impl DaemonState {
                         c.is_healthy(),
                         c.last_rss_bytes,
                         c.sandbox_partial_reason.clone(),
-                        c.is_healthy() && c.owes_bundle(daemon_epoch),
+                        !push_in_progress && c.is_healthy() && c.owes_bundle(daemon_epoch),
                     )
                 })
             })

@@ -4,22 +4,24 @@
 
 //! Pushing the policy bundle to the running engine and keeping the snapshot it exports.
 
-use std::sync::TryLockError;
-use std::sync::atomic::Ordering;
+use std::sync::{PoisonError, TryLockError};
 
 use crate::receipt_audit::build_bundle_frame;
 use crate::state::DaemonState;
-use crate::supervisor::SupervisorError;
+
+/// The code for a change the daemon saved that the engine has not confirmed: the bundle was not
+/// written, or the engine did not export its snapshot after it.
+pub(crate) const ENGINE_UPDATE_PENDING: &str = "GRDR-DAEM-0017";
 
 impl DaemonState {
-    /// Sends the current bundle to the running engine and persists the snapshot it exports. A
-    /// bundle refused because the engine is busy still counts as applied: the change is committed,
-    /// the link records the refusal, and supervision sends the bundle again at its next check.
+    /// Sends the current bundle to the running engine and persists the snapshot it exports. The
+    /// change is already saved, so a failure to reach the engine is reported as
+    /// [`ENGINE_UPDATE_PENDING`]; a bundle that was not written is sent again by supervision.
     pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
         let _in_order = self
             .bundle_push
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         let Some(child) = crate::child_loop::live_link(&self.engine) else {
             return Ok(());
         };
@@ -39,17 +41,14 @@ impl DaemonState {
                 data.lifecycle.is_recovery(),
             )
         };
-        match child.send_bundle(bundle) {
-            Ok(()) => {}
-            Err(SupervisorError::Overloaded { .. }) => {
-                tracing::warn!(
-                    epoch,
-                    "engine busy; supervision sends the policy bundle again"
-                );
-                return Ok(());
-            }
-            Err(err) => return Err(err.to_string()),
-        }
+        let unconfirmed = |cause: String| {
+            format!(
+                "{ENGINE_UPDATE_PENDING}: change saved, not yet confirmed by the engine: {cause}"
+            )
+        };
+        child
+            .send_bundle(bundle)
+            .map_err(|err| unconfirmed(err.to_string()))?;
         if in_recovery {
             return Ok(());
         }
@@ -62,16 +61,35 @@ impl DaemonState {
             epoch,
             dir_trust,
         )
+        .map_err(unconfirmed)
+    }
+
+    /// Whether a bundle push holds `bundle_push`; until it ends, the engine trailing the daemon's
+    /// epoch is that push in progress, not a missed bundle.
+    #[must_use]
+    pub(crate) fn bundle_push_in_progress(&self) -> bool {
+        matches!(self.bundle_push.try_lock(), Err(TryLockError::WouldBlock))
     }
 
     /// Sends the current bundle again on a worker thread, so supervision never waits on the
-    /// engine. Returns whether it started one: none starts while another push is under way, since
-    /// that push either delivers the current bundle or records its refusal for the next check.
+    /// engine. Returns whether it started one: none starts while another push or resend is under
+    /// way, since that push either delivers the current bundle or records it as missed.
     pub(crate) fn resend_bundle_in_background(&self) -> bool {
-        if matches!(self.bundle_push.try_lock(), Err(TryLockError::WouldBlock))
-            || self.bundle_resend.swap(true, Ordering::AcqRel)
+        if self.bundle_push_in_progress() {
+            return false;
+        }
+        let mut worker = self
+            .bundle_resend
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if worker
+            .as_ref()
+            .is_some_and(|running| !running.is_finished())
         {
             return false;
+        }
+        if let Some(done) = worker.take() {
+            let _ = done.join();
         }
         let state = self.clone();
         let spawned = std::thread::Builder::new()
@@ -80,13 +98,29 @@ impl DaemonState {
                 if let Err(err) = state.push_bundle_to_engine_slot() {
                     tracing::warn!(error = %err, "engine bundle resend failed; retrying next check");
                 }
-                state.bundle_resend.store(false, Ordering::Release);
             });
-        if let Err(err) = spawned {
-            tracing::warn!(error = %err, "could not start the engine bundle resend");
-            self.bundle_resend.store(false, Ordering::Release);
-            return false;
+        match spawned {
+            Ok(handle) => {
+                *worker = Some(handle);
+                true
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "could not start the engine bundle resend");
+                false
+            }
         }
-        true
+    }
+
+    /// Waits for the bundle resend under way, if any. Called at shutdown once the engine is
+    /// stopped, which ends a resend still waiting on it.
+    pub(crate) fn finish_bundle_resend(&self) {
+        let worker = self
+            .bundle_resend
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if worker.is_some_and(|running| running.join().is_err()) {
+            tracing::warn!("engine bundle resend ended abnormally");
+        }
     }
 }

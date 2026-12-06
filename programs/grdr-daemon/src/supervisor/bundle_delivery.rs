@@ -12,19 +12,19 @@ pub(crate) const ENGINE_POLICY_BEHIND: &str = "engine-policy-behind";
 pub(crate) struct BundleDelivery {
     /// The epoch of the newest bundle written to the child.
     epoch: AtomicU64,
-    /// Set when the newest bundle was refused as busy, so supervision sends it again. A grant
-    /// added or spent changes the bundle without moving the epoch, so the epoch alone cannot tell.
-    refused: AtomicBool,
+    /// Set when the newest bundle was not written, so supervision sends it again. A grant added
+    /// or spent changes the bundle without moving the epoch, so the epoch alone cannot tell.
+    missed: AtomicBool,
 }
 
 impl BundleDelivery {
     pub(crate) fn record_written(&self, epoch: u64) {
         self.epoch.fetch_max(epoch, Ordering::AcqRel);
-        self.refused.store(false, Ordering::Release);
+        self.missed.store(false, Ordering::Release);
     }
 
-    pub(crate) fn record_refused(&self) {
-        self.refused.store(true, Ordering::Release);
+    pub(crate) fn record_missed(&self) {
+        self.missed.store(true, Ordering::Release);
     }
 
     #[must_use]
@@ -32,11 +32,11 @@ impl BundleDelivery {
         self.epoch.load(Ordering::Acquire)
     }
 
-    /// Whether the child lacks the bundle for `daemon_epoch`: the newest one was refused as busy,
-    /// or its heartbeat (`engine_epoch`) shows an older policy and no bundle for it was written.
+    /// Whether the child lacks the bundle for `daemon_epoch`: the newest one was not written, or
+    /// its heartbeat (`engine_epoch`) shows an older policy and no bundle for it was written.
     #[must_use]
     pub(crate) fn missing(&self, daemon_epoch: u64, engine_epoch: Option<u64>) -> bool {
-        self.refused.load(Ordering::Acquire)
+        self.missed.load(Ordering::Acquire)
             || engine_epoch
                 .is_some_and(|acked| acked < daemon_epoch && self.written_epoch() < daemon_epoch)
     }

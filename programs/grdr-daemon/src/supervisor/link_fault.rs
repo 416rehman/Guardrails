@@ -10,7 +10,8 @@ use crate::supervisor::{ChildRole, SupervisorError};
 /// The health condition for a child that stopped answering, shared with the tamper table.
 pub(crate) const CHILD_UNRESPONSIVE: &str = "child-unresponsive";
 
-/// Why a link stopped answering. Every fault is final: the child is restarted.
+/// Why a link stopped answering. Every fault is final: the child is restarted. A fault is kept
+/// unless a later one names its cause (see [`LinkFault::explains`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkFault {
     SendFailed,
@@ -41,6 +42,16 @@ impl LinkFault {
             Self::Closed => "link-closed",
         };
         format!("{}-{what}", role.label())
+    }
+
+    /// Whether this fault names the cause of the `earlier` one: a pipe that failed because the
+    /// child ended is reported as the exit, with its status.
+    #[must_use]
+    pub(crate) const fn explains(self, earlier: Self) -> bool {
+        matches!(
+            (self, earlier),
+            (Self::Exited(_), Self::SendFailed | Self::ReplyFailed)
+        )
     }
 
     pub(crate) fn error(self, role: ChildRole) -> SupervisorError {

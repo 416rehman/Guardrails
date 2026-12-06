@@ -73,7 +73,9 @@ pub(crate) struct LinkBudget {
     pub(crate) queue_wait: Duration,
     /// How long one request may stay in flight before the child counts as unresponsive.
     pub(crate) hang_after: Duration,
-    /// Requests that may be queued or in flight at once; more are refused as busy.
+    /// Sheddable requests that may be queued or in flight at once; more are refused as busy.
+    /// Required frames get the same number again on top, so queued decisions never crowd out a
+    /// bundle.
     pub(crate) pending_max: u32,
     /// Flow-control frames skipped while waiting for one reply.
     pub(crate) credit_skip_max: u32,
@@ -141,6 +143,14 @@ impl LinkBudget {
         })
     }
 
+    /// How many requests of `delivery` may be queued or in flight before one more is refused.
+    const fn admits(self, delivery: Delivery) -> u32 {
+        match delivery {
+            Delivery::Shed => self.pending_max,
+            Delivery::Required => self.pending_max.saturating_mul(2),
+        }
+    }
+
     pub(crate) fn caller_wait(self) -> Duration {
         self.queue_wait
             .saturating_add(self.hang_after)
@@ -173,8 +183,9 @@ impl LinkShared {
 
     fn set_fault(&self, fault: LinkFault) {
         let mut status = self.status();
-        if !matches!(status.phase, LinkPhase::Faulted(_)) {
-            status.phase = LinkPhase::Faulted(fault);
+        match status.phase {
+            LinkPhase::Faulted(first) if !fault.explains(first) => {}
+            _ => status.phase = LinkPhase::Faulted(fault),
         }
     }
 
@@ -222,7 +233,7 @@ impl ChildLink {
     where
         S: FrameStream + Send + 'static,
     {
-        let capacity = usize::try_from(budget.pending_max)
+        let capacity = usize::try_from(budget.admits(Delivery::Required))
             .unwrap_or(usize::MAX)
             .saturating_add(1);
         let (ops, rx) = sync_channel(capacity);
@@ -309,8 +320,8 @@ impl ChildLink {
         }
     }
 
-    /// Refuses every later request with `cause`, unless the link already faulted; the I/O thread
-    /// ends once the child's pipe closes.
+    /// Refuses every later request with `cause`, unless the link already faulted for another
+    /// reason; the I/O thread ends once the child's pipe closes.
     pub(crate) fn close(&self, cause: LinkFault) {
         self.shared.set_fault(cause);
     }
@@ -365,8 +376,7 @@ impl ChildLink {
         let sent = self.submit(frame, ReplyExpectation::NoReply, Delivery::Required);
         match &sent {
             Ok(_) => self.shared.bundle.record_written(epoch),
-            Err(SupervisorError::Overloaded { .. }) => self.shared.bundle.record_refused(),
-            Err(_) => {}
+            Err(_) => self.shared.bundle.record_missed(),
         }
         sent.map(|_| ())
     }
@@ -414,7 +424,7 @@ impl ChildLink {
         let busy = SupervisorError::Overloaded {
             role: self.role.name(),
         };
-        if self.shared.pending.fetch_add(1, Ordering::AcqRel) >= self.budget.pending_max {
+        if self.shared.pending.fetch_add(1, Ordering::AcqRel) >= self.budget.admits(delivery) {
             self.shared.release_pending();
             return Err(busy);
         }
