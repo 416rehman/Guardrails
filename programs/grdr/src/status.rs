@@ -148,11 +148,11 @@ pub(crate) fn run_status(
         }
         Err(IpcCallError::Unreachable(err)) => {
             eprintln!("GRDR-CLI-0005: grdr-daemon unreachable over OS IPC: {err}");
-            ExitCode::FAILURE
+            crate::cli_term::ExitStatusCode::Unreachable.into_exit_code()
         }
         Err(IpcCallError::FailClosed(err)) => {
             eprintln!("GRDR-CLI-0005: daemon status IPC verification failed: {err}");
-            ExitCode::from(2)
+            crate::cli_term::ExitStatusCode::NegativeAnswer.into_exit_code()
         }
     }
 }

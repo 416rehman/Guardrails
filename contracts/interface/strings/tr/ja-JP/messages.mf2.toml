@@ -89,9 +89,6 @@ msg = "閉じる"
 ["kit.drawer.close_named"]
 msg = "{$title}を閉じる"
 
-["kit.quoted.bidi_badge"]
-msg = "制御文字除去済み"
-
 ["route.home"]
 msg = "ホーム"
 

@@ -39,6 +39,12 @@ pub enum GenError {
     Drift { count: usize, files: String },
 }
 
+/// Operator-tunable numbers from `contracts/limits.toml` that the web interface reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterfaceLimits {
+    pub quoted_max_chars: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrandSpec {
     pub product_name: String,
@@ -300,6 +306,7 @@ pub struct TokenBundle {
 #[derive(Clone, Debug)]
 pub struct InterfaceBundle {
     pub brand: BrandSpec,
+    pub limits: InterfaceLimits,
     pub tokens: TokenBundle,
     pub locales: Vec<LocaleSpec>,
     pub messages: Vec<MessageSpec>,

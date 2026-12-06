@@ -103,9 +103,6 @@ msg = "Schließen"
 ["kit.drawer.close_named"]
 msg = "{$title} schließen"
 
-["kit.quoted.bidi_badge"]
-msg = "Steuerzeichen entfernt"
-
 ["route.home"]
 msg = "Start"
 

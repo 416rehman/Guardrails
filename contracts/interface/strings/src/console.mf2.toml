@@ -216,11 +216,34 @@ max = 72
 risk = "normal"
 msg = "Close {$title}"
 
-["kit.quoted.bidi_badge"]
-desc = "Short visible indicator when untrusted text had bidi or control characters stripped"
-max = 32
+["kit.quoted.flag_badge"]
+desc = "Visible badge beside untrusted text counting the hidden or direction-changing characters shown as code points"
+max = 40
 risk = "safety"
-msg = "Bidi stripped"
+msg = '''
+.input {$count :number}
+.match $count
+one {{{$count} hidden character shown}}
+* {{{$count} hidden characters shown}}
+'''
+
+["kit.quoted.hidden_char"]
+desc = "Accessible name of one marker standing for a hidden character inside untrusted text; code is its Unicode code point"
+max = 40
+risk = "safety"
+msg = "Hidden character {$code}"
+
+["kit.quoted.show_full"]
+desc = "Button expanding untrusted text that was cut to a safe length, with its full length"
+max = 40
+risk = "normal"
+msg = "Show full ({$count} characters)"
+
+["kit.quoted.show_less"]
+desc = "Button cutting expanded untrusted text back to its safe length"
+max = 24
+risk = "normal"
+msg = "Show less"
 
 ["kit.why.receipt_id"]
 desc = "Receipt identifier label inside Why explanation drawer"

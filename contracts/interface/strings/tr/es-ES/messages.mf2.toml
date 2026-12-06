@@ -91,9 +91,6 @@ msg = "Cerrar"
 ["kit.drawer.close_named"]
 msg = "Cerrar {$title}"
 
-["kit.quoted.bidi_badge"]
-msg = "Bidi eliminado"
-
 ["route.home"]
 msg = "Inicio"
 

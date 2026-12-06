@@ -30,6 +30,7 @@ type RuleSig<'a> = (
 
 impl DaemonState {
     pub fn set_kill_switch(&self, note: &str, caller: &CallerPrincipal) -> Result<bool, String> {
+        let order = self.bundle_order();
         let now = now_wall_checked()?;
         let active = {
             let mut guard = self
@@ -58,7 +59,7 @@ impl DaemonState {
                 }
             }
         };
-        self.push_bundle_to_engine_slot()?;
+        self.push_bundle_in_order(&order)?;
         Ok(active)
     }
 
@@ -67,6 +68,7 @@ impl DaemonState {
         grant: Grant,
         caller: Option<&CallerPrincipal>,
     ) -> Result<(), String> {
+        let order = self.bundle_order();
         let now = now_wall_checked()?;
         {
             let mut guard = self
@@ -83,10 +85,11 @@ impl DaemonState {
                 return Err(err);
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 
     pub fn revoke_grant(&self, note: &str, caller: &CallerPrincipal) -> Result<(), String> {
+        let order = self.bundle_order();
         let now = now_wall_checked()?;
         {
             let mut guard = self
@@ -114,7 +117,7 @@ impl DaemonState {
                 }
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 }
 
@@ -272,5 +275,137 @@ pub(crate) fn invalidate_approvals_for_rule_changes(
     for gid in removed_ids {
         data.local_grant_owners.remove(&gid);
         record_revoked_grant_id(&mut data.revoked_grant_ids, &gid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::{
+        ActionClass, ApprovalGrade, GrantScope, InstallProfile, KillSwitchState,
+        SigningKeypairExt as _,
+    };
+    use grdr_wire::approval::SpecialActionClass;
+    use std::time::Duration;
+
+    #[test]
+    fn issue_grant_reads_the_clock_after_waiting_for_bundle_order() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-grant-clock-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init daemon state");
+        let signer = SigningKeypair::generate().expect("keygen");
+        let device_id = {
+            let mut guard = state.inner.lock().expect("lock");
+            guard
+                .trusted_keys
+                .push(signer.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+            guard.device_id.clone()
+        };
+        let t0 = now_wall_checked().expect("clock");
+        let expires_at = t0
+            .checked_add(jiff::SignedDuration::from_millis(80))
+            .expect("expiry");
+        let mut grant = Grant {
+            grant_id: "grant-stale-clock".to_owned(),
+            rule_id: "essentials.secret-exfil-egress".to_owned(),
+            session_id: "sess-clock".to_owned(),
+            device_id,
+            action_class: ActionClass::Exec,
+            target_pattern: "echo *".to_owned(),
+            scope: GrantScope::OneHour,
+            grade: ApprovalGrade::G2,
+            granted_at: t0,
+            expires_at: Some(expires_at),
+            remaining_uses: None,
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        signer.sign_grant(&mut grant).expect("sign grant");
+
+        let order = state.bundle_order();
+        let worker = {
+            let state = state.clone();
+            std::thread::spawn(move || state.issue_grant(grant, None))
+        };
+        let deadline = std::time::Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .expect("deadline");
+        while now_wall_checked().expect("clock") <= expires_at {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "clock must advance past expiry"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        drop(order);
+
+        let err = worker
+            .join()
+            .expect("worker")
+            .expect_err("grant that expired while waiting on bundle_order must fail");
+        assert!(err.contains("already expired"), "{err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn set_kill_switch_reads_the_clock_after_waiting_for_bundle_order() {
+        let base = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-kill-clock-{}", uuid::Uuid::now_v7().simple()));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init daemon state");
+        let caller = crate::dir_guard::default_principal();
+        let now = now_wall_checked().expect("clock");
+        let note = {
+            let mut guard = state.inner.lock().expect("lock");
+            let pair = install_approver(&mut guard, ApprovalGrade::G1);
+            let ks_rule = grdr_wire::approval::rule_id_for_class(SpecialActionClass::KillSwitch)
+                .expect("kill switch rule");
+            let freeze = command_statement(
+                &guard,
+                StatementPurpose::KillSwitch,
+                ks_rule,
+                FREEZE_TARGET,
+                ApprovalGrade::G0,
+                now,
+            );
+            let note = signed_note(&mut guard, &freeze, &pair, &caller, now);
+            serde_json::to_string(&note).expect("note json")
+        };
+
+        let order = state.bundle_order();
+        let worker = {
+            let state = state.clone();
+            let caller = caller.clone();
+            std::thread::spawn(move || state.set_kill_switch(&note, &caller))
+        };
+        std::thread::sleep(Duration::from_millis(80));
+        let released_at = now_wall_checked().expect("clock");
+        drop(order);
+
+        assert!(worker.join().expect("worker").expect("kill switch applied"));
+        let issued_at = match &state.inner.lock().expect("lock").kill_switch {
+            KillSwitchState::Frozen { issued_at, .. } => *issued_at,
+            other => panic!("expected Frozen kill switch, got {other:?}"),
+        };
+        assert!(
+            issued_at >= released_at,
+            "issued_at {issued_at} must be read after bundle_order released at {released_at}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

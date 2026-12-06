@@ -183,9 +183,6 @@ msg = "إغلاق"
 ["kit.drawer.close_named"]
 msg = "إغلاق {$title}"
 
-["kit.quoted.bidi_badge"]
-msg = "تمت إزالة محارف التحكم"
-
 ["kit.why.receipt_id"]
 msg = "الإيصال {$receiptId}"
 

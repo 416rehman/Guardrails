@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_ui_model::{
-    AgentStatusVm, Intent, ModeLevel, OsKind, Screen, ThemeChoice, detect_locale, mode_label,
+    AgentStatusVm, Intent, ModeLevel, OsKind, Screen, ThemeChoice, assurance_label, detect_locale,
+    mode_label,
 };
 use rune::{Color, Cursor, El, TextStyle, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Divider, IconButton, IconButtonVariant};
@@ -440,14 +441,8 @@ pub fn legend_dot(label: &str, dot_color: Color, t: &StudioTheme) -> El {
 
 #[must_use]
 pub fn assurance_pill(level: &str, boundary: bool, t: &StudioTheme) -> El {
-    let label = match level {
-        "AL0" => tr(MessageKey::DesktopKitAssuranceAl0),
-        "AL1" => tr(MessageKey::DesktopKitAssuranceAl1),
-        "AL2" => tr(MessageKey::DesktopKitAssuranceAl2),
-        "AL3" => tr(MessageKey::DesktopKitAssuranceAl3),
-        "AL4" => tr(MessageKey::DesktopKitAssuranceAl4),
-        other => other.to_owned(),
-    };
+    let label = assurance_label(detect_locale(), level)
+        .unwrap_or_else(|| tr(MessageKey::DesktopKitAssuranceUnknown));
     let fg = if boundary {
         t.c.allow
     } else {

@@ -99,9 +99,9 @@ impl AppState {
         self.vpa.evaluation_packs(&self.inner.read().await.packs)
     }
 
-    /// Starts answering the vendor hooks named by the operator's VPA instances file, if any.
-    pub fn start_vpa_hooks(&self) -> Result<usize, CodedError> {
-        self.vpa.load(declared_instances()?)
+    /// Starts answering the vendor hooks the operator declared.
+    pub fn start_vpa_hooks(&self, instances: Vec<VpaInstanceSpec>) -> Result<usize, CodedError> {
+        self.vpa.load(instances)
     }
 }
 
