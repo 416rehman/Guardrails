@@ -110,6 +110,15 @@ pub(crate) fn initialize(bff: &Bff) -> Result<Option<Notice>, Error> {
     issue(bff, delivery, expect).map(|issued| issued.notice)
 }
 
+/// Reads the stored bootstrap record and writes nothing, so a record that cannot be read
+/// refuses the start before bind rather than after it.
+pub(crate) fn check_readable(bff: &Bff) -> Result<(), Error> {
+    if bff.bootstrap.is_none() {
+        return Ok(());
+    }
+    read(bff).map(drop)
+}
+
 fn read(bff: &Bff) -> Result<Option<Versioned<Bootstrap>>, Error> {
     bff.kv
         .get::<Bootstrap>(bff.realm, SLOT)

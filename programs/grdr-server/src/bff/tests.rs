@@ -374,6 +374,136 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once_bound() {
+    let app = app();
+    let planned: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let bound: std::net::SocketAddr = "127.0.0.1:41234".parse().unwrap();
+    let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-bff-port-zero-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(&auth_path, r#"{"console":{"origin":"http://127.0.0.1:0"}}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(
+        super::config::load(
+            &app,
+            Some(&auth_path),
+            grdr_ports::ProfileKind::Embedded,
+            planned,
+            op_addr,
+            true,
+        ),
+        Err(Error::Invalid)
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let mut local = super::config::load(
+        &app,
+        None,
+        grdr_ports::ProfileKind::Embedded,
+        planned,
+        op_addr,
+        true,
+    )
+    .unwrap();
+    assert!(local.console_takes_launch(planned));
+    local.move_local_console(bound).unwrap();
+    let console = local.console.as_deref().unwrap();
+    assert_eq!(console.origin().as_str(), "http://127.0.0.1:41234/");
+    assert_eq!(console.authority, "127.0.0.1:41234");
+    assert!(crate::console_launch::launch_reaches(
+        console.origin(),
+        bound
+    ));
+
+    let fallback: std::net::SocketAddr = "[::1]:41234".parse().unwrap();
+    local.move_local_console(fallback).unwrap();
+    let console = local.console.as_deref().unwrap();
+    assert_eq!(console.origin().as_str(), "http://[::1]:41234/");
+    assert_eq!(console.authority, "[::1]:41234");
+    assert!(crate::console_launch::launch_reaches(
+        console.origin(),
+        fallback
+    ));
+
+    // A move never lands the Console realm on the Operator realm's host.
+    local.operator = Some(Arc::new(
+        Bff::new(
+            app.clone(),
+            AuthPlane::Operator,
+            "https://127.0.0.1:44444".parse().unwrap(),
+        )
+        .unwrap(),
+    ));
+    assert_eq!(local.move_local_console(bound), Err(Error::Invalid));
+    assert_eq!(
+        local.console.as_deref().unwrap().origin().as_str(),
+        "http://[::1]:41234/"
+    );
+}
+
+#[test]
+fn a_listen_name_gives_one_realm_verdict_for_every_address_it_resolves_to() {
+    let app = app();
+    let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let listen = |addrs: &[&str]| {
+        crate::listeners::ListenAddress::new(
+            "console.test:8787",
+            addrs.iter().map(|addr| addr.parse().unwrap()).collect(),
+        )
+        .unwrap()
+    };
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-bff-listen-name-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(
+        &auth_path,
+        r#"{"console":{"origin":"http://localhost:8787"}}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let verdicts = |listen: &crate::listeners::ListenAddress| -> Vec<bool> {
+        listen
+            .all()
+            .map(|addr| {
+                super::config::load(
+                    &app,
+                    Some(&auth_path),
+                    grdr_ports::ProfileKind::Embedded,
+                    addr,
+                    op_addr,
+                    true,
+                )
+                .is_ok_and(|realms| realms.console_takes_launch(addr))
+            })
+            .collect()
+    };
+    assert_eq!(
+        verdicts(&listen(&["[::1]:8787", "127.0.0.1:8787"])),
+        [true, true]
+    );
+    assert_eq!(
+        verdicts(&listen(&["192.0.2.1:8787", "192.0.2.2:8787"])),
+        [false, false]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn a_session_and_its_revocation_survive_reopening_the_embedded_store() {
     let dir = std::env::temp_dir().join(format!("grdr-bff-{}", uuid::Uuid::now_v7()));

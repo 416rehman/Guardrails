@@ -64,15 +64,20 @@ impl ChatCallbacks {
 }
 
 impl AppState {
-    /// Starts answering the chat callbacks named by the operator's callbacks file, if any.
-    pub fn start_chat_callbacks(&self) -> Result<usize, CodedError> {
-        let Some(path) = std::env::var_os(CALLBACKS_FILE_ENV) else {
-            return self.chat.load(Vec::new());
-        };
-        let limits = &tuning()?.integrations;
-        let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-        self.chat.load(parse_callbacks(&text)?)
+    /// Starts answering the chat callbacks the operator declared.
+    pub fn start_chat_callbacks(&self, specs: Vec<ChatCallbackSpec>) -> Result<usize, CodedError> {
+        self.chat.load(specs)
     }
+}
+
+/// Reads the chat callbacks named by the operator's callbacks file, or none when no file is named.
+pub fn declared_callbacks() -> Result<Vec<ChatCallbackSpec>, CodedError> {
+    let Some(path) = std::env::var_os(CALLBACKS_FILE_ENV) else {
+        return Ok(Vec::new());
+    };
+    let limits = &tuning()?.integrations;
+    let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
+    parse_callbacks(&text)
 }
 
 pub(crate) fn parse_callbacks(text: &str) -> Result<Vec<ChatCallbackSpec>, CodedError> {
