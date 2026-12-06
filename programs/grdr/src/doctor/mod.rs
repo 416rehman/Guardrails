@@ -684,9 +684,27 @@ mod tests {
         };
 
         let healthy = build_doctor_report_from_context("linux-prod", None, &ctx);
-        assert_eq!(healthy.verdict, DoctorVerdict::Ready);
+        let advisory_ids: Vec<&str> = healthy
+            .sections
+            .iter()
+            .filter(|s| s.state == DoctorSectionState::Advisory)
+            .map(|s| s.id.as_str())
+            .collect();
+        // The crypto self-test reads the real build: a `fips` build without an
+        // active validated module is a legitimate advisory.
+        assert!(
+            advisory_ids.is_empty() || advisory_ids == ["crypto"],
+            "unexpected advisory sections: {advisory_ids:?}"
+        );
+        let strict_exit = if advisory_ids.is_empty() {
+            assert_eq!(healthy.verdict, DoctorVerdict::Ready);
+            ExitCode::SUCCESS
+        } else {
+            assert_eq!(healthy.verdict, DoctorVerdict::Degraded);
+            ExitCode::from(1)
+        };
         assert_eq!(exit_code_for_report(&healthy, false), ExitCode::SUCCESS);
-        assert_eq!(exit_code_for_report(&healthy, true), ExitCode::SUCCESS);
+        assert_eq!(exit_code_for_report(&healthy, true), strict_exit);
         assert!(validate_doctor_report_json(&serde_json::to_value(&healthy).unwrap()).is_ok());
 
         let proxy_env = NetworkEnvSnapshot {

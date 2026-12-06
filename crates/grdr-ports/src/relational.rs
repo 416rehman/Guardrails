@@ -135,8 +135,33 @@ pub trait KvSnapshotRepo {
     fn delete_kv(&self, ctx: &SingleCtx, namespace: &str, key: &str) -> Result<(), CodedError>;
 }
 
+pub trait OperatorKvRepo {
+    fn put_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), CodedError>;
+    fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError>;
+    fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError>;
+    fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError>;
+    fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError>;
+}
+
 pub trait RelationalStorePort:
-    DeviceRepo + SessionSummaryRepo + FindingRepo + PolicyRepo + UserRepo + KvSnapshotRepo
+    DeviceRepo
+    + SessionSummaryRepo
+    + FindingRepo
+    + PolicyRepo
+    + UserRepo
+    + KvSnapshotRepo
+    + OperatorKvRepo
 {
     fn profile(&self) -> ProfileKind;
     fn search_entities(

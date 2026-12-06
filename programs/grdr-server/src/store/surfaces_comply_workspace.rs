@@ -38,7 +38,7 @@ pub(crate) fn assemble_workspace_response(
     persist_error: Option<&str>,
     now: Timestamp,
 ) -> GetComplianceWorkspaceResponse {
-    let state = guard.surfaces.compliance.clone();
+    let state = guard.effective_compliance();
     let registry_res = try_default_registry();
 
     let mut error_note = persist_error.map(str::to_owned);
