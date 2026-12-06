@@ -1253,7 +1253,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:6cef486722683b64d372c0e8ae455f3b37ae1ecbefb079e5ae9b77b6845fc54b -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:af6a151904c5557a97b2c42226911d558c842b8a03c5b20155e8c485e33cc1d1 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1275,7 +1275,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (602 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (611 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1306,6 +1306,15 @@ Generated automatically from `contracts/codes/registry.toml` (602 registered cod
 | `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0006` | `grdr` | `programs/grdr/src/airgap_limits.rs` |
 | `GRDR-AIRGAP-0007` | `grdr` | `programs/grdr/src/airgap_state.rs` |
+| `GRDR-AIRGAP-0008` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0009` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0010` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0011` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0012` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0013` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0014` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0015` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0016` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |

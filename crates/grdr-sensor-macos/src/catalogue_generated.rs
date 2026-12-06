@@ -4,6 +4,7 @@
 
 use crate::catalogue::{DelegationPolicy, NativeSandboxKind, StaticHarnessSpec};
 
+#[rustfmt::skip]
 pub(crate) const EMBEDDED_HARNESSES: &[StaticHarnessSpec] = &[
     StaticHarnessSpec {
         id: "aider",

@@ -21,6 +21,8 @@ export const SUPPORTED_LOCALES = [
 export const BRAND_NAME = "Guardrails ADR";
 export const BRAND_SHORT_NAME = "Guardrails";
 
+export const INTERFACE_LIMITS = { quotedMaxChars: 512 } as const;
+
 export const VOCABULARY_TERMS = {
   "mode": { term: "Mode", translate: true },
   "verdict": { term: "Verdict", translate: true },
@@ -531,8 +533,11 @@ export const MESSAGES = {
   "kit.mode_control.aria_label": "Rule enforcement mode",
   "kit.mode_control.scope_boundary_only": "Applies in {$modeLabel} mode across {$boundaryDevicesText}.",
   "kit.mode_control.scope_with_requests": "{$modeLabel} on {$boundaryDevicesText} and {$requestAgentsText}.",
-  "kit.quoted.bidi_badge": "Bidi stripped",
   "kit.quoted.bidi_flagged": "Contains hidden or directional control characters",
+  "kit.quoted.flag_badge": ".input {$count :number}\n.match $count\none {{{$count} hidden character shown}}\n* {{{$count} hidden characters shown}}",
+  "kit.quoted.hidden_char": "Hidden character {$code}",
+  "kit.quoted.show_full": "Show full ({$count} characters)",
+  "kit.quoted.show_less": "Show less",
   "kit.quoted.untrusted": "Untrusted agent input",
   "kit.view_state.empty": "Nothing recorded yet",
   "kit.view_state.error": "Connection failed",
@@ -636,6 +641,7 @@ export const MESSAGES = {
   "desktop.kit.header_count_active": ".input {$count :number}\n{{{$count} active}}",
   "desktop.kit.header_count_detected": ".input {$count :number}\n{{{$count} detected}}",
   "desktop.kit.header_count_open": ".input {$count :number}\n{{{$count} open}}",
+  "desktop.kit.hidden_chars_flagged": "Hidden characters were found and replaced by spaces",
   "desktop.kit.mode_segment_label": ".input {$rule :string}\n{{Enforcement mode for {$rule}}}",
   "desktop.kit.nav_collapse": "Collapse navigation",
   "desktop.kit.nav_expand": "Expand navigation",
@@ -1049,7 +1055,6 @@ export const TRANSLATIONS: Record<string, Partial<Record<MessageKey, string>>> =
     "kit.mode_control.aria_label": "وضع فرض القاعدة",
     "kit.mode_control.scope_boundary_only": "يطبق وضع {$modeLabel}: {$boundaryDevicesText}.",
     "kit.mode_control.scope_with_requests": "وضع {$modeLabel}: {$boundaryDevicesText} و{$requestAgentsText}.",
-    "kit.quoted.bidi_badge": "تمت إزالة محارف التحكم",
     "kit.quoted.bidi_flagged": "يحتوي على محارف تحكم مخفية أو ثنائية الاتجاه",
     "kit.quoted.untrusted": "مدخل وكيل غير موثوق",
     "kit.view_state.empty": "لا توجد سجلات بعد",
@@ -1131,7 +1136,6 @@ export const TRANSLATIONS: Record<string, Partial<Record<MessageKey, string>>> =
     "kit.locale.label": "Sprache",
     "kit.mode_control.scope_boundary_only": "Gilt im Modus {$modeLabel} auf {$boundaryDevicesText}.",
     "kit.mode_control.scope_with_requests": "{$modeLabel} auf {$boundaryDevicesText} und {$requestAgentsText}.",
-    "kit.quoted.bidi_badge": "Steuerzeichen entfernt",
     "mode.ask.label": "Nachfragen",
     "mode.block.label": "Blockieren",
     "mode.off.label": "Aus",
@@ -1184,7 +1188,6 @@ export const TRANSLATIONS: Record<string, Partial<Record<MessageKey, string>>> =
     "kit.drawer.close": "Cerrar",
     "kit.drawer.close_named": "Cerrar {$title}",
     "kit.locale.label": "Idioma",
-    "kit.quoted.bidi_badge": "Bidi eliminado",
     "mode.ask.label": "Consultar",
     "mode.block.label": "Bloquear",
     "mode.off.label": "Desactivado",
@@ -1237,7 +1240,6 @@ export const TRANSLATIONS: Record<string, Partial<Record<MessageKey, string>>> =
     "kit.drawer.close": "Fermer",
     "kit.drawer.close_named": "Fermer {$title}",
     "kit.locale.label": "Langue",
-    "kit.quoted.bidi_badge": "Bidi retiré",
     "mode.ask.label": "Demander",
     "mode.block.label": "Bloquer",
     "mode.off.label": "Désactivé",
@@ -1290,7 +1292,6 @@ export const TRANSLATIONS: Record<string, Partial<Record<MessageKey, string>>> =
     "kit.drawer.close": "閉じる",
     "kit.drawer.close_named": "{$title}を閉じる",
     "kit.locale.label": "言語",
-    "kit.quoted.bidi_badge": "制御文字除去済み",
     "mode.ask.label": "確認",
     "mode.block.label": "ブロック",
     "mode.off.label": "オフ",

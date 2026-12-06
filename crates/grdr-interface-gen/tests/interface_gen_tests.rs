@@ -50,7 +50,8 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> TestResult {
     Ok(())
 }
 
-/// The generator reads `contracts/interface` and the catalogue agent entries.
+/// The generator reads `contracts/interface`, `contracts/limits.toml` and the catalogue agent
+/// entries.
 fn copy_interface_inputs(root: &Path, temp_root: &Path) -> TestResult {
     for rel in [
         "contracts/interface",
@@ -59,6 +60,10 @@ fn copy_interface_inputs(root: &Path, temp_root: &Path) -> TestResult {
     ] {
         copy_dir_recursive(&root.join(rel), &temp_root.join(rel))?;
     }
+    fs::copy(
+        root.join("contracts/limits.toml"),
+        temp_root.join("contracts/limits.toml"),
+    )?;
     Ok(())
 }
 

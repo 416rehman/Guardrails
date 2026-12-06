@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn loads_dynamic_l0_vars_from_the_packs_dir() {
         let embedded = embedded_l0_expand_vars().expect("embedded vars");
-        assert!(embedded["grdr_agent_images"].contains(&"claude".to_owned()));
+        assert!(embedded["grdr_agent_images"].contains(&"/claude".to_owned()));
 
         let tmp = std::env::temp_dir().join(format!("grdr-w1-2-l0-vars-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);

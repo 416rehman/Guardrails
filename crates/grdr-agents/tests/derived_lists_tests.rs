@@ -387,10 +387,7 @@ fn referenced_agent_names(file: &Path, raw: &str) -> TestResult<Vec<String>> {
     let mut out = Vec::new();
     match file.extension().and_then(|x| x.to_str()) {
         Some("cedar") => {
-            for (_, rest) in raw
-                .match_indices(CEDAR_AGENT_ENTITY)
-                .map(|(i, _)| ((), &raw[i + CEDAR_AGENT_ENTITY.len()..]))
-            {
+            for rest in raw.split(CEDAR_AGENT_ENTITY).skip(1) {
                 if let Some((name, _)) = rest.split_once('"') {
                     out.push(name.to_owned());
                 }

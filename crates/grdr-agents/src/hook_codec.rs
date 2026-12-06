@@ -85,10 +85,10 @@ fn manifest_matches_event(manifest: &AgentManifest, ev: &str) -> bool {
 }
 
 /// The one agent `pick` selects among those with a hook format, or `None` when none or several do.
-fn sole<'a>(
-    catalogue: &'a AgentCatalogue,
+fn sole(
+    catalogue: &AgentCatalogue,
     pick: impl Fn(&AgentManifest) -> bool,
-) -> Option<&'a AgentManifest> {
+) -> Option<&AgentManifest> {
     let mut found = catalogue
         .agents()
         .iter()

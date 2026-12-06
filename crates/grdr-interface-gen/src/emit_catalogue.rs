@@ -100,14 +100,24 @@ pub fn render_catalogue_artifacts(repo_root: &Path) -> Result<Vec<GeneratedArtif
 
 /// The substrings the fast floors match for agent control files: every path holding a `/`, and
 /// each bare name as `/<name>`, so `AGENTS.md` matches `/repo/AGENTS.md` and never
-/// `docs/subagents.md`.
+/// `docs/subagents.md`. A needle holding a shorter one (`.claude/settings.json` holds `.claude/`)
+/// matches nothing more and is left out, so the signed floor table stays under its rule limit.
 #[must_use]
 pub fn floor_needles(control: &AgentControlPaths) -> Vec<String> {
-    let mut out: Vec<String> = control.paths.clone();
-    out.extend(control.names.iter().map(|name| format!("/{name}")));
-    out.sort();
-    out.dedup();
-    out
+    let mut all: Vec<String> = control.paths.clone();
+    all.extend(control.names.iter().map(|name| format!("/{name}")));
+    all.sort();
+    all.dedup();
+    let lowered: Vec<String> = all.iter().map(|n| n.to_ascii_lowercase()).collect();
+    all.iter()
+        .zip(&lowered)
+        .filter(|(_, low)| {
+            !lowered
+                .iter()
+                .any(|other| other != *low && low.contains(other.as_str()))
+        })
+        .map(|(needle, _)| needle.clone())
+        .collect()
 }
 
 fn render_wasm_essentials(needles: &[&str]) -> Result<String, GenError> {

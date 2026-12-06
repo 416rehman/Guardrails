@@ -102,6 +102,10 @@ fn one_new_entry_and_one_run_protect_the_new_agent_everywhere() -> TestResult {
     for rel in INPUTS {
         copy_dir(&root.join(rel), &temp_root.join(rel))?;
     }
+    fs::copy(
+        root.join("contracts/limits.toml"),
+        temp_root.join("contracts/limits.toml"),
+    )?;
     fs::write(
         temp_root.join("packs/catalogue/agents/acme-coder.yaml"),
         NEW_AGENT,
