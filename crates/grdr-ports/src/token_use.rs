@@ -41,6 +41,8 @@ pub const TOKEN_USE_SQLITE_PRUNE_SQL: &str =
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenUseKind {
     RevokedJti,
+    /// A session, instance, device or sponsor whose tokens issued up to a time are revoked.
+    RevokedTarget,
     IdJag,
     DpopProof,
     SsfEvent,
@@ -52,6 +54,18 @@ pub enum TokenUseKind {
 pub enum TokenConsumeOutcome {
     Accepted,
     AlreadyUsed,
+}
+
+/// One token checked against the deny list. It is revoked when its `RevokedJti` record expires
+/// after `now_secs`, or when a `RevokedTarget` record for one of `target_keys` expires at or after
+/// `target_floor_secs`. The floor comes from the token's issue time, so a target record revokes
+/// exactly the tokens issued before the time it encodes.
+#[derive(Debug, Clone, Copy)]
+pub struct TokenRevocationQuery<'a> {
+    pub jti: &'a str,
+    pub now_secs: i64,
+    pub target_keys: &'a [&'a str],
+    pub target_floor_secs: i64,
 }
 
 pub trait TokenUseRepo: Send + Sync {
@@ -78,30 +92,24 @@ pub trait TokenUseRepo: Send + Sync {
         expires_at_secs: i64,
     ) -> Result<bool, CodedError>;
 
-    /// Persist a token revocation until `expires_at_secs`, retaining the latest expiry.
+    /// Persist `(kind, jti, expires_at_secs)` revocations in one transaction, each keeping the
+    /// latest expiry. `kind` must be `RevokedJti` or `RevokedTarget`.
     ///
-    /// The row is written whatever the caller's clock says: a replica whose clock runs fast must
+    /// A row is written whatever the caller's clock says: a replica whose clock runs fast must
     /// not skip a revocation that a slower replica still needs. Pruning removes it once expired.
-    fn record_token_revocation(
-        &self,
-        ctx: &SingleCtx,
-        jti: &str,
-        expires_at_secs: i64,
-    ) -> Result<(), CodedError>;
-
-    /// Persist a batch of token revocations; store adapters write the batch in one transaction.
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
-        revocations: &[(&str, i64)],
-    ) -> Result<(), CodedError> {
-        for &(jti, _) in revocations {
-            validate_token_use_jti(jti)?;
-        }
-        for &(jti, expires_at_secs) in revocations {
-            self.record_token_revocation(ctx, jti, expires_at_secs)?;
-        }
-        Ok(())
+        revocations: &[(TokenUseKind, &str, i64)],
+    ) -> Result<(), CodedError>;
+
+    /// Return `true` when the token in `query` is revoked by id or by one of its targets.
+    fn is_token_revoked(
+        &self,
+        ctx: &SingleCtx,
+        query: &TokenRevocationQuery<'_>,
+    ) -> Result<bool, CodedError> {
+        is_token_revoked_by_reads(self, ctx, query)
     }
 
     /// Return `true` when `(ctx.organisation_id(), kind, jti)` exists and `expires_at_secs > now_secs`.
@@ -121,6 +129,7 @@ impl TokenUseKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RevokedJti => "revoked_jti",
+            Self::RevokedTarget => "revoked_target",
             Self::IdJag => "id_jag",
             Self::DpopProof => "dpop_proof",
             Self::SsfEvent => "ssf_event",
@@ -128,6 +137,52 @@ impl TokenUseKind {
             Self::HardwareNonce => "hardware_nonce",
         }
     }
+}
+
+/// Validate a revocation batch before any row is written.
+pub fn validate_token_revocations(
+    revocations: &[(TokenUseKind, &str, i64)],
+) -> Result<(), CodedError> {
+    for &(kind, jti, _) in revocations {
+        validate_token_use_jti(jti)?;
+        if !matches!(kind, TokenUseKind::RevokedJti | TokenUseKind::RevokedTarget) {
+            return Err(CodedError::new(
+                CODE_TENANT_INVALID_ID,
+                "Only revoked token ids and revoked targets can be recorded as revocations.",
+                "Record one-time token uses with consume_token_use.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Answer a deny-list query with one active-record read per key, for stores where a read is local.
+pub fn is_token_revoked_by_reads<R: TokenUseRepo + ?Sized>(
+    repo: &R,
+    ctx: &SingleCtx,
+    query: &TokenRevocationQuery<'_>,
+) -> Result<bool, CodedError> {
+    validate_token_revocation_query(query)?;
+    if repo.is_token_use_active(ctx, TokenUseKind::RevokedJti, query.jti, query.now_secs)? {
+        return Ok(true);
+    }
+    // A record is active above `floor - 1`, that is at or after the floor.
+    let before_floor = query.target_floor_secs.saturating_sub(1);
+    for key in query.target_keys {
+        if repo.is_token_use_active(ctx, TokenUseKind::RevokedTarget, key, before_floor)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Validate a deny-list query: a well-formed token id and target keys.
+pub fn validate_token_revocation_query(query: &TokenRevocationQuery<'_>) -> Result<(), CodedError> {
+    validate_token_use_jti(query.jti)?;
+    query
+        .target_keys
+        .iter()
+        .try_for_each(|key| validate_token_use_jti(key))
 }
 
 pub fn validate_token_use_jti(jti: &str) -> Result<(), CodedError> {

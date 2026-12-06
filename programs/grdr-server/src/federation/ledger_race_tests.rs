@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::federation::FederationState;
 use crate::federation::ledger::TokenUseLedger;
 use crate::federation::mcp_access::ResourceTokenError;
+use crate::federation::types::FedError;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
@@ -145,21 +146,10 @@ impl TokenUseRepo for HookedRepo {
             .release_token_use(ctx, kind, jti, expires_at_secs)
     }
 
-    fn record_token_revocation(
-        &self,
-        ctx: &SingleCtx,
-        jti: &str,
-        expires_at_secs: i64,
-    ) -> Result<(), CodedError> {
-        self.refuse_revocations()?;
-        self.inner
-            .record_token_revocation(ctx, jti, expires_at_secs)
-    }
-
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
-        revocations: &[(&str, i64)],
+        revocations: &[(TokenUseKind, &str, i64)],
     ) -> Result<(), CodedError> {
         self.refuse_revocations()?;
         self.inner.record_token_revocations(ctx, revocations)
@@ -980,36 +970,39 @@ async fn pruning_ticks_hold_only_the_lease_and_write_no_jobs() {
 }
 
 #[tokio::test]
-async fn one_time_token_writes_are_bounded_per_organisation() {
+async fn one_time_token_writes_are_bounded_per_client_and_per_organisation() {
     let state = AppState::init(StorageBackend::Memory, false).expect("memory");
     let mut limits = (*state.limits).clone();
-    limits.server.federation.token_uses_per_org_per_min = 2;
+    limits.server.federation.token_uses_per_principal_per_min = 2;
+    limits.server.federation.token_uses_per_org_per_min = 3;
     let ledger =
         TokenUseLedger::with_ports(state.kv.token_use_repo(), state.kv.jobs_port(), &limits);
     let now = Timestamp::now().as_second();
     let exp = now.saturating_add(60);
-    for n in 0..2 {
-        ledger
-            .consume_id_jag(
-                "org-bounded",
-                "https://idp.example.test",
-                &format!("j{n}"),
-                exp,
-                now,
-            )
+    let iss = "https://idp.example.test";
+    let consume = |org: &'static str, principal: &'static str, jti: &'static str| {
+        ledger.consume_id_jag(org, principal, iss, jti, exp, now)
+    };
+    let status = |res: Result<(), FedError>| res.expect_err("over bound").into_response().status();
+
+    for jti in ["n0", "n1"] {
+        consume("org-bounded", "agi_noisy", jti)
             .await
-            .expect("within bound");
+            .expect("within the client bound");
     }
-    let refused = ledger
-        .consume_id_jag("org-bounded", "https://idp.example.test", "j2", exp, now)
-        .await
-        .expect_err("over bound");
+    // The noisy client is refused on its own bucket and leaves the organisation's allowance.
     assert_eq!(
-        refused.into_response().status(),
+        status(consume("org-bounded", "agi_noisy", "n2").await),
         StatusCode::TOO_MANY_REQUESTS
     );
-    ledger
-        .consume_id_jag("org-other", "https://idp.example.test", "j0", exp, now)
+    consume("org-bounded", "agi_quiet", "q0")
+        .await
+        .expect("another client in the organisation keeps its share");
+    assert_eq!(
+        status(consume("org-bounded", "agi_quiet", "q1").await),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    consume("org-other", "agi_noisy", "n0")
         .await
         .expect("other organisation has its own bound");
 }

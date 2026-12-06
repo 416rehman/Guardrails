@@ -137,7 +137,7 @@ async fn handle_device_code_token(
 
     if let Some((ref verified, dpop_iat)) = verified_dpop {
         st.ledger
-            .consume_dpop(&tenant_id, verified, dpop_iat, now_sec)
+            .consume_dpop(&tenant_id, &sub, verified, dpop_iat, now_sec)
             .await?;
     }
 

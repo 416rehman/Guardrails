@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthContext;
 
+use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
     api_bad_request, api_conflict, api_denied, api_not_found, auth_actor, default_instance_ceiling,
     require_console_scope, revoke_tenant_leases, tenant_trust_domain,
@@ -246,7 +247,10 @@ pub async fn retire_instance(
             .ok_or_else(|| api_not_found("agent instance not found"))?;
         // Ledger first, as in revoke_lease: a failed write leaves the instance Active so the
         // retry can revoke its leases on every replica.
-        st.ledger.revoke_jtis(&ctx.tenant_id, &revoked).await?;
+        let target = RevokedTarget::new(RevokedTargetKind::Instance, &req.agi_id);
+        st.ledger
+            .revoke(&ctx.tenant_id, &revoked, &[target], now_sec)
+            .await?;
         rt.tenants.insert(ctx.tenant_id.clone(), tenant);
         st.persist_runtime(&rt)?;
         updated

@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
+use super::ledger_revocation::{AccessTokenCheck, TokenBinding};
 use super::runtime::{
     api_bad_request, api_denied, api_unauthorized, require_console_scope, tenant_trust_domain,
 };
@@ -89,7 +90,7 @@ pub async fn post_transaction_token(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
-    let (subject, verified_dpop, effective_ttl, txn, claims) = {
+    let (subject, subject_lease, subject_sponsor, verified_dpop, effective_ttl, txn, claims) = {
         let rt = st.runtime.read().await;
         let subject: GrdrAccessClaims = rt
             .key_ring
@@ -170,19 +171,51 @@ pub async fn post_transaction_token(
         claims
             .validate(now)
             .map_err(|e| api_bad_request(&e.to_string()))?;
-        (subject, verified_dpop, effective_ttl, txn, claims)
+        // The lease may live on the replica that issued the token; without it, the instance
+        // and its sponsor still carry any revocation recorded for them.
+        let tenant = rt.tenant(&ctx.tenant_id);
+        let subject_lease = tenant
+            .and_then(|t| t.leases.iter().find(|lease| lease.jti == subject.jti))
+            .cloned();
+        let subject_sponsor = tenant
+            .and_then(|t| t.instances.get(&subject.agi_id))
+            .and_then(|inst| inst.sponsor.as_ref())
+            .map(|sp| sp.sponsor_id.clone())
+            .unwrap_or_default();
+        (
+            subject,
+            subject_lease,
+            subject_sponsor,
+            verified_dpop,
+            effective_ttl,
+            txn,
+            claims,
+        )
     };
 
+    let binding = subject_lease.as_ref().map_or(
+        TokenBinding {
+            instance_agi_id: &subject.agi_id,
+            sponsor_id: &subject_sponsor,
+            ..TokenBinding::default()
+        },
+        TokenBinding::of_lease,
+    );
+    let subject_check = AccessTokenCheck {
+        jti: &subject.jti,
+        iat: subject.iat,
+        binding,
+    };
     if st
         .ledger
-        .is_jti_revoked(&ctx.tenant_id, &subject.jti, now_sec)
+        .is_access_token_revoked(&ctx.tenant_id, &subject_check, now_sec)
         .await?
     {
         return Err(api_denied("subject token revoked, expired, or untrusted"));
     }
     if let Some((ref verified, dpop_iat)) = verified_dpop {
         st.ledger
-            .consume_dpop(&ctx.tenant_id, verified, dpop_iat, now_sec)
+            .consume_dpop(&ctx.tenant_id, &subject.agi_id, verified, dpop_iat, now_sec)
             .await?;
     }
     let rt = st.runtime.read().await;

@@ -371,6 +371,7 @@ pub struct ServerFederationLimits {
     pub jwks_cache_secs: u32,
     pub token_use_prune_secs: u32,
     pub token_uses_per_org_per_min: u32,
+    pub token_uses_per_principal_per_min: u32,
     pub token_use_timeout_ms: u32,
 }
 

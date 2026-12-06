@@ -7,8 +7,9 @@ use grdr_model::CodedError;
 use grdr_ports::{
     OrgId, SingleCtx, TOKEN_USE_SQLITE_ACTIVE_SQL, TOKEN_USE_SQLITE_CONSUME_SQL,
     TOKEN_USE_SQLITE_PRUNE_SQL, TOKEN_USE_SQLITE_RELEASE_SQL, TOKEN_USE_SQLITE_REVOKE_SQL,
-    TenantCtx, TokenConsumeOutcome, TokenUseKind, TokenUseRepo, validate_token_use_consume,
-    validate_token_use_jti,
+    TenantCtx, TokenConsumeOutcome, TokenRevocationQuery, TokenUseKind, TokenUseRepo,
+    is_token_revoked_by_reads, validate_token_revocation_query, validate_token_revocations,
+    validate_token_use_consume, validate_token_use_jti,
 };
 
 use crate::config::CODE_PG_CODEC;
@@ -104,23 +105,12 @@ impl TokenUseRepo for PostgresRelationalStore {
         Ok(rows > 0)
     }
 
-    fn record_token_revocation(
-        &self,
-        ctx: &SingleCtx,
-        jti: &str,
-        expires_at_secs: i64,
-    ) -> Result<(), CodedError> {
-        self.record_token_revocations(ctx, &[(jti, expires_at_secs)])
-    }
-
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
-        revocations: &[(&str, i64)],
+        revocations: &[(TokenUseKind, &str, i64)],
     ) -> Result<(), CodedError> {
-        for &(jti, _) in revocations {
-            validate_token_use_jti(jti)?;
-        }
+        validate_token_revocations(revocations)?;
         if revocations.is_empty() {
             return Ok(());
         }
@@ -129,11 +119,11 @@ impl TokenUseRepo for PostgresRelationalStore {
             let org = ctx.organisation_id().as_str();
             let stmts: Vec<WireStatement> = revocations
                 .iter()
-                .map(|&(jti, expires_at_secs)| WireStatement {
+                .map(|&(kind, jti, expires_at_secs)| WireStatement {
                     sql: PostgresSqlRegistry::sql_for(PostgresStatementId::RecordTokenRevocation),
                     params: vec![
                         Some(org.to_string()),
-                        Some(TokenUseKind::RevokedJti.as_str().to_string()),
+                        Some(kind.as_str().to_string()),
                         Some(jti.to_string()),
                         Some(expires_at_secs.to_string()),
                     ],
@@ -149,10 +139,10 @@ impl TokenUseRepo for PostgresRelationalStore {
             let mut stmt = tx
                 .prepare(TOKEN_USE_SQLITE_REVOKE_SQL)
                 .map_err(pg_sql_err)?;
-            for &(jti, expires_at_secs) in revocations {
+            for &(kind, jti, expires_at_secs) in revocations {
                 stmt.execute(rusqlite::params![
                     ctx.organisation_id().as_str(),
-                    TokenUseKind::RevokedJti.as_str(),
+                    kind.as_str(),
                     jti,
                     expires_at_secs,
                 ])
@@ -161,6 +151,32 @@ impl TokenUseRepo for PostgresRelationalStore {
         }
         tx.commit().map_err(pg_sql_err)?;
         Ok(())
+    }
+
+    fn is_token_revoked(
+        &self,
+        ctx: &SingleCtx,
+        query: &TokenRevocationQuery<'_>,
+    ) -> Result<bool, CodedError> {
+        if !matches!(self.backend, StoreBackend::WireTcp) {
+            return is_token_revoked_by_reads(self, ctx, query);
+        }
+        validate_token_revocation_query(query)?;
+        let read_ctx = TenantCtx::Single(ctx.clone());
+        let mut rls = self.rls_guard_sql_for_read(&read_ctx)?;
+        rls.extend(self.token_use_timeout_guard());
+        let stmts = [WireStatement {
+            sql: PostgresSqlRegistry::sql_for(PostgresStatementId::CheckTokenRevoked),
+            params: vec![
+                Some(ctx.organisation_id().as_str().to_string()),
+                Some(query.jti.to_string()),
+                Some(query.now_secs.to_string()),
+                Some(query.target_keys.join("\x1f")),
+                Some(query.target_floor_secs.to_string()),
+            ],
+        }];
+        let res = self.execute_wire_statements(&rls, &stmts)?;
+        Ok(res.first().is_some_and(|rows| !rows.is_empty()))
     }
 
     fn is_token_use_active(

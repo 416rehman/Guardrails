@@ -10,7 +10,10 @@ mod instances_ops;
 mod issuance;
 mod ledger;
 #[cfg(test)]
+mod ledger_ha_tests;
+#[cfg(test)]
 mod ledger_race_tests;
+mod ledger_revocation;
 #[cfg(test)]
 mod ledger_tests;
 mod mcp_access;

@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
+use super::ledger_revocation::AccessTokenCheck;
 use super::oauth_token::{
     OAuthTokenRequest, OAuthTokenResponse, record_tenant_lease, token_type_for_dpop,
     verify_optional_dpop_stateless,
@@ -44,8 +45,7 @@ pub async fn handle_token_exchange(
         svc,
         ex_req,
         sponsor_id,
-        session_id,
-        device_id,
+        subject_lease,
     ) = {
         let rt = st.runtime.read().await;
         let verified_dpop = verify_optional_dpop_stateless(
@@ -63,6 +63,7 @@ pub async fn handle_token_exchange(
         if subject_claims.iss != rt.issuer_url
             || subject_claims.aud != rt.issuer_url
             || subject_claims.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
+            || subject_claims.exp.saturating_sub(subject_claims.iat) > MAX_ACCESS_TOKEN_TTL_SECS
         {
             return Err(api_denied("subject token revoked or untrusted"));
         }
@@ -85,21 +86,27 @@ pub async fn handle_token_exchange(
                     .key_ring
                     .verify_jwt(actor_jwt, Some("at+jwt"))
                     .map_err(|e| api_unauthorized(&format!("invalid actor_token: {e}")))?;
-                if actor_claims.iss != rt.issuer_url
-                    || actor_claims.aud != rt.issuer_url
-                    || actor_claims.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
-                    || actor_claims.exp <= now_sec
-                    || actor_claims.exp.saturating_sub(actor_claims.iat) > MAX_ACCESS_TOKEN_TTL_SECS
-                    || !rt.tenant(&tenant_id).is_some_and(|tenant| {
-                        tenant.leases.iter().any(|lease| {
+                let actor_lease = rt
+                    .tenant(&tenant_id)
+                    .and_then(|tenant| {
+                        tenant.leases.iter().find(|lease| {
                             lease.jti == actor_claims.jti
                                 && !lease.revoked
                                 && lease.expires_at > now_sec
                         })
                     })
+                    .cloned();
+                if actor_claims.iss != rt.issuer_url
+                    || actor_claims.aud != rt.issuer_url
+                    || actor_claims.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
+                    || actor_claims.exp <= now_sec
+                    || actor_claims.exp.saturating_sub(actor_claims.iat) > MAX_ACCESS_TOKEN_TTL_SECS
                 {
                     return Err(api_denied("actor_token revoked, expired, or untrusted"));
                 }
+                let Some(actor_lease) = actor_lease else {
+                    return Err(api_denied("actor_token revoked, expired, or untrusted"));
+                };
                 if actor_claims.cnf.as_ref().is_some_and(|cnf| {
                     !verified_dpop.as_ref().is_some_and(|(proof, _)| {
                         constant_time_eq(proof.jkt.as_bytes(), cnf.jkt.as_bytes())
@@ -109,12 +116,15 @@ pub async fn handle_token_exchange(
                         "DPoP proof matching actor cnf.jkt is required",
                     ));
                 }
-                (actor_claims.spiffe_id, Some(actor_claims.jti))
+                (
+                    actor_claims.spiffe_id,
+                    Some((actor_lease, actor_claims.iat)),
+                )
             }
             None => (subject_claims.spiffe_id.clone(), None),
         };
 
-        let (parent_ceiling, trusted_domains, sponsor_id, session_id, device_id) = {
+        let (parent_ceiling, trusted_domains, sponsor_id, subject_lease) = {
             let tenant = rt
                 .tenant(&tenant_id)
                 .ok_or_else(|| api_denied("tenant not initialized"))?;
@@ -149,8 +159,7 @@ pub async fn handle_token_exchange(
                 ceiling,
                 tenant.trusted_spiffe_domains.clone(),
                 sponsor.sponsor_id.clone(),
-                auth_lease.session_id.clone(),
-                auth_lease.device_id.clone(),
+                auth_lease.clone(),
             )
         };
 
@@ -182,20 +191,24 @@ pub async fn handle_token_exchange(
             svc,
             ex_req,
             sponsor_id,
-            session_id,
-            device_id,
+            subject_lease,
         )
     };
 
+    let subject_check = AccessTokenCheck::of_lease(&subject_lease, subject_claims.iat);
     let subject_revoked = st
         .ledger
-        .is_jti_revoked(&tenant_id, &subject_claims.jti, now_sec)
+        .is_access_token_revoked(&tenant_id, &subject_check, now_sec)
         .await?;
     // The actor lease was matched in the subject's tenant, so its revocation is recorded there.
-    if let Some(ref actor_jti) = actor_check
+    if let Some((ref actor_lease, actor_iat)) = actor_check
         && st
             .ledger
-            .is_jti_revoked(&tenant_id, actor_jti, now_sec)
+            .is_access_token_revoked(
+                &tenant_id,
+                &AccessTokenCheck::of_lease(actor_lease, actor_iat),
+                now_sec,
+            )
             .await?
     {
         return Err(api_denied("actor_token revoked, expired, or untrusted"));
@@ -207,14 +220,20 @@ pub async fn handle_token_exchange(
 
     if let Some((ref verified, dpop_iat)) = verified_dpop {
         st.ledger
-            .consume_dpop(&tenant_id, verified, dpop_iat, now_sec)
+            .consume_dpop(
+                &tenant_id,
+                &subject_claims.agi_id,
+                verified,
+                dpop_iat,
+                now_sec,
+            )
             .await?;
     }
     let dpop_jkt = ex_req.dpop_jkt;
     let ttl = new_claims.exp.saturating_sub(new_claims.iat);
     let mut rt = st.runtime.write().await;
     let mut required_leases = vec![subject_claims.jti.as_str()];
-    required_leases.extend(actor_check.as_deref());
+    required_leases.extend(actor_check.as_ref().map(|(lease, _)| lease.jti.as_str()));
     ensure_still_issuable(
         &rt,
         &IssuanceCheck {
@@ -237,8 +256,8 @@ pub async fn handle_token_exchange(
         max_leases,
         &new_claims.jti,
         &new_claims.agi_id,
-        &session_id,
-        &device_id,
+        &subject_lease.session_id,
+        &subject_lease.device_id,
         &sponsor_id,
         new_claims.exp,
         now_sec,
@@ -357,12 +376,13 @@ pub async fn handle_id_jag_grant(
     // assertion was consumed would burn an assertion the client cannot replace.
     if let Some((ref verified, dpop_iat)) = verified_dpop {
         st.ledger
-            .consume_dpop(&resolved_tenant, verified, dpop_iat, now_sec)
+            .consume_dpop(&resolved_tenant, &agi_id, verified, dpop_iat, now_sec)
             .await?;
     }
     st.ledger
         .consume_id_jag(
             &resolved_tenant,
+            &agi_id,
             &jag_claims.iss,
             &jag_claims.jti,
             jag_claims.exp,

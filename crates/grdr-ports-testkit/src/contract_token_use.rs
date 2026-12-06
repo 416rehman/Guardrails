@@ -6,8 +6,11 @@
 use std::sync::Barrier;
 
 use grdr_ports::{
-    CODE_TOKEN_USE_WINDOW, OrgId, RelationalStorePort, SingleCtx, TokenConsumeOutcome, TokenUseKind,
+    CODE_TOKEN_USE_WINDOW, OrgId, RelationalStorePort, SingleCtx, TokenConsumeOutcome,
+    TokenRevocationQuery, TokenUseKind,
 };
+
+const REVOKED: TokenUseKind = TokenUseKind::RevokedJti;
 
 pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(), String> {
     let org_a = OrgId::new("org-token-a").map_err(|e| e.to_string())?;
@@ -62,10 +65,10 @@ pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(),
     }
 
     store
-        .record_token_revocation(&ctx_a, "rev-jti-1", 1_300)
+        .record_token_revocations(&ctx_a, &[(REVOKED, "rev-jti-1", 1_300)])
         .map_err(|e| e.to_string())?;
     store
-        .record_token_revocation(&ctx_a, "rev-jti-1", 1_150)
+        .record_token_revocations(&ctx_a, &[(REVOKED, "rev-jti-1", 1_150)])
         .map_err(|e| e.to_string())?;
     if !store
         .is_token_use_active(&ctx_a, TokenUseKind::RevokedJti, "rev-jti-1", 1_250)
@@ -103,7 +106,10 @@ pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(),
     if store
         .record_token_revocations(
             &ctx_a,
-            &[("batch-ok-never-committed", 1_500), (" bad-jti", 1_500)],
+            &[
+                (REVOKED, "batch-ok-never-committed", 1_500),
+                (REVOKED, " bad-jti", 1_500),
+            ],
         )
         .is_ok()
     {
@@ -121,7 +127,13 @@ pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(),
         return Err("expected rejected batch revocation to leave no partial state".into());
     }
     store
-        .record_token_revocations(&ctx_a, &[("batch-rev-1", 1_400), ("batch-rev-2", 1_450)])
+        .record_token_revocations(
+            &ctx_a,
+            &[
+                (REVOKED, "batch-rev-1", 1_400),
+                (REVOKED, "batch-rev-2", 1_450),
+            ],
+        )
         .map_err(|e| e.to_string())?;
     if !store
         .is_token_use_active(&ctx_a, TokenUseKind::RevokedJti, "batch-rev-1", 1_350)
@@ -131,6 +143,48 @@ pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(),
             .map_err(|e| e.to_string())?
     {
         return Err("expected atomic batch revocation to persist all entries".into());
+    }
+    assert_target_revocations(store, &ctx_a, &ctx_b)
+}
+
+/// A target record revokes every token whose floor is at or below its expiry, in its own
+/// organisation only, and only revocation kinds can be recorded as revocations.
+fn assert_target_revocations(
+    store: &impl RelationalStorePort,
+    ctx_a: &SingleCtx,
+    ctx_b: &SingleCtx,
+) -> Result<(), String> {
+    if store
+        .record_token_revocations(ctx_a, &[(TokenUseKind::IdJag, "not-a-revocation", 2_000)])
+        .is_ok()
+    {
+        return Err("expected a one-time use kind to be refused as a revocation".into());
+    }
+    store
+        .record_token_revocations(ctx_a, &[(TokenUseKind::RevokedTarget, "target-1", 2_000)])
+        .map_err(|e| e.to_string())?;
+    let query = |jti, floor| TokenRevocationQuery {
+        jti,
+        now_secs: 1_000,
+        target_keys: &["unrelated", "target-1"],
+        target_floor_secs: floor,
+    };
+    let revoked = |ctx: &SingleCtx, jti, floor| {
+        store
+            .is_token_revoked(ctx, &query(jti, floor))
+            .map_err(|e| e.to_string())
+    };
+    if !revoked(ctx_a, "fresh-jti", 2_000)? {
+        return Err("expected a token at the target floor to be revoked".into());
+    }
+    if revoked(ctx_a, "fresh-jti", 2_001)? {
+        return Err("expected a token issued after the target revocation to pass".into());
+    }
+    if revoked(ctx_b, "fresh-jti", 1_500)? {
+        return Err("expected a target revocation to stay scoped per organisation".into());
+    }
+    if !revoked(ctx_a, "rev-jti-1", 2_001)? {
+        return Err("expected a revoked token id to be revoked whatever its targets".into());
     }
     Ok(())
 }

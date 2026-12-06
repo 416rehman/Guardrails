@@ -372,6 +372,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "jwks_cache_secs",
             "token_use_prune_secs",
             "token_uses_per_org_per_min",
+            "token_uses_per_principal_per_min",
             "token_use_timeout_ms",
         ],
     ),

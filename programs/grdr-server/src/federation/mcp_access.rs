@@ -4,10 +4,12 @@
 //! Validation of federation-issued access tokens presented to a protected resource such as
 //! `/mcp`: signature, issuer, expiry, audience (RFC 8707), revocation and lease.
 
+use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
 use grdr_identity::token_exchange::GrdrAccessClaims;
 use jiff::Timestamp;
 
 use super::id_jag::resolve_tenant_for_spiffe;
+use super::ledger_revocation::{AccessTokenCheck, TokenBinding};
 use super::types::FederationState;
 
 pub const ACCESS_TOKEN_TYP: &str = "at+jwt";
@@ -75,7 +77,9 @@ impl FederationState {
             if claims.exp <= now {
                 return Err(ResourceTokenError::Expired);
             }
-            if claims.iat > now.saturating_add(rt.limits.max_skew_secs) {
+            if claims.iat > now.saturating_add(rt.limits.max_skew_secs)
+                || claims.exp.saturating_sub(claims.iat) > MAX_ACCESS_TOKEN_TTL_SECS
+            {
                 return Err(ResourceTokenError::Invalid);
             }
             if !resources.contains(&claims.aud) {
@@ -96,10 +100,22 @@ impl FederationState {
                 .or_else(|| resolve_tenant_for_spiffe(&rt, &claims.spiffe_id));
             (claims, matched_lease, resolved_tenant, now)
         };
+        let binding = matched_lease.as_ref().map_or(
+            TokenBinding {
+                instance_agi_id: &claims.agi_id,
+                ..TokenBinding::default()
+            },
+            TokenBinding::of_lease,
+        );
+        let check = AccessTokenCheck {
+            jti: &claims.jti,
+            iat: claims.iat,
+            binding,
+        };
         if let Some(ref tenant_id) = resolved_tenant
             && self
                 .ledger
-                .is_jti_revoked(tenant_id, &claims.jti, now)
+                .is_access_token_revoked(tenant_id, &check, now)
                 .await
                 .map_err(|_| ResourceTokenError::Unavailable)?
         {

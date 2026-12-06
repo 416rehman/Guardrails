@@ -201,7 +201,12 @@ pub async fn patch_scim_user(
     };
     let outcome = res?;
     st.ledger
-        .revoke_jtis(&ctx.tenant_id, &outcome.revoked)
+        .revoke(
+            &ctx.tenant_id,
+            &outcome.revoked,
+            &outcome.targets,
+            now.as_second(),
+        )
         .await?;
     rt.tenants.insert(ctx.tenant_id.clone(), tenant);
     st.persist_runtime(&rt)?;
@@ -268,7 +273,12 @@ pub async fn delete_scim_user(
         now,
     )?;
     st.ledger
-        .revoke_jtis(&ctx.tenant_id, &outcome.revoked)
+        .revoke(
+            &ctx.tenant_id,
+            &outcome.revoked,
+            &outcome.targets,
+            now.as_second(),
+        )
         .await?;
     rt.tenants.insert(ctx.tenant_id.clone(), tenant);
     st.persist_runtime(&rt)?;
@@ -308,6 +318,11 @@ fn cascade_sponsor_deprovision(
         for agi in more.orphaned_agis {
             if !outcome.orphaned_agis.contains(&agi) {
                 outcome.orphaned_agis.push(agi);
+            }
+        }
+        for target in more.targets {
+            if !outcome.targets.contains(&target) {
+                outcome.targets.push(target);
             }
         }
         for (jti, exp) in more.revoked {

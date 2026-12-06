@@ -103,8 +103,9 @@ pub use tenant::{
 pub use token_use::{
     CODE_TOKEN_USE_WINDOW, TOKEN_USE_SQLITE_ACTIVE_SQL, TOKEN_USE_SQLITE_CONSUME_SQL,
     TOKEN_USE_SQLITE_PRUNE_SQL, TOKEN_USE_SQLITE_RELEASE_SQL, TOKEN_USE_SQLITE_REVOKE_SQL,
-    TokenConsumeOutcome, TokenUseKind, TokenUseRepo, validate_token_use_consume,
-    validate_token_use_jti,
+    TokenConsumeOutcome, TokenRevocationQuery, TokenUseKind, TokenUseRepo,
+    is_token_revoked_by_reads, validate_token_revocation_query, validate_token_revocations,
+    validate_token_use_consume, validate_token_use_jti,
 };
 
 use grdr_model::{

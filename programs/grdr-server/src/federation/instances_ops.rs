@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
+use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
     api_bad_request, auth_actor, push_bounded_ssf_event, require_console_scope,
     revoke_tenant_leases,
@@ -170,7 +171,18 @@ pub async fn revoke_lease(
         }
         // The shared ledger is written before local state commits: if it fails, the leases
         // stay unrevoked here and a retry revokes them again on every replica.
-        st.ledger.revoke_jtis(&ctx.tenant_id, &revoked).await?;
+        // The target is recorded whether or not this replica holds a matching lease, so a
+        // token issued by another replica is refused there too.
+        let target_kind = match req.scope {
+            ServerRevokeScope::Session => RevokedTargetKind::Session,
+            ServerRevokeScope::Instance => RevokedTargetKind::Instance,
+            ServerRevokeScope::Device => RevokedTargetKind::Device,
+            ServerRevokeScope::Principal => RevokedTargetKind::Sponsor,
+        };
+        let target = RevokedTarget::new(target_kind, &req.target_id);
+        st.ledger
+            .revoke(&ctx.tenant_id, &revoked, &[target], now_sec)
+            .await?;
         rt.tenants.insert(ctx.tenant_id.clone(), tenant);
         st.persist_runtime(&rt)?;
         revoked

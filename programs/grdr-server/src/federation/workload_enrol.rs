@@ -153,6 +153,7 @@ pub async fn enrol_workload_oidc(
     st.ledger
         .consume_workload_oidc(
             &ctx.tenant_id,
+            &oidc_claims.sub,
             &oidc_claims.iss,
             &oidc_claims.jti,
             oidc_claims.exp,

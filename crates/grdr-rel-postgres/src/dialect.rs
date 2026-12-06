@@ -42,6 +42,7 @@ pub enum PostgresStatementId {
     ConsumeTokenUse,
     RecordTokenRevocation,
     CheckTokenUseActive,
+    CheckTokenRevoked,
     ReleaseTokenUse,
     CleanupTokenUseSchedule,
     ListTokenUseOrgs,
@@ -90,6 +91,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::ConsumeTokenUse,
         PostgresStatementId::RecordTokenRevocation,
         PostgresStatementId::CheckTokenUseActive,
+        PostgresStatementId::CheckTokenRevoked,
         PostgresStatementId::ReleaseTokenUse,
         PostgresStatementId::CleanupTokenUseSchedule,
         PostgresStatementId::ListTokenUseOrgs,
@@ -319,6 +321,18 @@ impl PostgresSqlRegistry {
                  WHERE organisation_id = $1 AND kind = $2 AND jti = $3
                    AND expires_at_secs
                        > LEAST($4::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint)
+                 LIMIT 1"
+            }
+            // Target keys arrive joined by chr(31), a control character no key may hold. A
+            // target record is judged against the token's issue-time floor, not a clock.
+            PostgresStatementId::CheckTokenRevoked => {
+                "SELECT 1 FROM token_use_ledger
+                 WHERE organisation_id = $1
+                   AND ((kind = 'revoked_jti' AND jti = $2
+                         AND expires_at_secs
+                             > LEAST($3::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint))
+                     OR (kind = 'revoked_target' AND jti = ANY(string_to_array($4, chr(31)))
+                         AND expires_at_secs >= $5::bigint))
                  LIMIT 1"
             }
             PostgresStatementId::ReleaseTokenUse => {

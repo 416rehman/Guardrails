@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::federation::FederationState;
 use crate::federation::ledger::{TOKEN_USE_PRUNE_LEASE, TokenUseLedger};
+use crate::federation::ledger_revocation::{AccessTokenCheck, TokenBinding};
 use crate::federation::mcp_access::ResourceTokenError;
 use crate::federation::types::FEDERATION_STATE_FILENAME;
 use crate::routes;
@@ -60,7 +61,7 @@ pub(super) fn federation_replica(state: &AppState) -> (FederationState, axum::Ro
     (fed, app)
 }
 
-fn make_jag(
+pub(super) fn make_jag(
     idp_ring: &TokenKeyRing,
     issuer: &str,
     jti: &str,
@@ -199,7 +200,8 @@ async fn cross_replica_one_time_tokens_revocations_restart_and_pruning() {
     let (store, fed_a, app_a) = open_disk_federation(&dir);
     setup_tenant_fixtures(&app_a, &fed_a, &idp_ring, &ssf_ring).await;
 
-    // Issued before B starts, so B knows the lease only from the stored snapshot.
+    // Both replicas share one state directory here, so B loads this lease from A's snapshot.
+    // ledger_ha_tests covers replicas with their own state directories, as ha deploys them.
     let preboot_jag = make_jag(&idp_ring, &issuer, "jag-preboot", "agi_rep_1", now_sec);
     let (st_pre, pre_body) = send_json(
         &app_a,
@@ -529,27 +531,32 @@ async fn two_store_handles_on_one_database_share_token_uses_and_revocations() {
     let now = Timestamp::now().as_second();
     let exp = now.saturating_add(300);
 
-    a.consume_id_jag(org, iss, "jag-handles", exp, now)
+    a.consume_id_jag(org, "agi_a", iss, "jag-handles", exp, now)
         .await
         .expect("first use");
     let replay = b
-        .consume_id_jag(org, iss, "jag-handles", exp, now)
+        .consume_id_jag(org, "agi_a", iss, "jag-handles", exp, now)
         .await
         .expect_err("replay through the other handle");
     assert_eq!(replay.into_response().status(), StatusCode::FORBIDDEN);
 
-    a.revoke_jtis(org, &[("jti-handles".to_owned(), exp)])
+    a.revoke(org, &[("jti-handles".to_owned(), exp)], &[], now)
         .await
         .expect("revoke");
+    let check = AccessTokenCheck {
+        jti: "jti-handles",
+        iat: now,
+        binding: TokenBinding::default(),
+    };
     assert!(
-        b.is_jti_revoked(org, "jti-handles", now)
+        b.is_access_token_revoked(org, &check, now)
             .await
             .expect("read")
     );
 
     let (first, second) = tokio::join!(
-        a.consume_id_jag(org, iss, "jag-handles-race", exp, now),
-        b.consume_id_jag(org, iss, "jag-handles-race", exp, now),
+        a.consume_id_jag(org, "agi_a", iss, "jag-handles-race", exp, now),
+        b.consume_id_jag(org, "agi_a", iss, "jag-handles-race", exp, now),
     );
     assert!(
         first.is_ok() != second.is_ok(),
@@ -704,6 +711,7 @@ async fn concurrent_consume_from_async_tasks_yields_strictly_one_success() {
             fed.ledger
                 .consume_id_jag(
                     "org-default",
+                    "agi_rep_1",
                     "https://idp.example.test",
                     "direct-race-jti",
                     now_sec.saturating_add(120),
@@ -716,6 +724,7 @@ async fn concurrent_consume_from_async_tasks_yields_strictly_one_success() {
             fed.ledger
                 .consume_id_jag(
                     "org-default",
+                    "agi_rep_1",
                     "https://idp.example.test",
                     "direct-race-jti",
                     now_sec.saturating_add(120),

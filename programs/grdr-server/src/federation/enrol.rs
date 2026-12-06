@@ -314,6 +314,7 @@ pub async fn enrol_attested_hardware(
     st.ledger
         .consume_hardware_nonce(
             &ctx.tenant_id,
+            &req.device_id,
             &req.hardware_vendor,
             &payload.nonce,
             payload.exp,

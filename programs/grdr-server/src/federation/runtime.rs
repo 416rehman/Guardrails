@@ -30,6 +30,7 @@ use crate::connect_error::{
 use crate::store::AppState;
 
 use super::ledger::TokenUseLedger;
+use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::persist::{
     load_limits, load_snapshot_strict, persist_snapshot_atomic, resolve_state_dir,
 };
@@ -42,6 +43,7 @@ use super::types::{
 pub struct OrphanOutcome {
     pub orphaned_agis: Vec<String>,
     pub revoked: Vec<(String, i64)>,
+    pub targets: Vec<RevokedTarget>,
 }
 
 impl TenantFederationState {
@@ -293,9 +295,17 @@ pub fn orphan_sponsor_instances(
     let revoked = revoke_tenant_leases(tenant, now.as_second(), |lease| {
         lease.sponsor_id == sponsor_id || orphaned_agis.contains(&lease.instance_agi_id)
     })?;
+    let targets = std::iter::once(RevokedTarget::new(RevokedTargetKind::Sponsor, sponsor_id))
+        .chain(
+            orphaned_agis
+                .iter()
+                .map(|agi| RevokedTarget::new(RevokedTargetKind::Instance, agi)),
+        )
+        .collect();
     Ok(OrphanOutcome {
         orphaned_agis,
         revoked,
+        targets,
     })
 }
 
@@ -372,7 +382,7 @@ pub fn api_internal(msg: &str) -> FedError {
 pub fn api_rate_limited(msg: &str, retry_after_secs: i64) -> FedError {
     FedError(ApiError::rate_limited(
         msg,
-        "Retry after the window resets; raise server.federation.token_uses_per_org_per_min if the load is expected.",
+        "Retry after the window resets; raise server.federation.token_uses_per_principal_per_min or token_uses_per_org_per_min if the load is expected.",
         retry_after_secs,
     ))
 }

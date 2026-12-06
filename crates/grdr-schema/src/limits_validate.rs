@@ -116,6 +116,8 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         || federation.jwks_cache_secs == 0
         || federation.token_use_prune_secs == 0
         || federation.token_uses_per_org_per_min == 0
+        || federation.token_uses_per_principal_per_min == 0
+        || federation.token_uses_per_principal_per_min > federation.token_uses_per_org_per_min
         || federation.token_use_timeout_ms == 0
     {
         return Err(bound_err("server.federation", "invalid federation limits"));

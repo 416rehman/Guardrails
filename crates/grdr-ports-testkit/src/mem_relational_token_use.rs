@@ -3,8 +3,8 @@
 
 use grdr_model::CodedError;
 use grdr_ports::{
-    SingleCtx, TokenConsumeOutcome, TokenUseKind, TokenUseRepo, validate_token_use_consume,
-    validate_token_use_jti,
+    SingleCtx, TokenConsumeOutcome, TokenUseKind, TokenUseRepo, validate_token_revocations,
+    validate_token_use_consume, validate_token_use_jti,
 };
 
 use crate::mem_relational::{MemoryRelationalStore, lock_rel};
@@ -55,28 +55,17 @@ impl TokenUseRepo for MemoryRelationalStore {
         Ok(true)
     }
 
-    fn record_token_revocation(
-        &self,
-        ctx: &SingleCtx,
-        jti: &str,
-        expires_at_secs: i64,
-    ) -> Result<(), CodedError> {
-        self.record_token_revocations(ctx, &[(jti, expires_at_secs)])
-    }
-
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
-        revocations: &[(&str, i64)],
+        revocations: &[(TokenUseKind, &str, i64)],
     ) -> Result<(), CodedError> {
-        for &(jti, _) in revocations {
-            validate_token_use_jti(jti)?;
-        }
+        validate_token_revocations(revocations)?;
         let mut g = lock_rel(&self.inner)?;
-        for &(jti, expires_at_secs) in revocations {
+        for &(kind, jti, expires_at_secs) in revocations {
             let key = (
                 ctx.organisation_id().as_str().to_string(),
-                TokenUseKind::RevokedJti.as_str(),
+                kind.as_str(),
                 jti.to_string(),
             );
             let merged = g

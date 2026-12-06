@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
+use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
     api_bad_request, api_denied, auth_actor, orphan_sponsor_instances, push_bounded_ssf_event,
     require_console_scope, revoke_tenant_leases,
@@ -82,6 +83,7 @@ pub struct SsfEventIngestResponse {
 #[derive(Default)]
 struct SsfApplyOutcome {
     revoked: Vec<(String, i64)>,
+    targets: Vec<RevokedTarget>,
     orphaned_instances: Vec<String>,
     outbound_jti: Option<String>,
 }
@@ -201,7 +203,7 @@ pub async fn post_ssf_event(
     let now = Timestamp::now();
     let now_sec = now.as_second();
 
-    let (issuer_url, max_skew, max_ssf_events, set_tok) = {
+    let (issuer_url, max_ssf_events, set_tok) = {
         let mut rt = st.runtime.write().await;
         let issuer_url = rt.issuer_url.clone();
         let max_skew = rt.limits.max_skew_secs;
@@ -230,13 +232,12 @@ pub async fn post_ssf_event(
             }
             tok
         };
-        (issuer_url, max_skew, max_ssf_events, set_tok)
+        (issuer_url, max_ssf_events, set_tok)
     };
 
     let replay_exp = set_tok
         .iat
         .saturating_add(MAX_FEDERATION_TOKEN_TTL_SECS)
-        .saturating_add(max_skew)
         .max(now_sec.saturating_add(60));
     let consumed = st
         .ledger
@@ -303,7 +304,9 @@ async fn commit_ssf_events(
     let mut rt = st.runtime.write().await;
     let mut tenant = rt.tenant_mut(tenant_id).clone();
     let out = apply_ssf_events(&mut tenant, issuer_url, max_ssf_events, set_tok, now)?;
-    st.ledger.revoke_jtis(tenant_id, &out.revoked).await?;
+    st.ledger
+        .revoke(tenant_id, &out.revoked, &out.targets, now.as_second())
+        .await?;
     rt.tenants.insert(tenant_id.to_owned(), tenant);
     st.persist_runtime(&rt)?;
     Ok(out)
@@ -365,10 +368,22 @@ fn apply_single_ssf_event(
                 || lease.device_id == subject_id
         })?;
         merge_revoked(&mut out.revoked, rev);
+        out.add_targets(
+            subject_id,
+            &[
+                RevokedTargetKind::Session,
+                RevokedTargetKind::Instance,
+                RevokedTargetKind::Sponsor,
+                RevokedTargetKind::Device,
+            ],
+        );
         if uri == risc_disabled {
             let orphan_out = orphan_sponsor_instances(tenant, subject_id, now)?;
             out.orphaned_instances.extend(orphan_out.orphaned_agis);
             merge_revoked(&mut out.revoked, orphan_out.revoked);
+            for target in orphan_out.targets {
+                out.add_targets(&target.id, &[target.kind]);
+            }
         }
         out.outbound_jti = Some(emit_outbound_caep_revocation(
             tenant,
@@ -385,6 +400,10 @@ fn apply_single_ssf_event(
             lease.instance_agi_id == subject_id || lease.session_id == subject_id
         })?;
         merge_revoked(&mut out.revoked, rev);
+        out.add_targets(
+            subject_id,
+            &[RevokedTargetKind::Instance, RevokedTargetKind::Session],
+        );
         out.outbound_jti = Some(emit_outbound_caep_revocation(
             tenant,
             issuer_url,
@@ -394,6 +413,17 @@ fn apply_single_ssf_event(
         ));
     }
     Ok(())
+}
+
+impl SsfApplyOutcome {
+    fn add_targets(&mut self, id: &str, kinds: &[RevokedTargetKind]) {
+        for &kind in kinds {
+            let target = RevokedTarget::new(kind, id);
+            if !self.targets.contains(&target) {
+                self.targets.push(target);
+            }
+        }
+    }
 }
 
 fn merge_revoked(target: &mut Vec<(String, i64)>, incoming: Vec<(String, i64)>) {

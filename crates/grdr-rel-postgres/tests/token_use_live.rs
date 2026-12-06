@@ -3,21 +3,45 @@
 
 //! One-time token ledger on a live PostgreSQL database (`#598`). Each store opens its own
 //! connection pool, so two stores stand for two replicas sharing one database.
-//! Run with `--ignored` and `GRDR_TEST_POSTGRES_DSN` naming a migrated disposable database
-//! as the unprivileged `grdr_runtime` role.
+//! Run with `--ignored` and `GRDR_TEST_POSTGRES_DSN` naming a disposable database as the
+//! unprivileged `grdr_runtime` role. With `GRDR_TEST_POSTGRES_OWNER_DSN` naming the same database
+//! as its owner, the tests migrate it first; otherwise it must already be migrated.
 
-use std::sync::Barrier;
+use std::sync::{Barrier, OnceLock};
 use std::thread;
 
-use grdr_ports::{OrgId, SingleCtx, TokenConsumeOutcome, TokenUseKind, TokenUseRepo};
+use grdr_ports::{
+    OrgId, SchemaApply, SingleCtx, TokenConsumeOutcome, TokenRevocationQuery, TokenUseKind,
+    TokenUseRepo,
+};
 use grdr_rel_postgres::{PgConnectionPool, PostgresConfig, PostgresRelationalStore};
 
 const DSN_VAR: &str = "GRDR_TEST_POSTGRES_DSN";
+const OWNER_DSN_VAR: &str = "GRDR_TEST_POSTGRES_OWNER_DSN";
 const FAR_FUTURE_SECS: i64 = 4_000_000_000;
+const REVOKED: TokenUseKind = TokenUseKind::RevokedJti;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// Apply the schema once per test run through the owner role, when one is configured.
+fn migrated() -> Result<(), String> {
+    static MIGRATED: OnceLock<Result<(), String>> = OnceLock::new();
+    MIGRATED
+        .get_or_init(|| {
+            let Ok(owner_dsn) = std::env::var(OWNER_DSN_VAR) else {
+                return Ok(());
+            };
+            let config = PostgresConfig::parse_dsn(&owner_dsn).map_err(|e| e.to_string())?;
+            PostgresRelationalStore::connect(config)
+                .and_then(|owner| owner.apply_schema(SchemaApply::Additive))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .clone()
+}
+
 fn replica() -> TestResult<PostgresRelationalStore> {
+    migrated()?;
     let dsn = std::env::var(DSN_VAR)?;
     let config = PostgresConfig::parse_dsn(&dsn)?.with_token_use_statement_timeout_ms(2_000);
     let store = PostgresRelationalStore::connect(config)?;
@@ -79,12 +103,43 @@ fn a_second_replica_sees_consumes_and_revocations() {
             .unwrap(),
         TokenConsumeOutcome::AlreadyUsed
     );
-    a.record_token_revocations(&ctx, &[("jti-1", now + 300)])
+    a.record_token_revocations(&ctx, &[(REVOKED, "jti-1", now + 300)])
         .unwrap();
     assert!(
         b.is_token_use_active(&ctx, TokenUseKind::RevokedJti, "jti-1", now)
             .unwrap()
     );
+}
+
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
+fn a_target_revoked_on_one_replica_refuses_its_tokens_on_another() {
+    let (a, b) = (replica().unwrap(), replica().unwrap());
+    let (ctx, other) = (org("tok-target").unwrap(), org("tok-target-b").unwrap());
+    let now = now_secs();
+    a.record_token_revocations(
+        &ctx,
+        &[(TokenUseKind::RevokedTarget, "session-1", now + 900)],
+    )
+    .unwrap();
+    let query = |floor| TokenRevocationQuery {
+        jti: "never-revoked",
+        now_secs: now,
+        target_keys: &["device-1", "session-1"],
+        target_floor_secs: floor,
+    };
+    assert!(b.is_token_revoked(&ctx, &query(now + 900)).unwrap());
+    assert!(!b.is_token_revoked(&ctx, &query(now + 901)).unwrap());
+    assert!(!b.is_token_revoked(&other, &query(now)).unwrap());
+    let no_targets = TokenRevocationQuery {
+        jti: "jti-1",
+        now_secs: now,
+        target_keys: &[],
+        target_floor_secs: now,
+    };
+    a.record_token_revocations(&ctx, &[(REVOKED, "jti-1", now + 300)])
+        .unwrap();
+    assert!(b.is_token_revoked(&ctx, &no_targets).unwrap());
 }
 
 #[test]
@@ -95,7 +150,7 @@ fn a_replica_with_a_fast_clock_cannot_reopen_a_live_record() {
     let now = now_secs();
     a.consume_token_use(&ctx, TokenUseKind::IdJag, "skew-1", now + 300, now)
         .unwrap();
-    a.record_token_revocations(&ctx, &[("skew-rev", now + 300)])
+    a.record_token_revocations(&ctx, &[(REVOKED, "skew-rev", now + 300)])
         .unwrap();
     let fast = now + 86_400;
     assert_eq!(
@@ -121,7 +176,7 @@ fn row_level_security_keeps_organisations_apart() {
     let (ctx_a, ctx_b) = (org("tok-rls-a").unwrap(), org("tok-rls-b").unwrap());
     let now = now_secs();
     store
-        .record_token_revocations(&ctx_a, &[("rls-jti", now + 300)])
+        .record_token_revocations(&ctx_a, &[(REVOKED, "rls-jti", now + 300)])
         .unwrap();
     assert!(
         !store

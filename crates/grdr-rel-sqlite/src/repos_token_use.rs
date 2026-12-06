@@ -7,8 +7,8 @@ use grdr_model::CodedError;
 use grdr_ports::{
     SingleCtx, TOKEN_USE_SQLITE_ACTIVE_SQL, TOKEN_USE_SQLITE_CONSUME_SQL,
     TOKEN_USE_SQLITE_PRUNE_SQL, TOKEN_USE_SQLITE_RELEASE_SQL, TOKEN_USE_SQLITE_REVOKE_SQL,
-    TokenConsumeOutcome, TokenUseKind, TokenUseRepo, validate_token_use_consume,
-    validate_token_use_jti,
+    TokenConsumeOutcome, TokenUseKind, TokenUseRepo, validate_token_revocations,
+    validate_token_use_consume, validate_token_use_jti,
 };
 
 use crate::store::{SqliteRelationalStore, sql_io_err};
@@ -66,33 +66,22 @@ impl TokenUseRepo for SqliteRelationalStore {
         Ok(rows > 0)
     }
 
-    fn record_token_revocation(
-        &self,
-        ctx: &SingleCtx,
-        jti: &str,
-        expires_at_secs: i64,
-    ) -> Result<(), CodedError> {
-        self.record_token_revocations(ctx, &[(jti, expires_at_secs)])
-    }
-
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
-        revocations: &[(&str, i64)],
+        revocations: &[(TokenUseKind, &str, i64)],
     ) -> Result<(), CodedError> {
-        for &(jti, _) in revocations {
-            validate_token_use_jti(jti)?;
-        }
+        validate_token_revocations(revocations)?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(sql_io_err)?;
         {
             let mut stmt = tx
                 .prepare(TOKEN_USE_SQLITE_REVOKE_SQL)
                 .map_err(sql_io_err)?;
-            for &(jti, expires_at_secs) in revocations {
+            for &(kind, jti, expires_at_secs) in revocations {
                 stmt.execute(rusqlite::params![
                     ctx.organisation_id().as_str(),
-                    TokenUseKind::RevokedJti.as_str(),
+                    kind.as_str(),
                     jti,
                     expires_at_secs,
                 ])
