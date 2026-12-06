@@ -494,13 +494,13 @@ async fn main() -> ExitCode {
         },
         federation,
     );
-    let bootstrap_token = match browser
+    let bootstrap_notice = match browser
         .operator
         .as_deref()
-        .map(bff::Bff::bootstrap_token)
+        .map(bff::Bff::bootstrap_notice)
         .transpose()
     {
-        Ok(token) => token.flatten(),
+        Ok(notice) => notice.flatten(),
         Err(_) => {
             error!(
                 code = CODE_STARTUP_AUTH,
@@ -509,6 +509,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(operator) = &browser.operator {
+        operator.start_bootstrap_worker();
+    }
     security.bff = browser.operator;
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),
@@ -529,11 +532,8 @@ async fn main() -> ExitCode {
         demo_seed = args.demo_seed,
         "Guardrails ADR Console and isolated Operator Plane listeners ready"
     );
-    if let Some(token) = bootstrap_token {
-        eprintln!(
-            "Register the first Operator passkey with this one-time token: {}",
-            token.as_str()
-        );
+    if let Some(notice) = bootstrap_notice {
+        notice.announce();
     }
     if let Some(link) = launch_link {
         eprintln!(
