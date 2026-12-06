@@ -58,4 +58,5 @@ Read the full text in `.agents/engineering-principles.md` before designing a cha
 10. Performance, network and storage cost are part of every design: state the budget, cache with a named key, invalidation, bound and tenancy scope, batch and stream, paginate, measure.
 
 ## Verification
+- A loop that sleeps until a condition holds needs a time limit (`timeout <seconds> bash -c '...'`, or a PowerShell deadline); an unbounded one stalls the run forever when the condition never comes true. The PreToolUse gate refuses it (`.claude/hooks/wait-loop-check.mjs`); Codex runs without that gate and follows this line.
 Run `node scripts/dev/build-pool.mjs verify --cwd <wt>` before shipping: it runs only the gates for the areas you touched (`scripts/dev/verify-areas.json`, the one list of area commands), and `--plan` prints them without running. A folder's `AGENTS.md` lists only manual extras the gate does not run; run whole-workspace suites only for workspace-wide changes (CI runs the full matrix on every PR).

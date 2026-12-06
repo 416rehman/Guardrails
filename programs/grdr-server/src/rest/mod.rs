@@ -87,6 +87,10 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
         .layer(Extension(auth_state.clone()))
         .layer(middleware::from_fn_with_state(
             auth_state.app.clone(),
+            if_match_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
             idempotency_middleware,
         ))
         .layer(middleware::from_fn_with_state(

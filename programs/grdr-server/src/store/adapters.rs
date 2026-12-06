@@ -6,8 +6,8 @@ use grdr_bus_nats::NatsJetStreamBus;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo, FencingToken,
-    FindingRepo, KvSnapshotRepo, PolicyRepo, SchemaStatus, SessionSummaryRepo, SingleCtx,
-    StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
+    FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, SchemaStatus, SessionSummaryRepo,
+    SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
@@ -232,6 +232,49 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.delete_kv(ctx, namespace, key),
             Self::Postgres(p) => p.delete_kv(ctx, namespace, key),
+        }
+    }
+
+    pub(crate) fn get_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.get_operator_kv(namespace, key),
+            Self::Postgres(p) => p.get_operator_kv(namespace, key),
+        }
+    }
+
+    pub(crate) fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.put_operator_kv_if_unchanged(namespace, key, expected, value_json),
+            Self::Postgres(p) => {
+                p.put_operator_kv_if_unchanged(namespace, key, expected, value_json)
+            }
+        }
+    }
+
+    pub(crate) fn list_operator_kv(
+        &self,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.list_operator_kv(namespace),
+            Self::Postgres(p) => p.list_operator_kv(namespace),
+        }
+    }
+
+    pub(crate) fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_operator_kv(namespace, key),
+            Self::Postgres(p) => p.delete_operator_kv(namespace, key),
         }
     }
 }

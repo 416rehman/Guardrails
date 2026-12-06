@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
 use crate::hook_dialects::{HookDialectTable, HookFormatState};
 use crate::json_edit::insert_array_entries_preserving_spans;
-use crate::parse::json_value_contains_hook_command;
+use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
 pub(crate) const MAX_CONFIG_BYTES: u64 = 1_048_576;
 
@@ -114,18 +114,32 @@ pub(crate) fn compute_hook_preview(
     };
 
     if let Some(raw) = existing_raw {
-        let root: Value = serde_json::from_str(raw)
+        let mut root: Value = serde_json::from_str(raw)
             .map_err(|e| format!("invalid JSON in {}: {e}", config_path.display()))?;
-        let pending_owned = collect_pending_entries(&root, manifest, root_key, hook_command)?;
-        if pending_owned.is_empty() {
+        let plan = plan_event_entries(&root, manifest, root_key, hook_command)?;
+        let added_events: Vec<String> = plan
+            .iter()
+            .filter(|(_, state)| *state != EntryState::Current)
+            .map(|(event, _)| event.clone())
+            .collect();
+        if added_events.is_empty() {
             return Ok((MergeOutcome::AlreadyPresent, raw.to_owned(), Vec::new()));
         }
-        let added_events: Vec<String> = pending_owned.iter().map(|(k, _)| k.clone()).collect();
-        let refs: Vec<(&str, Value)> = pending_owned
+        if plan.iter().any(|(_, state)| *state == EntryState::Stale) {
+            let updated =
+                rewrite_event_entries(&mut root, manifest, root_key, hook_command, &plan)?;
+            return Ok((MergeOutcome::Added, updated, added_events));
+        }
+        let pending: Vec<(&str, Value)> = added_events
             .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
+            .map(|event| {
+                (
+                    event.as_str(),
+                    build_entry_for_manifest(manifest, hook_command, event),
+                )
+            })
             .collect();
-        let updated = insert_array_entries_preserving_spans(raw, root_key, &refs)?;
+        let updated = insert_array_entries_preserving_spans(raw, root_key, &pending)?;
         return Ok((MergeOutcome::Added, updated, added_events));
     }
 
@@ -141,12 +155,21 @@ pub(crate) fn compute_hook_preview(
     Ok((MergeOutcome::Added, format!("{serialized}\n"), added))
 }
 
-fn collect_pending_entries(
+/// How one event's array holds the Guardrails entry the installer would write now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    Current,
+    Missing,
+    /// A Guardrails entry written by another version, such as one without `--event`.
+    Stale,
+}
+
+fn plan_event_entries(
     root: &Value,
     manifest: &AgentManifest,
     root_key: &str,
     hook_command: &str,
-) -> Result<Vec<(String, Value)>, String> {
+) -> Result<Vec<(String, EntryState)>, String> {
     let root_obj = root
         .as_object()
         .ok_or_else(|| "root hook config must be a JSON object".to_string())?;
@@ -158,27 +181,115 @@ fn collect_pending_entries(
         None => None,
     };
 
-    let mut pending = Vec::new();
+    let mut plan = Vec::with_capacity(manifest.hook.events.len());
     for event_key in &manifest.hook.events {
-        if let Some(hooks) = hooks_obj
-            && let Some(val) = hooks.get(event_key.as_str())
-        {
-            let arr = val
+        let items = match hooks_obj.and_then(|hooks| hooks.get(event_key.as_str())) {
+            Some(val) => val
                 .as_array()
-                .ok_or_else(|| format!("`{root_key}.{event_key}` must be a JSON array"))?;
-            if arr
-                .iter()
-                .any(|item| json_value_contains_hook_command(item, hook_command))
-            {
-                continue;
+                .ok_or_else(|| format!("`{root_key}.{event_key}` must be a JSON array"))?
+                .as_slice(),
+            None => &[],
+        };
+        let expected = format_hook_command(manifest, hook_command, event_key);
+        let mut ours = items
+            .iter()
+            .filter(|item| json_value_contains_hook_command(item, hook_command))
+            .peekable();
+        let state = if ours.peek().is_none() {
+            EntryState::Missing
+        } else if ours.all(|item| our_commands_are(item, hook_command, &expected)) {
+            EntryState::Current
+        } else {
+            EntryState::Stale
+        };
+        plan.push((event_key.clone(), state));
+    }
+    Ok(plan)
+}
+
+const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
+
+/// Whether every command in the entry that runs `hook_command` is exactly `expected`.
+fn our_commands_are(item: &Value, hook_command: &str, expected: &str) -> bool {
+    match item {
+        Value::Object(map) => map.iter().all(|(key, val)| {
+            if COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command) {
+                val.as_str().is_some_and(|text| text.trim() == expected)
+            } else {
+                our_commands_are(val, hook_command, expected)
+            }
+        }),
+        Value::Array(items) => items
+            .iter()
+            .all(|val| our_commands_are(val, hook_command, expected)),
+        _ => true,
+    }
+}
+
+/// Points every command in the entry that runs `hook_command` at `expected`, keeping the entry's
+/// other fields and any other hooks it holds.
+fn rewrite_our_commands(item: &mut Value, hook_command: &str, expected: &str) {
+    match item {
+        Value::Object(map) => {
+            for (key, val) in map.iter_mut() {
+                if COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command) {
+                    *val = Value::String(expected.to_owned());
+                } else {
+                    rewrite_our_commands(val, hook_command, expected);
+                }
             }
         }
-        pending.push((
-            event_key.clone(),
-            build_entry_for_manifest(manifest, hook_command),
-        ));
+        Value::Array(items) => {
+            for val in items {
+                rewrite_our_commands(val, hook_command, expected);
+            }
+        }
+        _ => {}
     }
-    Ok(pending)
+}
+
+/// Rewrites stale Guardrails entries in place and adds missing ones; other entries are kept.
+fn rewrite_event_entries(
+    root: &mut Value,
+    manifest: &AgentManifest,
+    root_key: &str,
+    hook_command: &str,
+    plan: &[(String, EntryState)],
+) -> Result<String, String> {
+    let hooks_obj = root
+        .as_object_mut()
+        .ok_or_else(|| "root hook config must be a JSON object".to_string())?
+        .entry(root_key)
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| format!("`{root_key}` field must be a JSON object"))?;
+    for (event_key, state) in plan {
+        let arr = match state {
+            EntryState::Current => continue,
+            EntryState::Missing | EntryState::Stale => hooks_obj
+                .entry(event_key.as_str())
+                .or_insert_with(|| Value::Array(Vec::new()))
+                .as_array_mut()
+                .ok_or_else(|| format!("`{root_key}.{event_key}` must be a JSON array"))?,
+        };
+        if *state == EntryState::Missing {
+            arr.push(build_entry_for_manifest(manifest, hook_command, event_key));
+            continue;
+        }
+        let expected = format_hook_command(manifest, hook_command, event_key);
+        for item in arr
+            .iter_mut()
+            .filter(|item| json_value_contains_hook_command(item, hook_command))
+        {
+            rewrite_our_commands(item, hook_command, &expected);
+        }
+    }
+    let serialized = serde_json::to_string_pretty(root)
+        .map_err(|e| format!("failed serializing merged hook config: {e}"))?;
+    Ok(format!(
+        "{serialized}
+"
+    ))
 }
 
 fn merge_new_hook_entries(
@@ -207,7 +318,7 @@ fn merge_new_hook_entries(
             .get_mut(event_key.as_str())
             .and_then(Value::as_array_mut)
             .ok_or_else(|| format!("`{root_key}.{event_key}` must be a JSON array"))?;
-        arr.push(build_entry_for_manifest(manifest, hook_command));
+        arr.push(build_entry_for_manifest(manifest, hook_command, event_key));
         added.push(event_key.clone());
     }
     Ok(added)
@@ -242,15 +353,28 @@ pub(crate) fn remove_grdr_entries(
     changed
 }
 
-pub(crate) fn format_hook_command(manifest: &AgentManifest, hook_command: &str) -> String {
+/// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
+/// infer pre-action or post-action from the payload alone.
+pub(crate) fn format_hook_command(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> String {
     match manifest.hook.agent_flag {
-        AgentFlagMode::Append => format!("{hook_command} --agent {}", manifest.hook.dialect),
-        AgentFlagMode::Omit => hook_command.to_owned(),
+        AgentFlagMode::Append => format!(
+            "{hook_command} --agent {} --event {event_key}",
+            manifest.hook.dialect
+        ),
+        AgentFlagMode::Omit => format!("{hook_command} --event {event_key}"),
     }
 }
 
-pub(crate) fn build_entry_for_manifest(manifest: &AgentManifest, hook_command: &str) -> Value {
-    let command = format_hook_command(manifest, hook_command);
+pub(crate) fn build_entry_for_manifest(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> Value {
+    let command = format_hook_command(manifest, hook_command, event_key);
     match manifest.hook.entry_style {
         HookEntryStyle::CommandItem => json!({ "command": command }),
         HookEntryStyle::MatcherHooks | HookEntryStyle::TomlHook | HookEntryStyle::None => {
@@ -290,4 +414,61 @@ pub(crate) fn timeout_rounding(manifest: &AgentManifest) -> Option<HookTimeoutRo
         declared_ms: manifest.hook.timeout_ms,
         written_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOOK: &str = "/opt/grdr/grdr-hook";
+
+    fn claude() -> AgentManifest {
+        AgentCatalogue::embedded()
+            .unwrap()
+            .resolve("claude-code")
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn an_entry_without_the_event_binding_is_upgraded_in_place() {
+        let manifest = claude();
+        let installed_before = r#"{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "/opt/grdr/grdr-hook --agent claude-code", "timeout": 1 },
+          { "type": "command", "command": "other-tool check" }
+        ]
+      }
+    ],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "keep-me" }] }]
+  }
+}"#;
+        let path = Path::new("settings.json");
+        let (outcome, updated, added) =
+            compute_hook_preview(&manifest, Some(installed_before), path, HOOK).unwrap();
+        assert_eq!(outcome, MergeOutcome::Added);
+        assert_eq!(added, vec!["PreToolUse".to_owned()]);
+        let expected = format_hook_command(&manifest, HOOK, "PreToolUse");
+        assert!(expected.ends_with("--event PreToolUse"), "{expected}");
+        let root: Value = serde_json::from_str(&updated).unwrap();
+        let entry = &root["hooks"]["PreToolUse"][0];
+        assert_eq!(entry["matcher"], "Bash", "the entry is rewritten in place");
+        assert_eq!(entry["hooks"][0]["command"], expected.as_str());
+        assert_eq!(entry["hooks"][1]["command"], "other-tool check");
+        assert_eq!(root["hooks"]["Stop"][0]["hooks"][0]["command"], "keep-me");
+        assert_eq!(
+            root["hooks"]["PreToolUse"].as_array().map(Vec::len),
+            Some(1)
+        );
+
+        let (again, unchanged, none) =
+            compute_hook_preview(&manifest, Some(&updated), path, HOOK).unwrap();
+        assert_eq!(again, MergeOutcome::AlreadyPresent);
+        assert_eq!(unchanged, updated);
+        assert!(none.is_empty());
+    }
 }
