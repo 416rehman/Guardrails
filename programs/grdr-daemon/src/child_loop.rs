@@ -187,13 +187,12 @@ fn supervise_engine_slot(
 
     if let Some(engine_epoch) = missed_epoch {
         drop(slot);
-        tracing::warn!(
-            engine_epoch,
-            daemon_epoch = epoch,
-            "engine missed a policy change; sending the bundle again"
-        );
-        if let Err(err) = state.push_bundle_to_engine_slot() {
-            tracing::warn!(error = %err, "engine bundle resend failed; retrying next tick");
+        if state.resend_bundle_in_background() {
+            tracing::warn!(
+                engine_epoch,
+                daemon_epoch = epoch,
+                "engine missed a policy change; sending the bundle again"
+            );
         }
         return;
     }

@@ -79,7 +79,7 @@ pub struct SupervisedChild {
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
     awaiting_heartbeat: bool,
-    /// The policy epoch in the child's newest heartbeat reply, until supervision reads it.
+    /// The policy epoch in the child's newest heartbeat reply.
     acked_epoch: Option<u64>,
     crash_epochs_s: Vec<i64>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
@@ -325,8 +325,8 @@ impl SupervisedChild {
 
     /// The epoch the engine last reported when it runs a policy older than `epoch` and no bundle
     /// for `epoch` reached it, so the push was refused and must be sent again.
-    pub(crate) fn missed_policy_epoch(&mut self, epoch: u64) -> Option<u64> {
-        let acked = self.acked_epoch.take()?;
+    pub(crate) fn missed_policy_epoch(&self, epoch: u64) -> Option<u64> {
+        let acked = self.acked_epoch?;
         (acked < epoch && self.link.delivered_bundle_epoch() < epoch).then_some(acked)
     }
 

@@ -167,7 +167,7 @@ impl DaemonState {
             if let Ok(result) = &engine_outcome
                 && result.epoch != epoch
             {
-                tracing::warn!(
+                tracing::debug!(
                     engine_epoch = result.epoch,
                     decision_epoch = epoch,
                     daemon_epoch = guard.epoch,

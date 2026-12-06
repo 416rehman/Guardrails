@@ -6,7 +6,7 @@
 //! flight recorder (`recorder.db`), signed `audit.checkpoint`, and floor fallback evaluation.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use grdr_crypto::{KeyFileScope, load_or_create_keypair_with_scope};
@@ -44,6 +44,8 @@ pub struct DaemonState {
     /// Held from reading a bundle until the engine has it and its snapshot is saved, so bundles
     /// reach the engine in epoch order. Supervision never takes it while it holds a slot.
     pub(crate) bundle_push: Arc<Mutex<()>>,
+    /// Set while a worker sends the engine a bundle it missed, so supervision starts one at a time.
+    pub(crate) bundle_resend: Arc<AtomicBool>,
 }
 
 pub(crate) struct RuleStateBackup {
@@ -336,6 +338,7 @@ impl DaemonState {
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
             bundle_push: Arc::new(Mutex::new(())),
+            bundle_resend: Arc::new(AtomicBool::new(false)),
         })
     }
 

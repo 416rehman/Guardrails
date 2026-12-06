@@ -980,6 +980,13 @@ fn engine_pid(state: &DaemonState) -> Option<u32> {
         .map(|child| child.child.id())
 }
 
+/// Whether the engine link has not yet written a bundle for the daemon's current epoch.
+fn link_epoch_behind(state: &DaemonState) -> bool {
+    let current = state.inner.lock().expect("state").epoch;
+    crate::child_loop::live_link(&state.engine)
+        .is_some_and(|link| link.delivered_bundle_epoch() < current)
+}
+
 fn engine_link_pending(state: &DaemonState) -> u32 {
     crate::child_loop::live_link(&state.engine).map_or(0, |link| link.pending())
 }
@@ -1063,8 +1070,10 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
     while engine_link_pending(&state) == 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let refused = state.recompile_floor(None).expect_err("busy engine");
-    assert!(refused.starts_with("GRDR-DAEM-0013"), "{refused}");
+    state
+        .recompile_floor(None)
+        .expect("a committed change succeeds while the engine is busy");
+    assert!(link_epoch_behind(&state));
     let _ = engine.release.try_send(());
     assert_eq!(held.join().expect("held").expect("answered").epoch, older);
     let current = state.inner.lock().expect("state").epoch;
@@ -1076,9 +1085,17 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
     assert!(stale.starts_with("GRDR-DAEM-0004"), "{stale}");
 
     let clock = SystemClock::new();
-    supervise_children(&state, &clock, 1);
-    std::thread::sleep(Duration::from_millis(200));
-    supervise_children(&state, &clock, 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seq = 0u64;
+    while link_epoch_behind(&state) {
+        assert!(
+            Instant::now() < deadline,
+            "the missed bundle must be sent again"
+        );
+        seq = seq.saturating_add(1);
+        supervise_children(&state, &clock, seq);
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(
         engine
             .bundle_epochs
@@ -1087,12 +1104,150 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
         Some(current),
         "the missed bundle must be sent again"
     );
-    if let Err(err) = state.decide_request(&decide_request(2), None) {
-        assert!(!err.starts_with("GRDR-DAEM-0004"), "{err}");
-    }
+    let verdict = state
+        .decide_request(&decide_request(2), None)
+        .expect("the engine answers under the new policy");
+    assert!(
+        !verdict.floor_fallback,
+        "the engine, not the floor, must decide: {verdict:?}"
+    );
     assert_eq!(engine_pid(&state), Some(pid), "the engine must not restart");
 
     state.engine.lock().expect("slot").child = None;
     engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_resend_to_a_stalled_engine_never_holds_up_supervision() {
+    let (base, state) = test_state("resend-stall");
+    let older = state.inner.lock().expect("state").epoch;
+    let budget = LinkBudget {
+        frame_io: Duration::from_millis(100),
+        queue_wait: Duration::from_millis(100),
+        hang_after: Duration::from_millis(400),
+        ..budget(Duration::from_millis(100))
+    };
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: false,
+            hold_first: true,
+        },
+        Duration::from_secs(30),
+    );
+    let child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Engine, &base),
+        idle_child_process(),
+        channel,
+        budget,
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    state.engine.lock().expect("slot").child = Some(child);
+    {
+        let mut data = state.inner.lock().expect("state");
+        state
+            .prepare_engine_bundle_from_data(&mut data)
+            .expect("advance the epoch without telling the engine");
+    }
+
+    let clock = SystemClock::new();
+    supervise_children(&state, &clock, 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while link.shared.status().acked.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the engine must answer a heartbeat"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let caller = {
+        let link = link.clone();
+        std::thread::spawn(move || link.forward_to_engine(forward(older)))
+    };
+    while !matches!(link.shared.status().phase, LinkPhase::InFlight { .. }) {
+        assert!(
+            Instant::now() < deadline,
+            "the decision must reach the engine"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let started = Instant::now();
+    let mut detected_after = None;
+    for seq in 2..=30u64 {
+        let tick = Instant::now();
+        supervise_children(&state, &clock, seq);
+        assert!(
+            tick.elapsed() < Duration::from_millis(250),
+            "supervision tick {seq} waited {:?} on a bundle resend",
+            tick.elapsed()
+        );
+        if state.engine.lock().expect("slot").child.is_none() {
+            detected_after = Some(started.elapsed());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let detected = detected_after.expect("the stalled engine must be detected");
+    assert!(
+        detected < budget.hang_after + SUPERVISION_PERIOD,
+        "detected after {detected:?}"
+    );
+    let degraded = state.inner.lock().expect("state").degraded_reason.clone();
+    assert_eq!(degraded, CHILD_UNRESPONSIVE);
+
+    let _ = engine.release.try_send(());
+    let _ = caller.join().expect("caller");
+    drop(link);
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_helper_that_ends_during_a_request_reports_the_closed_pipe_and_its_exit() {
+    let (base, _state) = test_state("exit-mid-request");
+    let budget = budget(Duration::from_secs(5));
+    let (channel, engine) =
+        connect_fake_engine(EngineBehaviour::StallOnForward, Duration::from_secs(30));
+    let mut child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Engine, &base),
+        idle_child_process(),
+        channel,
+        budget,
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    let link = child.link().clone();
+    let caller = {
+        let link = link.clone();
+        std::thread::spawn(move || link.forward_to_engine(forward(1)))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while link.pending() == 0 {
+        assert!(Instant::now() < deadline, "the decision must be queued");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let started = Instant::now();
+    let _ = engine.release.try_send(());
+    engine.thread.join().expect("engine thread");
+    child.child.kill().expect("kill");
+    let status = child.child.wait().expect("wait");
+    let err = caller.join().expect("caller").expect_err("the pipe closed");
+    assert!(
+        started.elapsed() < budget.frame_io,
+        "the closed pipe must end the request"
+    );
+    assert!(
+        err.to_string().contains("engine-reply-timeout-or-eof"),
+        "{err}"
+    );
+
+    assert!(!child.heartbeat_tick(1, 0, 1, jiff::Timestamp::now()));
+    let expected = format!("engine-exited:{status}");
+    assert_eq!(child.unhealthy_reason.as_deref(), Some(expected.as_str()));
     let _ = std::fs::remove_dir_all(&base);
 }
