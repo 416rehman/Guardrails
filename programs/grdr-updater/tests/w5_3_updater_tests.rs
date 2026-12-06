@@ -26,6 +26,7 @@ use grdr_updater::compat_config::{
     verify_signed_compat_dsse,
 };
 use grdr_updater::error::UpdaterError;
+use grdr_updater::journal_key::JournalKeyStoreProbe;
 use grdr_updater::journal_signer::JournalSigner;
 use grdr_updater::slots::UpdateAuthority;
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
@@ -347,7 +348,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             project_root: None,
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -504,7 +505,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -643,7 +644,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;

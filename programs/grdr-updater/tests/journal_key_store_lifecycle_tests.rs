@@ -43,12 +43,8 @@ fn make_dir(label: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(&dir).map(|()| dir)
 }
 
-fn handle(store: &Arc<MemoryStore>) -> JournalKeyStore {
-    JournalKeyStore::new(Arc::<MemoryStore>::clone(store))
-}
-
 fn ready(store: &Arc<MemoryStore>) -> JournalKeyStoreProbe {
-    JournalKeyStoreProbe::Ready(handle(store))
+    JournalKeyStoreProbe::Ready(JournalKeyStore::new(Arc::<MemoryStore>::clone(store)))
 }
 
 fn config(
@@ -56,7 +52,7 @@ fn config(
     project_root: Option<SignedMetadata<RootMetadata>>,
 ) -> UpdaterWorkerConfig {
     UpdaterWorkerConfig {
-        journal_key_store: Some(handle(store)),
+        journal_key_store: ready(store),
         project_root,
         ..UpdaterWorkerConfig::default()
     }
@@ -124,7 +120,7 @@ fn a_p256_store_key_seals_and_verifies_every_journal() {
         InstallProfile::User,
         &root,
         JournalKeyCreation::ExistingOnly,
-        Some(&handle(&store)),
+        &ready(&store),
     )
     .unwrap();
     commit_agent_config_generation(&root, &signer, 1, b"{}").unwrap();

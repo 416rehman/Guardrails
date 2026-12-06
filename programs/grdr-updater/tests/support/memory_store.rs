@@ -58,6 +58,16 @@ pub fn not_answering() -> DeviceKeyError {
     }
 }
 
+/// The error a store gives on a host that lacks what it needs, such as a TPM device.
+#[must_use]
+pub fn precondition_unmet() -> DeviceKeyError {
+    DeviceKeyError::PreconditionUnmet {
+        backend: DeviceKeyBackendKind::WindowsCngTpm,
+        precondition: "tpm_2_0_device".into(),
+        detail: "no TPM".into(),
+    }
+}
+
 /// The error a store gives for a broken key.
 #[must_use]
 pub fn broken() -> DeviceKeyError {

@@ -8,8 +8,8 @@ use grdr_model::InstallProfile;
 use grdr_updater::cohort_fips::commit_agent_config_generation;
 use grdr_updater::error::UpdaterError;
 use grdr_updater::journal_key::{
-    JournalKeyCreation, JournalKeyLocation, load_file_signer, load_journal_signer,
-    resolve_journal_key_location,
+    JournalKeyCreation, JournalKeyLocation, JournalKeyStoreProbe, load_file_signer,
+    load_journal_signer, resolve_journal_key_location,
 };
 use grdr_updater::journal_signer::JournalSigner;
 use grdr_updater::slots::{SlotActivationManager, UpdateAuthority};
@@ -81,7 +81,7 @@ fn current_signer(root: &Path) -> TestResult<JournalSigner> {
         InstallProfile::User,
         root,
         JournalKeyCreation::ExistingOnly,
-        None,
+        &JournalKeyStoreProbe::NotOnThisHost,
     )?)
 }
 
@@ -251,7 +251,7 @@ fn canonical_verbatim_state_root_still_reaches_the_key_file() {
         InstallProfile::User,
         &canonical,
         JournalKeyCreation::FirstStart,
-        None,
+        &JournalKeyStoreProbe::NotOnThisHost,
     )
     .unwrap();
     let again = load_file_signer(&location, JournalKeyCreation::ExistingOnly).unwrap();

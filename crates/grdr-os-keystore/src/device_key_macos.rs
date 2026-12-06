@@ -19,7 +19,7 @@ const ERR_SEC_AUTH_FAILED: i32 = -25293;
 const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
 #[cfg(target_os = "macos")]
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 #[cfg(any(target_os = "macos", test))]
 const ERR_SEC_MISSING_ENTITLEMENT: i32 = -34018;
@@ -83,12 +83,12 @@ pub(crate) fn classify_sec_code(code: i32, op: &str) -> DeviceKeyError {
         ERR_SEC_MISSING_ENTITLEMENT
         | ERR_SEC_NOT_AVAILABLE
         | ERR_SEC_UNIMPLEMENTED
-        | ERR_SEC_AUTH_FAILED
-        | ERR_SEC_INTERACTION_NOT_ALLOWED => DeviceKeyError::PreconditionUnmet {
+        | ERR_SEC_AUTH_FAILED => DeviceKeyError::PreconditionUnmet {
             backend: DeviceKeyBackendKind::MacOsSecureEnclave,
             precondition: "signed_binary_and_keychain_entitlement_with_secure_enclave".into(),
             detail: format!("{op} unavailable without entitlement/enclave (OSStatus {code})"),
         },
+        // A locked keychain (interaction not allowed) is retried: the enclave is still there.
         _ => DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::MacOsSecureEnclave,
             detail: format!("{op} failed (OSStatus {code})"),
@@ -427,7 +427,7 @@ mod tests {
         ));
         assert!(matches!(
             classify_sec_code(ERR_SEC_INTERACTION_NOT_ALLOWED, "SecKeyCreateRandomKey"),
-            DeviceKeyError::PreconditionUnmet { .. }
+            DeviceKeyError::Unavailable { .. }
         ));
         assert!(matches!(
             classify_sec_code(-50, "SecItemCopyMatching"),

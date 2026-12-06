@@ -7,7 +7,7 @@
 //! drops the lock when the process exits, however it exits.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::UpdaterError;
 
@@ -17,6 +17,7 @@ const LOCK_FILE: &str = "updater.lock";
 #[derive(Debug)]
 pub struct StateLock {
     _file: File,
+    path: PathBuf,
 }
 
 impl StateLock {
@@ -33,7 +34,7 @@ impl StateLock {
                 detail: format!("open updater state lock: {e}"),
             })?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => Ok(Self { _file: file, path }),
             Err(TryLockError::WouldBlock) => Err(UpdaterError::StateInUse {
                 detail: "stop the Guardrails service and try again".to_string(),
             }),
@@ -41,5 +42,12 @@ impl StateLock {
                 detail: format!("lock updater state: {e}"),
             }),
         }
+    }
+
+    /// Delete the lock file while still holding it, for uninstall.
+    pub fn remove(self) -> Result<(), UpdaterError> {
+        std::fs::remove_file(&self.path).map_err(|e| UpdaterError::Io {
+            detail: format!("remove updater state lock: {e}"),
+        })
     }
 }

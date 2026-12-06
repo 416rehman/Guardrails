@@ -25,7 +25,7 @@ use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::ensure_safe_dir;
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, boot_mono_ms};
-use crate::journal_key::{JournalKeyCreation, JournalKeyStore, load_journal_signer};
+use crate::journal_key::{JournalKeyCreation, JournalKeyStoreProbe, load_journal_signer};
 use crate::journal_signer::JournalSigner;
 use crate::p7_delta::enforce_p7_json_purity;
 use crate::signed_state::{SLOT_JOURNAL_FILE, present_journals, slot_binary_exists};
@@ -46,8 +46,8 @@ pub struct UpdaterWorkerConfig {
     pub project_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_id: Option<String>,
-    /// The hardware store for the journal key; `None` keeps it in the owner-only key file.
-    pub journal_key_store: Option<JournalKeyStore>,
+    /// What the host's hardware store for the journal key answered.
+    pub journal_key_store: JournalKeyStoreProbe,
 }
 
 enum WorkerVerifierState {
@@ -77,7 +77,7 @@ impl Default for UpdaterWorkerConfig {
             project_root: None,
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         }
     }
 }
@@ -105,7 +105,7 @@ impl UpdaterWorkerState {
             config.install_profile,
             &state_root,
             JournalKeyCreation::FirstStart,
-            config.journal_key_store.as_ref(),
+            &config.journal_key_store,
         )?;
         let custody = signer.custody_tier();
         tracing::info!(

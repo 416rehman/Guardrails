@@ -12,13 +12,13 @@ use grdr_model::InstallProfile;
 use grdr_os_keystore::device_keystore::KeyCustodyTier;
 use grdr_updater::error::UpdaterError;
 use grdr_updater::journal_key::{
-    JournalKeyCreation, JournalKeyStore, load_file_signer, load_journal_signer,
-    resolve_journal_key_location,
+    JournalKeyCreation, JournalKeyStore, JournalKeyStoreProbe, load_file_signer,
+    load_journal_signer, resolve_journal_key_location,
 };
 use grdr_updater::slots::{SlotActivationManager, UpdateAuthority};
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
 use grdr_wire::messages::UpdaterCommandFrame;
-use support::memory_store::{MemoryStore, Op, broken, not_answering};
+use support::memory_store::{MemoryStore, Op, broken, not_answering, precondition_unmet};
 
 const SLOT_JOURNAL: &str = "slots.journal.json";
 const SLOT_A: &str = "slot_a.bin";
@@ -50,13 +50,13 @@ fn key_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn handle(store: &Arc<MemoryStore>) -> JournalKeyStore {
-    JournalKeyStore::new(Arc::<MemoryStore>::clone(store))
+fn ready(store: &Arc<MemoryStore>) -> JournalKeyStoreProbe {
+    JournalKeyStoreProbe::Ready(JournalKeyStore::new(Arc::<MemoryStore>::clone(store)))
 }
 
 fn with_store(store: &Arc<MemoryStore>) -> UpdaterWorkerConfig {
     UpdaterWorkerConfig {
-        journal_key_store: Some(handle(store)),
+        journal_key_store: ready(store),
         ..UpdaterWorkerConfig::default()
     }
 }
@@ -125,7 +125,7 @@ fn two_concurrent_first_starts_end_with_one_key() {
     let starts: Vec<_> = (0..2)
         .map(|_| {
             let root = root.clone();
-            let store = handle(&store);
+            let store = ready(&store);
             let gate = Arc::clone(&gate);
             std::thread::spawn(move || {
                 gate.wait();
@@ -133,7 +133,7 @@ fn two_concurrent_first_starts_end_with_one_key() {
                     InstallProfile::User,
                     &root,
                     JournalKeyCreation::FirstStart,
-                    Some(&store),
+                    &store,
                 )
                 .map(|signer| signer.key_id().to_owned())
             })
@@ -252,7 +252,7 @@ fn a_stray_key_file_before_any_journal_gives_way_to_the_store_key() {
         InstallProfile::User,
         &root,
         JournalKeyCreation::FirstStart,
-        Some(&handle(&store)),
+        &ready(&store),
     )
     .unwrap();
     load_file_signer(&location, JournalKeyCreation::FirstStart).unwrap();
@@ -265,7 +265,7 @@ fn a_stray_key_file_before_any_journal_gives_way_to_the_store_key() {
         InstallProfile::User,
         &root,
         JournalKeyCreation::ExistingOnly,
-        Some(&handle(&store)),
+        &ready(&store),
     )
     .unwrap();
     assert_eq!(reloaded.key_id(), store_key.key_id());
@@ -307,16 +307,32 @@ fn a_broken_store_on_create_stops_the_first_start() {
 }
 
 #[test]
-fn a_store_that_does_not_answer_on_first_start_leaves_the_key_in_the_file() {
+fn a_store_that_does_not_answer_on_first_start_is_retried_not_replaced() {
     let root = make_dir("load-unavailable-first").unwrap();
     let store = Arc::new(MemoryStore::default());
     store.fail(Op::Load, Some(not_answering()));
+    assert_code(open(&root, with_store(&store)), "GRDR-UPDATER-0017");
+    assert!(key_files(&root).unwrap().is_empty());
+
+    store.fail(Op::Load, None);
+    let worker = open(&root, with_store(&store)).unwrap();
+    assert_eq!(worker.journal_key_custody(), KeyCustodyTier::HardwareTpm);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_store_the_host_cannot_use_on_load_leaves_the_key_in_the_file() {
+    let root = make_dir("load-precondition").unwrap();
+    let store = Arc::new(MemoryStore::default());
+    store.fail(Op::Load, Some(precondition_unmet()));
     let worker = open(&root, with_store(&store)).unwrap();
     assert_eq!(
         worker.journal_key_custody(),
         KeyCustodyTier::SoftwareFallback
     );
+    drop(worker);
     assert_eq!(store.len(), 0);
+    drop(open(&root, with_store(&store)).unwrap());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -356,7 +372,7 @@ fn store_signatures_are_checked_before_use() {
         InstallProfile::User,
         &root,
         JournalKeyCreation::ExistingOnly,
-        Some(&handle(&store)),
+        &ready(&store),
     )
     .unwrap();
     let good = signer.sign_bytes("grdr.test.v1", b"payload").unwrap();
@@ -383,7 +399,7 @@ fn a_command_that_needs_an_existing_key_says_so_without_journals() {
         InstallProfile::User,
         &root,
         JournalKeyCreation::ExistingOnly,
-        None,
+        &JournalKeyStoreProbe::NotOnThisHost,
     )
     .err()
     .unwrap();

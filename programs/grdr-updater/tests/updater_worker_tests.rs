@@ -6,12 +6,16 @@ use std::process::{Child, Command, Stdio};
 
 use grdr_crypto::SigningKeypair;
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
+use grdr_model::InstallProfile;
 use grdr_model::api::TrustedKeyInfo;
 use grdr_os_clock::ManualClock;
 use grdr_update::{
     DsseTargetStatement, PackKind, RootKeyRole, RootMetadata, SnapshotMetadata, SnapshotTargetRef,
     TargetDescriptor, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateSlot,
     canonical_sha256, sign_dsse_envelope, sign_metadata,
+};
+use grdr_updater::journal_key::{
+    JournalKeyStoreProbe, platform_journal_key_store, remove_journal_key,
 };
 use grdr_updater::slots::UpdateAuthority;
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
@@ -27,6 +31,18 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// Deletes the state and any journal key the worker put in the host's store, however the test
+/// ends, so a failed run leaves no hardware key behind.
+struct StateGuard(std::path::PathBuf);
+
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        let probe = platform_journal_key_store(&self.0);
+        let _ = remove_journal_key(InstallProfile::User, &self.0, &probe);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -75,6 +91,7 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
     let root = unique_test_dir("grdr-updater-it");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;
+    let _state = StateGuard(root.clone());
 
     let cand_bin = root.join("candidate-slot-b.bin");
     std::fs::write(&cand_bin, b"untrusted-candidate")?;
@@ -284,7 +301,6 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
     if !removed.success() || root.join("slots.journal.json").exists() {
         return Err("remove-journal-key must delete the journals and the key".into());
     }
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -371,7 +387,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -595,7 +611,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -1071,7 +1087,7 @@ fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
             project_root: Some(v1),
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )
@@ -1180,7 +1196,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
                 project_root: Some(v1_short.clone()),
                 deployment_root: None,
                 deployment_id: None,
-                journal_key_store: None,
+                journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
             },
             &c0,
         )
@@ -1195,7 +1211,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &c_later,
     )
@@ -1295,7 +1311,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
-            journal_key_store: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &c_later,
     )
@@ -1312,7 +1328,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
                 project_root: Some(v1_short),
                 deployment_root: None,
                 deployment_id: None,
-                journal_key_store: None,
+                journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
             },
             &c_later,
         )

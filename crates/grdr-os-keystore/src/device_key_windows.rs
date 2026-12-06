@@ -41,6 +41,13 @@ const HR_NTE_PERM: i32 = 0x8009_0010_u32 as i32;
 pub(crate) const HR_NTE_NOT_SUPPORTED: i32 = 0x8009_0029_u32 as i32;
 pub(crate) const HR_NTE_DEVICE_NOT_READY: i32 = 0x8009_0030_u32 as i32;
 pub(crate) const HR_NOT_SUPPORTED: i32 = 0x8007_0032_u32 as i32;
+/// `TBS_E_TPM_NOT_FOUND`, `TBS_E_SERVICE_DISABLED` and `NTE_DEVICE_NOT_FOUND`: the host has no
+/// TPM the platform provider can use, which no retry changes.
+const HR_TPM_ABSENT: [i32; 3] = [
+    0x8028_400F_u32 as i32,
+    0x8028_4010_u32 as i32,
+    0x8009_0035_u32 as i32,
+];
 
 // Serialize intra-process CNG Platform Crypto Provider calls to avoid TPM handle contention.
 static PCP_LOCK: Mutex<()> = Mutex::new(());
@@ -392,6 +399,9 @@ pub(crate) fn map_hresult(hr: i32, scope: KeyFileScope, op: &str) -> DeviceKeyEr
             detail: format!("{op} returned access denied (0x{raw:08x})"),
         };
     }
+    if let Some(absent) = tpm_absent(hr, op) {
+        return absent;
+    }
     let facility = raw & HRESULT_ERROR_MASK;
     if facility == TPM_FACILITY_MASK
         || facility == TBS_FACILITY_MASK
@@ -407,6 +417,17 @@ pub(crate) fn map_hresult(hr: i32, scope: KeyFileScope, op: &str) -> DeviceKeyEr
     DeviceKeyError::StoreFailed {
         detail: format!("{op} failed with HRESULT 0x{raw:08x}"),
     }
+}
+
+/// The precondition error for a host without a usable TPM, or `None` for any other result.
+pub(crate) fn tpm_absent(hr: i32, op: &str) -> Option<DeviceKeyError> {
+    HR_TPM_ABSENT
+        .contains(&hr)
+        .then(|| DeviceKeyError::PreconditionUnmet {
+            backend: DeviceKeyBackendKind::WindowsCngTpm,
+            precondition: "tpm_2_0_device".into(),
+            detail: format!("{op} found no TPM (HRESULT 0x{:08x})", hr as u32),
+        })
 }
 
 #[cfg(test)]
@@ -435,6 +456,13 @@ mod tests {
 
         let precond = map_hresult(HR_ACCESS_DENIED, KeyFileScope::Protected, "NCryptOpenKey");
         assert!(matches!(precond, DeviceKeyError::PreconditionUnmet { .. }));
+
+        for absent in HR_TPM_ABSENT {
+            assert!(matches!(
+                map_hresult(absent, KeyFileScope::User, "NCryptOpenKey"),
+                DeviceKeyError::PreconditionUnmet { .. }
+            ));
+        }
 
         // Verify NCryptSetProperty / NCryptGetProperty Security Descr flags do not set NCRYPT_PERSIST_FLAG (0x8000_0000).
         let sd_flags = protected_security_descr_flags();

@@ -48,14 +48,19 @@ pub struct JournalKeyLocation {
 #[derive(Clone)]
 pub struct JournalKeyStore(Arc<dyn DeviceKeyStore>);
 
-/// What the host's hardware store answered when the updater looked for it.
+/// What the host's hardware store answered when the updater looked for it. Reasons are free of
+/// local paths.
 #[derive(Clone, Debug)]
 pub enum JournalKeyStoreProbe {
     /// The store answered and keeps keys non-exportable.
     Ready(JournalKeyStore),
     /// This operating system has no hardware key store.
     NotOnThisHost,
-    /// The OS has a hardware store, but it did not answer; the reason is free of local paths.
+    /// The host lacks what its store needs (a TPM device, an entitlement, a privilege), so the
+    /// journal key lives in the key file.
+    Unusable { reason: String },
+    /// The store is there but did not answer this time. It may hold the journal key, so the key
+    /// file is never used in its place.
     NotAnswering { reason: String },
 }
 
@@ -112,12 +117,34 @@ impl std::fmt::Debug for JournalKeyStore {
 }
 
 impl JournalKeyStoreProbe {
-    /// The store to use, when it answered.
+    /// Sort a failed probe into a host that cannot use its store and a store that did not answer.
     #[must_use]
-    pub fn store(&self) -> Option<&JournalKeyStore> {
+    pub fn from_store_error(error: &DeviceKeyError) -> Self {
+        let reason = store_reason(error);
+        match error {
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::SoftwareFile,
+                ..
+            } => Self::NotOnThisHost,
+            DeviceKeyError::PreconditionUnmet { .. } => Self::Unusable { reason },
+            DeviceKeyError::Unavailable { .. } | DeviceKeyError::StoreFailed { .. } => {
+                Self::NotAnswering { reason }
+            }
+        }
+    }
+
+    /// The store to use, `None` for the key file, or `GRDR-UPDATER-0017` when it did not answer.
+    fn usable_store(&self) -> Result<Option<&JournalKeyStore>, UpdaterError> {
         match self {
-            Self::Ready(store) => Some(store),
-            Self::NotOnThisHost | Self::NotAnswering { .. } => None,
+            Self::Ready(store) => Ok(Some(store)),
+            Self::NotOnThisHost => Ok(None),
+            Self::Unusable { reason } => {
+                tracing::info!(%reason, "the hardware store is unusable here; using the key file");
+                Ok(None)
+            }
+            Self::NotAnswering { reason } => Err(UpdaterError::JournalKeyStoreUnavailable {
+                detail: format!("open the journal key store: {reason}"),
+            }),
         }
     }
 }
@@ -127,13 +154,7 @@ impl JournalKeyStoreProbe {
 pub fn platform_journal_key_store(state_root: &Path) -> JournalKeyStoreProbe {
     match usable_hardware_store(&keys_dir(state_root)) {
         Ok(store) => JournalKeyStoreProbe::Ready(JournalKeyStore(Arc::from(store))),
-        Err(DeviceKeyError::Unavailable {
-            backend: DeviceKeyBackendKind::SoftwareFile,
-            ..
-        }) => JournalKeyStoreProbe::NotOnThisHost,
-        Err(error) => JournalKeyStoreProbe::NotAnswering {
-            reason: store_reason(&error),
-        },
+        Err(error) => JournalKeyStoreProbe::from_store_error(&error),
     }
 }
 
@@ -141,13 +162,15 @@ pub fn platform_journal_key_store(state_root: &Path) -> JournalKeyStoreProbe {
 ///
 /// A store key wins over a key file, and a key file beside it is refused once journals exist.
 /// Without a store key an existing key file keeps signing. A new key goes into the store when
-/// it can create one, else into the key file.
+/// it can create one, else into the key file. A store that did not answer is retried, never
+/// replaced by the key file.
 pub fn load_journal_signer(
     profile: InstallProfile,
     state_root: &Path,
     creation: JournalKeyCreation,
-    store: Option<&JournalKeyStore>,
+    probe: &JournalKeyStoreProbe,
 ) -> Result<JournalSigner, UpdaterError> {
+    let store = probe.usable_store()?;
     let location = resolve_journal_key_location(profile, state_root);
     let first_start =
         creation == JournalKeyCreation::FirstStart && present_journals(state_root)?.is_empty();
@@ -173,15 +196,21 @@ pub fn load_journal_signer(
 ///
 /// Refuses while an updater holds the state. Journals and slot binaries go first and the key
 /// last, so an interrupted removal never leaves journals behind without the key that sealed them.
+/// The whole `keys` folder goes with the key, so a Linux TPM sealed blob is destroyed even when
+/// the TPM did not answer, and the lock file goes last.
 pub fn remove_journal_key(
     profile: InstallProfile,
     state_root: &Path,
     probe: &JournalKeyStoreProbe,
 ) -> Result<JournalKeyRemoval, UpdaterError> {
     let root = plain_path(state_root);
-    let _lock = StateLock::acquire(&root)?;
-    let journals = present_journals(&root)?;
-    remove_signed_state(&root, &journals)?;
+    let lock = if path_exists_nofollow(&root)? {
+        let lock = StateLock::acquire(&root)?;
+        remove_signed_state(&root, &present_journals(&root)?)?;
+        Some(lock)
+    } else {
+        None
+    };
     let location = resolve_journal_key_location(profile, state_root);
     let removal = match probe {
         JournalKeyStoreProbe::Ready(store) => {
@@ -192,12 +221,17 @@ pub fn remove_journal_key(
             JournalKeyRemoval::Complete
         }
         JournalKeyStoreProbe::NotOnThisHost => JournalKeyRemoval::Complete,
-        JournalKeyStoreProbe::NotAnswering { reason } => JournalKeyRemoval::StoreNotChecked {
+        JournalKeyStoreProbe::Unusable { reason }
+        | JournalKeyStoreProbe::NotAnswering { reason } => JournalKeyRemoval::StoreNotChecked {
             reason: reason.clone(),
         },
     };
     delete_private_key_file(&location.path)
         .map_err(|e| custody_error(format!("remove journal key file: {e}")))?;
+    remove_keys_dir(&keys_dir(state_root))?;
+    if let Some(lock) = lock {
+        lock.remove()?;
+    }
     Ok(removal)
 }
 
@@ -229,8 +263,8 @@ pub fn load_file_signer(
 
 /// The journal key that already exists, and the store a new key may go into; never creates one.
 ///
-/// On a first start a store that does not answer is passed over for the key file. Once journals
-/// exist it is a retryable failure, because the key that sealed them may be in it.
+/// A store the host cannot use is passed over for the key file. A store that does not answer is
+/// a retryable failure even on a first start, since an earlier start may have left a key in it.
 fn find_journal_signer<'s>(
     location: &JournalKeyLocation,
     store: Option<&'s JournalKeyStore>,
@@ -254,10 +288,10 @@ fn find_journal_signer<'s>(
             Ok((Some(signer), Some(store)))
         }
         Ok(None) => Ok((read_key_file(location)?.map(Into::into), Some(store))),
-        Err(error) if first_start && not_answering(&error) => {
+        Err(error @ DeviceKeyError::PreconditionUnmet { .. }) => {
             tracing::info!(
                 reason = %store_reason(&error),
-                "the hardware store did not answer on first start; using the key file"
+                "the hardware store is unusable here; using the key file"
             );
             Ok((read_key_file(location)?.map(Into::into), None))
         }
@@ -320,6 +354,15 @@ pub(crate) fn read_key_file(
 ) -> Result<Option<SigningKeypair>, UpdaterError> {
     read_existing_keypair_with_scope(&location.path, location.scope)
         .map_err(|e| custody_error(format!("verify journal key file: {e}")))
+}
+
+fn remove_keys_dir(dir: &Path) -> Result<(), UpdaterError> {
+    match std::fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(custody_error(format!("remove journal key folder: {error}")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whether the store failed to answer rather than reporting a broken key.

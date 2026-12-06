@@ -23,7 +23,7 @@ use windows_sys::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRI
 use crate::device_key_windows::{
     HR_NOT_SUPPORTED, HR_NTE_EXISTS, HR_NTE_NOT_SUPPORTED, classify_security_descr_set_result,
     encode_wide_nul, key_flags, map_hresult, persisted_key_name, protected_security_descr_flags,
-    protected_security_descr_query_flags, verify_non_exportable,
+    protected_security_descr_query_flags, tpm_absent, verify_non_exportable,
 };
 use crate::device_keystore::{DeviceKeyBackendKind, DeviceKeyError};
 
@@ -71,6 +71,9 @@ pub(crate) fn open_platform_provider() -> Result<NCryptGuard, DeviceKeyError> {
     )]
     // SAFETY: prov receives provider handle; MS_PLATFORM_CRYPTO_PROVIDER is a static constant.
     let hr = unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) };
+    if let Some(absent) = tpm_absent(hr, "NCryptOpenStorageProvider") {
+        return Err(absent);
+    }
     if hr != 0 || prov == 0 {
         return Err(DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::WindowsCngTpm,
