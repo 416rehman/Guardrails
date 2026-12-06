@@ -157,6 +157,20 @@ pub struct GitopsBinding {
     pub edit_anyway_approvers: Vec<String>,
 }
 
+/// Redacted lock status exposed to Console tenants (`D-70`): omits operator identities, keys, and repo details.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleGitopsStatus {
+    pub version: u64,
+    pub source: GitopsSourceKind,
+    pub drift_status: DriftStatus,
+    pub expected_effective_hash: String,
+    pub actual_effective_hash: String,
+    pub bundle_version: u64,
+    pub last_reconciled_at: Option<String>,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitopsBundle {
@@ -290,4 +304,19 @@ pub struct AttestRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileBundleRequest {
     pub bundle: GitopsBundle,
+}
+
+impl ConsoleGitopsStatus {
+    pub fn from_binding(binding: &GitopsBinding) -> Self {
+        Self {
+            version: binding.version,
+            source: binding.source,
+            drift_status: binding.drift_status,
+            expected_effective_hash: binding.expected_effective_hash.clone(),
+            actual_effective_hash: binding.actual_effective_hash.clone(),
+            bundle_version: binding.bundle_version,
+            last_reconciled_at: binding.last_reconciled_at.clone(),
+            updated_at: binding.updated_at.clone(),
+        }
+    }
 }

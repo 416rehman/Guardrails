@@ -1342,18 +1342,18 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     std::fs::create_dir_all(&contract_dir).unwrap();
     let db_path = contract_dir.join("relational.sqlite3");
     const NEXT_EXPAND: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 5,
-        name: "0005_expand_future",
+        version: 6,
+        name: "0006_expand_future",
         phase: grdr_ports::MigrationPhase::Expand,
         release: "0.2.0",
         requires: 0,
     };
     const NEXT_CONTRACT: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 6,
-        name: "0006_contract_future",
+        version: 7,
+        name: "0007_contract_future",
         phase: grdr_ports::MigrationPhase::Contract,
         release: "0.3.0",
-        requires: 5,
+        requires: 6,
     };
     let mut future = grdr_rel_sqlite::SQLITE_MIGRATIONS.to_vec();
     future.push(grdr_ports::DialectMigration {

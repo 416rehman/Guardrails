@@ -69,7 +69,7 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
     })
     .unwrap();
     assert_eq!(applied.applied_now.len(), RELATIONAL_SCHEMA_STEPS.len());
-    assert_eq!(applied.status.database_version, 4);
+    assert_eq!(applied.status.database_version, 5);
 
     let again = migrate_schema(&SchemaMigrateOptions {
         postgres_dsn: None,
