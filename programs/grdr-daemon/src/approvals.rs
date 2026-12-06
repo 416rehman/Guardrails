@@ -9,15 +9,14 @@ use grdr_model::{
 };
 use grdr_store_local::StoredLocalApproval;
 use grdr_wire::approval_frames::{
-    APPROVAL_BINDING_CODE_LENGTH, QueuedApprovalProof, is_local_approval_id, is_retry_token,
+    APPROVAL_BINDING_CODE_LENGTH, QueuedApprovalProof, is_retry_token,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
-    AnswerApprovalFrame, ApprovalAnswer, DecideRequestFrame, GetApprovalFrame, LocalCommandKind,
-    LocalRequestFrame, LocalResponseFrame, WireActionClass, decision_target,
+    ApprovalAnswer, DecideRequestFrame, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
+    WireActionClass, decision_target,
 };
 use jiff::{SignedDuration, Timestamp};
-use prost::Message;
 
 use crate::approval_ops::{
     MAX_APPROVAL_BYTES, approval_action_digest as action_digest, device_max_grade,
@@ -29,8 +28,9 @@ use crate::approval_streaks::{
 };
 use crate::decision::ApprovalRequirement;
 use crate::grant_ops::{insert_queued_grant, policy_rules};
-use crate::local_dispatch::{local_err, local_ok};
+use crate::local_dispatch::{local_err_for_message, local_ok};
 use crate::p8_scrub::scrub_p8_text;
+use crate::queued_proofs::{ParsedApprovalCommand, parse_command};
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, DecisionOrigin};
 
@@ -395,99 +395,75 @@ pub(crate) fn dispatch(
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     let result = (|| -> Result<Vec<u8>, String> {
+        let parsed = parse_command(kind, frame)?;
+        let order =
+            matches!(parsed, ParsedApprovalCommand::Answer { .. }).then(|| state.bundle_order());
+        let now = now_wall_checked()?;
         let mut data = state
             .inner
             .lock()
             .map_err(|_| "Local approval state is unavailable.")?;
-        let now = now_wall_checked()?;
         refresh_expired(&mut data, now)?;
-        if !frame.argument.is_empty() || frame.limit != 0 {
-            return Err("Approval commands take a request id and decision only.".to_owned());
-        }
-        if kind == LocalCommandKind::ListApprovals {
-            if !frame.payload.is_empty() {
-                return Err("Listing approvals takes no payload.".to_owned());
+        match parsed {
+            ParsedApprovalCommand::List => {
+                let waiting: Vec<_> = data
+                    .approvals
+                    .iter()
+                    .filter(|entry| {
+                        same_owner(entry, caller) && pending(&entry.approval.request.state)
+                    })
+                    .map(|entry| visible_approval(&data, entry))
+                    .collect();
+                serde_json::to_vec(&waiting).map_err(|e| e.to_string())
             }
-            let waiting: Vec<_> = data
-                .approvals
-                .iter()
-                .filter(|entry| same_owner(entry, caller) && pending(&entry.approval.request.state))
-                .map(|entry| visible_approval(&data, entry))
-                .collect();
-            return serde_json::to_vec(&waiting).map_err(|e| e.to_string());
-        }
-        let (id, decision, proof) = if matches!(
-            kind,
-            LocalCommandKind::GetApproval | LocalCommandKind::PrepareQueuedApproval
-        ) {
-            (
-                GetApprovalFrame::decode(frame.payload.as_slice())
-                    .map_err(|_| "Invalid approval lookup.")?
-                    .request_id,
-                None,
-                None,
-            )
-        } else {
-            let decision = AnswerApprovalFrame::decode(frame.payload.as_slice())
-                .map_err(|_| "Invalid approval answer.")?;
-            // Re-encoding exposes fields Prost silently discarded.
-            if decision.encode_to_vec() != frame.payload {
-                return Err("Approval answers take a request id and decision only.".to_owned());
+            ParsedApprovalCommand::Lookup { id, prepare } => {
+                let entry = data
+                    .approvals
+                    .iter()
+                    .find(|entry| entry.approval.request.id == id && same_owner(entry, caller))
+                    .ok_or("Approval request not found.")?;
+                if prepare {
+                    let entry = entry.clone();
+                    crate::queued_proofs::prepare(&mut data, &entry, caller, now)
+                } else {
+                    serde_json::to_vec(&visible_approval(&data, entry)).map_err(|e| e.to_string())
+                }
             }
-            let proof = if decision.proof.is_empty() {
-                None
-            } else if decision.proof.len() <= crate::approval_ops::MAX_APPROVAL_BYTES {
-                Some(
-                    serde_json::from_slice(&decision.proof)
-                        .map_err(|_| "Invalid approval proof.")?,
-                )
-            } else {
-                return Err("Invalid approval proof.".to_owned());
-            };
-            (
-                decision.request_id,
-                Some(
-                    ApprovalAnswer::try_from(decision.answer)
-                        .map_err(|_| "Invalid approval decision.")?,
-                ),
+            ParsedApprovalCommand::Answer {
+                id,
+                decision,
                 proof,
-            )
-        };
-        if !is_local_approval_id(&id) {
-            return Err("Approval request not found.".to_owned());
+            } => {
+                let (index, entry) = data
+                    .approvals
+                    .iter()
+                    .enumerate()
+                    .find(|(_, entry)| entry.approval.request.id == id && same_owner(entry, caller))
+                    .ok_or("Approval request not found.")?;
+                if proof.is_some() && decision != ApprovalAnswer::ApproveOnce {
+                    return Err("A proof is only accepted for an approval.".to_owned());
+                }
+                let was_pending = pending(&entry.approval.request.state);
+                let updated = answer(&mut data, index, decision, proof, caller, now)?;
+                drop(data);
+                if was_pending
+                    && matches!(updated.request.state, ApprovalState::Approved { .. })
+                    && let Some(order) = order.as_ref()
+                {
+                    state.push_bundle_in_order(order)?;
+                }
+                serde_json::to_vec(&updated).map_err(|e| e.to_string())
+            }
         }
-        let (index, entry) = data
-            .approvals
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.approval.request.id == id && same_owner(entry, caller))
-            .ok_or("Approval request not found.")?;
-        if kind == LocalCommandKind::PrepareQueuedApproval {
-            let entry = entry.clone();
-            return crate::queued_proofs::prepare(&mut data, &entry, caller, now);
-        }
-        let Some(decision) = decision else {
-            return serde_json::to_vec(&visible_approval(&data, entry)).map_err(|e| e.to_string());
-        };
-        if proof.is_some() && decision != ApprovalAnswer::ApproveOnce {
-            return Err("A proof is only accepted for an approval.".to_owned());
-        }
-        let was_pending = pending(&entry.approval.request.state);
-        let updated = answer(&mut data, index, decision, proof, caller, now)?;
-        drop(data);
-        if was_pending && matches!(updated.request.state, ApprovalState::Approved { .. }) {
-            state.push_bundle_to_engine_slot()?;
-        }
-        serde_json::to_vec(&updated).map_err(|e| e.to_string())
     })();
     match result {
         Ok(payload) => local_ok(frame, "approval queue", payload, None),
-        Err(error) => local_err(frame, APPROVAL_ERROR, &error),
+        Err(error) => local_err_for_message(frame, APPROVAL_ERROR, &error),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use grdr_crypto::approver_test_keys::TestApproverKey;
     use grdr_fastpath::{FastActionClass, FastVerdict};
@@ -496,7 +472,8 @@ mod tests {
     use grdr_wire::approval_frames::QueuedApprovalChallenge;
     use grdr_wire::floor_bin::{FloorMatchKind, FloorRuleRecord};
     use grdr_wire::messages::{
-        DecideVerdictFrame, EngineResultFrame, WireControlPoint, WireVerdict,
+        AnswerApprovalFrame, DecideVerdictFrame, EngineResultFrame, GetApprovalFrame,
+        WireControlPoint, WireVerdict,
     };
 
     fn queue(
@@ -558,6 +535,93 @@ mod tests {
             },
             daemon_challenge: prepared.statement.daemon_challenge,
         }
+    }
+
+    /// The rule that asks for the approval [`approvable`] queues.
+    pub(crate) const APPROVABLE_RULE: &str = "local.review";
+
+    /// The request [`approvable`] queues an approval for; retried, it may spend that approval.
+    pub(crate) fn approvable_request() -> DecideRequestFrame {
+        DecideRequestFrame {
+            request_id: "approvable".into(),
+            agent: "test-agent".into(),
+            session_id: "approvable-session".into(),
+            target: "/work/approvable".into(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            ..DecideRequestFrame::default()
+        }
+    }
+
+    /// Queues an approval `caller` may answer, and returns the answer that approves it with a
+    /// valid proof.
+    pub(crate) fn approvable(state: &DaemonState, caller: &CallerPrincipal) -> Vec<u8> {
+        let now = now_wall_checked().unwrap();
+        let req = approvable_request();
+        let verdict = DecideVerdictFrame {
+            verdict: WireVerdict::Ask as i32,
+            rule_id: APPROVABLE_RULE.into(),
+            receipt_id: "rcp-approvable".into(),
+            ..DecideVerdictFrame::default()
+        };
+        let mut data = state.inner.lock().unwrap();
+        data.floor.doc.rules.push(FloorRuleRecord {
+            action_class: FastActionClass::FileRead,
+            verdict: FastVerdict::StepUp,
+            match_kind: FloorMatchKind::Prefix,
+            rule_id: verdict.rule_id.clone(),
+            pattern: req.target.clone(),
+            agents: vec![],
+        });
+        data.packs.push(PolicyPack {
+            id: "local.approvable".into(),
+            name: "Approvable pack".into(),
+            description: String::new(),
+            version: "1".into(),
+            channel: "local".into(),
+            rules: vec![PolicyRule {
+                id: verdict.rule_id.clone(),
+                title: "Review reads".into(),
+                description: String::new(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G0,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: vec![req.target.clone()],
+                    target_contains: vec![],
+                    agents: vec![],
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: String::new(),
+                cedar: None,
+            }],
+            key_id: None,
+            signature: None,
+        });
+        let key = crate::approval_ops::tests::install_approver(&mut data, ApprovalGrade::G1);
+        let requirement = ApprovalRequirement {
+            min_grade: Some(ApprovalGrade::G0),
+            policy_context: Some("a".repeat(64)),
+            ..ApprovalRequirement::default()
+        };
+        let approval = queue(&mut data, &req, &verdict, caller, requirement, now).unwrap();
+        let proof = prove(
+            &mut data,
+            &approval.request.id,
+            caller,
+            &req.target,
+            &key,
+            now,
+        );
+        AnswerApprovalFrame::request_payload_with_proof(
+            approval.request.id,
+            ApprovalAnswer::ApproveOnce,
+            serde_json::to_vec(&proof).unwrap(),
+        )
     }
 
     #[test]
@@ -2067,5 +2131,136 @@ mod tests {
         }
         drop(state);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn answer_approval_rejects_request_that_expires_while_waiting_for_bundle_order() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-approval-exp-clock-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(501),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+        };
+        let payload = approvable(&state, &caller);
+        let t0 = now_wall_checked().expect("clock");
+        let expires_at = t0
+            .checked_add(SignedDuration::from_millis(80))
+            .expect("expiry");
+        {
+            let mut data = state.inner.lock().expect("lock");
+            let entry = data.approvals.first_mut().expect("queued approval");
+            entry.approval.request.state = ApprovalState::Pending { expires_at };
+        }
+
+        let order = state.bundle_order();
+        let worker = {
+            let state = state.clone();
+            let caller = caller.clone();
+            std::thread::spawn(move || {
+                crate::local_dispatch::dispatch_local_command(
+                    &LocalRequestFrame {
+                        request_id: "ans-expired".into(),
+                        kind: LocalCommandKind::AnswerApproval as i32,
+                        payload,
+                        ..LocalRequestFrame::default()
+                    },
+                    &state,
+                    true,
+                    &caller,
+                )
+            })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while now_wall_checked().expect("clock") <= expires_at {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "clock must advance past expiry"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        drop(order);
+
+        let reply = worker.join().expect("worker");
+        assert!(!reply.ok, "expired approval must fail: {reply:?}");
+        assert_eq!(reply.error_code, APPROVAL_ERROR);
+        assert!(state.inner.lock().expect("lock").grants.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn answer_approval_reads_the_clock_after_waiting_for_bundle_order() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-approval-clock-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(502),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+        };
+        let payload = approvable(&state, &caller);
+
+        let order = state.bundle_order();
+        let worker = {
+            let state = state.clone();
+            let caller = caller.clone();
+            std::thread::spawn(move || {
+                crate::local_dispatch::dispatch_local_command(
+                    &LocalRequestFrame {
+                        request_id: "ans-clock".into(),
+                        kind: LocalCommandKind::AnswerApproval as i32,
+                        payload,
+                        ..LocalRequestFrame::default()
+                    },
+                    &state,
+                    true,
+                    &caller,
+                )
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let released_at = now_wall_checked().expect("clock");
+        drop(order);
+
+        let reply = worker.join().expect("worker");
+        assert!(reply.ok, "{reply:?}");
+        let approved: LocalApproval = serde_json::from_slice(&reply.payload).expect("approval");
+        let decided_at = match approved.request.state {
+            ApprovalState::Approved { decided_at, .. } => decided_at,
+            other => panic!("expected Approved, got {other:?}"),
+        };
+        assert!(
+            decided_at >= released_at,
+            "decided_at {decided_at} must be read after bundle_order released at {released_at}"
+        );
+        let granted_at = state
+            .inner
+            .lock()
+            .expect("lock")
+            .grants
+            .first()
+            .expect("once grant inserted")
+            .granted_at;
+        assert!(
+            granted_at >= released_at,
+            "granted_at {granted_at} must be read after bundle_order released at {released_at}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

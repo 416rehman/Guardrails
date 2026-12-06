@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_strings::{MessageKey, sanitize_untrusted_text};
+use grdr_strings::{MessageKey, has_hidden_chars, sanitize_untrusted_text};
 use grdr_ui_model::{Intent, ModeLevel, detect_locale, mode_label};
 use rune::{Cursor, El, Shadow, Tx, col, el, row, spacer, text};
 use rune_kit::{Divider, Progress, SegmentedControl, State};
@@ -58,6 +58,7 @@ pub fn locked_button(key: &str, label: &str, t: &StudioTheme) -> El {
 
 #[must_use]
 pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
+    let flagged = has_hidden_chars(raw);
     let safe = sanitize_untrusted_text(raw);
     let max_chars = grdr_wire::limits::embedded_limits().map_or(usize::MAX, |l| {
         usize::try_from(l.desktop_chip_max_chars).unwrap_or(usize::MAX)
@@ -89,12 +90,23 @@ pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             inset: true,
         })
         .child(text(preview).font(t.mono).color(t.c.ink_primary));
-    if !truncated {
+    if !truncated && !flagged {
         return chip;
+    }
+    let mut stack = col().gap(space::xs()).child(chip);
+    if flagged {
+        stack = stack.child(
+            text(tr(MessageKey::DesktopKitHiddenCharsFlagged))
+                .font(t.caption)
+                .color(t.c.ask),
+        );
+    }
+    if !truncated {
+        return stack;
     }
     let full = safe;
     let copy_label = tr(MessageKey::DesktopKitCopyFullText);
-    col().gap(space::xs()).child(chip).child(
+    stack.child(
         row()
             .key(format!("chip-copy-{}", full.len()))
             .role("button")

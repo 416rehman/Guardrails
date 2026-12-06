@@ -252,7 +252,9 @@ pub(crate) fn initialize_engine_child(
         .map_err(|e| e.to_string())?;
 
     if in_recovery {
-        return child.send_bundle(bundle).map_err(|e| e.to_string());
+        child.send_bundle(bundle).map_err(|e| e.to_string())?;
+        child.bundle().record_confirmed();
+        return Ok(());
     }
 
     sync_org_intel_packs(child, state, &data_dir, &trusted_keys);
@@ -280,7 +282,9 @@ pub(crate) fn initialize_engine_child(
         &device_id,
         epoch,
         dir_trust,
-    )
+    )?;
+    child.bundle().record_confirmed();
+    Ok(())
 }
 
 pub(crate) fn export_and_persist_child_snapshot(
@@ -306,7 +310,7 @@ pub(crate) fn export_and_persist_child_snapshot(
     )
 }
 
-pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> {
+pub(crate) fn sync_child_trust_keys(child: &ChildLink, state: &DaemonState) -> Result<(), String> {
     let engine_keys = {
         let guard = state
             .inner
@@ -319,13 +323,23 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
         enforce_signatures: true,
     })
     .map_err(|e| format!("encode trust_keys_sync: {e}"))?;
-    match crate::child_loop::live_link(&state.engine) {
-        Some(link) => link
-            .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-        None => Ok(()),
-    }
+    child
+        .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn sync_engine_trust_keys(
+    state: &DaemonState,
+    _order: &crate::engine_bundle::BundleOrder<'_>,
+) -> Result<(), String> {
+    let Some(link) = crate::child_loop::live_link(&state.engine) else {
+        return Ok(());
+    };
+    link.bundle().record_trust_keys_owed(false);
+    sync_child_trust_keys(&link, state).map_err(crate::engine_bundle::engine_update_pending)?;
+    link.bundle().record_trust_keys_synced();
+    Ok(())
 }
 
 pub(crate) fn persist_auxiliary_authored_record(
