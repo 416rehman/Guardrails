@@ -118,6 +118,23 @@ impl OutboxInputs {
     }
 }
 
+impl OpenedOutbox {
+    /// Refuses a destinations file that names organisations the opened store cannot serve,
+    /// before bind, so the worker built after bind does not save one and then refuse the next.
+    pub fn check_declared_organisations(&self) -> Result<(), CodedError> {
+        let DeclaredOutbox {
+            organisations,
+            destinations,
+        } = &self.declared;
+        self.store.check_serves(
+            organisations
+                .iter()
+                .map(|(org, _)| org)
+                .chain(destinations.iter().map(|(org, _)| org)),
+        )
+    }
+}
+
 impl AppState {
     /// What the delivery worker is built from, read before any port opens; none when nothing
     /// at start needs a worker: delivery is disabled and no poller is declared.
@@ -153,16 +170,16 @@ impl AppState {
         Ok(worker)
     }
 
-    /// Starts delivering through `worker`, unless delivery is disabled.
+    /// Starts delivering through `worker`, unless delivery is disabled. A disabled server may
+    /// still hold a worker, built for its pollers, that it does not start.
     pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
-        match worker {
-            Some(worker) if self.outbox_mode() != OutboxMode::Disabled => {
-                tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
-                worker.ensure_background_loop(self.clone());
-            }
-            _ => tracing::warn!(
+        if self.outbox_mode() == OutboxMode::Disabled {
+            tracing::warn!(
                 "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
-            ),
+            );
+        } else if let Some(worker) = worker {
+            tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
+            worker.ensure_background_loop(self.clone());
         }
     }
 }

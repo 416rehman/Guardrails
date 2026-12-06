@@ -372,7 +372,12 @@ async fn network_listeners_check_credentials_before_binding() {
         "--operator-host",
         "operator.localhost",
     ];
+    // An Operator bootstrap off loopback keeps its token beside a data directory.
+    let state_dir = dir.join("state");
+    let disk = ["--data-dir", state_dir.to_str().unwrap()];
+    let memory = ["--memory"];
     struct CredCase<'a> {
+        storage: &'a [&'a str],
         bind: &'a str,
         operator_bind: &'a str,
         args: Vec<&'a str>,
@@ -381,6 +386,7 @@ async fn network_listeners_check_credentials_before_binding() {
     }
     let cases = [
         CredCase {
+            storage: &memory,
             bind: &held_listen,
             operator_bind: "127.0.0.1:0",
             args: console_tls.to_vec(),
@@ -388,6 +394,7 @@ async fn network_listeners_check_credentials_before_binding() {
             absent: "--operator-token",
         },
         CredCase {
+            storage: &memory,
             bind: &held_listen,
             operator_bind: UNBINDABLE_NETWORK_ADDRESS,
             args: operator_tls.to_vec(),
@@ -395,6 +402,7 @@ async fn network_listeners_check_credentials_before_binding() {
             absent: "--api-token",
         },
         CredCase {
+            storage: &disk,
             bind: &held_listen,
             operator_bind: UNBINDABLE_NETWORK_ADDRESS,
             args: [
@@ -411,6 +419,7 @@ async fn network_listeners_check_credentials_before_binding() {
             absent: "--operator-token",
         },
         CredCase {
+            storage: &memory,
             bind: &held_listen,
             operator_bind: "127.0.0.1:0",
             args: [
@@ -422,6 +431,7 @@ async fn network_listeners_check_credentials_before_binding() {
             absent: "--api-token",
         },
         CredCase {
+            storage: &memory,
             bind: &held_listen,
             operator_bind: "127.0.0.1:0",
             args: vec!["--browser-auth-file", console_without_sign_in],
@@ -432,7 +442,8 @@ async fn network_listeners_check_credentials_before_binding() {
     for case in &cases {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
-            server(case.bind, case.operator_bind)
+            server_command_on(case.storage)
+                .args(["--bind", case.bind, "--operator-bind", case.operator_bind])
                 .env("RUST_LOG", "error")
                 .args(["--public-url", PUBLIC_ORIGIN])
                 .args(&case.args)
@@ -643,6 +654,48 @@ async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
         .env("GRDR_OUTBOX_KEY_FILE", &key_file);
 
     assert_eq!(store_refused_before_binding(command).await, Ok(()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn destinations_for_two_organisations_are_refused_before_binding() {
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    let data_dir = dir.join("data");
+    grdr_peer_os::fs_open::create_private_dir_all(&data_dir).unwrap();
+    let destinations = dir.join("destinations.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &destinations,
+        br#"{"destinations": [
+            {"organisation_id": "org-a", "destination_id": "siem",
+             "endpoint_url": "https://siem.example.invalid/hook", "host_constraints": [],
+             "sink_kind": {"kind": "webhook_ed25519"}, "paused": true},
+            {"organisation_id": "org-b", "destination_id": "siem",
+             "endpoint_url": "https://siem.example.invalid/hook", "host_constraints": [],
+             "sink_kind": {"kind": "webhook_ed25519"}, "paused": true}]}"#,
+    )
+    .unwrap();
+    let mut command = server_command_on(&["--data-dir", data_dir.to_str().unwrap()]);
+    command.env("GRDR_OUTBOX_DESTINATIONS_FILE", &destinations);
+
+    let (started, logs) = start_holding_the_console_port(command).await.unwrap();
+    assert!(!started, "logs={logs}");
+    assert!(
+        logs.contains("Invalid outbox delivery settings"),
+        "logs={logs}"
+    );
+    assert!(!logs.contains("Failed binding a listener"), "logs={logs}");
+    let outbox = data_dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let saved: i64 =
+        rusqlite::Connection::open_with_flags(&outbox, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM outbox_destination)
+                      + (SELECT COUNT(*) FROM outbox_local_organisation)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+    assert_eq!(saved, 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -51,6 +51,7 @@ mod vpa;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
@@ -473,8 +474,8 @@ async fn main() -> ExitCode {
             );
             return ExitCode::FAILURE;
         };
-        security.console_launch = Some(launch);
-        Some(link)
+        security.console_launch = Some(Arc::clone(&launch));
+        Some((launch, link))
     } else {
         None
     };
@@ -528,7 +529,8 @@ async fn main() -> ExitCode {
     if let Some(notice) = bootstrap_notice {
         notice.announce();
     }
-    if let Some(link) = launch_link {
+    if let Some((launch, link)) = launch_link {
+        launch.start_expiry();
         eprintln!(
             "Open the Console once within {} seconds: {}",
             state.limits.server.rest.console_launch_secs,

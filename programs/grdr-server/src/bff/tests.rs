@@ -433,6 +433,21 @@ fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once
         console.origin(),
         fallback
     ));
+
+    // A move never lands the Console realm on the Operator realm's host.
+    local.operator = Some(Arc::new(
+        Bff::new(
+            app.clone(),
+            AuthPlane::Operator,
+            "https://127.0.0.1:44444".parse().unwrap(),
+        )
+        .unwrap(),
+    ));
+    assert_eq!(local.move_local_console(bound), Err(Error::Invalid));
+    assert_eq!(
+        local.console.as_deref().unwrap().origin().as_str(),
+        "http://[::1]:41234/"
+    );
 }
 
 #[test]

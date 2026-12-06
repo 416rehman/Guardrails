@@ -343,6 +343,23 @@ fn expired_launch_link_cannot_issue_a_session() {
     assert!(launch.access.lock().unwrap().is_none());
 }
 
+#[test]
+fn showing_the_launch_link_restarts_its_full_lifetime() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let bff =
+        Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
+    let (launch, token) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
+    // The work after bind used up the lifetime drawn with the token.
+    launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
+    let shown = Instant::now();
+    launch.start_expiry();
+    let lifetime = Duration::from_secs(state.limits.server.rest.console_launch_secs);
+    let expires_at = launch.access.lock().unwrap().as_ref().unwrap().expires_at;
+    assert!(expires_at >= shown + lifetime);
+    assert!(launch.exchange(token.as_bytes()).is_some());
+}
+
 #[tokio::test]
 async fn empty_and_configured_cors_are_realm_specific() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();

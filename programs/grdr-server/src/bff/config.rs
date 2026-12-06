@@ -193,7 +193,15 @@ impl Listeners {
         if let Some(bff) = self.console.as_mut()
             && !bff.configured_origin
         {
-            *bff = Arc::new(bff.on_address(address)?);
+            let moved = bff.on_address(address)?;
+            if self
+                .operator
+                .as_deref()
+                .is_some_and(|operator| !distinct_hosts(moved.origin(), operator.origin()))
+            {
+                return Err(Error::Invalid);
+            }
+            *bff = Arc::new(moved);
         }
         Ok(())
     }

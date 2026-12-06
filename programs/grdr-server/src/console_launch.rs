@@ -84,6 +84,7 @@ struct SessionResponse<'a> {
 
 struct LaunchToken {
     digest: [u8; SHA256_DIGEST_LEN],
+    lifetime: Duration,
     expires_at: Instant,
 }
 
@@ -128,6 +129,17 @@ impl ConsoleLaunch {
 
     pub fn link(&self, token: &str) -> Zeroizing<String> {
         Zeroizing::new(format!("{}{LAUNCH_PATH}#{token}", self.origin))
+    }
+
+    /// Restarts the link's lifetime as it is shown, so the work between drawing the token and
+    /// showing it does not shorten the window the operator is told about.
+    pub(crate) fn start_expiry(&self) {
+        if let Ok(mut access) = self.access.lock()
+            && let Some(pending) = access.as_mut()
+            && let Some(expires_at) = Instant::now().checked_add(pending.lifetime)
+        {
+            pending.expires_at = expires_at;
+        }
     }
 
     pub(crate) fn prepare_for_server(
@@ -230,15 +242,17 @@ pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
 }
 
 impl LaunchCode {
-    /// Draws the token; its lifetime starts now.
+    /// Draws the token; its lifetime starts now and again when `ConsoleLaunch::start_expiry`
+    /// shows it.
     pub fn new(limits: &ServerRestLimits) -> Option<Self> {
         let mut raw = Zeroizing::new([0; TOKEN_BYTES]);
         fill_random(raw.as_mut()).ok()?;
         let token = Zeroizing::new(encode_lower_hex(raw.as_ref()));
+        let lifetime = Duration::from_secs(limits.console_launch_secs);
         let access = LaunchToken {
             digest: sha256_digest(token.as_bytes()),
-            expires_at: Instant::now()
-                .checked_add(Duration::from_secs(limits.console_launch_secs))?,
+            lifetime,
+            expires_at: Instant::now().checked_add(lifetime)?,
         };
         Some(Self { token, access })
     }

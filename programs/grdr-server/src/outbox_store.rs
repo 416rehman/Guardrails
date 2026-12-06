@@ -126,6 +126,18 @@ impl OutboxStore {
         Ok(())
     }
 
+    /// Refuses, before anything is saved, declared organisations an embedded queue cannot serve.
+    pub(super) fn check_serves<'a>(
+        &self,
+        declared: impl IntoIterator<Item = &'a OrgId>,
+    ) -> Result<(), CodedError> {
+        if matches!(self.storage, OutboxStorage::Embedded(_)) {
+            let conn = self.lock()?;
+            scope::check_declared_organisations(&conn, declared)?;
+        }
+        Ok(())
+    }
+
     fn shared_pairs<T: serde::de::DeserializeOwned>(
         pg: &PostgresRelationalStore,
         kind: OutboxMetadataKind,

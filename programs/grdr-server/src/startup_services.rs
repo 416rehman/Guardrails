@@ -17,8 +17,9 @@ use crate::store::outbox::bootstrap::OpenedOutbox;
 use crate::vpa::{VpaInstanceSpec, declared_instances};
 
 /// The operator's integration files, read and checked, and the delivery store opened, before
-/// any port opens, so a malformed file, a store that cannot open or a shared outbox key that
-/// differs from the cluster's refuses the start without listening.
+/// any port opens, so a malformed file, organisations the embedded store cannot serve, a store
+/// that cannot open or a shared outbox key that differs from the cluster's refuses the start
+/// without listening.
 pub(crate) struct Integrations {
     outbox: Option<OpenedOutbox>,
     vpa_hooks: Vec<VpaInstanceSpec>,
@@ -57,6 +58,11 @@ pub(crate) fn prepare_integrations(state: &AppState) -> Result<Integrations, Exi
         .map(|inputs| inputs.open(state))
         .transpose()
         .map_err(failed("Failed opening the outbox delivery store"))?;
+    if let Some(opened) = &outbox {
+        opened
+            .check_declared_organisations()
+            .map_err(failed("Invalid outbox delivery settings"))?;
+    }
     Ok(Integrations {
         outbox,
         vpa_hooks,

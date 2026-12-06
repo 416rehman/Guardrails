@@ -577,3 +577,31 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
     assert_eq!(rotated.route_fingerprint(), destination.route_fingerprint());
     worker.register_destination(&org, rotated).expect("rotate");
 }
+
+#[test]
+fn an_embedded_queue_refuses_declared_organisations_it_cannot_serve_without_binding() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-scope-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let (_, store) = open_journal_and_store(&StorageBackend::Disk(dir.clone())).expect("open");
+    let org_a = OrgId::new("org_alpha").expect("org a");
+    let org_b = OrgId::new("org_beta").expect("org b");
+
+    let refused = store
+        .check_serves([&org_a, &org_b])
+        .expect_err("two organisations");
+    assert_eq!(refused.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
+    // The refused check bound nothing, so the queue can still serve org_b.
+    store
+        .check_serves([&org_b, &org_b])
+        .expect("one organisation");
+
+    store.bind_organisation(&org_a).expect("bind org a");
+    assert!(store.check_serves([&org_b]).is_err());
+    store
+        .check_serves([&org_a])
+        .expect("the bound organisation");
+    drop(store);
+    std::fs::remove_dir_all(dir).expect("remove");
+}
