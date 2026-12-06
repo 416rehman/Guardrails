@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7-labs
 # Multi-arch minimal server image (docs/design/24 section 6, D-58).
 # Builder uses Debian Bookworm for static musl compilation; runtime uses scratch as UID 65532.
 
@@ -9,17 +9,13 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-builder
 WORKDIR /src/web
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-COPY web/apps/console/package.json ./apps/console/
-COPY web/packages/api/package.json ./packages/api/
-COPY web/packages/i18n/package.json ./packages/i18n/
-COPY web/packages/kit/package.json ./packages/kit/
-COPY web/packages/tokens/package.json ./packages/tokens/
-COPY web/packages/ui/package.json ./packages/ui/
-COPY web/apps/operator/package.json ./apps/operator/
-RUN pnpm install --frozen-lockfile --ignore-scripts
+# web/pnpm-workspace.yaml lists the extension's package, so its manifest must exist.
+COPY platform/browser-ext/package.json /src/platform/browser-ext/
+RUN pnpm fetch
 COPY web/ ./
 COPY platform/browser-ext/data/ /src/platform/browser-ext/data/
-RUN pnpm run build
+RUN pnpm install --offline --frozen-lockfile --ignore-scripts --filter "@grdr/console..." --filter "@grdr/operator..." \
+    && pnpm run build
 
 FROM ${RUST_IMAGE} AS rust-builder
 ARG TARGETARCH
@@ -31,13 +27,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY crates ./crates
-COPY programs ./programs
-COPY contracts ./contracts
-COPY bpf ./bpf
-COPY packs ./packs
-COPY deploy/release/dist.toml ./deploy/release/dist.toml
+# The build context is the allow list in .dockerignore, so every folder the crates embed is present.
+# The web and platform folders feed only the web stage, so editing them does not rebuild the binaries.
+COPY --exclude=web --exclude=platform . ./
 
 RUN case "${TARGETARCH}" in \
       amd64) MUSL_TARGET="x86_64-unknown-linux-musl" ;; \
@@ -53,6 +45,7 @@ RUN case "${TARGETARCH}" in \
          /rootfs/usr/share/grdr/web \
          /rootfs/usr/share/grdr/operator-web \
          /rootfs/etc/ssl/certs \
+         /rootfs/etc/grdr \
          /rootfs/var/lib/grdr \
          /rootfs/var/lib/grdr-objects \
          /rootfs/tmp \

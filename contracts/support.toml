@@ -31,7 +31,7 @@ optional_driver_status = "precondition-gated"
 [os.macos]
 tier = 1
 architectures = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
-versions = ["macos-15-sequoia", "macos-16-tahoe"]
+versions = ["macos-15", "macos-26", "macos-27"]
 notarisation_status = "precondition-gated"
 endpoint_security_status = "precondition-gated"
 

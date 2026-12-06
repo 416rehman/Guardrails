@@ -33,6 +33,8 @@ fn inputs() -> Inputs {
             repository: "kubewarden/kubewarden-controller".into(),
             workflow_path: ".github/workflows/release.yml".into(),
             source_ref: "refs/tags/".into(),
+            builder_id: "https://github.com/actions/runner/github-hosted".into(),
+            build_type: "https://actions.github.io/buildtypes/workflow/v1".into(),
         },
         tuf: VerifyArtefactTufInputs::default(),
     }
@@ -53,33 +55,35 @@ fn run(inputs: &Inputs, pin: Option<&str>) -> Result<ArtefactVerificationReport,
 }
 
 #[test]
-fn an_unpinned_trusted_root_is_refused_before_any_bundle_is_read() {
+pub(crate) fn an_unpinned_trusted_root_is_refused_before_any_bundle_is_read() {
     let inputs = inputs();
     let err = run(&inputs, None).unwrap_err().to_string();
+    assert!(err.starts_with("GRDR-AIRGAP-0015:"), "{err}");
     assert!(err.contains("is not pinned"), "{err}");
     let _ = std::fs::remove_dir_all(&inputs.dir);
 }
 
 #[test]
-fn a_mismatched_trusted_root_pin_is_refused() {
+pub(crate) fn a_mismatched_trusted_root_pin_is_refused() {
     let inputs = inputs();
     let wrong = canonical_sha256(b"another root");
     let err = run(&inputs, Some(&wrong)).unwrap_err().to_string();
+    assert!(err.starts_with("GRDR-AIRGAP-0015:"), "{err}");
     assert!(err.contains("is not pinned"), "{err}");
     let _ = std::fs::remove_dir_all(&inputs.dir);
 }
 
 #[test]
-fn a_correct_pin_still_requires_the_bundle_to_match_the_artefact() {
+pub(crate) fn a_correct_pin_still_requires_the_bundle_to_match_the_artefact() {
     let inputs = inputs();
     let pin = canonical_sha256(TRUSTED_ROOT.as_bytes());
     let err = run(&inputs, Some(&pin)).unwrap_err().to_string();
-    assert!(err.contains("Sigstore verification failed"), "{err}");
+    assert!(err.starts_with("GRDR-AIRGAP-0008:"), "{err}");
     let _ = std::fs::remove_dir_all(&inputs.dir);
 }
 
 #[test]
-fn explicit_pin_mismatch_non_designated_target_and_deferred_watermarks_fail_closed() {
+pub(crate) fn explicit_pin_mismatch_non_designated_target_and_deferred_watermarks_fail_closed() {
     use grdr_crypto::SigningKeypair;
     use grdr_model::SigningKeypairExt as _;
     use grdr_update::{
@@ -268,11 +272,92 @@ fn explicit_pin_mismatch_non_designated_target_and_deferred_watermarks_fail_clos
     })
     .unwrap_err()
     .to_string();
-    assert!(err.contains("Sigstore verification failed"), "{err}");
+    assert!(err.starts_with("GRDR-AIRGAP-0008:"), "{err}");
     assert!(
         !state_dir.join("verify-artefact-watermarks.json").exists(),
         "Sigstore rejection must not mutate tuf_state_dir"
     );
 
     let _ = std::fs::remove_dir_all(&inputs.dir);
+}
+
+#[test]
+pub(crate) fn a_bundle_that_is_not_utf8_is_a_malformed_bundle() {
+    let inputs = inputs();
+    std::fs::write(
+        inputs.dir.join("artefact.sigstore.json"),
+        [0xff, 0xfe, 0x00],
+    )
+    .unwrap();
+    let pin = canonical_sha256(TRUSTED_ROOT.as_bytes());
+    let err = run(&inputs, Some(&pin)).unwrap_err().to_string();
+    assert!(err.starts_with("GRDR-AIRGAP-0014:"), "{err}");
+    let _ = std::fs::remove_dir_all(&inputs.dir);
+}
+
+#[test]
+fn json_failure_carries_the_refusal_code_and_reason() {
+    let inputs = inputs();
+    let pin = canonical_sha256(TRUSTED_ROOT.as_bytes());
+    let err = run(&inputs, Some(&pin)).unwrap_err();
+    let doc = failure_json(&err);
+    assert_eq!(doc["verified"], false);
+    assert_eq!(doc["code"], "GRDR-AIRGAP-0008");
+    assert_eq!(doc["reason"], "artefact-mismatch");
+    assert!(
+        doc["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("GRDR-AIRGAP-0008:")
+    );
+
+    let other = failure_json(&AirgapCliError::InvalidInput("bad flag".into()));
+    assert!(other.get("code").is_none() && other.get("reason").is_none());
+    let _ = std::fs::remove_dir_all(&inputs.dir);
+}
+
+#[derive(clap::Parser)]
+struct TestCli {
+    #[command(flatten)]
+    args: VerifyArtefactCliArgs,
+}
+
+fn parse_args(overrides: &[&str]) -> VerifyArtefactCliArgs {
+    use clap::Parser;
+    let base = [
+        "grdr",
+        "--artefact",
+        "a",
+        "--bundle",
+        "b",
+        "--trusted-root",
+        "t",
+    ];
+    TestCli::try_parse_from(base.iter().chain(overrides))
+        .unwrap()
+        .args
+}
+
+#[test]
+fn an_empty_identity_override_is_refused() {
+    for flag in [
+        "--expected-issuer",
+        "--expected-repository",
+        "--expected-workflow",
+        "--expected-ref",
+        "--expected-builder-id",
+        "--expected-build-type",
+    ] {
+        for empty in ["", "  "] {
+            let err = parse_args(&[flag, empty]).release_identity().unwrap_err();
+            assert!(
+                matches!(&err, AirgapCliError::InvalidInput(m) if m.contains(flag)),
+                "{flag} {empty:?}: {err:?}"
+            );
+        }
+    }
+    let identity = parse_args(&["--expected-builder-id", "builder"])
+        .release_identity()
+        .unwrap();
+    assert_eq!(identity.builder_id, "builder");
 }

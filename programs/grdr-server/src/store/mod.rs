@@ -437,7 +437,7 @@ impl AppState {
         Ok(())
     }
 
-    fn observe_live_feed(&self, data: &StoreData) {
+    pub(in crate::store) fn observe_live_feed(&self, data: &StoreData) {
         if self.outbox_mode().supports_live_feed() {
             self.feed.observe(self, data);
         }

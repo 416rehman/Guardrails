@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7-labs
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 # Multi-arch Kubernetes and container node sensor image (docs/design/10, 24).
@@ -18,11 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY crates ./crates
-COPY programs ./programs
-COPY contracts ./contracts
-COPY bpf ./bpf
+# The build context is the allow list in .dockerignore, so every folder the crates embed is present.
+# The web and platform folders feed only the web stage, so editing them does not rebuild the binaries.
+COPY --exclude=web --exclude=platform . ./
 
 RUN case "${TARGETARCH}" in \
       amd64) MUSL_TARGET="x86_64-unknown-linux-musl" ;; \
