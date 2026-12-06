@@ -65,7 +65,14 @@ pub(crate) fn read_reset_ledger(
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) if err.kind() == ErrorKind::InvalidData => return Ok(None),
-        Err(err) => return Err(format!("open {}: {err}", redact_path_label(&path))),
+        Err(err) => {
+            if std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+                is_symlink_or_reparse(&meta) || !meta.is_file() || meta.len() > max_bytes_u64
+            }) {
+                return Ok(None);
+            }
+            return Err(format!("open {}: {err}", redact_path_label(&path)));
+        }
     };
     match verify_open_file_trust(&file, trust == DirTrust::PrivilegedOwned) {
         Ok(()) => {}

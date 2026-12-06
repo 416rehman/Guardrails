@@ -735,11 +735,12 @@ mod tests {
         let hwm_path = root.join("daemon-snapshot-hwm.sig");
         let mut key_bytes = [0u8; 32];
         grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        let signing_key = grdr_crypto::SigningKeypair::generate().unwrap();
         let store = LocalStore::open_sealed(
             root.join("snapshot-store"),
             SnapshotSealConfig {
                 sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
-                signing_key: grdr_crypto::SigningKeypair::generate().unwrap(),
+                signing_key: signing_key.clone(),
                 hwm_path: hwm_path.clone(),
                 read_only: false,
             },
@@ -773,12 +774,27 @@ mod tests {
         let err = store.load_snapshot().unwrap_err();
         assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
 
-        // A snapshot one generation ahead whose seal does not open is never accepted.
+        // A snapshot one generation ahead whose seal does not open is never accepted on restart
+        // (while the still-open store at gen 3 rejects gen 2 as rollback).
         let mut relabelled: serde_json::Value =
             serde_json::from_slice(&fs::read(&snap_path).unwrap()).unwrap();
         relabelled["generation"] = serde_json::json!(2);
         fs::write(&snap_path, serde_json::to_vec(&relabelled).unwrap()).unwrap();
-        let err = store.load_snapshot().unwrap_err();
+        assert_eq!(
+            store.load_snapshot().unwrap_err().code(),
+            CODE_STORE_ROLLBACK
+        );
+        let reopened = LocalStore::open_sealed(
+            root.join("snapshot-store"),
+            SnapshotSealConfig {
+                sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
+                signing_key,
+                hwm_path: hwm_path.clone(),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        let err = reopened.load_snapshot().unwrap_err();
         assert_eq!(err.code(), CODE_STORE_SEAL_INVALID);
         assert_eq!(fs::read(&hwm_path).unwrap(), hwm_gen1);
         let _ = fs::remove_dir_all(&root);
@@ -989,6 +1005,315 @@ mod tests {
             assert_eq!(err.code(), CODE_STORE_MISSING_SEAL, "{key}");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_snapshot_rejects_hwm_swapped_to_prior_lineage_and_tracks_active_lineage() {
+        let mut nonce = [0u8; 8];
+        grdr_crypto::fill_random(&mut nonce).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "grdr-store-local-save-lineage-{}",
+            grdr_crypto::encode_lower_hex(&nonce)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let signing_key = grdr_crypto::SigningKeypair::generate().unwrap();
+        let mut key_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        let sealing_key = grdr_crypto::AeadKey::from_bytes(key_bytes);
+
+        let old_dir = root.join("old-snapshot-store");
+        let old_snap_path = old_dir.join(SNAPSHOT_FILE);
+        let old_hwm_path = root.join("old-hwm.sig");
+        let old_store = LocalStore::open_sealed(
+            old_dir,
+            SnapshotSealConfig {
+                sealing_key: Some(sealing_key.clone()),
+                signing_key: signing_key.clone(),
+                hwm_path: old_hwm_path.clone(),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        old_store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-old-1"))
+            .unwrap();
+        let old_hwm_gen1 = fs::read(&old_hwm_path).unwrap();
+        old_store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-old-2"))
+            .unwrap();
+        let old_snap_gen2 = fs::read(&old_snap_path).unwrap();
+        let old_hwm_gen2 = fs::read(&old_hwm_path).unwrap();
+
+        let fresh_dir = root.join("fresh-snapshot-store");
+        let fresh_snap_path = fresh_dir.join(SNAPSHOT_FILE);
+        let fresh_hwm_path = root.join("fresh-hwm.sig");
+        let fresh_store = LocalStore::open_sealed(
+            fresh_dir,
+            SnapshotSealConfig {
+                sealing_key: Some(sealing_key),
+                signing_key: signing_key.clone(),
+                hwm_path: fresh_hwm_path.clone(),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        fresh_store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-fresh-1"))
+            .unwrap();
+        let fresh_snap_gen1 = fs::read(&fresh_snap_path).unwrap();
+        let fresh_hwm_gen1 = fs::read(&fresh_hwm_path).unwrap();
+        fresh_store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-fresh-2"))
+            .unwrap();
+        let fresh_snap_gen2 = fs::read(&fresh_snap_path).unwrap();
+        let fresh_hwm_gen2 = fs::read(&fresh_hwm_path).unwrap();
+        let fresh_lineage =
+            snapshot_seal::read_verified_snapshot_hwm(&fresh_hwm_path, &signing_key)
+                .unwrap()
+                .unwrap()
+                .lineage_id;
+
+        // Swapping HWM to an older or equal generation of a prior lineage fails closed on save.
+        for swapped_hwm in [&old_hwm_gen1, &old_hwm_gen2] {
+            fs::write(&fresh_hwm_path, swapped_hwm).unwrap();
+            let err = fresh_store
+                .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-adopt-old"))
+                .unwrap_err();
+            assert_eq!(err.code(), CODE_STORE_ROLLBACK);
+            assert!(matches!(err, StoreError::Rollback(_)));
+            assert_eq!(fs::read(&fresh_snap_path).unwrap(), fresh_snap_gen2);
+            assert_eq!(fs::read(&fresh_hwm_path).unwrap(), *swapped_hwm);
+        }
+
+        // Swapping both snapshot and HWM to a prior lineage also fails closed on load.
+        fs::write(&fresh_snap_path, &old_snap_gen2).unwrap();
+        fs::write(&fresh_hwm_path, &old_hwm_gen2).unwrap();
+        let load_prior_err = fresh_store.load_snapshot().unwrap_err();
+        assert_eq!(load_prior_err.code(), CODE_STORE_ROLLBACK);
+
+        // Swapping both snapshot and HWM to an earlier generation in the active lineage fails closed.
+        fs::write(&fresh_snap_path, &fresh_snap_gen1).unwrap();
+        fs::write(&fresh_hwm_path, &fresh_hwm_gen1).unwrap();
+        let load_old_err = fresh_store.load_snapshot().unwrap_err();
+        assert_eq!(load_old_err.code(), CODE_STORE_ROLLBACK);
+
+        // Restoring active generation loads cleanly, deleting both files without resetting
+        // lineage fails closed, and reset_snapshot_lineage starts a new one.
+        fs::write(&fresh_snap_path, &fresh_snap_gen2).unwrap();
+        fs::write(&fresh_hwm_path, &fresh_hwm_gen2).unwrap();
+        assert_eq!(
+            fresh_store.load_snapshot().unwrap().unwrap().device_id,
+            "dev-fresh-2"
+        );
+        fs::remove_file(&fresh_snap_path).unwrap();
+        fs::remove_file(&fresh_hwm_path).unwrap();
+        let deleted_err = fresh_store.load_snapshot().unwrap_err();
+        assert_eq!(deleted_err.code(), CODE_STORE_ROLLBACK);
+        fresh_store.reset_snapshot_lineage().unwrap();
+        fresh_store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-reset-lineage"))
+            .unwrap();
+        let reset_lineage =
+            snapshot_seal::read_verified_snapshot_hwm(&fresh_hwm_path, &signing_key)
+                .unwrap()
+                .unwrap()
+                .lineage_id;
+        assert_ne!(reset_lineage, fresh_lineage);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_verified_snapshot_hwm_and_load_classify_unusable_files_as_seal_invalid() {
+        let mut nonce = [0u8; 8];
+        grdr_crypto::fill_random(&mut nonce).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "grdr-store-local-hwm-kind-{}",
+            grdr_crypto::encode_lower_hex(&nonce)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let snap_dir = root.join("snapshot-store");
+        let snap_path = snap_dir.join(SNAPSHOT_FILE);
+        let hwm_path = root.join("daemon-snapshot-hwm.sig");
+        let signing_key = grdr_crypto::SigningKeypair::generate().unwrap();
+        let mut key_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        let store = LocalStore::open_sealed(
+            snap_dir,
+            SnapshotSealConfig {
+                sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
+                signing_key: signing_key.clone(),
+                hwm_path: hwm_path.clone(),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        store
+            .save_snapshot(&base_snapshot(SNAPSHOT_SCHEMA_VERSION, "dev-1"))
+            .unwrap();
+        let valid_snap = fs::read(&snap_path).unwrap();
+        let valid_hwm = fs::read(&hwm_path).unwrap();
+
+        // Directory HWM -> SealInvalid.
+        fs::remove_file(&hwm_path).unwrap();
+        fs::create_dir(&hwm_path).unwrap();
+        assert!(matches!(
+            snapshot_seal::read_verified_snapshot_hwm(&hwm_path, &signing_key),
+            Err(StoreError::SealInvalid(_))
+        ));
+        assert!(matches!(
+            store.load_snapshot(),
+            Err(StoreError::SealInvalid(_))
+        ));
+
+        // Oversized HWM -> SealInvalid.
+        fs::remove_dir(&hwm_path).unwrap();
+        let over_hwm = vec![b'x'; snapshot_seal::max_hwm_bytes().unwrap().saturating_add(1)];
+        fs::write(&hwm_path, over_hwm).unwrap();
+        assert!(matches!(
+            snapshot_seal::read_verified_snapshot_hwm(&hwm_path, &signing_key),
+            Err(StoreError::SealInvalid(_))
+        ));
+        assert!(matches!(
+            store.load_snapshot(),
+            Err(StoreError::SealInvalid(_))
+        ));
+
+        // Symlink / Windows junction HWM -> SealInvalid.
+        fs::remove_file(&hwm_path).unwrap();
+        #[cfg(unix)]
+        {
+            let target = root.join("valid-hwm-copy.sig");
+            fs::write(&target, &valid_hwm).unwrap();
+            std::os::unix::fs::symlink(&target, &hwm_path).unwrap();
+            assert!(matches!(
+                snapshot_seal::read_verified_snapshot_hwm(&hwm_path, &signing_key),
+                Err(StoreError::SealInvalid(_))
+            ));
+            fs::remove_file(&hwm_path).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let target = root.join("junction-target");
+            fs::create_dir(&target).unwrap();
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&hwm_path)
+                .arg(&target)
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed: {status}");
+            assert!(matches!(
+                snapshot_seal::read_verified_snapshot_hwm(&hwm_path, &signing_key),
+                Err(StoreError::SealInvalid(_))
+            ));
+            fs::remove_dir(&hwm_path).unwrap();
+        }
+
+        // Directory or oversized snapshot -> SealInvalid.
+        fs::write(&hwm_path, &valid_hwm).unwrap();
+        fs::remove_file(&snap_path).unwrap();
+        fs::create_dir(&snap_path).unwrap();
+        assert!(matches!(
+            store.load_snapshot(),
+            Err(StoreError::SealInvalid(_))
+        ));
+        fs::remove_dir(&snap_path).unwrap();
+        let over_snap = vec![
+            b'x';
+            snapshot_seal::max_snapshot_bytes()
+                .unwrap()
+                .saturating_add(1)
+        ];
+        fs::write(&snap_path, over_snap).unwrap();
+        assert!(matches!(
+            store.load_snapshot(),
+            Err(StoreError::SealInvalid(_))
+        ));
+        fs::write(&snap_path, &valid_snap).unwrap();
+
+        // Directory or oversized snapshot without HWM classifies as Unmarked and SealInvalid.
+        fs::remove_file(&hwm_path).unwrap();
+        fs::remove_file(&snap_path).unwrap();
+        fs::create_dir(&snap_path).unwrap();
+        assert_eq!(
+            persisted_snapshot_state(&snap_path, &hwm_path).unwrap(),
+            PersistedSnapshotState::Unmarked
+        );
+        assert!(matches!(
+            fresh_unmarked_store(&snap_path, &hwm_path, &signing_key).load_snapshot(),
+            Err(StoreError::SealInvalid(_))
+        ));
+        fs::remove_dir(&snap_path).unwrap();
+        let over_snap_unmarked = vec![
+            b'x';
+            snapshot_seal::max_snapshot_bytes()
+                .unwrap()
+                .saturating_add(1)
+        ];
+        fs::write(&snap_path, over_snap_unmarked).unwrap();
+        assert_eq!(
+            persisted_snapshot_state(&snap_path, &hwm_path).unwrap(),
+            PersistedSnapshotState::Unmarked
+        );
+        assert!(matches!(
+            fresh_unmarked_store(&snap_path, &hwm_path, &signing_key).load_snapshot(),
+            Err(StoreError::SealInvalid(_))
+        ));
+        fs::write(&snap_path, &valid_snap).unwrap();
+        fs::write(&hwm_path, &valid_hwm).unwrap();
+
+        // Locked regular HWM file still reports StoreError::Io.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&hwm_path)
+                .unwrap();
+            assert!(matches!(
+                snapshot_seal::read_verified_snapshot_hwm(&hwm_path, &signing_key),
+                Err(StoreError::Io { .. })
+            ));
+            drop(held);
+        }
+
+        // Non-directory ancestor for snapshot_path reports StoreError::Io on load (and in
+        // persisted_snapshot_state once no HWM is present).
+        let snap_parent = snap_path.parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&snap_parent).unwrap();
+        fs::write(&snap_parent, b"not-a-dir").unwrap();
+        assert_eq!(
+            persisted_snapshot_state(&snap_path, &hwm_path).unwrap(),
+            PersistedSnapshotState::Sealed
+        );
+        assert!(matches!(store.load_snapshot(), Err(StoreError::Io { .. })));
+        fs::remove_file(&hwm_path).unwrap();
+        assert!(matches!(
+            persisted_snapshot_state(&snap_path, &hwm_path),
+            Err(StoreError::Io { .. })
+        ));
+        assert!(matches!(store.load_snapshot(), Err(StoreError::Io { .. })));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn fresh_unmarked_store(
+        snap_path: &Path,
+        hwm_path: &Path,
+        signing_key: &SigningKeypair,
+    ) -> LocalStore {
+        let mut key_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_bytes).unwrap();
+        LocalStore::open_sealed(
+            snap_path.parent().unwrap().to_path_buf(),
+            SnapshotSealConfig {
+                sealing_key: Some(grdr_crypto::AeadKey::from_bytes(key_bytes)),
+                signing_key: signing_key.clone(),
+                hwm_path: hwm_path.to_path_buf(),
+                read_only: false,
+            },
+        )
+        .unwrap()
     }
 
     #[test]

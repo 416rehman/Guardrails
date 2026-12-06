@@ -9,7 +9,10 @@ use std::path::Path;
 use grdr_crypto::{SigningKeypair, sha256_hex, verify_bytes};
 use serde::{Deserialize, Serialize};
 
-use crate::fs_hardening::{atomic_write_private, read_bounded_nofollow, redact_path_label};
+use crate::fs_hardening::{
+    atomic_write_private, ensure_ancestors_safe, is_symlink_or_reparse, read_bounded_nofollow,
+    redact_path_label,
+};
 use crate::snapshot_seal::SnapshotSealConfig;
 use crate::{SNAPSHOT_SCHEMA_VERSION, StoreError};
 
@@ -90,19 +93,61 @@ pub(crate) fn write_hwm(
     })
 }
 
+pub(crate) fn read_bounded_seal_file(
+    path: &Path,
+    max_bytes: usize,
+    what: &str,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    let path_label = redact_path_label(path);
+    let unusable =
+        |reason: &str| StoreError::SealInvalid(format!("{what} at {path_label} {reason}"));
+    let io_error = |detail: String| StoreError::Io {
+        path: path_label.clone(),
+        detail,
+    };
+    ensure_ancestors_safe(path).map_err(io_error)?;
+    let classify_metadata = |meta: &std::fs::Metadata| -> Option<StoreError> {
+        if is_symlink_or_reparse(meta) || !meta.is_file() {
+            Some(unusable("is a symlink or non-regular file"))
+        } else if u64::try_from(max_bytes).is_ok_and(|max| meta.len() > max) {
+            Some(unusable(&format!("exceeds maximum {max_bytes} bytes")))
+        } else {
+            None
+        }
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if let Some(err) = classify_metadata(&meta) {
+                return Err(err);
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_error(err.to_string())),
+    }
+    match read_bounded_nofollow(path, max_bytes) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) if err.kind() == ErrorKind::InvalidData => {
+            Err(unusable(&format!("exceeds maximum {max_bytes} bytes")))
+        }
+        Err(err) => {
+            if let Ok(meta) = std::fs::symlink_metadata(path)
+                && let Some(classified) = classify_metadata(&meta)
+            {
+                return Err(classified);
+            }
+            Err(io_error(err.to_string()))
+        }
+    }
+}
+
 pub(crate) fn read_and_verify_hwm(
     hwm_path: &Path,
     signing_key: &SigningKeypair,
 ) -> Result<Option<SnapshotHwm>, StoreError> {
-    let raw = match read_bounded_nofollow(hwm_path, max_hwm_bytes()?) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(StoreError::Io {
-                path: redact_path_label(hwm_path),
-                detail: err.to_string(),
-            });
-        }
+    let Some(raw) = read_bounded_seal_file(hwm_path, max_hwm_bytes()?, "snapshot high-water mark")?
+    else {
+        return Ok(None);
     };
     let hwm: SnapshotHwm = serde_json::from_slice(&raw).map_err(|err| {
         StoreError::SealInvalid(format!("corrupt snapshot high-water mark JSON: {err}"))

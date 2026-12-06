@@ -48,6 +48,8 @@ const PARTIAL_COPY_SUFFIX: &str = ".partial";
 pub(crate) const RESET_REQUEST_FILE: &str = "state-reset.request";
 const RESET_REQUEST_DOMAIN: &str = "grdr.daemon.state-reset-request.v1";
 const REQUEST_ID_LEN: usize = 32;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
 
 /// Why a request file was not accepted. A request the daemon could not read or trust-check is
 /// kept for the next start; one that is not a valid request signed by this device is removed.
@@ -397,11 +399,14 @@ fn plan_checkpoint(
     checkpoint_path: &Path,
     signing_key: &SigningKeypair,
 ) -> Result<(u64, bool), String> {
-    if let Ok(meta) = std::fs::symlink_metadata(checkpoint_path) {
-        let too_big = u64::try_from(MAX_CHECKPOINT_BYTES).is_ok_and(|max| meta.len() > max);
-        if is_symlink_or_reparse(&meta) || !meta.is_file() || too_big {
-            return Ok((0, true));
-        }
+    let unusable = || {
+        std::fs::symlink_metadata(checkpoint_path).is_ok_and(|meta| {
+            let too_big = u64::try_from(MAX_CHECKPOINT_BYTES).is_ok_and(|max| meta.len() > max);
+            is_symlink_or_reparse(&meta) || !meta.is_file() || too_big
+        })
+    };
+    if unusable() {
+        return Ok((0, true));
     }
     match load_and_verify_checkpoint_checked(
         checkpoint_path,
@@ -411,6 +416,7 @@ fn plan_checkpoint(
     ) {
         Ok(checkpoint) => Ok((checkpoint.map_or(0, |c| c.payload.epoch), false)),
         Err(CheckpointError::InvalidSignature | CheckpointError::Malformed { .. }) => Ok((0, true)),
+        Err(CheckpointError::Io { .. }) if unusable() => Ok((0, true)),
         Err(err @ CheckpointError::Io { .. }) => Err(format!("read the audit checkpoint: {err}")),
     }
 }
@@ -485,8 +491,8 @@ fn move_aside(path: &Path, backup_dir: &Path) -> Result<(), String> {
 /// then removes the original without following symlinks on either path.
 fn copy_aside(path: &Path, target: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(path)?;
-    if is_symlink_or_reparse(&meta) {
-        return std::fs::remove_file(path);
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return remove_any(path);
     }
     let mut partial = target.as_os_str().to_owned();
     partial.push(PARTIAL_COPY_SUFFIX);
@@ -507,6 +513,16 @@ fn copy_aside(path: &Path, target: &Path) -> std::io::Result<()> {
 
 fn remove_any(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
+        Ok(meta) if is_symlink_or_reparse(&meta) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt as _;
+                if (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+                    return std::fs::remove_dir(path);
+                }
+            }
+            std::fs::remove_file(path)
+        }
         Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),

@@ -14,10 +14,10 @@ use grdr_crypto::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::fs_hardening::{
-    atomic_write_private, is_symlink_or_reparse, read_bounded_nofollow, redact_path_label,
+use crate::fs_hardening::{atomic_write_private, redact_path_label};
+use crate::snapshot_hwm::{
+    SnapshotHwm, is_valid_lineage_id, read_and_verify_hwm, read_bounded_seal_file, write_hwm,
 };
-use crate::snapshot_hwm::{SnapshotHwm, is_valid_lineage_id, read_and_verify_hwm, write_hwm};
 pub use crate::snapshot_hwm::{VerifiedSnapshotHwm, max_hwm_bytes, read_verified_snapshot_hwm};
 use crate::{PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION, StoreError};
 
@@ -51,7 +51,7 @@ pub enum PersistedSnapshotState {
     /// A high-water mark beside a snapshot that is not plaintext, or beside none: opening needs
     /// the sealing key.
     Sealed,
-    /// A sealed envelope or unparseable snapshot with no high-water mark. Loading accepts it only
+    /// A sealed envelope or unusable snapshot with no high-water mark. Loading accepts it only
     /// at generation 1, as a first save interrupted before its mark was written.
     Unmarked,
 }
@@ -104,19 +104,13 @@ pub fn persisted_snapshot_state(
             unmarked
         })
     };
-    let raw = match read_bounded_nofollow(snapshot_path, max_snapshot_bytes()?) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            return marked_or(PersistedSnapshotState::Missing);
-        }
+    let raw = match read_bounded_seal_file(snapshot_path, max_snapshot_bytes()?, "snapshot") {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return marked_or(PersistedSnapshotState::Missing),
+        Err(StoreError::SealInvalid(_)) => return marked_or(PersistedSnapshotState::Unmarked),
         // Loading reports why a snapshot beside a mark cannot be read.
         Err(_) if has_mark => return Ok(PersistedSnapshotState::Sealed),
-        Err(err) => {
-            return Err(StoreError::Io {
-                path: redact_path_label(snapshot_path),
-                detail: err.to_string(),
-            });
-        }
+        Err(err) => return Err(err),
     };
     match serde_json::from_slice::<serde_json::Value>(&raw) {
         Ok(value) if !looks_like_sealed_envelope(&value) => Ok(PersistedSnapshotState::Unsealed),
@@ -131,23 +125,24 @@ pub(crate) fn load_and_verify_snapshot(
     lineage_tracker: &Mutex<Option<String>>,
 ) -> Result<Option<PersistedDaemonSnapshot>, StoreError> {
     let hwm_opt = read_and_verify_hwm(&cfg.hwm_path, &cfg.signing_key)?;
-    let raw = match read_bounded_nofollow(snapshot_path, max_snapshot_bytes()?) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            if let Some(hwm) = hwm_opt {
-                return Err(StoreError::Rollback(format!(
-                    "snapshot missing while signed high-water mark exists at generation {}",
-                    hwm.generation
-                )));
-            }
-            return Ok(None);
+    let Some(raw) = read_bounded_seal_file(snapshot_path, max_snapshot_bytes()?, "snapshot")?
+    else {
+        if let Some(hwm) = hwm_opt {
+            return Err(StoreError::Rollback(format!(
+                "snapshot missing while signed high-water mark exists at generation {}",
+                hwm.generation
+            )));
         }
-        Err(err) => {
-            return Err(StoreError::Io {
-                path: redact_path_label(snapshot_path),
-                detail: err.to_string(),
-            });
+        let tracked = lineage_tracker
+            .lock()
+            .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))?
+            .clone();
+        if let Some(expected) = tracked {
+            return Err(StoreError::Rollback(format!(
+                "snapshot missing for active store lineage `{expected}`"
+            )));
         }
+        return Ok(None);
     };
 
     let value: serde_json::Value = serde_json::from_slice(&raw)
@@ -175,39 +170,24 @@ pub(crate) fn raise_generation_floor(
     gen_tracker: &AtomicU64,
 ) -> Result<u64, StoreError> {
     // A save writes the snapshot before its mark, so a snapshot one above the mark may exist.
-    let mark_floor = match read_plain_file(hwm_path, max_hwm_bytes()?)? {
-        Some(_) => match read_and_verify_hwm(hwm_path, &cfg.signing_key) {
-            Ok(hwm) => hwm.map_or(0, |hwm| hwm.generation.saturating_add(1)),
-            Err(err @ StoreError::Io { .. }) => return Err(err),
-            Err(_) => 0,
-        },
-        None => 0,
+    let mark_floor = match read_and_verify_hwm(hwm_path, &cfg.signing_key) {
+        Ok(hwm) => hwm.map_or(0, |hwm| hwm.generation.saturating_add(1)),
+        Err(err @ StoreError::Io { .. }) => return Err(err),
+        Err(_) => 0,
     };
-    let envelope_generation = read_plain_file(snapshot_path, max_snapshot_bytes()?)?
+    let envelope_raw =
+        match read_bounded_seal_file(snapshot_path, max_snapshot_bytes()?, "snapshot") {
+            Ok(raw) => raw,
+            Err(err @ StoreError::Io { .. }) => return Err(err),
+            Err(_) => None,
+        };
+    let envelope_generation = envelope_raw
         .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
         .and_then(|value| value.get("generation").and_then(serde_json::Value::as_u64))
         .filter(|generation| *generation <= MAX_UNVERIFIED_GENERATION)
         .unwrap_or(0);
     let floor = mark_floor.max(envelope_generation);
     Ok(gen_tracker.fetch_max(floor, Ordering::AcqRel).max(floor))
-}
-
-fn read_plain_file(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, StoreError> {
-    let io_error = |err: std::io::Error| StoreError::Io {
-        path: redact_path_label(path),
-        detail: err.to_string(),
-    };
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_file() => return Ok(None),
-        Ok(_) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(io_error(err)),
-    }
-    match read_bounded_nofollow(path, max_bytes) {
-        Ok(raw) => Ok(Some(raw)),
-        Err(err) if err.kind() == ErrorKind::InvalidData => Ok(None),
-        Err(err) => Err(io_error(err)),
-    }
 }
 
 pub(crate) fn save_sealed_snapshot(
@@ -324,6 +304,21 @@ fn open_verified_envelope(
         .lock()
         .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))?
         .clone();
+    if let Some(expected) = expected_lineage.as_deref()
+        && envelope.lineage_id != expected
+    {
+        return Err(StoreError::Rollback(format!(
+            "snapshot lineage `{}` does not match active store lineage `{expected}`",
+            envelope.lineage_id
+        )));
+    }
+    let tracked_gen = gen_tracker.load(Ordering::Acquire);
+    if envelope.generation < tracked_gen {
+        return Err(StoreError::Rollback(format!(
+            "snapshot generation {} is older than active store generation {tracked_gen}",
+            envelope.generation
+        )));
+    }
     let hwm_behind = match hwm_opt {
         Some(hwm) if envelope.generation == hwm.generation => {
             if sha256_hex(raw_bytes) != hwm.snapshot_sha256 {
@@ -356,17 +351,7 @@ fn open_verified_envelope(
             }
             true
         }
-        None if envelope.generation == 1 => {
-            if expected_lineage
-                .as_deref()
-                .is_some_and(|expected| expected != envelope.lineage_id)
-            {
-                return Err(StoreError::Rollback(
-                    "unmarked snapshot lineage does not match active store lineage".to_owned(),
-                ));
-            }
-            true
-        }
+        None if envelope.generation == 1 => true,
         Some(hwm) => {
             return Err(StoreError::SealInvalid(format!(
                 "snapshot generation {} is ahead of high-water mark {}",
@@ -435,16 +420,20 @@ fn resolve_save_lineage(
     hwm_opt: Option<SnapshotHwm>,
     lineage_tracker: &Mutex<Option<String>>,
 ) -> Result<String, StoreError> {
-    if let Some(hwm) = hwm_opt {
-        return Ok(hwm.lineage_id);
-    }
     let tracked = lineage_tracker
         .lock()
         .map_err(|_| StoreError::Codec("snapshot lineage lock poisoned".to_owned()))?
         .clone();
-    match tracked {
-        Some(existing) => Ok(existing),
-        None => generate_lineage_id(),
+    match (hwm_opt, tracked) {
+        (Some(hwm), Some(existing)) if hwm.lineage_id != existing => {
+            Err(StoreError::Rollback(format!(
+                "snapshot high-water mark lineage `{}` does not match active store lineage `{existing}`",
+                hwm.lineage_id
+            )))
+        }
+        (Some(hwm), _) => Ok(hwm.lineage_id),
+        (None, Some(existing)) => Ok(existing),
+        (None, None) => generate_lineage_id(),
     }
 }
 

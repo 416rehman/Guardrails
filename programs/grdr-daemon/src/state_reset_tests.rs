@@ -865,3 +865,219 @@ fn a_replayed_request_is_refused_even_when_state_and_hwm_are_corrupt_and_backup_
     assert_healthy_fresh(&dirs.start());
     assert!(recovery_backup.join(RESET_DONE_FILE).is_file());
 }
+
+#[test]
+fn an_oversized_snapshot_hwm_enters_recovery_and_resets_cleanly() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let _ = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+
+    let oversized = vec![b'x'; max_hwm_bytes().unwrap().saturating_add(1)];
+    std::fs::write(dirs.hwm_path(), &oversized).unwrap();
+    let refused = dirs.start();
+    assert_recovery(&refused, grdr_store_local::CODE_STORE_SEAL_INVALID);
+    assert_planted_trust_absent(&refused);
+    drop(refused);
+
+    let backup_dir = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert_eq!(
+        std::fs::read(backup_dir.join(SNAPSHOT_HWM_FILE)).unwrap(),
+        oversized
+    );
+    assert!(backup_dir.join(RESET_DONE_FILE).is_file());
+    assert!(dirs.hwm_path().is_file());
+    assert_healthy_fresh(&dirs.start());
+}
+
+#[test]
+fn a_directory_snapshot_hwm_enters_recovery_and_resets_cleanly() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    std::fs::create_dir(dirs.hwm_path()).unwrap();
+    std::fs::write(dirs.hwm_path().join("nested"), b"not-a-mark").unwrap();
+
+    let refused = dirs.start();
+    assert_recovery(&refused, grdr_store_local::CODE_STORE_SEAL_INVALID);
+    assert_planted_trust_absent(&refused);
+    drop(refused);
+
+    let backup_dir = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert!(backup_dir.join(SNAPSHOT_HWM_FILE).join("nested").is_file());
+    assert!(backup_dir.join(RESET_DONE_FILE).is_file());
+    assert!(dirs.hwm_path().is_file());
+    assert_healthy_fresh(&dirs.start());
+}
+
+#[test]
+fn a_symlink_or_reparse_snapshot_hwm_enters_recovery_and_resets_cleanly() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    #[cfg(unix)]
+    {
+        let target = dirs.data.join("hwm-target.sig");
+        std::fs::rename(dirs.hwm_path(), &target).unwrap();
+        std::os::unix::fs::symlink(&target, dirs.hwm_path()).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let target = dirs.data.join("hwm-junction-target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::remove_file(dirs.hwm_path()).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(dirs.hwm_path())
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed: {status}");
+    }
+
+    let refused = dirs.start();
+    assert_recovery(&refused, grdr_store_local::CODE_STORE_SEAL_INVALID);
+    assert_planted_trust_absent(&refused);
+    drop(refused);
+
+    let backup_dir = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    let backed_up = std::fs::symlink_metadata(backup_dir.join(SNAPSHOT_HWM_FILE)).unwrap();
+    assert!(is_symlink_or_reparse(&backed_up));
+    assert!(backup_dir.join(RESET_DONE_FILE).is_file());
+    let fresh_hwm_meta = std::fs::symlink_metadata(dirs.hwm_path()).unwrap();
+    assert!(fresh_hwm_meta.is_file() && !is_symlink_or_reparse(&fresh_hwm_meta));
+    assert_healthy_fresh(&dirs.start());
+}
+
+#[test]
+fn an_oversized_or_directory_snapshot_enters_recovery_and_resets_cleanly() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let oversized = vec![b'x'; max_snapshot_bytes().unwrap().saturating_add(1)];
+    std::fs::write(dirs.snapshot_path(), &oversized).unwrap();
+    let refused = dirs.start();
+    assert_recovery(&refused, grdr_store_local::CODE_STORE_SEAL_INVALID);
+    drop(refused);
+
+    let backup_dir = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert_eq!(
+        std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap(),
+        oversized
+    );
+
+    std::fs::remove_file(dirs.snapshot_path()).unwrap();
+    std::fs::create_dir(dirs.snapshot_path()).unwrap();
+    let refused_dir = dirs.start();
+    assert_recovery(&refused_dir, grdr_store_local::CODE_STORE_SEAL_INVALID);
+    drop(refused_dir);
+
+    let dir_backup = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert!(dir_backup.join(SNAPSHOT_FILE_NAME).is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_snapshot_hwm_keeps_the_reset_request_for_the_next_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    assert_healthy_fresh(&dirs.start());
+    let consumed = saved_reset_id(&dirs, &device_key).unwrap();
+    seal_planted_trust_after_reset(&dirs, &device_key, consumed);
+    std::fs::remove_dir_all(&backup_dir).unwrap();
+    write_request(&dirs, &request_bytes);
+
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dirs.hwm_path())
+        .unwrap();
+    assert!(hwm_reset_id(&dirs.data, &device_key).is_err());
+    let err = apply_requested_state_reset(&dirs.data, &dirs.state, &device_key, KeyFileScope::User)
+        .unwrap_err();
+    assert!(err.contains("kept the request"), "{err}");
+    assert!(dirs.data.join(RESET_REQUEST_FILE).is_file());
+    assert!(!backup_dir.exists());
+    drop(held);
+
+    assert_planted_trust_loaded(&dirs.start());
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
+}
+
+#[test]
+fn an_unusable_reset_ledger_or_retried_reparse_hwm_recovers_cleanly() {
+    let dirs = Dirs::create();
+    seal_planted_trust(&dirs);
+    let _ = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+
+    // 1. Oversized reset ledger is moved aside cleanly.
+    let ledger_path = dirs.data.join(STATE_RESET_LEDGER_FILE);
+    let oversized = vec![b'x'; max_hwm_bytes().unwrap().saturating_add(1)];
+    std::fs::write(&ledger_path, &oversized).unwrap();
+    let backup_over = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert_eq!(
+        std::fs::read(backup_over.join(STATE_RESET_LEDGER_FILE)).unwrap(),
+        oversized
+    );
+
+    // 2. Directory reset ledger is moved aside cleanly.
+    std::fs::remove_file(&ledger_path).unwrap();
+    std::fs::create_dir(&ledger_path).unwrap();
+    let backup_dir = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert!(backup_dir.join(STATE_RESET_LEDGER_FILE).is_dir());
+    assert!(ledger_path.is_file());
+
+    // 3. Symlink / junction HWM already in backup_dir on a retried reset recovers cleanly.
+    #[cfg(windows)]
+    {
+        let target = dirs.data.join("retry-junction-target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::remove_file(dirs.hwm_path()).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(dirs.hwm_path())
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed: {status}");
+        let retry_backup = request(&dirs);
+        ensure_private_dir_all(&retry_backup).unwrap();
+        let backed_up_target = dirs.data.join("backed-up-junction-target");
+        std::fs::create_dir(&backed_up_target).unwrap();
+        let status2 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(retry_backup.join(SNAPSHOT_HWM_FILE))
+            .arg(&backed_up_target)
+            .status()
+            .unwrap();
+        assert!(status2.success(), "mklink /J backup failed: {status2}");
+        assert_healthy_fresh(&dirs.start());
+        let fresh_hwm_meta = std::fs::symlink_metadata(dirs.hwm_path()).unwrap();
+        assert!(fresh_hwm_meta.is_file() && !is_symlink_or_reparse(&fresh_hwm_meta));
+    }
+
+    // 4. Oversized unmarked snapshot (without HWM) enters recovery and resets cleanly.
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let over_snap = vec![b'x'; max_snapshot_bytes().unwrap().saturating_add(1)];
+    std::fs::write(dirs.snapshot_path(), &over_snap).unwrap();
+    let refused = dirs.start();
+    assert_recovery(&refused, CODE_STORE_ROLLBACK);
+    drop(refused);
+    let unmarked_backup = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    assert_eq!(
+        std::fs::read(unmarked_backup.join(SNAPSHOT_FILE_NAME)).unwrap(),
+        over_snap
+    );
+}
