@@ -250,6 +250,16 @@ impl DurableKv {
     }
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
+        #[cfg(test)]
+        if self
+            .failing
+            .lock()
+            .is_ok_and(|failing| failing.as_deref() == Some(namespace))
+        {
+            return Err(io_err(format!(
+                "test store refuses writes to `{namespace}`"
+            )));
+        }
         match &self.backend {
             KvBackend::Relational {
                 store,

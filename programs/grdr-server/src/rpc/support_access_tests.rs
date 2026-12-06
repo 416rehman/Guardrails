@@ -730,7 +730,7 @@ async fn break_glass_is_never_opened_with_a_bearer_token() {
 }
 
 /// Dave, on the security on-call rota, opens a break-glass request with a fresh passkey proof.
-async fn dave_opens(planes: &Planes, grant: &str) -> (StatusCode, Value) {
+pub(super) async fn dave_opens(planes: &Planes, grant: &str) -> (StatusCode, Value) {
     let (name, id, scope) = staff_account("dave").unwrap();
     staff(planes, name, id, scope)
         .await

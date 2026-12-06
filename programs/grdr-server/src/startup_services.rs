@@ -50,6 +50,9 @@ impl RuntimeServices {
         tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
             state.clone(),
         ));
+        tokio::spawn(crate::store::support_access_audit::run_support_retention(
+            state.clone(),
+        ));
         if let Some(pollers) = self.pollers {
             pollers.spawn();
         }

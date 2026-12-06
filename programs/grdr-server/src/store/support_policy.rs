@@ -134,6 +134,7 @@ pub(crate) fn authorize(
     action: SupportAction,
     target_org: &str,
     grant: Option<&SupportGrantRecord>,
+    break_glass_allowed: bool,
     now: Timestamp,
 ) -> Result<(), ApiError> {
     let policy = POLICY.as_ref().ok_or_else(unavailable)?;
@@ -151,6 +152,7 @@ pub(crate) fn authorize(
             "grant_active": grant.is_some_and(|g| g.live_approval(now).is_some()),
             "grant_holder": grant.map_or("", |g| g.requested_by.as_str()),
             "grant_approver": grant.and_then(SupportGrantRecord::approver).unwrap_or_default(),
+            "break_glass_allowed": break_glass_allowed,
             "target_org": target_org,
             "requester": grant.map_or(String::new(), |g| g.requested_by.to_ascii_lowercase()),
             "approver": auth.principal_id.to_ascii_lowercase(),
@@ -303,6 +305,7 @@ mod tests {
                 SupportAction::Read,
                 "org-default",
                 Some(g),
+                true,
                 now,
             )
         };
@@ -329,6 +332,7 @@ mod tests {
                 SupportAction::ApproveBreakGlass,
                 "org-default",
                 Some(&pending),
+                true,
                 now,
             )
         };
@@ -398,6 +402,7 @@ mod tests {
                 SupportAction::End,
                 "org-default",
                 Some(&open),
+                true,
                 now,
             )
         };
@@ -413,9 +418,69 @@ mod tests {
                 SupportAction::End,
                 "org-default",
                 Some(&support),
+                true,
                 now
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn turning_break_glass_off_forbids_break_glass_reads_and_approvals_in_cedar() {
+        let now = Timestamp::now();
+        let alice = auth("opr_alice", &["operator:support"]);
+        let bob = auth("opr_bob", &["operator:break_glass"]);
+        let open_glass = grant(GrantKind::BreakGlass, "org-default", true);
+        let pending_glass = grant(GrantKind::BreakGlass, "org-default", false);
+        let open_support = grant(GrantKind::Support, "org-default", true);
+
+        assert!(
+            authorize(
+                &alice,
+                PERSON,
+                SupportAction::Read,
+                "org-default",
+                Some(&open_glass),
+                false,
+                now,
+            )
+            .is_err()
+        );
+        assert!(
+            authorize(
+                &bob,
+                PERSON,
+                SupportAction::ApproveBreakGlass,
+                "org-default",
+                Some(&pending_glass),
+                false,
+                now,
+            )
+            .is_err()
+        );
+        assert!(
+            authorize(
+                &alice,
+                PERSON,
+                SupportAction::Read,
+                "org-default",
+                Some(&open_support),
+                false,
+                now,
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize(
+                &alice,
+                PERSON,
+                SupportAction::End,
+                "org-default",
+                Some(&open_glass),
+                false,
+                now,
+            )
+            .is_ok()
         );
     }
 }

@@ -5,22 +5,35 @@
 //! audit chain, never an organisation's rows; reads that run at once; what the organisation sees.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
 use futures_util::future::join_all;
 use grdr_model::AuditEntry;
 use grdr_ports::operator_namespaces::{
-    OPERATOR_AUDIT, OPERATOR_AUDIT_HWM, SUPPORT_GRANTS, SUPPORT_READS, SUPPORT_SETTINGS,
+    OPERATOR_AUDIT, OPERATOR_AUDIT_HWM, SUPPORT_GRANTS, SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS,
+    SUPPORT_READS, SUPPORT_SETTINGS,
 };
+use grdr_proto::api::operator_support::RequestSupportAccessRequest;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 use super::support_access_tests::{
-    CONSOLE, approved, call, grant_id, operator_rpc, organisation_log, owner_decides, planes,
-    planes_on, read_audit, read_overview,
+    CONSOLE, approved, call, dave_opens, grant_id, operator_rpc, organisation_log, owner_decides,
+    planes, planes_on, read_audit, read_overview, request,
 };
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
 use crate::store::kv::{DurableKv, Expect};
-use crate::store::support_access_store::find_grant;
+use crate::store::support_access::{
+    Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord,
+};
+use crate::store::support_access_audit::CODE_SUPPORT_AUDIT_MISSING;
+use crate::store::support_access_ops::OperatorCall;
+use crate::store::support_access_store::{
+    RequesterQuota, SupportSettings, find_grant, insert_grant, put_settings, read_tally,
+    replace_grant,
+};
+use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
 use crate::store::{AppState, StorageBackend};
 
 const OPERATOR_NAMESPACES: [&str; 5] = [
@@ -337,4 +350,754 @@ async fn only_the_owner_allows_break_glass_again() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["breakGlassAllowed"], true);
+}
+
+#[tokio::test]
+async fn narrowing_changes_always_land_and_reads_refuse_when_chain_or_org_log_breaks() {
+    let planes = planes().await;
+    let grant_revoke = approved(&planes).await;
+    assert_eq!(
+        read_overview(&planes, "alice", &grant_revoke).await,
+        StatusCode::OK
+    );
+    let stored = find_grant(&planes.state.operator_kv, &grant_revoke).unwrap();
+    assert!(
+        read_tally(&planes.state.operator_kv, &stored, "overview")
+            .unwrap()
+            .unwrap()
+            .recorded
+    );
+    let grant_deny = grant_id(&planes, "alice", "support").await;
+    let grant_withdraw = grant_id(&planes, "alice", "break_glass").await;
+    let grant_bg_revoke = grant_id(&planes, "alice", "break_glass").await;
+    assert_eq!(
+        dave_opens(&planes, &grant_bg_revoke).await.0,
+        StatusCode::OK
+    );
+
+    drop_ledger_record(&planes.state, 0);
+    assert!(planes.state.operator_audit_entries().is_err());
+
+    let overview_status = read_overview(&planes, "alice", &grant_revoke).await;
+    assert!(
+        !overview_status.is_success(),
+        "subsequent already-recorded read must verify the chain too: {overview_status}"
+    );
+    let audit_status = read_audit(&planes, "alice", &grant_revoke).await;
+    assert!(!audit_status.is_success(), "{audit_status}");
+    assert_eq!(
+        read_tally(&planes.state.operator_kv, &stored, "overview")
+            .unwrap()
+            .unwrap()
+            .count,
+        1,
+        "refused reads must not bump the read count"
+    );
+    assert!(
+        !owner_decides(&planes, "Approve", &grant_deny)
+            .await
+            .0
+            .is_success(),
+        "widening approval still fails closed on a broken chain"
+    );
+
+    let (status, revoked) = owner_decides(&planes, "Revoke", &grant_revoke).await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked["grant"]["state"], "revoked");
+
+    let (status, denied) = owner_decides(&planes, "Deny", &grant_deny).await;
+    assert_eq!(status, StatusCode::OK, "{denied}");
+    assert_eq!(denied["grant"]["state"], "denied");
+
+    let (status, withdrawn) = operator_rpc(
+        &planes,
+        "alice",
+        "EndSupportAccess",
+        json!({"grantId": grant_withdraw}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{withdrawn}");
+    assert_eq!(withdrawn["grant"]["state"], "withdrawn");
+
+    let (status, bg_revoked) = operator_rpc(
+        &planes,
+        "dave",
+        "RevokeBreakGlass",
+        json!({"grantId": grant_bg_revoke}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{bg_revoked}");
+    assert_eq!(bg_revoked["grant"]["state"], "revoked");
+
+    let (status, body) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}UpdateSupportAccessSettings"),
+            &json!({"breakGlassAllowed": false}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(rows(&planes.state.operator_kv, SUPPORT_PENDING_AUDIT), 5);
+    let org_log = organisation_log(&planes).await;
+    for target in [
+        grant_revoke.as_str(),
+        grant_deny.as_str(),
+        grant_withdraw.as_str(),
+        grant_bg_revoke.as_str(),
+        DEFAULT_TENANT,
+    ] {
+        assert!(
+            org_log.iter().any(|e| e["target"] == target
+                && matches!(
+                    e["kind"].as_str(),
+                    Some(k) if k.ends_with(".revoked")
+                        || k.ends_with(".denied")
+                        || k.ends_with(".withdrawn")
+                        || k == "support.settings.updated"
+                )),
+            "organisation log still received narrowing record for {target}"
+        );
+    }
+
+    let planes = super::support_access_tests::planes().await;
+    let mut live = planes.state.live_tx.subscribe();
+    let active_support = approved(&planes).await;
+    let active_bg = grant_id(&planes, "alice", "break_glass").await;
+    assert_eq!(dave_opens(&planes, &active_bg).await.0, StatusCode::OK);
+
+    planes
+        .state
+        .operator_kv
+        .fail_writes_in(Some(OPERATOR_AUDIT));
+    planes
+        .state
+        .fail_support_audit
+        .store(true, Ordering::SeqCst);
+
+    let (status, revoked) = owner_decides(&planes, "Revoke", &active_support).await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked["grant"]["state"], "revoked");
+
+    let (status, settings_body) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}UpdateSupportAccessSettings"),
+            &json!({"breakGlassAllowed": false}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{settings_body}");
+    assert_eq!(settings_body["breakGlassAllowed"], false);
+    let bg_after = find_grant(&planes.state.operator_kv, &active_bg).unwrap();
+    assert!(matches!(
+        bg_after.record.lifecycle,
+        GrantLifecycle::Revoked { .. }
+    ));
+
+    let mut saw_missing_code = false;
+    while let Ok(event) = live.try_recv() {
+        if event.event.summary.contains(CODE_SUPPORT_AUDIT_MISSING) {
+            saw_missing_code = true;
+        }
+    }
+    assert!(saw_missing_code, "missing audit record is reported live");
+    assert_eq!(rows(&planes.state.operator_kv, SUPPORT_PENDING_AUDIT), 3);
+
+    planes.state.operator_kv.fail_writes_in(None);
+    planes
+        .state
+        .fail_support_audit
+        .store(false, Ordering::SeqCst);
+
+    let recovered_org = organisation_log(&planes).await;
+    assert_eq!(
+        rows(&planes.state.operator_kv, SUPPORT_PENDING_AUDIT),
+        0,
+        "reading the audit log flushes queued narrowing records once logs recover"
+    );
+    let recovered_op = planes.state.operator_audit_entries().unwrap();
+    assert!(
+        recovered_op
+            .iter()
+            .any(|r| r.kind == "support.access.revoked" && r.target == active_support)
+    );
+    assert!(
+        recovered_op
+            .iter()
+            .any(|r| r.kind == "support.settings.updated" && r.target == DEFAULT_TENANT)
+    );
+    assert!(
+        recovered_op
+            .iter()
+            .any(|r| r.kind == "support.break_glass.revoked" && r.target == active_bg)
+    );
+    assert!(
+        recovered_org
+            .iter()
+            .any(|e| e["kind"] == "support.access.revoked" && e["target"] == active_support)
+    );
+    assert!(
+        recovered_org
+            .iter()
+            .any(|e| e["kind"] == "support.settings.updated" && e["target"] == DEFAULT_TENANT)
+    );
+    assert!(
+        recovered_org
+            .iter()
+            .any(|e| e["kind"] == "support.break_glass.revoked" && e["target"] == active_bg)
+    );
+}
+
+#[tokio::test]
+async fn fail_closed_commits_write_intent_first_and_abort_on_failure() {
+    let planes = planes().await;
+    let bg = grant_id(&planes, "alice", "break_glass").await;
+    let findings_before = planes.state.inner.read().await.findings.len();
+
+    planes
+        .state
+        .operator_kv
+        .fail_writes_in(Some(SUPPORT_GRANTS));
+    let (status, _) = dave_opens(&planes, &bg).await;
+    assert!(!status.is_success());
+    planes.state.operator_kv.fail_writes_in(None);
+
+    let stored = find_grant(&planes.state.operator_kv, &bg).unwrap();
+    assert!(stored.record.is_pending(Timestamp::now()));
+    assert_eq!(
+        planes.state.inner.read().await.findings.len(),
+        findings_before,
+        "failed grant write withdrew the break-glass opened Finding"
+    );
+    let op_entries = planes.state.operator_audit_entries().unwrap();
+    let intent = op_entries
+        .iter()
+        .find(|r| r.kind == "support.break_glass.opened" && r.target == bg)
+        .expect("failed commit wrote intent first");
+    assert!(
+        op_entries
+            .iter()
+            .any(|r| r.kind == "operator.change.aborted" && r.target == intent.id),
+        "failed commit recorded abort referencing intent"
+    );
+
+    planes
+        .state
+        .fail_support_audit
+        .store(true, Ordering::SeqCst);
+    let (status, _) = dave_opens(&planes, &bg).await;
+    assert!(!status.is_success());
+    planes
+        .state
+        .fail_support_audit
+        .store(false, Ordering::SeqCst);
+
+    let stored = find_grant(&planes.state.operator_kv, &bg).unwrap();
+    assert!(stored.record.is_pending(Timestamp::now()));
+    assert_eq!(
+        planes.state.inner.read().await.findings.len(),
+        findings_before
+    );
+    assert!(
+        !organisation_log(&planes)
+            .await
+            .iter()
+            .any(|e| e["kind"] == "support.break_glass.opened" && e["target"] == bg)
+    );
+
+    planes
+        .state
+        .operator_kv
+        .fail_writes_in(Some(OPERATOR_AUDIT));
+    let (status, _) = dave_opens(&planes, &bg).await;
+    assert!(!status.is_success());
+    planes.state.operator_kv.fail_writes_in(None);
+    assert!(
+        find_grant(&planes.state.operator_kv, &bg)
+            .unwrap()
+            .record
+            .is_pending(Timestamp::now())
+    );
+    assert_eq!(
+        planes.state.inner.read().await.findings.len(),
+        findings_before
+    );
+
+    let (status, _) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}UpdateSupportAccessSettings"),
+            &json!({"breakGlassAllowed": false}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    planes
+        .state
+        .fail_support_audit
+        .store(true, Ordering::SeqCst);
+    let (status, _) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}UpdateSupportAccessSettings"),
+            &json!({"breakGlassAllowed": true}),
+            true,
+        )
+        .await;
+    assert!(!status.is_success());
+    planes
+        .state
+        .fail_support_audit
+        .store(false, Ordering::SeqCst);
+
+    let cfg = planes
+        .state
+        .operator_kv
+        .get::<SupportSettings>(SUPPORT_SETTINGS, DEFAULT_TENANT)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(!cfg.break_glass_allowed);
+    let op_entries = planes.state.operator_audit_entries().unwrap();
+    let setting_intent = op_entries
+        .iter()
+        .find(|r| r.kind == "support.settings.updated" && r.target == DEFAULT_TENANT)
+        .expect("settings widening wrote intent first");
+    assert!(
+        op_entries
+            .iter()
+            .any(|r| r.kind == "operator.change.aborted" && r.target == setting_intent.id)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_requests_cannot_exceed_open_or_daily_caps() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-server-support-quota-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let state = AppState::init(StorageBackend::Disk(dir), false).unwrap();
+    let op_auth = AuthContext {
+        principal_id: "opr_alice".into(),
+        tenant_id: crate::bff::OPERATOR_TENANT.into(),
+        plane: AuthPlane::Operator,
+        scopes: vec!["operator:support".into()],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+    let req = RequestSupportAccessRequest {
+        org_id: DEFAULT_TENANT.into(),
+        kind: "support".into(),
+        ticket_ref: "SUP-555".into(),
+        reason: "Investigating concurrent quota".into(),
+        duration_hours: 4,
+    };
+    let fire = |count: usize| {
+        let futs = (0..count).map(|_| {
+            let state = state.clone();
+            let auth = &op_auth;
+            let req = &req;
+            async move {
+                state
+                    .request_support_access(
+                        OperatorCall {
+                            auth,
+                            caller: Caller {
+                                kind: CallerKind::Person,
+                                factor: SecondFactor::Passkey { age_s: 10 },
+                            },
+                        },
+                        req,
+                    )
+                    .await
+            }
+        });
+        join_all(futs)
+    };
+
+    let open_cap =
+        usize::try_from(state.limits.server.operator.support_pending_per_requester).unwrap();
+    let daily_cap = usize::try_from(
+        state
+            .limits
+            .server
+            .operator
+            .support_requests_per_requester_day,
+    )
+    .unwrap();
+    let first_wave: Vec<_> = fire(12).await.into_iter().filter_map(Result::ok).collect();
+    assert_eq!(first_wave.len(), open_cap);
+    let quota = state
+        .operator_kv
+        .get::<RequesterQuota>(SUPPORT_QUOTAS, "opr_alice")
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(quota.in_flight.is_empty());
+
+    let popped = first_wave.first().unwrap().grant_id.clone();
+    state
+        .end_support_access(
+            OperatorCall {
+                auth: &op_auth,
+                caller: Caller {
+                    kind: CallerKind::Person,
+                    factor: SecondFactor::Passkey { age_s: 10 },
+                },
+            },
+            &popped,
+        )
+        .await
+        .unwrap();
+    let held_slot = RequesterQuota {
+        in_flight: vec![crate::store::support_access_store::InFlightRequest {
+            grant_id: "sgr_other_worker_inflight".into(),
+            reserved_at: Timestamp::now(),
+        }],
+    };
+    let quota_ver = state
+        .operator_kv
+        .get::<RequesterQuota>(SUPPORT_QUOTAS, "opr_alice")
+        .unwrap()
+        .unwrap()
+        .version;
+    state
+        .operator_kv
+        .put(
+            SUPPORT_QUOTAS,
+            "opr_alice",
+            Expect::Version(quota_ver),
+            &held_slot,
+        )
+        .unwrap();
+    assert!(
+        state
+            .request_support_access(
+                OperatorCall {
+                    auth: &op_auth,
+                    caller: Caller {
+                        kind: CallerKind::Person,
+                        factor: SecondFactor::Passkey { age_s: 10 },
+                    },
+                },
+                &req,
+            )
+            .await
+            .is_err(),
+        "an in-flight slot reserved by another worker counts toward open_cap"
+    );
+    let quota_ver = state
+        .operator_kv
+        .get::<RequesterQuota>(SUPPORT_QUOTAS, "opr_alice")
+        .unwrap()
+        .unwrap()
+        .version;
+    state
+        .operator_kv
+        .put(
+            SUPPORT_QUOTAS,
+            "opr_alice",
+            Expect::Version(quota_ver),
+            &RequesterQuota::default(),
+        )
+        .unwrap();
+
+    for grant in first_wave.iter().skip(1) {
+        state
+            .end_support_access(
+                OperatorCall {
+                    auth: &op_auth,
+                    caller: Caller {
+                        kind: CallerKind::Person,
+                        factor: SecondFactor::Passkey { age_s: 10 },
+                    },
+                },
+                &grant.grant_id,
+            )
+            .await
+            .unwrap();
+    }
+
+    let second_wave: Vec<_> = fire(12).await.into_iter().filter_map(Result::ok).collect();
+    assert_eq!(second_wave.len(), daily_cap - open_cap);
+    assert_eq!(rows(&state.operator_kv, SUPPORT_GRANTS), daily_cap);
+}
+
+#[tokio::test]
+async fn turning_break_glass_off_immediately_forbids_reads_and_approvals() {
+    let planes = planes().await;
+    let active_bg = grant_id(&planes, "alice", "break_glass").await;
+    assert_eq!(dave_opens(&planes, &active_bg).await.0, StatusCode::OK);
+    let pending_bg = grant_id(&planes, "alice", "break_glass").await;
+    assert_eq!(
+        read_overview(&planes, "alice", &active_bg).await,
+        StatusCode::OK
+    );
+
+    let seen = planes
+        .state
+        .operator_kv
+        .get::<SupportSettings>(SUPPORT_SETTINGS, DEFAULT_TENANT)
+        .unwrap()
+        .map(|v| v.version);
+    put_settings(
+        &planes.state.operator_kv,
+        DEFAULT_TENANT,
+        seen,
+        &SupportSettings {
+            break_glass_allowed: false,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        read_overview(&planes, "alice", &active_bg).await,
+        StatusCode::FORBIDDEN,
+        "break_glass_allowed=false ends read access even before the grant closes"
+    );
+    assert_eq!(
+        read_audit(&planes, "alice", &active_bg).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        dave_opens(&planes, &pending_bg).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (status, active_list) = call(
+        &planes.console,
+        &format!("{CONSOLE}ListActiveSupportAccess"),
+        "viewer-token",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        active_list["grants"].as_array().is_none_or(Vec::is_empty),
+        "{active_list}"
+    );
+
+    let (status, body) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}UpdateSupportAccessSettings"),
+            &json!({"breakGlassAllowed": false}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(matches!(
+        find_grant(&planes.state.operator_kv, &active_bg)
+            .unwrap()
+            .record
+            .lifecycle,
+        GrantLifecycle::Revoked { .. }
+    ));
+    assert!(matches!(
+        find_grant(&planes.state.operator_kv, &pending_bg)
+            .unwrap()
+            .record
+            .lifecycle,
+        GrantLifecycle::Denied(_)
+    ));
+
+    let (status, _) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}UpdateSupportAccessSettings"),
+            &json!({"breakGlassAllowed": true}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let bg_raced = grant_id(&planes, "alice", "break_glass").await;
+    assert_eq!(dave_opens(&planes, &bg_raced).await.0, StatusCode::OK);
+    let bg_second = grant_id(&planes, "alice", "break_glass").await;
+    assert_eq!(dave_opens(&planes, &bg_second).await.0, StatusCode::OK);
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_worker = stop.clone();
+    let kv_worker = planes.state.operator_kv.clone();
+    let raced_id = bg_raced.clone();
+    let racer = tokio::spawn(async move {
+        let mut n = 0u64;
+        while !stop_worker.load(Ordering::Relaxed) {
+            if let Ok(stored) = find_grant(&kv_worker, &raced_id)
+                && !stored.record.is_finished(Timestamp::now())
+            {
+                let mut mutated = stored.record.clone();
+                n = n.saturating_add(1);
+                mutated.ticket_ref = format!("SUP-{n}");
+                let _ = replace_grant(&kv_worker, &stored, &mutated);
+            }
+            tokio::task::yield_now().await;
+        }
+    });
+    tokio::task::yield_now().await;
+
+    let (status, body) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}UpdateSupportAccessSettings"),
+            &json!({"breakGlassAllowed": false}),
+            true,
+        )
+        .await;
+    stop.store(true, Ordering::Relaxed);
+    let _ = racer.await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["breakGlassAllowed"], false);
+    assert_eq!(
+        read_overview(&planes, "alice", &bg_raced).await,
+        StatusCode::FORBIDDEN,
+        "even if a raced grant stayed open, turning break-glass off immediately blocks reads"
+    );
+    assert!(matches!(
+        find_grant(&planes.state.operator_kv, &bg_second)
+            .unwrap()
+            .record
+            .lifecycle,
+        GrantLifecycle::Revoked { .. }
+    ));
+}
+
+#[tokio::test]
+async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_fail_request() {
+    let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let mut limits = (*state.limits).clone();
+    limits.server.operator.support_record_retention_days = 30;
+    state.limits = Arc::new(limits);
+
+    let old_ts = Timestamp::now()
+        .checked_sub(SignedDuration::from_hours(31 * 24))
+        .unwrap();
+    let fresh_ts = Timestamp::now()
+        .checked_sub(SignedDuration::from_hours(2 * 24))
+        .unwrap();
+    {
+        let mut guard = state.inner.write().await;
+        guard.audit.push(AuditEntry {
+            id: "aud_old_support".into(),
+            timestamp: old_ts,
+            kind: "support.access.approved".into(),
+            actor: "acc_owner".into(),
+            summary: "old".into(),
+            target: "sgr_old".into(),
+        });
+        guard.audit.push(AuditEntry {
+            id: "aud_fresh_support".into(),
+            timestamp: fresh_ts,
+            kind: "support.break_glass.opened".into(),
+            actor: "opr_dave".into(),
+            summary: "fresh".into(),
+            target: "sgr_fresh".into(),
+        });
+        guard.audit.push(AuditEntry {
+            id: "aud_old_device".into(),
+            timestamp: old_ts,
+            kind: "device.enrolled".into(),
+            actor: "acc_admin".into(),
+            summary: "device".into(),
+            target: "dev_1".into(),
+        });
+    }
+    insert_grant(
+        &state.operator_kv,
+        &SupportGrantRecord {
+            id: "sgr_expired_ended".into(),
+            org_id: DEFAULT_TENANT.into(),
+            kind: GrantKind::Support,
+            ticket_ref: "SUP-1".into(),
+            reason: "old".into(),
+            requested_by: "opr_alice".into(),
+            requested_at: old_ts,
+            duration_hours: 4,
+            lifecycle: GrantLifecycle::Revoked {
+                approval: Approval {
+                    by: "acc_owner".into(),
+                    at: old_ts,
+                    expires_at: old_ts.checked_add(SignedDuration::from_hours(4)).unwrap(),
+                },
+                ended: Decision {
+                    by: "acc_owner".into(),
+                    at: old_ts,
+                },
+            },
+            reads: Default::default(),
+        },
+    )
+    .unwrap();
+
+    state.prune_support_retention().await;
+    assert!(
+        find_grant(&state.operator_kv, "sgr_expired_ended").is_err(),
+        "old ended grant is pruned without any new support request"
+    );
+    let ids: Vec<_> = state
+        .inner
+        .read()
+        .await
+        .audit
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
+    assert!(!ids.contains(&"aud_old_support".to_owned()));
+    assert!(ids.contains(&"aud_fresh_support".to_owned()));
+    assert!(ids.contains(&"aud_old_device".to_owned()));
+
+    let planes = planes().await;
+    let old_key = format!("{DEFAULT_TENANT}/sgr_old_with_tally");
+    insert_grant(
+        &planes.state.operator_kv,
+        &SupportGrantRecord {
+            id: "sgr_old_with_tally".into(),
+            org_id: DEFAULT_TENANT.into(),
+            kind: GrantKind::Support,
+            ticket_ref: "SUP-2".into(),
+            reason: "old".into(),
+            requested_by: "opr_carol".into(),
+            requested_at: old_ts,
+            duration_hours: 4,
+            lifecycle: GrantLifecycle::Withdrawn(Decision {
+                by: "opr_carol".into(),
+                at: old_ts,
+            }),
+            reads: Default::default(),
+        },
+    )
+    .unwrap();
+    planes
+        .state
+        .operator_kv
+        .put(
+            SUPPORT_READS,
+            &format!("{old_key}/overview"),
+            Expect::Absent,
+            &crate::store::support_access::ReadTally {
+                count: 1,
+                first_at: old_ts,
+                last_at: old_ts,
+                recorded: true,
+            },
+        )
+        .unwrap();
+    planes.state.operator_kv.fail_writes_in(Some(SUPPORT_READS));
+    let (status, body) = request(&planes, "alice", "support", 0).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "post-commit prune error must not fail committed request: {body}"
+    );
+    let created = body["grant"]["grantId"].as_str().unwrap();
+    assert!(find_grant(&planes.state.operator_kv, created).is_ok());
 }

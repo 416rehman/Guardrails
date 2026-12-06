@@ -31,6 +31,7 @@ mod session_evidence;
 mod session_ops;
 mod state_types;
 pub(crate) mod support_access;
+pub(crate) mod support_access_audit;
 pub(crate) mod support_access_notice;
 pub(crate) mod support_access_ops;
 pub(crate) mod support_access_owner;
@@ -192,10 +193,17 @@ pub struct AppState {
     /// Serialises every change to the policy packs and the GitOps binding across the console and
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises support access request quota checks and reservations inside one process.
+    pub(crate) support_request_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises pending support audit flushes inside one process.
+    pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
     #[cfg(test)]
     pub(crate) fail_persist: Arc<std::sync::atomic::AtomicBool>,
+    /// Makes organisation support audit appends fail, to test narrowing resilience and rollbacks.
+    #[cfg(test)]
+    pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AppState {
@@ -358,9 +366,13 @@ impl AppState {
             operator_kv,
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
+            support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
             #[cfg(test)]
             fail_persist: Arc::default(),
+            #[cfg(test)]
+            fail_support_audit: Arc::default(),
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

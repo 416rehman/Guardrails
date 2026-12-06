@@ -12,18 +12,21 @@
 //! `support_record_retention_days` after they end, and each operator asks for at most
 //! `support_requests_per_requester_day`, which bounds the namespace.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use grdr_ports::operator_namespaces::{
-    SUPPORT_GRANTS as GRANTS, SUPPORT_READS as READS, SUPPORT_SETTINGS as SETTINGS,
+    SUPPORT_GRANTS as GRANTS, SUPPORT_QUOTAS as QUOTAS, SUPPORT_READS as READS,
+    SUPPORT_SETTINGS as SETTINGS,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::connect_error::ApiError;
 
 use super::kv::{DurableKv, Expect, KvError, Versioned};
 use super::support_access::{ReadTally, SupportGrantRecord, conflict, not_found};
+
+const QUOTA_RELEASE_ATTEMPTS: usize = 8;
 
 /// An organisation's support access settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,28 @@ pub(crate) struct StoredGrant {
     pub key: String,
     pub version: u64,
     pub record: SupportGrantRecord,
+}
+
+/// One in-flight support request slot held while its audit records and grant write finish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct InFlightRequest {
+    pub grant_id: String,
+    pub reserved_at: Timestamp,
+}
+
+/// Conditional per-requester reservation list so concurrent requests cannot exceed open or daily caps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RequesterQuota {
+    pub in_flight: Vec<InFlightRequest>,
+}
+
+/// Bounds checked atomically before reserving a support request slot for a requester.
+pub(crate) struct RequestQuotaCheck {
+    pub now: Timestamp,
+    pub window_start: Timestamp,
+    pub in_flight_ttl: SignedDuration,
+    pub max_open: usize,
+    pub max_daily: usize,
 }
 
 impl Default for SupportSettings {
@@ -176,12 +201,24 @@ pub(crate) fn restore_grant(
     Ok(())
 }
 
-/// Counts one read of kind `what` under the grant and returns the tally as it now stands.
-pub(crate) fn count_read(
+/// Reads the current read tally for kind `what` without modifying it.
+pub(crate) fn read_tally(
+    kv: &DurableKv,
+    stored: &StoredGrant,
+    what: &str,
+) -> Result<Option<ReadTally>, ApiError> {
+    Ok(kv
+        .get::<ReadTally>(READS, &read_key(&stored.key, what))?
+        .map(|v| v.value))
+}
+
+/// Counts one read of kind `what` under the grant and optionally marks it as recorded in both logs.
+pub(crate) fn record_counted_read(
     kv: &DurableKv,
     stored: &StoredGrant,
     what: &str,
     now: Timestamp,
+    mark_recorded: bool,
 ) -> Result<ReadTally, ApiError> {
     Ok(
         kv.update(READS, &read_key(&stored.key, what), |tally: ReadTally| {
@@ -193,43 +230,136 @@ pub(crate) fn count_read(
                     tally.first_at
                 },
                 last_at: now,
-                recorded: tally.recorded,
+                recorded: tally.recorded || mark_recorded,
             }
         })?,
     )
 }
 
-/// Notes that a read of kind `what` is in the audit logs, so later reads only count.
-pub(crate) fn mark_read_recorded(
+/// Atomically checks per-requester open and daily caps and reserves an in-flight slot.
+pub(crate) fn reserve_request_slot(
     kv: &DurableKv,
-    stored: &StoredGrant,
-    what: &str,
+    requester: &str,
+    grant_id: &str,
+    check: &RequestQuotaCheck,
 ) -> Result<(), ApiError> {
-    kv.update(READS, &read_key(&stored.key, what), |tally: ReadTally| {
-        ReadTally {
-            recorded: true,
-            ..tally
+    loop {
+        let found = kv.get::<RequesterQuota>(QUOTAS, requester)?;
+        let (expect, mut quota) = match found {
+            Some(stored) => (Expect::Version(stored.version), stored.value),
+            None => (Expect::Absent, RequesterQuota::default()),
+        };
+        let grants = all_grants(kv)?;
+        let mut open = 0usize;
+        let mut recent = 0usize;
+        let mut committed = HashSet::new();
+        for grant in grants.iter().filter(|g| g.record.requested_by == requester) {
+            committed.insert(grant.record.id.as_str());
+            open = open.saturating_add(usize::from(grant.record.is_pending(check.now)));
+            recent =
+                recent.saturating_add(usize::from(grant.record.requested_at > check.window_start));
         }
-    })?;
-    Ok(())
+        quota.in_flight.retain(|entry| {
+            !committed.contains(entry.grant_id.as_str())
+                && entry
+                    .reserved_at
+                    .checked_add(check.in_flight_ttl)
+                    .is_ok_and(|until| until > check.now)
+        });
+        let pending_total = open.saturating_add(quota.in_flight.len());
+        if pending_total >= check.max_open {
+            return Err(conflict(
+                format!(
+                    "You already have {pending_total} support requests waiting for a decision."
+                ),
+                "Withdraw a request you no longer need, or wait for a decision.",
+            ));
+        }
+        let in_flight_recent = quota
+            .in_flight
+            .iter()
+            .filter(|entry| entry.reserved_at > check.window_start)
+            .count();
+        let daily_total = recent.saturating_add(in_flight_recent);
+        if daily_total >= check.max_daily {
+            return Err(conflict(
+                format!(
+                    "You have asked for support access {daily_total} times in the last 24 hours."
+                ),
+                "Use a grant you already hold, or ask again tomorrow.",
+            ));
+        }
+        quota.in_flight.push(InFlightRequest {
+            grant_id: grant_id.to_owned(),
+            reserved_at: check.now,
+        });
+        match kv.put(QUOTAS, requester, expect, &quota) {
+            Ok(_) => return Ok(()),
+            Err(KvError::Mismatch { .. }) => {}
+            Err(other) => return Err(other.into()),
+        }
+    }
+}
+
+/// Releases a previously reserved in-flight slot for `grant_id`, preserving concurrent reservations.
+pub(crate) fn release_request_slot(kv: &DurableKv, requester: &str, grant_id: &str) {
+    for _ in 0..QUOTA_RELEASE_ATTEMPTS {
+        let Ok(Some(mut stored)) = kv.get::<RequesterQuota>(QUOTAS, requester) else {
+            return;
+        };
+        let before = stored.value.in_flight.len();
+        stored
+            .value
+            .in_flight
+            .retain(|entry| entry.grant_id != grant_id);
+        if stored.value.in_flight.len() == before {
+            return;
+        }
+        match kv.put(
+            QUOTAS,
+            requester,
+            Expect::Version(stored.version),
+            &stored.value,
+        ) {
+            Ok(_) => return,
+            Err(KvError::Mismatch { .. }) => {}
+            Err(err) => {
+                tracing::warn!(requester = %requester, grant = %grant_id, error = ?err, "support quota slot release failed");
+                return;
+            }
+        }
+    }
 }
 
 /// Drops grants, and their read tallies, that ended before `cutoff`. Open grants stay.
+/// Continues past individual delete errors and returns the first failure, if any.
 pub(crate) fn drop_grants_ended_before(
     kv: &DurableKv,
     cutoff: Timestamp,
     now: Timestamp,
 ) -> Result<(), ApiError> {
+    let mut first_err: Option<ApiError> = None;
     for stored in all_grants(kv)?
         .iter()
         .filter(|stored| stored.record.is_finished(now) && stored.record.last_change() < cutoff)
     {
+        let mut tally_failed = false;
         for what in stored.record.reads.keys() {
-            kv.delete(READS, &read_key(&stored.key, what))?;
+            if let Err(err) = kv.delete(READS, &read_key(&stored.key, what)) {
+                tally_failed = true;
+                if first_err.is_none() {
+                    first_err = Some(err.into());
+                }
+            }
         }
-        kv.delete(GRANTS, &stored.key)?;
+        if !tally_failed
+            && let Err(err) = kv.delete(GRANTS, &stored.key)
+            && first_err.is_none()
+        {
+            first_err = Some(err.into());
+        }
     }
-    Ok(())
+    first_err.map_or(Ok(()), Err)
 }
 
 pub(crate) fn settings(

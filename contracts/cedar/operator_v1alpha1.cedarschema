@@ -54,6 +54,7 @@ namespace Grdr::Operator {
     grant_active: Bool,
     grant_holder: String,
     grant_approver: String,
+    break_glass_allowed: Bool,
     // The organisation whose records the request reaches.
     target_org: String,
     requester: String,

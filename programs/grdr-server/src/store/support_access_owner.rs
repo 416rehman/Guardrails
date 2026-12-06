@@ -17,7 +17,8 @@ use super::AppState;
 use super::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, add_hours, conflict, denied, not_found,
 };
-use super::support_access_ops::{LIVE_SCOPE, LIVE_TOPIC, Planned};
+use super::support_access_audit::{LIVE_SCOPE, LIVE_TOPIC, org_audit_entry};
+use super::support_access_ops::{CommitEffect, Planned};
 use super::support_access_store::{
     SupportSettings, all_grants, organisation_grants, put_settings, settings,
 };
@@ -47,6 +48,7 @@ impl AppState {
         &self,
         auth: &AuthContext,
     ) -> Result<ListSupportAccessResponse, ApiError> {
+        self.prune_support_retention().await;
         let now = Timestamp::now();
         Ok(ListSupportAccessResponse {
             grants: organisation_grants(&self.operator_kv, &auth.tenant_id)?
@@ -65,10 +67,15 @@ impl AppState {
         &self,
         auth: &AuthContext,
     ) -> Result<Vec<SupportGrant>, ApiError> {
+        self.prune_support_retention().await;
         let now = Timestamp::now();
+        let (_, cfg) = settings(&self.operator_kv, &auth.tenant_id)?;
         Ok(organisation_grants(&self.operator_kv, &auth.tenant_id)?
             .iter()
-            .filter(|grant| grant.live_approval(now).is_some())
+            .filter(|grant| {
+                grant.live_approval(now).is_some()
+                    && (grant.kind != GrantKind::BreakGlass || cfg.break_glass_allowed)
+            })
             .map(|grant| SupportGrant {
                 ticket_ref: String::new(),
                 reason: String::new(),
@@ -122,19 +129,23 @@ impl AppState {
                         ));
                     }
                 };
+                let effect = match decision {
+                    OwnerDecision::Approve => CommitEffect::FailClosed,
+                    OwnerDecision::Deny | OwnerDecision::Revoke => CommitEffect::MustStand,
+                };
                 Ok(Some(Planned {
                     lifecycle,
                     kind: format!("{}.{verb}", grant.kind.audit_prefix()),
                     notice: None,
+                    effect,
                 }))
             })
             .await?;
         Ok(decided.to_proto(Timestamp::now()))
     }
 
-    /// Turning break-glass off also ends any break-glass request or access open now. Each grant
-    /// is ended on its state at the time of the write, so an approval that lands while this runs
-    /// is revoked, not missed.
+    /// Turning break-glass off always lands even when audit writes fail or one grant races, and
+    /// ends any break-glass request or access open now.
     pub(crate) async fn update_support_access_settings(
         &self,
         auth: &AuthContext,
@@ -148,49 +159,120 @@ impl AppState {
         let now = Timestamp::now();
         let org = auth.tenant_id.clone();
         let (seen, current) = settings(&self.operator_kv, &org)?;
-        if current.break_glass_allowed == break_glass_allowed {
-            return Ok(break_glass_allowed);
-        }
-        let next = SupportSettings {
-            break_glass_allowed,
-        };
-        let written = put_settings(&self.operator_kv, &org, seen, &next)?;
-        let state = if break_glass_allowed {
-            "allowed"
-        } else {
-            "turned off"
-        };
-        let text = format!(
-            "{} {state} operator break-glass for organisation {org}",
-            auth.principal_id
-        );
-        if let Err(err) = self
-            .record_support(
-                &org,
-                "support.settings.updated",
-                &auth.principal_id,
-                &org,
-                text.clone(),
-            )
-            .await
-        {
-            if let Err(undo) = put_settings(&self.operator_kv, &org, Some(written), &current) {
-                tracing::error!(error = ?undo, "support settings change could not be undone after its audit write failed");
-            }
-            return Err(err);
-        }
-        self.emit_live(&org, LIVE_SCOPE, LIVE_TOPIC, text, None);
-        if !break_glass_allowed {
-            for stored in all_grants(&self.operator_kv)?.iter().filter(|g| {
-                g.record.org_id == org
-                    && g.record.kind == GrantKind::BreakGlass
-                    && !g.record.is_finished(now)
-            }) {
-                self.end_break_glass(&stored.record.id, &auth.principal_id)
+        if current.break_glass_allowed != break_glass_allowed {
+            if break_glass_allowed {
+                self.widen_break_glass_setting(&org, &auth.principal_id, seen, &current)
+                    .await?;
+            } else {
+                self.narrow_break_glass_setting(&org, &auth.principal_id, seen, now)
                     .await?;
             }
         }
+        if !break_glass_allowed {
+            self.end_all_open_break_glass(&org, &auth.principal_id, now)
+                .await;
+        }
         Ok(break_glass_allowed)
+    }
+
+    async fn widen_break_glass_setting(
+        &self,
+        org: &str,
+        actor: &str,
+        seen: Option<u64>,
+        current: &SupportSettings,
+    ) -> Result<(), ApiError> {
+        let text = format!("{actor} allowed operator break-glass for organisation {org}");
+        let operator = self
+            .record_operator_audit(actor, "support.settings.updated", &text, org)
+            .await?;
+        let next = SupportSettings {
+            break_glass_allowed: true,
+        };
+        let written = match put_settings(&self.operator_kv, org, seen, &next) {
+            Ok(version) => version,
+            Err(err) => {
+                self.record_operator_abort(&operator).await;
+                return Err(err);
+            }
+        };
+        let copy = org_audit_entry(
+            operator.recorded_at,
+            "support.settings.updated",
+            actor,
+            org,
+            format!("{text}; operator record {}", operator.id),
+        );
+        if let Err(err) = self.append_support_audit(copy).await {
+            if put_settings(&self.operator_kv, org, Some(written), current).is_ok() {
+                self.record_operator_abort(&operator).await;
+            } else {
+                tracing::error!(
+                    org = %org,
+                    code = %err.code,
+                    "support settings widening could not be undone after org audit failure; queuing org record"
+                );
+                self.queue_pending_org_audit(
+                    org,
+                    "support.settings.updated",
+                    actor,
+                    org,
+                    text,
+                    &operator,
+                );
+            }
+            return Err(err.into());
+        }
+        self.emit_live(org, LIVE_SCOPE, LIVE_TOPIC, text, None);
+        Ok(())
+    }
+
+    async fn narrow_break_glass_setting(
+        &self,
+        org: &str,
+        actor: &str,
+        seen: Option<u64>,
+        now: Timestamp,
+    ) -> Result<(), ApiError> {
+        let next = SupportSettings {
+            break_glass_allowed: false,
+        };
+        put_settings(&self.operator_kv, org, seen, &next)?;
+        let text = format!("{actor} turned off operator break-glass for organisation {org}");
+        if self
+            .record_narrowing_support(
+                org,
+                "support.settings.updated",
+                actor,
+                org,
+                text.clone(),
+                now,
+            )
+            .await
+        {
+            self.emit_live(org, LIVE_SCOPE, LIVE_TOPIC, text, None);
+        }
+        Ok(())
+    }
+
+    async fn end_all_open_break_glass(&self, org: &str, actor: &str, now: Timestamp) {
+        let Ok(grants) = all_grants(&self.operator_kv) else {
+            tracing::warn!(org = %org, "could not list grants while closing open break-glass access");
+            return;
+        };
+        for stored in grants.iter().filter(|g| {
+            g.record.org_id == org
+                && g.record.kind == GrantKind::BreakGlass
+                && !g.record.is_finished(now)
+        }) {
+            if let Err(err) = self.end_break_glass(&stored.record.id, actor).await {
+                tracing::warn!(
+                    grant = %stored.record.id,
+                    reason = %err.reason(),
+                    "could not end open break-glass grant while turning break-glass off"
+                );
+            }
+        }
     }
 
     /// Ends one break-glass grant because its organisation turned break-glass off.
@@ -215,6 +297,7 @@ impl AppState {
                 lifecycle,
                 kind: format!("support.break_glass.{verb}"),
                 notice: None,
+                effect: CommitEffect::MustStand,
             }))
         })
         .await?;

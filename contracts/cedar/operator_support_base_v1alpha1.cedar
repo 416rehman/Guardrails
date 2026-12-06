@@ -34,7 +34,7 @@ permit(
 );
 
 // Invariant 5: no operator access to organisation records without an active support grant for
-// that organisation, held by the caller.
+// that organisation, held by the caller, and break-glass reads end when break-glass is off.
 forbid(
   principal,
   action == Grdr::Operator::Action::"support.read",
@@ -43,8 +43,17 @@ forbid(
 unless {
   context.grant_active &&
   context.grant_org == context.target_org &&
-  context.grant_holder == context.caller
+  context.grant_holder == context.caller &&
+  (context.grant_kind != "break_glass" || context.break_glass_allowed)
 };
+
+// Break-glass cannot open when the organisation has turned it off.
+forbid(
+  principal,
+  action == Grdr::Operator::Action::"support.break_glass.approve",
+  resource
+)
+unless { context.break_glass_allowed };
 
 // Invariant 6: break-glass needs two distinct approvers.
 forbid(

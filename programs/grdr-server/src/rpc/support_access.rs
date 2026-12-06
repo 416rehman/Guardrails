@@ -325,6 +325,7 @@ pub async fn list_organisation_audit_events(
             let org = state
                 .use_support_grant(call, &req.grant_id, "audit_log")
                 .await?;
+            state.prune_support_retention().await;
             let entries = {
                 let data = state.inner.read().await;
                 state.audit_snapshot(&data)?
