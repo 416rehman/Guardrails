@@ -1252,7 +1252,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:81e28960d2596e57ab05c25fe1b81801b8ba5459c94c92326406d5490c2ff3e2 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:3230096a5981080fd0ac8bbc3ad16356cec688b76e55e8eeb8b53129494817f9 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1274,7 +1274,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (615 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (621 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1434,6 +1434,7 @@ Generated automatically from `contracts/codes/registry.toml` (615 registered cod
 | `GRDR-DAEM-0014` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/engine_bundle.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -1797,6 +1798,11 @@ Generated automatically from `contracts/codes/registry.toml` (615 registered cod
 | `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0004` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0005` | `grdr` | `programs/grdr/src/uninstall_plan.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0002` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0003` | `grdr-update` | `crates/grdr-update/src/lib.rs` |

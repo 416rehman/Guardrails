@@ -94,6 +94,7 @@ use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
+    spawn_updater_into_slot,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
@@ -374,13 +375,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             updater_dep_id.as_deref(),
             is_protected,
         )?;
-        let child = SupervisedChild::spawn(&spec, now_wall())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        if let Ok(mut slot) = state.updater_child.lock() {
-            slot.spec = Some(spec);
-            slot.last_ladder_rung = child.ladder.rung();
-            slot.child = Some(child);
-        }
+        spawn_updater_into_slot(&state, spec, now_wall());
     }
 
     let mut proxy_slot = ProxyProcessSlot::empty();
@@ -478,7 +473,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(|err| DaemonError::RuntimeFailed(err.to_string()));
     proxy_slot.kill_and_wait();
     kill_slot(&state.engine);
+    state.finish_bundle_resend();
     kill_slot(&state.uplink_child);
+    scheduler.finish_checkin();
     kill_slot(&state.updater_child);
     let listener_result = join_listeners(listeners);
     if let Some(err) = loop_err {

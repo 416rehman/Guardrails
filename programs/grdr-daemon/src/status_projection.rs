@@ -8,10 +8,11 @@ use std::collections::BTreeSet;
 
 use grdr_model::eval::essentials_pack;
 use grdr_model::{ActionClass, ApprovalGrade, GrantScope, Mode, PolicyRule};
+use grdr_wire::messages::UpdaterCommandFrame;
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::state::{CallerPrincipal, DaemonData};
+use crate::state::{CallerPrincipal, DaemonData, DaemonState};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct StatusGrantEntry {
@@ -161,4 +162,38 @@ fn format_rule_target_pattern(rule: &PolicyRule) -> String {
     } else {
         parts.join(", ")
     }
+}
+
+/// Queries the running updater for its latest slot and journal-key custody state.
+pub(crate) fn refresh_updater_custody(state: &DaemonState, request_id: &str) {
+    let Some(updater) = crate::child_loop::live_link(&state.updater_child) else {
+        return;
+    };
+    match updater.send_updater_command(UpdaterCommandFrame {
+        command_id: request_id.to_owned(),
+        action: "query_slots".to_owned(),
+        security_floor: 0,
+        payload: Vec::new(),
+    }) {
+        Ok(frame) => crate::runtime_loops::record_updater_custody_from_frame(state, &frame),
+        Err(err) => tracing::warn!(error = %err, "updater slot query failed during status"),
+    }
+}
+
+/// Projects `updater_journal_key` and `updater_journal_key_error` for status payloads.
+pub(crate) fn project_updater_journal_key(
+    guard: &DaemonData,
+) -> (Option<serde_json::Value>, Option<&str>) {
+    let custody = guard.updater_journal_key_custody.map(|tier| {
+        serde_json::json!({
+            "custody_tier": tier.as_str(),
+            "key_protection": tier.status_protection_label(),
+        })
+    });
+    let err = if custody.is_none() {
+        guard.updater_journal_key_error.as_deref()
+    } else {
+        None
+    };
+    (custody, err)
 }

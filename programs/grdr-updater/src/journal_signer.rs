@@ -11,7 +11,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{KeyFileScope, SigningKeypair, verify_bytes};
 use grdr_os_keystore::device_keystore::{
-    DeviceKeyDescriptor, DeviceKeyStore, KeyCustodyTier, verify_device_signature,
+    DeviceKeyDescriptor, DeviceKeyStore, KeyCustodyTier, verify_descriptor_key_id,
+    verify_device_signature,
 };
 
 use crate::error::UpdaterError;
@@ -52,9 +53,8 @@ impl JournalSigner {
         scope: KeyFileScope,
         descriptor: DeviceKeyDescriptor,
     ) -> Result<Self, UpdaterError> {
-        let public_key = B64
-            .decode(descriptor.public_key_b64.as_bytes())
-            .map_err(|e| crate::journal_key::custody_error(format!("store public key: {e}")))?;
+        let public_key = verify_descriptor_key_id(&descriptor)
+            .map_err(|e| crate::journal_key::custody_error(e.to_string()))?;
         Ok(Self {
             key: SignerKey::Store(StoreKey {
                 store,
@@ -131,5 +131,103 @@ impl StoreKey {
             signature,
         )
         .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_os_keystore::device_keystore::{
+        DeviceKeyAlgorithm, DeviceKeyBackendKind, DeviceKeyError, KeyExportPolicy,
+        compute_device_key_id,
+    };
+
+    use super::*;
+
+    struct DummyStore;
+
+    impl DeviceKeyStore for DummyStore {
+        fn backend_kind(&self) -> DeviceKeyBackendKind {
+            DeviceKeyBackendKind::WindowsCngTpm
+        }
+
+        fn custody_tier(&self) -> KeyCustodyTier {
+            KeyCustodyTier::HardwareTpm
+        }
+
+        fn export_policy(&self) -> KeyExportPolicy {
+            KeyExportPolicy::NonExportableHardware
+        }
+
+        fn probe_availability(&self) -> Result<(), DeviceKeyError> {
+            Ok(())
+        }
+
+        fn load_or_create_key(
+            &self,
+            _label: &str,
+            _scope: KeyFileScope,
+        ) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
+            Err(DeviceKeyError::StoreFailed {
+                detail: "unused".into(),
+            })
+        }
+
+        fn load_existing_key(
+            &self,
+            _label: &str,
+            _scope: KeyFileScope,
+        ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+            Ok(None)
+        }
+
+        fn sign(
+            &self,
+            _label: &str,
+            _scope: KeyFileScope,
+            _domain: &str,
+            _message: &[u8],
+        ) -> Result<Vec<u8>, DeviceKeyError> {
+            Ok(Vec::new())
+        }
+
+        fn verify(
+            &self,
+            _public_key: &[u8],
+            _algorithm: DeviceKeyAlgorithm,
+            _domain: &str,
+            _message: &[u8],
+            _signature: &[u8],
+        ) -> Result<bool, DeviceKeyError> {
+            Ok(false)
+        }
+
+        fn delete_key(&self, _label: &str, _scope: KeyFileScope) -> Result<(), DeviceKeyError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn in_store_rejects_mismatched_descriptor_key_id() {
+        let kp = SigningKeypair::from_seed([7u8; 32]);
+        let pk = kp.public_key_bytes();
+        let valid_id = compute_device_key_id(&pk);
+        let desc = DeviceKeyDescriptor {
+            key_id: "kid_deadbeefdeadbeef".into(),
+            custody_tier: KeyCustodyTier::HardwareTpm,
+            backend: DeviceKeyBackendKind::WindowsCngTpm,
+            algorithm: DeviceKeyAlgorithm::Ed25519,
+            key_protection: "hardware".into(),
+            public_key_b64: B64.encode(pk),
+        };
+        assert_ne!(desc.key_id, valid_id);
+        let err = JournalSigner::in_store(
+            Arc::new(DummyStore),
+            "label".into(),
+            KeyFileScope::User,
+            desc,
+        )
+        .err()
+        .expect("mismatched key_id must fail");
+        assert_eq!(err.code(), "GRDR-UPDATER-0014");
     }
 }

@@ -130,6 +130,8 @@ pub struct DaemonData {
     pub device_keystore: grdr_os_keystore::device_keystore::ResolvedDeviceKeyStore,
     /// How the updater holds its journal key, as its last reply reported it.
     pub updater_journal_key_custody: Option<grdr_os_keystore::device_keystore::KeyCustodyTier>,
+    /// Error code when the updater worker failed to start (for example `GRDR-UPDATER-0017`).
+    pub updater_journal_key_error: Option<String>,
     pub trusted_keys: Vec<TrustedKeyInfo>,
     /// The keys of `--pinned-key`; a check-in reply never changes them.
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,

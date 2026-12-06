@@ -997,6 +997,7 @@ fn daemon_rejects_protected_cli_overrides_at_startup() {
 fn daemon_service_flag_requires_scm_before_initializing_state()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = test_root_dir(std::process::id().saturating_add(660_000));
+    let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     let output = Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
         .args(["--service", "--profile", "protected", "--data-dir"])
@@ -1005,9 +1006,12 @@ fn daemon_service_flag_requires_scm_before_initializing_state()
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.success() || !stderr.contains("StartServiceCtrlDispatcherW failed") {
+        let _ = std::fs::remove_dir_all(&root);
         return Err(format!("expected the dispatcher to reject a console launch: {stderr}").into());
     }
-    if data_dir.exists() {
+    let exists = data_dir.exists();
+    let _ = std::fs::remove_dir_all(&root);
+    if exists {
         return Err("console launch created service state".into());
     }
     Ok(())
@@ -1560,24 +1564,28 @@ impl EnrolmentFixture {
 /// `cargo test -p grdr-daemon` does not build the sibling `grdr-uplink`, so build it next to the
 /// daemon when it is missing. A build that fails fails the test.
 fn built_uplink_exe() -> Result<PathBuf, Box<dyn Error>> {
+    built_sibling_exe("grdr-uplink")
+}
+
+fn built_sibling_exe(package: &str) -> Result<PathBuf, Box<dyn Error>> {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let bin_dir = daemon_exe
         .parent()
         .ok_or("daemon binary has no directory")?;
-    let uplink = bin_dir.join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX));
-    if uplink.is_file() {
-        return Ok(uplink);
+    let exe = bin_dir.join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+    if exe.is_file() {
+        return Ok(exe);
     }
     let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    build.args(["build", "--locked", "-p", "grdr-uplink"]);
+    build.args(["build", "--locked", "-p", package]);
     if bin_dir.file_name().is_some_and(|name| name == "release") {
         build.arg("--release");
     }
     let status = build.status()?;
-    if !status.success() || !uplink.is_file() {
-        return Err(format!("building grdr-uplink failed ({status})").into());
+    if !status.success() || !exe.is_file() {
+        return Err(format!("building {package} failed ({status})").into());
     }
-    Ok(uplink)
+    Ok(exe)
 }
 
 impl Drop for EnrolmentFixture {
@@ -2766,4 +2774,50 @@ fn test_client_policy() -> Result<ClientIdentityPolicy, Box<dyn Error>> {
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
+}
+
+#[test]
+fn daemon_surfaces_updater_start_error_in_status_and_keeps_running() {
+    let updater_src = built_sibling_exe("grdr-updater").expect("grdr-updater binary");
+    let pid = std::process::id().saturating_add(900_000);
+    let root = test_root_dir(pid);
+    let _ = std::fs::remove_dir_all(&root);
+    let updater_exe =
+        stage_trusted_test_bin(&root.join("bin"), &updater_src).expect("stage updater");
+    let slots_dir = root.join("state").join("updater-slots");
+    std::fs::create_dir_all(&slots_dir).expect("create slots dir");
+    // Planting an unverified journal without a key forces GRDR-UPDATER-0014 on worker start.
+    std::fs::write(slots_dir.join("slots.journal.json"), b"{}\n").expect("seed journal");
+
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
+    let _daemon = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+            .args(["--profile", "user", "--data-dir"])
+            .arg(root.join("data"))
+            .args(["--state-dir"])
+            .arg(root.join("state"))
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .args(["--updater-bin"])
+            .arg(&updater_exe)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon"),
+    );
+
+    let (doc, health) = query_status_json_and_health(&local_ep, 1).expect("status reply");
+    assert!(!health.updater_alive);
+    assert!(doc.get("updater_journal_key").is_some_and(|v| v.is_null()));
+    let err_code = doc
+        .get("updater_journal_key_error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(
+        err_code == "GRDR-UPDATER-0014" || err_code == "GRDR-UPDATER-0017",
+        "expected updater start error code, got {doc:?}"
+    );
+    drop(_daemon);
+    let _ = std::fs::remove_dir_all(&root);
 }

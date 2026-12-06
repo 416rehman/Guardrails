@@ -12,6 +12,8 @@ mod device_key_macos;
 #[cfg(target_os = "macos")]
 mod device_key_macos_access;
 mod device_key_software;
+mod device_key_tpm_rc;
+mod device_key_verify;
 #[cfg(windows)]
 mod device_key_windows;
 #[cfg(windows)]

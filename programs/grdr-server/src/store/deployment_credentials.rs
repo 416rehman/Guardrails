@@ -99,6 +99,12 @@ impl AppState {
         })
     }
 
+    /// Reads the stored device-credentials record without writing, so a corrupt record
+    /// refuses an enrolment-key start before any port opens.
+    pub(crate) fn check_device_credentials(&self) -> Result<(), CodedError> {
+        self.credentials().map(drop)
+    }
+
     pub(crate) fn register_bootstrap_deployment_key(&self, token: &str) -> Result<(), CodedError> {
         let now = Timestamp::now();
         let seconds = i64::from(self.limits.server.enrolment.token_ttl_hours).saturating_mul(3600);

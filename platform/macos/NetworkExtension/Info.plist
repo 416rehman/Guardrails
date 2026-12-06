@@ -29,11 +29,11 @@
     <key>NEProviderClasses</key>
     <dict>
       <key>com.apple.networkextension.filter-data</key>
-      <string>NetworkExtension.GrdrFilterDataProvider</string>
+      <string>GrdrNetworkExtension.GrdrFilterDataProvider</string>
       <key>com.apple.networkextension.dns-proxy</key>
-      <string>NetworkExtension.GrdrDNSProxyProvider</string>
+      <string>GrdrNetworkExtension.GrdrDNSProxyProvider</string>
       <key>com.apple.networkextension.app-proxy</key>
-      <string>NetworkExtension.GrdrTransparentProxyProvider</string>
+      <string>GrdrNetworkExtension.GrdrTransparentProxyProvider</string>
     </dict>
   </dict>
 </dict>

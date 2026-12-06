@@ -14,7 +14,9 @@ const PATH_STOP: [char; 6] = ['\'', '"', ',', ';', '(', ')'];
 const WINDOWS_SEPARATORS: &[char] = &['\\', '/'];
 const UNIX_SEPARATORS: &[char] = &['/'];
 /// Unix roots whose children name users or local files.
-const UNIX_ROOTS: [&str; 6] = ["Users", "home", "tmp", "var", "private", "etc"];
+const UNIX_ROOTS: [&str; 10] = [
+    "Users", "home", "tmp", "var", "private", "etc", "root", "opt", "srv", "run/user",
+];
 
 /// Key store error text with control characters, the signed-in user's name and local paths
 /// removed, cut to a bounded length.
@@ -103,23 +105,60 @@ fn path_head_len(text: &str) -> Option<(usize, &'static [char])> {
     }
 }
 
-/// Path characters, also taking a space when the word after it holds a separator, so
-/// `C:\Users\Jane Smith\x` is one path.
+/// Path characters, also taking a space when the word after it continues the path (a later
+/// separator, a file extension on a stem that lacked one, or a capitalized component word).
 fn path_body_len(text: &str, separators: &[char]) -> usize {
     let mut end = 0usize;
+    let mut current_word = "";
     loop {
         let tail = text.get(end..).unwrap_or("");
-        end = end.saturating_add(word_len(tail));
+        let word_end = word_len(tail);
+        if word_end > 0 {
+            let chunk = tail.get(..word_end).unwrap_or("");
+            if let Some(after_sep) = chunk.rsplit_once(separators).map(|(_, s)| s) {
+                current_word = after_sep;
+            } else if current_word.is_empty() {
+                current_word = chunk;
+            }
+            end = end.saturating_add(word_end);
+        }
         let tail = text.get(end..).unwrap_or("");
         let Some(after_space) = tail.strip_prefix(' ') else {
             return end;
         };
-        let word = after_space.get(..word_len(after_space)).unwrap_or("");
-        if !word.contains(separators) {
+        let next_word = after_space.get(..word_len(after_space)).unwrap_or("");
+        if next_word.is_empty() {
             return end;
         }
-        end = end.saturating_add(1).saturating_add(word.len());
+        let continues = next_word.contains(separators)
+            || (!has_file_extension(current_word) && has_file_extension(next_word))
+            || (!has_file_extension(current_word)
+                && starts_ascii_upper(current_word)
+                && starts_ascii_upper(next_word));
+        if !continues {
+            return end;
+        }
+        current_word = next_word
+            .rsplit_once(separators)
+            .map_or(next_word, |(_, s)| s);
+        end = end.saturating_add(1).saturating_add(next_word.len());
     }
+}
+
+fn has_file_extension(word: &str) -> bool {
+    let Some((stem, ext)) = word.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && (1..=12).contains(&ext.len())
+        && ext
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && ext.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn starts_ascii_upper(word: &str) -> bool {
+    word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
 }
 
 fn word_len(text: &str) -> usize {
@@ -167,6 +206,29 @@ mod tests {
         assert_eq!(
             redact_paths("key=/Users/John Doe/Library/Keychains/login.keychain-db, denied"),
             "key=<path>, denied"
+        );
+        assert_eq!(
+            redact_paths("open failed C:\\ProgramData\\grdr\\keys\\my key.tpm"),
+            "open failed <path>"
+        );
+        assert_eq!(
+            redact_paths("open failed C:\\ProgramData\\grdr\\keys\\my key.tpm failed"),
+            "open failed <path> failed"
+        );
+        assert_eq!(
+            redact_paths("open /home/ana/My Keys, denied"),
+            "open <path>, denied"
+        );
+        assert_eq!(redact_paths("stat /home/ana/My Keys"), "stat <path>");
+        assert_eq!(
+            redact_paths(
+                "open /root/.grdr/key and /run/user/1000/grdr/sock and /opt/grdr/key and /srv/grdr/key"
+            ),
+            "open <path> and <path> and <path> and <path>"
+        );
+        assert_eq!(
+            redact_paths("daemon at /run/guardrails/daemon.sock ready"),
+            "daemon at /run/guardrails/daemon.sock ready"
         );
         assert_eq!(
             redact_paths("TPM at /dev/tpmrm0 busy"),

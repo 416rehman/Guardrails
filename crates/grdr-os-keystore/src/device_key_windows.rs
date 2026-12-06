@@ -19,6 +19,7 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
 
+use crate::device_key_tpm_rc::classify_tpm2_precondition;
 use crate::device_key_windows_cng::{
     NCryptGuard, delete_pcp_key, find_existing_pcp_key, open_existing_pcp_key,
     open_or_create_pcp_key, open_platform_provider,
@@ -47,6 +48,49 @@ const HR_TPM_ABSENT: [i32; 3] = [
     0x8028_400F_u32 as i32,
     0x8028_4010_u32 as i32,
     0x8009_0035_u32 as i32,
+];
+
+/// Permanent TPM / TBS / PCP host preconditions where creating a key will keep failing until host
+/// firmware or ownership state changes.
+const HR_TPM_PRECONDITIONS: &[(i32, &str)] = &[
+    (0x8028_0001_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_0012_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_0014_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_001D_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_4013_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_4015_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_4016_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0109_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0118_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0124_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0408_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0600_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0601_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_0803_u32 as i32, "tpm_2_0_not_locked_out"),
+    (0x8029_041B_u32 as i32, "tpm_2_0_not_locked_out"),
+    (0x8028_0006_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0007_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0008_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_000B_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_001C_u32 as i32, "tpm_2_0_healthy"),
+    (0x8028_0400_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0403_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0404_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_4018_u32 as i32, "tpm_2_0_healthy"),
+    (0x8029_021A_u32 as i32, "tpm_2_0_enabled"),
+    (0x8029_0304_u32 as i32, "tpm_2_0_enabled"),
+    (0x8029_0405_u32 as i32, "tpm_2_0_enabled"),
+    (0x8029_041F_u32 as i32, "tpm_2_0_enabled"),
+    (HR_NTE_NOT_SUPPORTED, "tpm_2_0_enabled"),
+    (HR_NOT_SUPPORTED, "tpm_2_0_enabled"),
+    (0x8028_0011_u32 as i32, "tpm_2_0_memory"),
+    (0x8028_0015_u32 as i32, "tpm_2_0_memory"),
+    (0x8028_005B_u32 as i32, "tpm_2_0_memory"),
+    (0x8028_0063_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_0105_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_020F_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_0210_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_0218_u32 as i32, "tpm_2_0_memory"),
 ];
 
 // Serialize intra-process CNG Platform Crypto Provider calls to avoid TPM handle contention.
@@ -402,12 +446,13 @@ pub(crate) fn map_hresult(hr: i32, scope: KeyFileScope, op: &str) -> DeviceKeyEr
     if let Some(absent) = tpm_absent(hr, op) {
         return absent;
     }
+    if let Some(precond) = tpm_precondition(hr, op) {
+        return precond;
+    }
     let facility = raw & HRESULT_ERROR_MASK;
     if facility == TPM_FACILITY_MASK
         || facility == TBS_FACILITY_MASK
         || hr == HR_NTE_DEVICE_NOT_READY
-        || hr == HR_NTE_NOT_SUPPORTED
-        || hr == HR_NOT_SUPPORTED
     {
         return DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::WindowsCngTpm,
@@ -428,6 +473,26 @@ pub(crate) fn tpm_absent(hr: i32, op: &str) -> Option<DeviceKeyError> {
             precondition: "tpm_2_0_device".into(),
             detail: format!("{op} found no TPM (HRESULT 0x{:08x})", hr as u32),
         })
+}
+
+/// The precondition error for permanent TPM ownership, lockout, disabled, or capacity errors.
+pub(crate) fn tpm_precondition(hr: i32, op: &str) -> Option<DeviceKeyError> {
+    let raw = hr as u32;
+    let precondition = if (raw & 0xFFFF_F000) == TPM_FACILITY_MASK {
+        classify_tpm2_precondition(raw & 0x0FFF)
+    } else {
+        None
+    }
+    .or_else(|| {
+        HR_TPM_PRECONDITIONS
+            .iter()
+            .find_map(|&(code, precond)| (code == hr).then_some(precond))
+    })?;
+    Some(DeviceKeyError::PreconditionUnmet {
+        backend: DeviceKeyBackendKind::WindowsCngTpm,
+        precondition: precondition.into(),
+        detail: format!("{op} hit permanent TPM precondition (HRESULT 0x{raw:08x})"),
+    })
 }
 
 #[cfg(test)]
@@ -462,6 +527,58 @@ mod tests {
                 map_hresult(absent, KeyFileScope::User, "NCryptOpenKey"),
                 DeviceKeyError::PreconditionUnmet { .. }
             ));
+        }
+
+        for permanent in [
+            0x8028_0001_u32 as i32, // TPM_E_AUTHFAIL
+            0x8028_0007_u32 as i32, // TPM_E_DISABLED
+            0x8028_0014_u32 as i32, // TPM_E_OWNER_SET
+            0x8028_0015_u32 as i32, // TPM_E_RESOURCES
+            0x8028_0085_u32 as i32, // TPM_20_E_HIERARCHY
+            0x8028_008E_u32 as i32, // TPM_20_E_AUTH_FAIL
+            0x8028_00A2_u32 as i32, // TPM_20_E_BAD_AUTH
+            0x8028_0101_u32 as i32, // TPM_20_E_FAILURE
+            0x8028_0120_u32 as i32, // TPM_20_E_DISABLED
+            0x8028_0125_u32 as i32, // TPM_20_E_AUTH_MISSING
+            0x8028_0902_u32 as i32, // TPM_20_E_OBJECT_MEMORY
+            0x8028_0903_u32 as i32, // TPM_20_E_SESSION_MEMORY
+            0x8028_0921_u32 as i32, // TPM_20_E_LOCKOUT
+            0x8028_4015_u32 as i32, // TBS_E_OWNERAUTH_NOT_FOUND
+            0x8029_0408_u32 as i32, // TPM_E_PCP_AUTHENTICATION_FAILED
+            0x8029_041B_u32 as i32, // TPM_E_LOCKED_OUT
+            HR_NTE_NOT_SUPPORTED,
+            HR_NOT_SUPPORTED,
+        ] {
+            assert!(
+                matches!(
+                    map_hresult(
+                        permanent,
+                        KeyFileScope::Protected,
+                        "NCryptCreatePersistedKey"
+                    ),
+                    DeviceKeyError::PreconditionUnmet { .. }
+                ),
+                "expected PreconditionUnmet for HRESULT 0x{:08x}",
+                permanent as u32
+            );
+        }
+
+        for transient in [
+            0x8028_0800_u32 as i32, // TPM_E_RETRY
+            0x8028_0909_u32 as i32, // TPM_20_E_CANCELED
+            0x8028_0922_u32 as i32, // TPM_20_E_RETRY
+            0x8028_4017_u32 as i32, // TBS_E_TPM_IN_EXCLUSIVE_MODE
+            0x8029_0401_u32 as i32, // TPM_E_PCP_DEVICE_NOT_READY
+            HR_NTE_DEVICE_NOT_READY,
+        ] {
+            assert!(
+                matches!(
+                    map_hresult(transient, KeyFileScope::User, "NCryptFinalizeKey"),
+                    DeviceKeyError::Unavailable { .. }
+                ),
+                "expected Unavailable for transient HRESULT 0x{:08x}",
+                transient as u32
+            );
         }
 
         // Verify NCryptSetProperty / NCryptGetProperty Security Descr flags do not set NCRYPT_PERSIST_FLAG (0x8000_0000).

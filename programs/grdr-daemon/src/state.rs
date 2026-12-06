@@ -41,9 +41,13 @@ pub struct DaemonState {
     pub updater_child: Arc<Mutex<ChildSlot>>,
     pub ipc_drops: Arc<AtomicU64>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
-    /// Held from reading a bundle until the engine has it and its snapshot is saved, so bundles
-    /// reach the engine in epoch order. Supervision never takes it while it holds a slot.
+    /// Held from advancing the epoch, or reading a bundle, until the engine has it and its
+    /// snapshot is saved, so bundles reach the engine in epoch order and a new epoch is never
+    /// mistaken for a missed bundle. Supervision never takes it while it holds a slot.
     pub(crate) bundle_push: Arc<Mutex<()>>,
+    /// The worker sending the engine a bundle it missed; supervision runs one at a time and
+    /// shutdown waits for it.
+    pub(crate) bundle_resend: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 pub(crate) struct RuleStateBackup {
@@ -298,6 +302,7 @@ impl DaemonState {
             signing_key,
             device_keystore,
             updater_journal_key_custody: None,
+            updater_journal_key_error: None,
             trusted_keys,
             operator_pinned_keys,
             fleet_pinned_keys: Vec::new(),
@@ -337,6 +342,7 @@ impl DaemonState {
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
             bundle_push: Arc::new(Mutex::new(())),
+            bundle_resend: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -390,6 +396,7 @@ impl DaemonState {
     }
 
     pub fn recompile_floor(&self, packs: Option<Vec<PolicyPack>>) -> Result<(), String> {
+        let order = self.bundle_order();
         let now = now_wall_checked()?;
         {
             let mut guard = self
@@ -410,7 +417,7 @@ impl DaemonState {
                 return Err(err);
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 
     /// The mode a rule holds now: the daemon's packs first, the Essentials baseline otherwise.
@@ -438,6 +445,7 @@ impl DaemonState {
         next_mode: grdr_model::Mode,
         caller: Option<&CallerPrincipal>,
     ) -> Result<(), String> {
+        let order = self.bundle_order();
         let now = now_wall_checked()?;
         {
             let mut guard = self
@@ -456,7 +464,7 @@ impl DaemonState {
                 return Err(err);
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 }
 

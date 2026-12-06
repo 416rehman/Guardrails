@@ -24,9 +24,10 @@ copyright = { file = "contracts/interface/brand/brand.toml", key = "legal.copyri
 default_expression = "Apache-2.0"
 
 # A file whose first line starts with one of these prefixes carries the header on lines 2 and 3,
-# with no blank line before it. `#![` is a Rust inner attribute, not a shebang.
+# with no blank line before it. `#![` is a Rust inner attribute, not a shebang. SwiftPM reads the
+# tools version only from line 1 of `Package.swift`, so that directive counts as one too.
 shebang_first = true
-shebang_prefixes = ["#!/", "#! "]
+shebang_prefixes = ["#!/", "#! ", "// swift-tools-version:"]
 
 # Paths the header rules skip.
 exempt = [

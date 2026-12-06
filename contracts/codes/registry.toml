@@ -161,6 +161,7 @@ GRDR-DAEM-0013 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/super
 GRDR-DAEM-0014 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DAEM-0015 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/child_loop/pinned_binary.rs" }
 GRDR-DAEM-0016 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
+GRDR-DAEM-0017 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/engine_bundle.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -522,6 +523,11 @@ GRDR-TENANT-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.
 GRDR-TLS-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/tls_listener.rs" }
 GRDR-TRAY-0001 = { owner = "grdr-tray", file = "programs/grdr-tray/src/main.rs" }
 GRDR-TRAY-0002 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
+GRDR-UNINSTALL-0001 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }
+GRDR-UNINSTALL-0002 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }
+GRDR-UNINSTALL-0003 = { owner = "grdr", file = "programs/grdr/src/uninstall.rs" }
+GRDR-UNINSTALL-0004 = { owner = "grdr", file = "programs/grdr/src/uninstall.rs" }
+GRDR-UNINSTALL-0005 = { owner = "grdr", file = "programs/grdr/src/uninstall_plan.rs" }
 GRDR-UPD-0001 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs" }
 GRDR-UPD-0002 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs", shared_with = ["grdr"] }
 GRDR-UPD-0003 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs" }

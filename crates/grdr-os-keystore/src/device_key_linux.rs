@@ -681,6 +681,16 @@ mod tests {
             Err(DeviceKeyError::Unavailable { .. })
         ));
 
+        // Permanent owner-auth failure during key creation maps to PreconditionUnmet for file fallback.
+        let bad_auth = LinuxTpm2Store::with_transport(
+            MockTpm2Transport::new(Some(0x0000_09A2), "test.tpm2.v1", b"attest"),
+            &dir,
+        );
+        assert!(matches!(
+            bad_auth.load_or_create_key("node-tpm-auth", KeyFileScope::Protected),
+            Err(DeviceKeyError::PreconditionUnmet { .. })
+        ));
+
         let _ = fs::remove_dir_all(&dir);
     }
 

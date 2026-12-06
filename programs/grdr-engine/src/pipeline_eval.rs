@@ -25,11 +25,20 @@ impl StatelessEngine {
     ) -> Result<EngineResultFrame, EngineError> {
         if fwd.request_id.starts_with(RESERVED_INTERNAL_REQUEST_PREFIX)
             || fwd.attempt_id.starts_with(RESERVED_INTERNAL_REQUEST_PREFIX)
-            || fwd.epoch != self.epoch
         {
             return Err(EngineError::ProtocolError(
-                "invalid request prefix or approval policy epoch".to_owned(),
+                "invalid request prefix".to_owned(),
             ));
+        }
+        if fwd.epoch != self.epoch {
+            // A decision that crossed a policy change on the pipe: answer it unevaluated with
+            // this engine's epoch, which the daemon refuses as stale, instead of exiting.
+            return Ok(EngineResultFrame {
+                request_id: fwd.request_id.clone(),
+                attempt_id: fwd.attempt_id.clone(),
+                epoch: self.epoch,
+                ..EngineResultFrame::default()
+            });
         }
 
         let attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;

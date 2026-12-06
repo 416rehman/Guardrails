@@ -192,7 +192,7 @@ fn uninstall_after_the_state_folder_is_gone_finds_the_key_by_any_spelling() {
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(store.len(), 1);
 
-    let other_spelling = other_spelling_of(&base, &real).join("state");
+    let other_spelling = other_spelling_of(&base, &real).unwrap().join("state");
     let removal =
         remove_journal_key(InstallProfile::User, &other_spelling, &ready(&store)).unwrap();
     assert_eq!(removal, JournalKeyRemoval::Complete);
@@ -202,13 +202,13 @@ fn uninstall_after_the_state_folder_is_gone_finds_the_key_by_any_spelling() {
 
 /// A symlinked parent on Unix, a differently cased parent on Windows.
 #[cfg(unix)]
-fn other_spelling_of(base: &Path, real: &Path) -> PathBuf {
+fn other_spelling_of(base: &Path, real: &Path) -> std::io::Result<PathBuf> {
     let link = base.join("link");
-    std::os::unix::fs::symlink(real, &link).unwrap();
-    link
+    std::os::unix::fs::symlink(real, &link)?;
+    Ok(link)
 }
 
 #[cfg(windows)]
-fn other_spelling_of(_base: &Path, real: &Path) -> PathBuf {
-    PathBuf::from(real.to_string_lossy().to_uppercase())
+fn other_spelling_of(_base: &Path, real: &Path) -> std::io::Result<PathBuf> {
+    Ok(PathBuf::from(real.to_string_lossy().to_uppercase()))
 }

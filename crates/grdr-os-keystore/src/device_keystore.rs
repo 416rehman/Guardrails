@@ -5,9 +5,7 @@
 
 use std::path::Path;
 
-use grdr_crypto::{
-    EcdsaCurve, KeyFileScope, encode_lower_hex, sha256_digest, verify_ecdsa_jws, verify_ed25519_raw,
-};
+use grdr_crypto::KeyFileScope;
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
@@ -15,13 +13,16 @@ use crate::device_key_linux::LinuxTpm2Store;
 #[cfg(target_os = "macos")]
 use crate::device_key_macos::MacOsSecureEnclaveStore;
 use crate::device_key_software::SoftwareDeviceKeyStore;
+pub use crate::device_key_verify::{
+    DEVICE_KEY_SIG_DOMAIN_PREFIX, compute_device_key_id, domain_separated_device_message,
+    verify_descriptor_key_id, verify_device_signature,
+};
 #[cfg(windows)]
 use crate::device_key_windows::WindowsCngTpmStore;
 pub use crate::redact::sanitize_device_key_detail;
 
 pub const CODE_ID_DEVICE_KEY_UNAVAILABLE: &str = "GRDR-ID-0021";
 pub const CODE_ID_DEVICE_KEY_FAILED: &str = "GRDR-ID-0022";
-pub const DEVICE_KEY_SIG_DOMAIN_PREFIX: &[u8] = b"grdr.device-key.v1\0";
 const MAX_KEY_LABEL_LEN: usize = 64;
 
 const DEVICE_KEY_CATALOG: &[DeviceKeyBackendSpec] = &[
@@ -344,6 +345,7 @@ pub fn open_device_key_store_with_primary(
                         detail: "hardware backend must keep private keys non-exportable".into(),
                     });
                 }
+                let _ = verify_descriptor_key_id(&descriptor)?;
                 return Ok(ResolvedDeviceKeyStore {
                     store: hw,
                     descriptor,
@@ -358,9 +360,7 @@ pub fn open_device_key_store_with_primary(
             ) => {
                 fallback_reason = Some(sanitize_device_key_detail(&err.to_string()));
             }
-            Err(err @ DeviceKeyError::StoreFailed { .. }) => {
-                return Err(err);
-            }
+            Err(err @ DeviceKeyError::StoreFailed { .. }) => return Err(err),
         }
     }
 
@@ -474,33 +474,6 @@ pub fn validate_key_label(label: &str) -> Result<&str, DeviceKeyError> {
     Ok(label)
 }
 
-#[must_use]
-pub fn domain_separated_device_message(domain: &str, message: &[u8]) -> Vec<u8> {
-    let domain_len = u64::try_from(domain.len())
-        .unwrap_or(u64::MAX)
-        .to_le_bytes();
-    let cap = DEVICE_KEY_SIG_DOMAIN_PREFIX
-        .len()
-        .saturating_add(domain_len.len())
-        .saturating_add(domain.len())
-        .saturating_add(1)
-        .saturating_add(message.len());
-    let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(DEVICE_KEY_SIG_DOMAIN_PREFIX);
-    out.extend_from_slice(&domain_len);
-    out.extend_from_slice(domain.as_bytes());
-    out.push(0);
-    out.extend_from_slice(message);
-    out
-}
-
-#[must_use]
-pub fn compute_device_key_id(public_key_bytes: &[u8]) -> String {
-    let digest = sha256_digest(public_key_bytes);
-    let prefix = digest.get(..8).unwrap_or(&digest);
-    format!("kid_{}", encode_lower_hex(prefix))
-}
-
 #[cfg(any(windows, target_os = "macos"))]
 #[must_use]
 pub(crate) fn scope_tag(scope: KeyFileScope) -> &'static str {
@@ -515,31 +488,6 @@ pub(crate) fn scope_tag(scope: KeyFileScope) -> &'static str {
 pub(crate) fn short_label_digest(label: &str) -> String {
     let hex = grdr_crypto::sha256_hex(label.as_bytes());
     hex.chars().take(16).collect()
-}
-
-pub fn verify_device_signature(
-    public_key: &[u8],
-    algorithm: DeviceKeyAlgorithm,
-    domain: &str,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<bool, DeviceKeyError> {
-    let payload = domain_separated_device_message(domain, message);
-    let res = match algorithm {
-        DeviceKeyAlgorithm::EcdsaP256 => {
-            verify_ecdsa_jws(EcdsaCurve::P256, public_key, &payload, signature)
-        }
-        DeviceKeyAlgorithm::Ed25519 => {
-            let Ok(pk): Result<&[u8; 32], _> = public_key.try_into() else {
-                return Ok(false);
-            };
-            let Ok(sig): Result<&[u8; 64], _> = signature.try_into() else {
-                return Ok(false);
-            };
-            verify_ed25519_raw(pk, &payload, sig)
-        }
-    };
-    Ok(res.is_ok())
 }
 
 #[cfg(test)]
@@ -735,6 +683,20 @@ mod tests {
         .err()
         .expect("StoreFailed must never silently fall back");
         assert!(matches!(fatal, DeviceKeyError::StoreFailed { .. }));
+
+        let kp = grdr_crypto::SigningKeypair::from_seed([23u8; 32]);
+        let bad_desc = DeviceKeyDescriptor {
+            key_id: "kid_0000000000000000".into(),
+            custody_tier: KeyCustodyTier::HardwareTpm,
+            backend: DeviceKeyBackendKind::WindowsCngTpm,
+            algorithm: DeviceKeyAlgorithm::Ed25519,
+            key_protection: "hardware".into(),
+            public_key_b64: B64.encode(kp.public_key_bytes()),
+        };
+        assert!(matches!(
+            verify_descriptor_key_id(&bad_desc),
+            Err(DeviceKeyError::StoreFailed { .. })
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

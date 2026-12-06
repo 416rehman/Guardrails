@@ -87,6 +87,19 @@ impl<L: ProtoTransportIo> TimeoutConfigurableStream for ProtoIpcStream<L> {
     }
 }
 
+fn extract_updater_status(updater_alive: bool, details: &serde_json::Value) -> String {
+    if updater_alive {
+        "running".to_owned()
+    } else if let Some(code) = details
+        .get("updater_journal_key_error")
+        .and_then(|v| v.as_str())
+    {
+        format!("stopped ({code})")
+    } else {
+        "stopped".to_owned()
+    }
+}
+
 fn extract_key_custody_tier(details: &serde_json::Value) -> &str {
     details
         .get("key_custody_tier")
@@ -233,8 +246,9 @@ fn print_status_success(
         .and_then(|d| d.get("agents"))
         .and_then(|a| a.as_array())
         .map_or(0, Vec::len);
+    let updater_status = extract_updater_status(health.updater_alive, &details);
     println!(
-        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
+        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {updater_status}\nPacks: {packs_count} | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
         health.pid,
         if health.engine_alive {
             "running"
@@ -242,11 +256,6 @@ fn print_status_success(
             "stopped"
         },
         if health.uplink_alive {
-            "running"
-        } else {
-            "stopped"
-        },
-        if health.updater_alive {
             "running"
         } else {
             "stopped"
@@ -516,5 +525,19 @@ mod tests {
         assert_eq!(extract_key_custody_tier(&fallback), "software-fallback");
 
         assert_eq!(extract_key_custody_tier(&serde_json::json!({})), "unknown");
+    }
+
+    #[test]
+    fn status_formats_updater_start_error_when_stopped() {
+        let stopped_err = serde_json::json!({ "updater_journal_key_error": "GRDR-UPDATER-0017" });
+        assert_eq!(
+            extract_updater_status(false, &stopped_err),
+            "stopped (GRDR-UPDATER-0017)"
+        );
+        assert_eq!(extract_updater_status(true, &stopped_err), "running");
+        assert_eq!(
+            extract_updater_status(false, &serde_json::json!({})),
+            "stopped"
+        );
     }
 }

@@ -24,6 +24,7 @@ pub(super) const CODE_BOOTSTRAP_NEEDS_STATE: &str = "GRDR-AUTH-0006";
 const HOST_SOURCES: [&str; 2] = ["HOSTNAME", "COMPUTERNAME"];
 const LINUX_HOST_FILE: &str = "/proc/sys/kernel/hostname";
 
+#[derive(Clone)]
 pub(super) enum Delivery {
     /// A private file beside a store that only this server uses.
     LocalFile(PathBuf),

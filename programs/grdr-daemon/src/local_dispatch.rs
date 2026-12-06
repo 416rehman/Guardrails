@@ -12,7 +12,7 @@ use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{
     DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, ErrorFrame,
     HandoverStage, HeartbeatFrame, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
-    UpdaterCommandFrame, WireVerdict,
+    WireVerdict,
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
@@ -305,16 +305,8 @@ fn handle_local_status(
     privileged_caller: bool,
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
-    if privileged_caller
-        && let Some(updater) = crate::child_loop::live_link(&state.updater_child)
-        && let Err(err) = updater.send_updater_command(UpdaterCommandFrame {
-            command_id: req.request_id.clone(),
-            action: "query_slots".to_string(),
-            security_floor: 0,
-            payload: Vec::new(),
-        })
-    {
-        tracing::warn!(error = %err, "updater slot query failed during status");
+    if privileged_caller {
+        crate::status_projection::refresh_updater_custody(state, &req.request_id);
     }
     let health = state.health_summary();
     let payload = state
@@ -361,12 +353,8 @@ fn handle_local_status(
             let mut device_key = g.device_keystore.report();
             device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
             let key_custody_tier = device_key.custody_tier.as_str();
-            let updater_journal_key = g.updater_journal_key_custody.map(|tier| {
-                serde_json::json!({
-                    "custody_tier": tier.as_str(),
-                    "key_protection": tier.status_protection_label(),
-                })
-            });
+            let (updater_journal_key, updater_journal_key_error) =
+                crate::status_projection::project_updater_journal_key(&g);
             serde_json::to_vec(&serde_json::json!({
                 "device_id": g.device_id,
                 "hostname": g.hostname,
@@ -387,6 +375,7 @@ fn handle_local_status(
                 "device_key": device_key,
                 "key_custody_tier": key_custody_tier,
                 "updater_journal_key": updater_journal_key,
+                "updater_journal_key_error": updater_journal_key_error,
                 "identity_signing_custody": "software-file",
             }))
             .ok()
@@ -520,6 +509,22 @@ pub(crate) fn local_err(req: &LocalRequestFrame, code: &str, msg: &str) -> Local
     }
 }
 
+fn leading_daemon_code(err: &str) -> Option<&str> {
+    let (prefix, _) = err.trim_start().split_once(':')?;
+    let code = prefix.trim();
+    let suffix = code.strip_prefix("GRDR-DAEM-")?;
+    (suffix.len() == 4 && suffix.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+}
+
+pub(crate) fn local_err_for_message(
+    req: &LocalRequestFrame,
+    default_code: &str,
+    err: &str,
+) -> LocalResponseFrame {
+    let code = leading_daemon_code(err).unwrap_or(default_code);
+    local_err(req, code, &scrub_p8_text(err))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,6 +597,41 @@ mod tests {
             Some("software-file")
         );
         assert!(doc.get("updater_journal_key").is_some_and(|v| v.is_null()));
+        assert!(
+            doc.get("updater_journal_key_error")
+                .is_some_and(|v| v.is_null())
+        );
+
+        crate::runtime_loops::record_updater_start_error(
+            &state,
+            "handshake with grdr-updater failed: GRDR-WIRE-0010: GRDR-UPDATER-0017: TPM busy",
+        );
+        let status_err_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-err-1".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &state,
+            false,
+            &principal,
+        );
+        let err_doc: serde_json::Value =
+            serde_json::from_slice(&status_err_resp.payload).expect("status err JSON");
+        assert!(
+            err_doc
+                .get("updater_journal_key")
+                .is_some_and(|v| v.is_null())
+        );
+        assert_eq!(
+            err_doc
+                .get("updater_journal_key_error")
+                .and_then(|v| v.as_str()),
+            Some("GRDR-UPDATER-0017")
+        );
+
         crate::runtime_loops::record_journal_key_custody(&state, "hardware-tpm");
         let status_resp = dispatch_local_command(
             &LocalRequestFrame {
@@ -616,6 +656,10 @@ mod tests {
             doc.pointer("/updater_journal_key/custody_tier")
                 .and_then(|v| v.as_str()),
             Some("hardware-tpm")
+        );
+        assert!(
+            doc.get("updater_journal_key_error")
+                .is_some_and(|v| v.is_null())
         );
         crate::runtime_loops::record_journal_key_custody(&state, "<script>");
         assert_eq!(
@@ -1631,5 +1675,32 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&hw_dir);
         let _ = std::fs::remove_dir_all(&sw_dir);
+    }
+
+    #[test]
+    fn local_err_for_message_preserves_daemon_codes_and_falls_back() {
+        let req = LocalRequestFrame {
+            request_id: "err-map".into(),
+            ..LocalRequestFrame::default()
+        };
+        let pending = local_err_for_message(
+            &req,
+            "GRDR-DAEM-0004",
+            "GRDR-DAEM-0017: change saved, not yet confirmed by the engine: GRDR-DAEM-0013: busy",
+        );
+        assert_eq!(pending.error_code, "GRDR-DAEM-0017");
+
+        let policy = local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-DAEM-0004: unknown rule");
+        assert_eq!(policy.error_code, "GRDR-DAEM-0004");
+
+        let floor = local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-DAEM-0006: floor failed");
+        assert_eq!(floor.error_code, "GRDR-DAEM-0006");
+
+        let fallback = local_err_for_message(&req, "GRDR-DAEM-0004", "Approval request not found.");
+        assert_eq!(fallback.error_code, "GRDR-DAEM-0004");
+
+        let non_daemon =
+            local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-WIRE-0006: untrusted key");
+        assert_eq!(non_daemon.error_code, "GRDR-DAEM-0002");
     }
 }
