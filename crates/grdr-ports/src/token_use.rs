@@ -56,13 +56,13 @@ pub enum TokenConsumeOutcome {
     AlreadyUsed,
 }
 
-/// One token checked against the deny list. It is revoked when its `RevokedJti` record expires
-/// after `now_secs`, or when a `RevokedTarget` record for one of `target_keys` expires at or after
-/// `target_floor_secs`. The floor comes from the token's issue time, so a target record revokes
-/// exactly the tokens issued before the time it encodes.
+/// One token or target set checked against the deny list. A token is revoked when its
+/// `RevokedJti` record expires after `now_secs`, or when a `RevokedTarget` record for one of
+/// `target_keys` expires at or after `target_floor_secs`. Pass `jti: None` to check targets
+/// alone (for example before signing a new token at `target_floor_secs = now_secs`).
 #[derive(Debug, Clone, Copy)]
 pub struct TokenRevocationQuery<'a> {
-    pub jti: &'a str,
+    pub jti: Option<&'a str>,
     pub now_secs: i64,
     pub target_keys: &'a [&'a str],
     pub target_floor_secs: i64,
@@ -163,7 +163,9 @@ pub fn is_token_revoked_by_reads<R: TokenUseRepo + ?Sized>(
     query: &TokenRevocationQuery<'_>,
 ) -> Result<bool, CodedError> {
     validate_token_revocation_query(query)?;
-    if repo.is_token_use_active(ctx, TokenUseKind::RevokedJti, query.jti, query.now_secs)? {
+    if let Some(jti) = query.jti
+        && repo.is_token_use_active(ctx, TokenUseKind::RevokedJti, jti, query.now_secs)?
+    {
         return Ok(true);
     }
     // A record is active above `floor - 1`, that is at or after the floor.
@@ -176,9 +178,11 @@ pub fn is_token_revoked_by_reads<R: TokenUseRepo + ?Sized>(
     Ok(false)
 }
 
-/// Validate a deny-list query: a well-formed token id and target keys.
+/// Validate a deny-list query: an optional well-formed token id and target keys.
 pub fn validate_token_revocation_query(query: &TokenRevocationQuery<'_>) -> Result<(), CodedError> {
-    validate_token_use_jti(query.jti)?;
+    if let Some(jti) = query.jti {
+        validate_token_use_jti(jti)?;
+    }
     query
         .target_keys
         .iter()

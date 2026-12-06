@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
-use super::ledger_revocation::{AccessTokenCheck, TokenBinding};
+use super::ledger_revocation::{AccessTokenCheck, RevokedTarget, RevokedTargetKind, TokenBinding};
 use super::runtime::{
     api_bad_request, api_denied, api_unauthorized, require_console_scope, tenant_trust_domain,
 };
@@ -90,18 +90,30 @@ pub async fn post_transaction_token(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
-    let (subject, subject_lease, subject_sponsor, verified_dpop, effective_ttl, txn, claims) = {
+    let (
+        subject,
+        subject_lease,
+        subject_sponsor,
+        subject_domain,
+        expected_issuer,
+        verified_dpop,
+        effective_ttl,
+        txn,
+        claims,
+    ) = {
         let rt = st.runtime.read().await;
+        let expected_issuer = rt.issuer_url.clone();
         let subject: GrdrAccessClaims = rt
             .key_ring
             .verify_jwt(&req.subject_token, Some("at+jwt"))
             .map_err(|e| api_unauthorized(&e.to_string()))?;
         let subj_spiffe =
             SpiffeId::parse(&subject.spiffe_id).map_err(|e| api_denied(&e.to_string()))?;
-        if subj_spiffe.trust_domain() != tenant_trust_domain(&ctx.tenant_id) {
+        let subject_domain = subj_spiffe.trust_domain().to_owned();
+        if subject_domain != tenant_trust_domain(&ctx.tenant_id) {
             return Err(api_denied("subject token trust domain mismatches tenant"));
         }
-        if subject.iss != rt.issuer_url
+        if subject.iss != expected_issuer
             || subject.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
             || subject.exp <= now_sec
             || subject.exp.saturating_sub(subject.iat) > MAX_ACCESS_TOKEN_TTL_SECS
@@ -130,7 +142,7 @@ pub async fn post_transaction_token(
                 .ok_or_else(|| api_unauthorized("DPoP proof required for bound subject token"))?;
             let expected_url = format!(
                 "{}/oauth2/transaction-token",
-                rt.issuer_url.trim_end_matches('/')
+                expected_issuer.trim_end_matches('/')
             );
             let (verified, dpop_iat) = verify_dpop_proof_stateless(
                 jwt,
@@ -158,7 +170,7 @@ pub async fn post_transaction_token(
         let effective_ttl = exp.saturating_sub(now_sec);
         let txn = format!("txn_{}", Uuid::now_v7().simple());
         let claims = TransactionTokenClaims {
-            iss: rt.issuer_url.clone(),
+            iss: expected_issuer.clone(),
             sub: subject.sub.clone(),
             aud: req.audience,
             txn: txn.clone(),
@@ -186,6 +198,8 @@ pub async fn post_transaction_token(
             subject,
             subject_lease,
             subject_sponsor,
+            subject_domain,
+            expected_issuer,
             verified_dpop,
             effective_ttl,
             txn,
@@ -213,12 +227,43 @@ pub async fn post_transaction_token(
     {
         return Err(api_denied("subject token revoked, expired, or untrusted"));
     }
+    let mut signing_targets = vec![
+        RevokedTarget::new(RevokedTargetKind::Instance, &subject.agi_id),
+        RevokedTarget::new(RevokedTargetKind::Sponsor, &subject_sponsor),
+        RevokedTarget::new(RevokedTargetKind::Sponsor, &subject.sub),
+    ];
+    if let Some(ref lease) = subject_lease {
+        signing_targets.push(RevokedTarget::new(
+            RevokedTargetKind::Device,
+            &lease.device_id,
+        ));
+        signing_targets.push(RevokedTarget::new(
+            RevokedTargetKind::Sponsor,
+            &lease.sponsor_id,
+        ));
+    }
+    if st
+        .ledger
+        .is_targets_revoked(&ctx.tenant_id, &signing_targets, now_sec)
+        .await?
+    {
+        return Err(api_denied(
+            "subject instance, sponsor, or device target is revoked",
+        ));
+    }
     if let Some((ref verified, dpop_iat)) = verified_dpop {
         st.ledger
             .consume_dpop(&ctx.tenant_id, &subject.agi_id, verified, dpop_iat, now_sec)
             .await?;
     }
     let rt = st.runtime.read().await;
+    if rt.issuer_url != expected_issuer
+        || !rt
+            .tenant(&ctx.tenant_id)
+            .is_some_and(|t| t.trusted_spiffe_domains.contains(&subject_domain))
+    {
+        return Err(api_denied("tenant trust domain or issuer changed"));
+    }
     ensure_still_issuable(
         &rt,
         &IssuanceCheck {

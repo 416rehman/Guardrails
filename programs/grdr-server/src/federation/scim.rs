@@ -15,6 +15,7 @@ use crate::auth::AuthContext;
 use super::runtime::{
     OrphanOutcome, api_bad_request, api_conflict, api_not_found, auth_actor,
     orphan_sponsor_instances, push_bounded_ssf_event, require_console_scope,
+    update_tenant_persisted,
 };
 use super::scim_resources::{
     ScimListQuery, ScimListResponse, ScimUserWire, paginate_cursor, to_scim_user_wire,
@@ -173,44 +174,68 @@ pub async fn patch_scim_user(
     let next_active = resolve_patch_active(&patch)
         .ok_or_else(|| api_bad_request("SCIM PATCH requires active boolean change"))?;
     let now = Timestamp::now();
-    let mut rt = st.runtime.write().await;
-    let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.federation.max_ssf_events;
-    let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
-
-    let (user_name, existing_id) = {
+    let plan = if !next_active {
+        let rt = st.runtime.read().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        let mut tenant = rt
+            .tenant(&ctx.tenant_id)
+            .ok_or_else(|| api_not_found("SCIM user not found"))?
+            .clone();
         let user = tenant
             .scim_users
-            .get_mut(&id)
-            .ok_or_else(|| api_not_found("SCIM user not found"))?;
-        user.active = next_active;
-        user.updated_at = now;
-        (user.user_name.clone(), user.id.clone())
-    };
-    let res = if !next_active {
+            .get(&id)
+            .ok_or_else(|| api_not_found("SCIM user not found"))?
+            .clone();
         cascade_sponsor_deprovision(
             &mut tenant,
             &issuer_url,
             max_ssf_events,
-            &existing_id,
-            &user_name,
+            &user.id,
+            &user.user_name,
             now,
-        )
+        )?
     } else {
-        Ok(OrphanOutcome::default())
+        OrphanOutcome::default()
     };
-    let outcome = res?;
-    st.ledger
-        .revoke(
-            &ctx.tenant_id,
-            &outcome.revoked,
-            &outcome.targets,
-            now.as_second(),
-        )
-        .await?;
-    rt.tenants.insert(ctx.tenant_id.clone(), tenant);
-    st.persist_runtime(&rt)?;
-    drop(rt);
+    if !next_active {
+        st.ledger
+            .revoke(
+                &ctx.tenant_id,
+                &plan.revoked,
+                &plan.targets,
+                now.as_second(),
+            )
+            .await?;
+    }
+    let outcome = {
+        let mut rt = st.runtime.write().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            let (user_name, existing_id) = {
+                let user = tenant
+                    .scim_users
+                    .get_mut(&id)
+                    .ok_or_else(|| api_not_found("SCIM user not found"))?;
+                user.active = next_active;
+                user.updated_at = now;
+                (user.user_name.clone(), user.id.clone())
+            };
+            if !next_active {
+                cascade_sponsor_deprovision(
+                    tenant,
+                    &issuer_url,
+                    max_ssf_events,
+                    &existing_id,
+                    &user_name,
+                    now,
+                )
+            } else {
+                Ok(OrphanOutcome::default())
+            }
+        })?
+    };
     let orphaned = outcome.orphaned_agis;
     let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
@@ -256,33 +281,54 @@ pub async fn delete_scim_user(
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
     let now = Timestamp::now();
-    let mut rt = st.runtime.write().await;
-    let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.federation.max_ssf_events;
-    let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
-    let removed = tenant
-        .scim_users
-        .remove(&id)
-        .ok_or_else(|| api_not_found("SCIM user not found"))?;
-    let outcome = cascade_sponsor_deprovision(
-        &mut tenant,
-        &issuer_url,
-        max_ssf_events,
-        &removed.id,
-        &removed.user_name,
-        now,
-    )?;
+    let plan = {
+        let rt = st.runtime.read().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        let mut tenant = rt
+            .tenant(&ctx.tenant_id)
+            .ok_or_else(|| api_not_found("SCIM user not found"))?
+            .clone();
+        let removed = tenant
+            .scim_users
+            .remove(&id)
+            .ok_or_else(|| api_not_found("SCIM user not found"))?;
+        cascade_sponsor_deprovision(
+            &mut tenant,
+            &issuer_url,
+            max_ssf_events,
+            &removed.id,
+            &removed.user_name,
+            now,
+        )?
+    };
     st.ledger
         .revoke(
             &ctx.tenant_id,
-            &outcome.revoked,
-            &outcome.targets,
+            &plan.revoked,
+            &plan.targets,
             now.as_second(),
         )
         .await?;
-    rt.tenants.insert(ctx.tenant_id.clone(), tenant);
-    st.persist_runtime(&rt)?;
-    drop(rt);
+    let outcome = {
+        let mut rt = st.runtime.write().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            let removed = tenant
+                .scim_users
+                .remove(&id)
+                .ok_or_else(|| api_not_found("SCIM user not found"))?;
+            cascade_sponsor_deprovision(
+                tenant,
+                &issuer_url,
+                max_ssf_events,
+                &removed.id,
+                &removed.user_name,
+                now,
+            )
+        })?
+    };
     let orphaned = outcome.orphaned_agis;
     let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(

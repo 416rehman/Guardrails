@@ -174,16 +174,19 @@ fn assert_target_revocations(
             .is_token_revoked(ctx, &query(jti, floor))
             .map_err(|e| e.to_string())
     };
-    if !revoked(ctx_a, "fresh-jti", 2_000)? {
+    if !revoked(ctx_a, Some("fresh-jti"), 2_000)? {
         return Err("expected a token at the target floor to be revoked".into());
     }
-    if revoked(ctx_a, "fresh-jti", 2_001)? {
+    if !revoked(ctx_a, None, 2_000)? {
+        return Err("expected a target-only check at the target floor to be revoked".into());
+    }
+    if revoked(ctx_a, Some("fresh-jti"), 2_001)? || revoked(ctx_a, None, 2_001)? {
         return Err("expected a token issued after the target revocation to pass".into());
     }
-    if revoked(ctx_b, "fresh-jti", 1_500)? {
+    if revoked(ctx_b, Some("fresh-jti"), 1_500)? {
         return Err("expected a target revocation to stay scoped per organisation".into());
     }
-    if !revoked(ctx_a, "rev-jti-1", 2_001)? {
+    if !revoked(ctx_a, Some("rev-jti-1"), 2_001)? {
         return Err("expected a revoked token id to be revoked whatever its targets".into());
     }
     Ok(())

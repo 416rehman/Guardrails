@@ -162,6 +162,9 @@ impl TokenUseRepo for PostgresRelationalStore {
             return is_token_revoked_by_reads(self, ctx, query);
         }
         validate_token_revocation_query(query)?;
+        if query.jti.is_none() && query.target_keys.is_empty() {
+            return Ok(false);
+        }
         let read_ctx = TenantCtx::Single(ctx.clone());
         let mut rls = self.rls_guard_sql_for_read(&read_ctx)?;
         rls.extend(self.token_use_timeout_guard());
@@ -169,7 +172,7 @@ impl TokenUseRepo for PostgresRelationalStore {
             sql: PostgresSqlRegistry::sql_for(PostgresStatementId::CheckTokenRevoked),
             params: vec![
                 Some(ctx.organisation_id().as_str().to_string()),
-                Some(query.jti.to_string()),
+                query.jti.map(str::to_string),
                 Some(query.now_secs.to_string()),
                 Some(query.target_keys.join("\x1f")),
                 Some(query.target_floor_secs.to_string()),

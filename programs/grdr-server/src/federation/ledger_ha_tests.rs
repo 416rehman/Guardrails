@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::federation::FederationState;
 use crate::federation::ledger::TokenUseLedger;
+use crate::federation::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use crate::federation::mcp_access::ResourceTokenError;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -56,15 +57,59 @@ fn replica(state_dir: &Path, ledger_db: &Path) -> Replica {
 }
 
 async fn issue_access_token(issuer: &Replica, idp_ring: &TokenKeyRing, jti: &str) -> String {
-    let now_sec = Timestamp::now().as_second();
-    let jag = make_jag(
+    issue_access_token_for(
+        issuer,
         idp_ring,
-        FederationState::TEST_PUBLIC_URL,
         jti,
         "agi_rep_1",
-        now_sec,
-    );
-    let (status, body) = send_json(
+        "usr_alice",
+        MCP_RESOURCE,
+    )
+    .await
+}
+
+async fn issue_access_token_for(
+    issuer: &Replica,
+    idp_ring: &TokenKeyRing,
+    jti: &str,
+    agi_id: &str,
+    sponsor_id: &str,
+    resource: &str,
+) -> String {
+    let (status, body) =
+        send_id_jag_grant(issuer, idp_ring, jti, agi_id, sponsor_id, resource).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["access_token"]
+        .as_str()
+        .expect("access token")
+        .to_owned()
+}
+
+async fn send_id_jag_grant(
+    issuer: &Replica,
+    idp_ring: &TokenKeyRing,
+    jti: &str,
+    agi_id: &str,
+    sponsor_id: &str,
+    resource: &str,
+) -> (StatusCode, serde_json::Value) {
+    let now_sec = Timestamp::now().as_second();
+    let claims = grdr_identity::standards_adapters::IdJagClaims {
+        iss: "https://idp.example.test".into(),
+        sub: sponsor_id.to_owned(),
+        aud: FederationState::TEST_PUBLIC_URL.to_owned(),
+        resource: resource.to_owned(),
+        client_id: "cli_replica_test".into(),
+        jti: jti.to_owned(),
+        iat: now_sec,
+        exp: now_sec.saturating_add(300),
+        scope: "mcp:read".into(),
+        spiffe_id: Some(format!("spiffe://org-default/agi/{agi_id}")),
+    };
+    let jag = idp_ring
+        .sign_jwt(grdr_identity::standards_adapters::ID_JAG_TYP_V06, &claims)
+        .expect("sign jag");
+    send_json(
         &issuer.app,
         "POST",
         "/oauth2/token",
@@ -73,15 +118,28 @@ async fn issue_access_token(issuer: &Replica, idp_ring: &TokenKeyRing, jti: &str
         Some(serde_json::json!({
             "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
             "assertion": jag,
-            "resource": MCP_RESOURCE
+            "resource": resource
+        })),
+    )
+    .await
+}
+
+async fn register_instance_on(replica: &Replica, agi_id: &str, sponsor_id: &str) {
+    let (status, body) = send_json(
+        &replica.app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+        Some("console-secret"),
+        &[],
+        Some(serde_json::json!({
+            "local_agi_id": agi_id,
+            "org_id": "org-default",
+            "aid_id": "aid_rep",
+            "sponsor_id": sponsor_id
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    body["access_token"]
-        .as_str()
-        .expect("access token")
-        .to_owned()
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 async fn revoke_on(replica: &Replica, scope: &str, target_id: &str) -> serde_json::Value {
@@ -229,4 +287,190 @@ async fn a_lagging_replica_still_refuses_a_replay_after_pruning() {
         .consume_id_jag(org, "agi_rep_1", iss, "jag-skew", exp, lagging_now)
         .await
         .expect("record pruned after the skew allowance");
+}
+
+#[tokio::test]
+async fn a_revoked_sponsor_or_instance_cannot_mint_fresh_tokens_on_another_replica_after_skew_window()
+ {
+    let dir = std::env::temp_dir().join(format!("grdr-fed-ha-mint-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let _guard = TempDirGuard(dir.clone());
+    let ledger_db = dir.join("shared-ledger.db");
+    let issuing = replica(&dir.join("replica-b"), &ledger_db);
+    let revoking = replica(&dir.join("replica-a"), &ledger_db);
+
+    let idp_ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("idp")));
+    let ssf_ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("ssf")));
+    setup_tenant_fixtures(&issuing.app, &issuing.fed, &idp_ring, &ssf_ring).await;
+    register_instance_on(&issuing, "agi_rep_2", "usr_bob").await;
+    register_instance_on(&issuing, "agi_rep_3", "usr_carol").await;
+    register_instance_on(&issuing, "agi_control", "usr_control").await;
+
+    // Mint a valid subject token and approve a device code on replica B before revocation.
+    let subject_token = issue_access_token_for(
+        &issuing,
+        &idp_ring,
+        "jag-pre-rev",
+        "agi_rep_1",
+        "usr_alice",
+        FederationState::TEST_PUBLIC_URL,
+    )
+    .await;
+    let (dc_st, dc_body) = send_json(
+        &issuing.app,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({ "client_id": "cli_ha_dev", "scope": "mcp:invoke" })),
+    )
+    .await;
+    assert_eq!(dc_st, StatusCode::OK, "{dc_body}");
+    let device_code = dc_body["device_code"]
+        .as_str()
+        .expect("device_code")
+        .to_owned();
+    let user_code = dc_body["user_code"].as_str().expect("user_code").to_owned();
+    let (auth_st, _) = send_json(
+        &issuing.app,
+        "POST",
+        "/oauth2/device_authorize",
+        Some("console-secret"),
+        &[],
+        Some(serde_json::json!({
+            "user_code": user_code,
+            "os_username": "bob_local",
+            "idp_subject": "bob@default.test",
+            "approve": true
+        })),
+    )
+    .await;
+    assert_eq!(auth_st, StatusCode::OK);
+
+    // Provision and SCIM-delete usr_carol on replica A (replica B still sees agi_rep_3 Active).
+    let (scim_add, _) = send_json(
+        &revoking.app,
+        "POST",
+        "/scim/v2/Users",
+        Some("console-secret"),
+        &[],
+        Some(serde_json::json!({
+            "externalId": "usr_carol",
+            "userName": "carol@default.test",
+            "displayName": "Carol"
+        })),
+    )
+    .await;
+    assert_eq!(scim_add, StatusCode::OK);
+    let (scim_del, _) = send_json(
+        &revoking.app,
+        "DELETE",
+        "/scim/v2/Users/usr_carol",
+        Some("console-secret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(scim_del, StatusCode::OK);
+
+    // Simulate sponsor and instance revocations recorded on replica A past the 60 s skew window.
+    let now_sec = Timestamp::now().as_second();
+    let past_revoked_at = now_sec
+        .saturating_sub(revoking.fed.ledger.max_skew_secs())
+        .saturating_sub(10);
+    revoking
+        .fed
+        .ledger
+        .revoke(
+            "org-default",
+            &[],
+            &[
+                RevokedTarget::new(RevokedTargetKind::Sponsor, "usr_alice"),
+                RevokedTarget::new(RevokedTargetKind::Instance, "agi_rep_2"),
+            ],
+            past_revoked_at,
+        )
+        .await
+        .expect("past target revocations");
+
+    // Replica B refuses fresh ID-JAG grants for the deprovisioned sponsor, the past-skew
+    // revoked sponsor, and the past-skew revoked instance.
+    for (jti, agi_id, sponsor_id) in [
+        ("jag-post-scim", "agi_rep_3", "usr_carol"),
+        ("jag-post-skew-sponsor", "agi_rep_1", "usr_alice"),
+        ("jag-post-skew-instance", "agi_rep_2", "usr_bob"),
+    ] {
+        let (status, _) =
+            send_id_jag_grant(&issuing, &idp_ring, jti, agi_id, sponsor_id, MCP_RESOURCE).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "expected refusal for {jti}");
+    }
+
+    // Replica B also refuses token exchange, transaction token, and device-code grant for
+    // the past-skew revoked targets even though its local snapshot still marks them Active.
+    let (ex_st, _) = send_json(
+        &issuing.app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "subject_token": subject_token,
+            "resource": FederationState::TEST_PUBLIC_URL,
+            "scope": "mcp:read"
+        })),
+    )
+    .await;
+    assert_eq!(ex_st, StatusCode::FORBIDDEN);
+
+    let (txn_st, _) = send_json(
+        &issuing.app,
+        "POST",
+        "/oauth2/transaction-token",
+        Some("console-secret"),
+        &[],
+        Some(serde_json::json!({
+            "subject_token": subject_token,
+            "audience": MCP_RESOURCE,
+            "purpose": "mcp:read",
+            "tctx": {},
+            "rctx": {}
+        })),
+    )
+    .await;
+    assert_eq!(txn_st, StatusCode::FORBIDDEN);
+
+    let (dev_st, _) = send_json(
+        &issuing.app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_ha_dev",
+            "device_code": device_code,
+            "instance_agi_id": "agi_rep_2"
+        })),
+    )
+    .await;
+    assert_eq!(dev_st, StatusCode::FORBIDDEN);
+
+    // An unrelated active instance on replica B still mints tokens and passes /mcp.
+    let ok_tok = issue_access_token_for(
+        &issuing,
+        &idp_ring,
+        "jag-control-ok",
+        "agi_control",
+        "usr_control",
+        MCP_RESOURCE,
+    )
+    .await;
+    assert!(
+        issuing
+            .fed
+            .verify_resource_token(&ok_tok, &[MCP_RESOURCE.to_owned()])
+            .await
+            .is_ok()
+    );
 }

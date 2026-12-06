@@ -16,7 +16,8 @@ use crate::auth::AuthContext;
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
     api_bad_request, api_conflict, api_denied, api_not_found, auth_actor, default_instance_ceiling,
-    require_console_scope, revoke_tenant_leases, tenant_trust_domain,
+    planned_lease_revocations, require_console_scope, revoke_tenant_leases, tenant_trust_domain,
+    update_tenant_persisted,
 };
 use super::types::{FedError, FederationState};
 
@@ -226,34 +227,45 @@ pub async fn retire_instance(
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
-    let updated = {
-        let mut rt = st.runtime.write().await;
-        let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
-        {
-            let inst = tenant
-                .instances
-                .get_mut(&req.agi_id)
-                .ok_or_else(|| api_not_found("agent instance not found"))?;
-            inst.transition_lifecycle(AgentLifecycle::Retired, now)
-                .map_err(|e| api_conflict(&e.to_string()))?;
-        }
-        let revoked = revoke_tenant_leases(&mut tenant, now_sec, |lease| {
-            lease.instance_agi_id == req.agi_id
-        })?;
-        let updated = tenant
+    let (planned, target) = {
+        let rt = st.runtime.read().await;
+        let tenant = rt
+            .tenant(&ctx.tenant_id)
+            .ok_or_else(|| api_not_found("agent instance not found"))?;
+        let inst = tenant
             .instances
             .get(&req.agi_id)
-            .cloned()
             .ok_or_else(|| api_not_found("agent instance not found"))?;
-        // Ledger first, as in revoke_lease: a failed write leaves the instance Active so the
-        // retry can revoke its leases on every replica.
+        inst.clone()
+            .transition_lifecycle(AgentLifecycle::Retired, now)
+            .map_err(|e| api_conflict(&e.to_string()))?;
+        let planned =
+            planned_lease_revocations(tenant, now_sec, |lease| lease.instance_agi_id == req.agi_id);
         let target = RevokedTarget::new(RevokedTargetKind::Instance, &req.agi_id);
-        st.ledger
-            .revoke(&ctx.tenant_id, &revoked, &[target], now_sec)
-            .await?;
-        rt.tenants.insert(ctx.tenant_id.clone(), tenant);
-        st.persist_runtime(&rt)?;
-        updated
+        (planned, target)
+    };
+    // Write the ledger with no runtime lock held; a failure leaves the instance Active for retry.
+    st.ledger
+        .revoke(&ctx.tenant_id, &planned, &[target], now_sec)
+        .await?;
+    let updated = {
+        let mut rt = st.runtime.write().await;
+        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            {
+                let inst = tenant
+                    .instances
+                    .get_mut(&req.agi_id)
+                    .ok_or_else(|| api_not_found("agent instance not found"))?;
+                inst.transition_lifecycle(AgentLifecycle::Retired, now)
+                    .map_err(|e| api_conflict(&e.to_string()))?;
+            }
+            revoke_tenant_leases(tenant, now_sec, |lease| lease.instance_agi_id == req.agi_id)?;
+            tenant
+                .instances
+                .get(&req.agi_id)
+                .cloned()
+                .ok_or_else(|| api_not_found("agent instance not found"))
+        })?
     };
     Ok(Json(updated))
 }

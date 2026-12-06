@@ -27,6 +27,7 @@ mod scim_resources;
 mod ssf;
 #[cfg(test)]
 mod tests;
+mod token_exchange;
 mod trust_anchors;
 mod types;
 mod workload_enrol;

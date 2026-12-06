@@ -8,6 +8,7 @@
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -49,6 +50,7 @@ const HARDWARE_VENDOR: &str = "tpm2";
 enum HookedCall {
     Consume(TokenUseKind),
     Active(TokenUseKind),
+    Revoke,
 }
 
 /// Holds one call after it has run until the test lets it go, so the test can act in the
@@ -152,7 +154,9 @@ impl TokenUseRepo for HookedRepo {
         revocations: &[(TokenUseKind, &str, i64)],
     ) -> Result<(), CodedError> {
         self.refuse_revocations()?;
-        self.inner.record_token_revocations(ctx, revocations)
+        let res = self.inner.record_token_revocations(ctx, revocations);
+        self.hold_if_armed(HookedCall::Revoke);
+        res
     }
 
     fn is_token_use_active(
@@ -1005,4 +1009,251 @@ async fn one_time_token_writes_are_bounded_per_client_and_per_organisation() {
     consume("org-other", "agi_noisy", "n0")
         .await
         .expect("other organisation has its own bound");
+}
+
+#[tokio::test]
+async fn id_jag_grant_refuses_an_idp_key_removed_after_its_assertion_is_consumed() {
+    let h = Harness::start().await;
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::IdJag),
+            "/oauth2/token",
+            None,
+            None,
+            h.jag_body("jag-idp-key-race", MCP_RESOURCE),
+            || async {
+                h.fed
+                    .runtime
+                    .write()
+                    .await
+                    .tenant_mut("org-default")
+                    .trusted_idp_keys_by_issuer
+                    .remove("https://idp.example.test");
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn id_jag_grant_refuses_a_spiffe_domain_removed_after_its_assertion_is_consumed() {
+    let h = Harness::start().await;
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::IdJag),
+            "/oauth2/token",
+            None,
+            None,
+            h.jag_body("jag-spiffe-dom-race", MCP_RESOURCE),
+            || async {
+                h.fed
+                    .runtime
+                    .write()
+                    .await
+                    .tenant_mut("org-default")
+                    .trusted_spiffe_domains
+                    .remove("org-default");
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn ssf_event_refuses_a_transmitter_key_removed_after_its_set_is_consumed() {
+    let h = Harness::start().await;
+    let (_, jti) = h.access_token("jag-ssf-key-race", MCP_RESOURCE).await;
+    let now = Timestamp::now();
+    let mut set_tok = build_security_event_token(
+        "https://idp.example.test",
+        FederationState::TEST_PUBLIC_URL,
+        "set-key-race-1",
+        SecurityEventKind::CaepSessionRevoked,
+        &SetSubjectIdentifier {
+            format: "iss_sub".into(),
+            iss: Some("https://idp.example.test".into()),
+            sub: AGI.into(),
+        },
+        None,
+        now,
+    );
+    set_tok.iat = now.as_second();
+    let set = h
+        .ssf_ring
+        .sign_jwt("secevent+jwt", &set_tok)
+        .expect("sign set");
+    let removed_keys = Arc::new(Mutex::new(None));
+    let keys_slot = Arc::clone(&removed_keys);
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::SsfEvent),
+            "/ssf/events",
+            CONSOLE,
+            None,
+            serde_json::json!({ "set": set }),
+            || async {
+                let keys = h
+                    .fed
+                    .runtime
+                    .write()
+                    .await
+                    .tenant_mut("org-default")
+                    .trusted_ssf_keys_by_issuer
+                    .remove("https://idp.example.test");
+                *keys_slot.lock().expect("keys slot") = keys;
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!h.ledger_revoked(&jti));
+
+    // Re-adding the key allows retransmission because the failed apply released the SET jti.
+    let saved = removed_keys
+        .lock()
+        .expect("keys slot")
+        .take()
+        .expect("removed keys");
+    h.fed
+        .runtime
+        .write()
+        .await
+        .tenant_mut("org-default")
+        .trusted_ssf_keys_by_issuer
+        .insert("https://idp.example.test".into(), saved);
+    let (retry_status, _) = send_json(
+        &h.app,
+        "POST",
+        "/ssf/events",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({ "set": set })),
+    )
+    .await;
+    assert_eq!(retry_status, StatusCode::OK);
+    assert!(h.ledger_revoked(&jti));
+}
+
+#[tokio::test]
+async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_device_id() {
+    let dir = std::env::temp_dir().join(format!("grdr-fed-hw-rate-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let _guard = TempDirGuard(dir.clone());
+    let state = AppState::init(StorageBackend::Disk(dir), false).expect("init disk");
+    let mut limits = (*state.limits).clone();
+    limits.server.federation.token_uses_per_principal_per_min = 2;
+    limits.server.federation.token_uses_per_org_per_min = 10;
+    let mut fed = FederationState::try_new(
+        state.clone(),
+        FederationState::TEST_PUBLIC_URL.to_owned(),
+        None,
+    )
+    .expect("federation state");
+    fed.ledger =
+        TokenUseLedger::with_ports(state.kv.token_use_repo(), state.kv.jobs_port(), &limits);
+    let app = routes::build_console_router_with_federation(
+        state,
+        None,
+        test_security_config(),
+        fed.clone(),
+    );
+
+    let ca = SigningKeypair::generate().expect("hardware ca");
+    let ca_ring = TokenKeyRing::from_active(Arc::new(ca.clone()));
+    let (reg_st, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({
+            "kind": "hardware_ca",
+            "hardware_vendor": HARDWARE_VENDOR,
+            "jwk": ca_ring.active_jwk()
+        })),
+    )
+    .await;
+    assert_eq!(reg_st, StatusCode::OK);
+
+    let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
+    for (nonce, dev_id) in [("n-hw-1", "dev-rot-1"), ("n-hw-2", "dev-rot-2")] {
+        let (st, body) = send_json(
+            &app,
+            "POST",
+            path,
+            CONSOLE,
+            &[],
+            Some(hardware_enrol_body(&ca, nonce, dev_id)),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+    }
+    // Rotating device_id under the same console principal still hits the principal bound.
+    let (limited_st, _) = send_json(
+        &app,
+        "POST",
+        path,
+        CONSOLE,
+        &[],
+        Some(hardware_enrol_body(&ca, "n-hw-3", "dev-rot-3")),
+    )
+    .await;
+    assert_eq!(limited_st, StatusCode::TOO_MANY_REQUESTS);
+
+    // Another authenticated console principal in the same org still has its own bucket.
+    let (other_st, other_body) = send_json(
+        &app,
+        "POST",
+        path,
+        Some("target-alice"),
+        &[],
+        Some(hardware_enrol_body(&ca, "n-hw-4", "dev-rot-4")),
+    )
+    .await;
+    assert_eq!(other_st, StatusCode::OK, "{other_body}");
+}
+
+#[tokio::test]
+async fn revocation_does_not_hold_runtime_lock_across_ledger_write() {
+    let h = Harness::start().await;
+    let (token, _) = h.access_token("jag-lock-free-revoke", MCP_RESOURCE).await;
+    let (reached, resume) = h.repo.arm(HookedCall::Revoke);
+    let app = h.app.clone();
+    let revoke_task = tokio::spawn(async move {
+        send_json(
+            &app,
+            "POST",
+            "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease",
+            CONSOLE,
+            &[],
+            Some(serde_json::json!({ "scope": "instance", "target_id": AGI })),
+        )
+        .await
+    });
+    tokio::task::spawn_blocking(move || reached.wait())
+        .await
+        .expect("reached");
+
+    // While RevokeLease is stalled in the DB write, runtime reads and writes do not stall.
+    let read_guard = tokio::time::timeout(Duration::from_secs(2), h.fed.runtime.read())
+        .await
+        .expect("runtime read must not wait for ledger revoke");
+    drop(read_guard);
+    let write_guard = tokio::time::timeout(Duration::from_secs(2), h.fed.runtime.write())
+        .await
+        .expect("runtime write must not wait for ledger revoke");
+    drop(write_guard);
+    let verified = tokio::time::timeout(
+        Duration::from_secs(2),
+        h.fed
+            .verify_resource_token(&token, &[MCP_RESOURCE.to_owned()]),
+    )
+    .await
+    .expect("verify_resource_token must not wait for ledger revoke");
+    assert!(verified.is_err());
+
+    tokio::task::spawn_blocking(move || resume.wait())
+        .await
+        .expect("resume");
+    let (revoke_st, _) = revoke_task.await.expect("revoke task");
+    assert_eq!(revoke_st, StatusCode::OK);
 }

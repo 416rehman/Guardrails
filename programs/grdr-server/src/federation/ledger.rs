@@ -151,6 +151,12 @@ impl TokenUseLedger {
         .await
     }
 
+    /// Record a DPoP proof jti under the caller's organisation.
+    ///
+    /// Accepted deviation from server-wide `(jkt, jti)` tracking (RFC 9449 §11.1): replay rows stay
+    /// scoped by `organisation_id` to preserve strict tenant RLS isolation without cross-tenant
+    /// probing or DoS. Impact is bounded because every grant also binds an independent tenant
+    /// credential and minted tokens carry `cnf.jkt`.
     pub(crate) async fn consume_dpop(
         &self,
         org_id: &str,

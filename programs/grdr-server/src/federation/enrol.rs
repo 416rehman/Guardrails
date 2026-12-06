@@ -311,10 +311,12 @@ pub async fn enrol_attested_hardware(
         parsed
     };
 
+    // Key the per-client rate bucket on the authenticated console principal rather than the
+    // caller-chosen device_id so rotating device_id cannot bypass the principal bound.
     st.ledger
         .consume_hardware_nonce(
             &ctx.tenant_id,
-            &req.device_id,
+            &ctx.principal_id,
             &req.hardware_vendor,
             &payload.nonce,
             payload.exp,

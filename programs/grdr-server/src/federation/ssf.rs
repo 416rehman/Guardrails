@@ -20,7 +20,7 @@ use crate::auth::AuthContext;
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
     api_bad_request, api_denied, auth_actor, orphan_sponsor_instances, push_bounded_ssf_event,
-    require_console_scope, revoke_tenant_leases,
+    require_console_scope, revoke_tenant_leases, update_tenant_persisted,
 };
 use super::types::{FedError, FederationState, SsfStreamState, TenantFederationState};
 
@@ -202,37 +202,20 @@ pub async fn post_ssf_event(
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
+    let jwt = req.set.trim();
 
-    let (issuer_url, max_ssf_events, set_tok) = {
-        let mut rt = st.runtime.write().await;
-        let issuer_url = rt.issuer_url.clone();
-        let max_skew = rt.limits.max_skew_secs;
-        let max_ssf_events = rt.limits.federation.max_ssf_events;
-        let set_tok: SecurityEventToken = {
-            let tenant = rt.tenant_mut(&ctx.tenant_id);
-            let jwt = req.set.trim();
-            let probe: SecurityEventToken =
-                decode_unverified_claims(jwt).map_err(|_| api_denied("invalid SET claims"))?;
-            let keys = tenant
-                .trusted_ssf_keys_by_issuer
-                .get(&probe.iss)
-                .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?;
-            let tok: SecurityEventToken = verify_jwt_with_jwks(jwt, Some("secevent+jwt"), keys)
-                .map_err(|_| api_denied("SET signature verification failed"))?;
-            if tok.aud != tenant.ssf_stream.audience(&issuer_url) {
-                return Err(api_denied("SET audience mismatch"));
-            }
-            if tok.jti.trim().is_empty() || tok.events.is_empty() {
-                return Err(api_bad_request("SET jti and events cannot be empty"));
-            }
-            if tok.iat > now_sec.saturating_add(max_skew)
-                || now_sec.saturating_sub(tok.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
-            {
-                return Err(api_denied("SET iat is outside 300s freshness window"));
-            }
-            tok
-        };
-        (issuer_url, max_ssf_events, set_tok)
+    let set_tok = {
+        let rt = st.runtime.read().await;
+        let tenant = rt
+            .tenant(&ctx.tenant_id)
+            .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?;
+        verify_ssf_set(
+            tenant,
+            &rt.issuer_url,
+            rt.limits.max_skew_secs,
+            jwt,
+            now_sec,
+        )?
     };
 
     let replay_exp = set_tok
@@ -250,15 +233,7 @@ pub async fn post_ssf_event(
         )
         .await?;
 
-    let applied = commit_ssf_events(
-        &st,
-        &ctx.tenant_id,
-        &issuer_url,
-        max_ssf_events,
-        &set_tok,
-        now,
-    )
-    .await;
+    let applied = commit_ssf_events(&st, &ctx.tenant_id, jwt, now).await;
     let out = match applied {
         Ok(out) => out,
         Err(err) => {
@@ -296,20 +271,63 @@ pub async fn post_ssf_event(
 async fn commit_ssf_events(
     st: &FederationState,
     tenant_id: &str,
-    issuer_url: &str,
-    max_ssf_events: usize,
-    set_tok: &SecurityEventToken,
+    jwt: &str,
     now: Timestamp,
 ) -> Result<SsfApplyOutcome, FedError> {
-    let mut rt = st.runtime.write().await;
-    let mut tenant = rt.tenant_mut(tenant_id).clone();
-    let out = apply_ssf_events(&mut tenant, issuer_url, max_ssf_events, set_tok, now)?;
+    let now_sec = now.as_second();
+    let plan = {
+        let rt = st.runtime.read().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        let max_skew = rt.limits.max_skew_secs;
+        let mut tenant = rt
+            .tenant(tenant_id)
+            .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?
+            .clone();
+        let verified = verify_ssf_set(&tenant, &issuer_url, max_skew, jwt, now_sec)?;
+        apply_ssf_events(&mut tenant, &issuer_url, max_ssf_events, &verified, now)?
+    };
     st.ledger
-        .revoke(tenant_id, &out.revoked, &out.targets, now.as_second())
+        .revoke(tenant_id, &plan.revoked, &plan.targets, now_sec)
         .await?;
-    rt.tenants.insert(tenant_id.to_owned(), tenant);
-    st.persist_runtime(&rt)?;
-    Ok(out)
+    let mut rt = st.runtime.write().await;
+    let issuer_url = rt.issuer_url.clone();
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
+    let max_skew = rt.limits.max_skew_secs;
+    update_tenant_persisted(st, &mut rt, tenant_id, |tenant| {
+        // Re-verify under the write lock after ledger waits in case the key was removed.
+        let verified = verify_ssf_set(tenant, &issuer_url, max_skew, jwt, now_sec)?;
+        apply_ssf_events(tenant, &issuer_url, max_ssf_events, &verified, now)
+    })
+}
+
+fn verify_ssf_set(
+    tenant: &TenantFederationState,
+    issuer_url: &str,
+    max_skew: i64,
+    jwt: &str,
+    now_sec: i64,
+) -> Result<SecurityEventToken, FedError> {
+    let probe: SecurityEventToken =
+        decode_unverified_claims(jwt).map_err(|_| api_denied("invalid SET claims"))?;
+    let keys = tenant
+        .trusted_ssf_keys_by_issuer
+        .get(&probe.iss)
+        .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?;
+    let tok: SecurityEventToken = verify_jwt_with_jwks(jwt, Some("secevent+jwt"), keys)
+        .map_err(|_| api_denied("SET signature verification failed"))?;
+    if tok.aud != tenant.ssf_stream.audience(issuer_url) {
+        return Err(api_denied("SET audience mismatch"));
+    }
+    if tok.jti.trim().is_empty() || tok.events.is_empty() {
+        return Err(api_bad_request("SET jti and events cannot be empty"));
+    }
+    if tok.iat > now_sec.saturating_add(max_skew)
+        || now_sec.saturating_sub(tok.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
+    {
+        return Err(api_denied("SET iat is outside 300s freshness window"));
+    }
+    Ok(tok)
 }
 
 fn apply_ssf_events(

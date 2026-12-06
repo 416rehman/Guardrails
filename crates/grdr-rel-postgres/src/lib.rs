@@ -323,7 +323,7 @@ mod tests {
             let mut saw_prune_count = false;
             let mut saw_cleanup = false;
             let mut saw_batch_revoke = 0usize;
-            let mut saw_target_check = false;
+            let mut saw_target_check = 0usize;
             loop {
                 let (tag, body) = read_pg_frame(&mut sock);
                 match tag {
@@ -369,9 +369,10 @@ mod tests {
                             send_cmd_complete(&mut sock, b"DELETE 1\0");
                         } else if sql.contains("string_to_array($4, chr(31))") {
                             assert!(sql.contains("expires_at_secs >= $5::bigint"));
-                            saw_target_check = true;
+                            assert!(sql.contains("$2::text IS NOT NULL"));
+                            saw_target_check = saw_target_check.saturating_add(1);
                             send_single_row(&mut sock, "1");
-                            send_cmd_complete(&mut sock, b"SELECT 1 ");
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
                         } else if sql.contains("SELECT 1 FROM token_use_ledger") {
                             saw_check = true;
                             send_single_row(&mut sock, "1");
@@ -398,7 +399,7 @@ mod tests {
                     && consume_calls == 2
                     && saw_batch_revoke == 2
                     && saw_check
-                    && saw_target_check
+                    && saw_target_check == 2
                     && saw_list_orgs
                     && saw_prune_count
                     && saw_cleanup
@@ -463,7 +464,20 @@ mod tests {
                 &store,
                 &ctx,
                 &grdr_ports::TokenRevocationQuery {
-                    jti: "wire-jti-unrevoked",
+                    jti: Some("wire-jti-unrevoked"),
+                    now_secs: 1_000,
+                    target_keys: &["wire-target-1"],
+                    target_floor_secs: 2_100,
+                },
+            )
+            .unwrap()
+        );
+        assert!(
+            grdr_ports::TokenUseRepo::is_token_revoked(
+                &store,
+                &ctx,
+                &grdr_ports::TokenRevocationQuery {
+                    jti: None,
                     now_secs: 1_000,
                     target_keys: &["wire-target-1"],
                     target_floor_secs: 2_100,

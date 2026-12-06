@@ -130,17 +130,15 @@ impl TokenUseLedger {
         let ctx = org_ctx(org_id)?;
         let org = ctx.organisation_id().as_str();
         let binding = token.binding;
-        let mut keys = Vec::with_capacity(4);
-        for (kind, id) in [
-            (RevokedTargetKind::Session, binding.session_id),
-            (RevokedTargetKind::Instance, binding.instance_agi_id),
-            (RevokedTargetKind::Device, binding.device_id),
-            (RevokedTargetKind::Sponsor, binding.sponsor_id),
-        ] {
-            if !id.trim().is_empty() {
-                keys.push(target_key(org, kind, id)?);
-            }
-        }
+        let keys = encode_target_keys(
+            org,
+            &[
+                (RevokedTargetKind::Session, binding.session_id),
+                (RevokedTargetKind::Instance, binding.instance_agi_id),
+                (RevokedTargetKind::Device, binding.device_id),
+                (RevokedTargetKind::Sponsor, binding.sponsor_id),
+            ],
+        )?;
         let target_floor_secs = token.iat.saturating_add(self.target_floor_offset());
         let repo = Arc::clone(&self.repo);
         spawn_blocking_repo(move || {
@@ -148,10 +146,43 @@ impl TokenUseLedger {
             repo.is_token_revoked(
                 &ctx,
                 &TokenRevocationQuery {
-                    jti: &jti,
+                    jti: Some(&jti),
                     now_secs,
                     target_keys: &target_keys,
                     target_floor_secs,
+                },
+            )
+        })
+        .await
+    }
+
+    /// Whether any target in `targets` carries an active revocation at or after `floor_secs`.
+    /// Passing `floor_secs = now_secs` checks whether a target is currently blocked from minting
+    /// new tokens across replicas during the target revocation window.
+    pub(crate) async fn is_targets_revoked(
+        &self,
+        org_id: &str,
+        targets: &[RevokedTarget],
+        floor_secs: i64,
+    ) -> Result<bool, FedError> {
+        let ctx = org_ctx(org_id)?;
+        let org = ctx.organisation_id().as_str();
+        let pairs: Vec<(RevokedTargetKind, &str)> =
+            targets.iter().map(|t| (t.kind, t.id.as_str())).collect();
+        let keys = encode_target_keys(org, &pairs)?;
+        if keys.is_empty() {
+            return Ok(false);
+        }
+        let repo = Arc::clone(&self.repo);
+        spawn_blocking_repo(move || {
+            let target_keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            repo.is_token_revoked(
+                &ctx,
+                &TokenRevocationQuery {
+                    jti: None,
+                    now_secs: floor_secs,
+                    target_keys: &target_keys,
+                    target_floor_secs: floor_secs,
                 },
             )
         })
@@ -164,6 +195,22 @@ impl TokenUseLedger {
     fn target_floor_offset(&self) -> i64 {
         MAX_ACCESS_TOKEN_TTL_SECS.saturating_add(self.max_skew_secs)
     }
+}
+
+fn encode_target_keys(
+    org: &str,
+    pairs: &[(RevokedTargetKind, &str)],
+) -> Result<Vec<String>, FedError> {
+    let mut keys = Vec::with_capacity(pairs.len());
+    for &(kind, id) in pairs {
+        if !id.trim().is_empty() {
+            let key = target_key(org, kind, id)?;
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    Ok(keys)
 }
 
 fn target_key(org: &str, kind: RevokedTargetKind, id: &str) -> Result<String, FedError> {

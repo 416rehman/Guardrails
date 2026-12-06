@@ -14,9 +14,11 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::id_jag::{handle_id_jag_grant, handle_token_exchange};
+use super::id_jag::handle_id_jag_grant;
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
+use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{api_bad_request, api_denied, api_not_found, api_unauthorized};
+use super::token_exchange::handle_token_exchange;
 use super::types::{
     ActiveServerLease, DeviceCodeRecord, DeviceFlowStatus, FedError, FederationRuntime,
     FederationState, TenantFederationState,
@@ -92,10 +94,22 @@ async fn handle_device_code_token(
     let now = Timestamp::now();
     let now_sec = now.as_second();
 
-    let (verified_dpop, tenant_id, sub, ttl, rec_client_id, rec_scope, agi_id, spiffe_str) = {
+    let (
+        verified_dpop,
+        tenant_id,
+        expected_issuer,
+        sub,
+        ttl,
+        rec_client_id,
+        rec_scope,
+        agi_id,
+        registered_sponsor,
+        spiffe_str,
+    ) = {
         let rt = st.runtime.read().await;
+        let expected_issuer = rt.issuer_url.clone();
         let verified_dpop = verify_optional_dpop_stateless(
-            &rt.issuer_url,
+            &expected_issuer,
             dpop_hdr,
             "POST",
             "/oauth2/token",
@@ -116,6 +130,11 @@ async fn handle_device_code_token(
             .clone()
             .unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
         ensure_registered_instance_issuable(&rt, &tenant_id, &agi_id, now_sec)?;
+        let registered_sponsor = rt
+            .tenant(&tenant_id)
+            .and_then(|tenant| tenant.instances.get(&agi_id))
+            .and_then(|inst| inst.sponsor.as_ref())
+            .map(|sp| sp.sponsor_id.clone());
         let org_seg = tenant_id.strip_prefix("org-").unwrap_or(&tenant_id);
         let spiffe = SpiffeId::agent_instance(org_seg, &agi_id)
             .map_err(|e| api_bad_request(&e.to_string()))?;
@@ -126,14 +145,36 @@ async fn handle_device_code_token(
         (
             verified_dpop,
             tenant_id,
+            expected_issuer,
             sub,
             ttl,
             rec.client_id.clone(),
             rec.scope.clone(),
             agi_id,
+            registered_sponsor,
             spiffe.as_str().to_owned(),
         )
     };
+
+    let mut targets = vec![
+        RevokedTarget::new(RevokedTargetKind::Instance, &agi_id),
+        RevokedTarget::new(RevokedTargetKind::Sponsor, &sub),
+    ];
+    if let Some(ref sp_id) = registered_sponsor {
+        targets.push(RevokedTarget::new(RevokedTargetKind::Sponsor, sp_id));
+    }
+    if let Some(dev_id) = req.device_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        targets.push(RevokedTarget::new(RevokedTargetKind::Device, dev_id));
+    }
+    if st
+        .ledger
+        .is_targets_revoked(&tenant_id, &targets, now_sec)
+        .await?
+    {
+        return Err(api_denied(
+            "device_code target instance, sponsor, or device is revoked",
+        ));
+    }
 
     if let Some((ref verified, dpop_iat)) = verified_dpop {
         st.ledger
@@ -142,7 +183,10 @@ async fn handle_device_code_token(
     }
 
     let mut rt = st.runtime.write().await;
-    // The ledger wait released the lock: a denial or retirement may have landed since.
+    // The ledger wait released the lock: a denial, issuer change, or retirement may have landed.
+    if rt.issuer_url != expected_issuer {
+        return Err(api_denied("server issuer changed"));
+    }
     let rec = authorized_device_code(&rt, code, client_id, now_sec)?;
     if rec.tenant_id.as_deref() != Some(tenant_id.as_str())
         || rec.pseudonym_sub.as_deref() != Some(sub.as_str())

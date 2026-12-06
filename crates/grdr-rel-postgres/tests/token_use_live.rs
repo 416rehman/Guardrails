@@ -122,17 +122,28 @@ fn a_target_revoked_on_one_replica_refuses_its_tokens_on_another() {
         &[(TokenUseKind::RevokedTarget, "session-1", now + 900)],
     )
     .unwrap();
-    let query = |floor| TokenRevocationQuery {
-        jti: "never-revoked",
+    let query = |jti, floor| TokenRevocationQuery {
+        jti,
         now_secs: now,
         target_keys: &["device-1", "session-1"],
         target_floor_secs: floor,
     };
-    assert!(b.is_token_revoked(&ctx, &query(now + 900)).unwrap());
-    assert!(!b.is_token_revoked(&ctx, &query(now + 901)).unwrap());
-    assert!(!b.is_token_revoked(&other, &query(now)).unwrap());
+    assert!(
+        b.is_token_revoked(&ctx, &query(Some("never-revoked"), now + 900))
+            .unwrap()
+    );
+    assert!(b.is_token_revoked(&ctx, &query(None, now + 900)).unwrap());
+    assert!(
+        !b.is_token_revoked(&ctx, &query(Some("never-revoked"), now + 901))
+            .unwrap()
+    );
+    assert!(!b.is_token_revoked(&ctx, &query(None, now + 901)).unwrap());
+    assert!(
+        !b.is_token_revoked(&other, &query(Some("never-revoked"), now))
+            .unwrap()
+    );
     let no_targets = TokenRevocationQuery {
-        jti: "jti-1",
+        jti: Some("jti-1"),
         now_secs: now,
         target_keys: &[],
         target_floor_secs: now,

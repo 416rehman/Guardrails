@@ -324,11 +324,11 @@ impl PostgresSqlRegistry {
                  LIMIT 1"
             }
             // Target keys arrive joined by chr(31), a control character no key may hold. A
-            // target record is judged against the token's issue-time floor, not a clock.
+            // target record is judged against the target floor, not a clock.
             PostgresStatementId::CheckTokenRevoked => {
                 "SELECT 1 FROM token_use_ledger
                  WHERE organisation_id = $1
-                   AND ((kind = 'revoked_jti' AND jti = $2
+                   AND (($2::text IS NOT NULL AND kind = 'revoked_jti' AND jti = $2::text
                          AND expires_at_secs
                              > LEAST($3::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint))
                      OR (kind = 'revoked_target' AND jti = ANY(string_to_array($4, chr(31)))

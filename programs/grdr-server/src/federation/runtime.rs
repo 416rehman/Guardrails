@@ -252,6 +252,26 @@ pub fn push_bounded_ssf_event(
     events.push(event);
 }
 
+pub fn planned_lease_revocations(
+    tenant: &TenantFederationState,
+    now_sec: i64,
+    predicate: impl Fn(&ActiveServerLease) -> bool,
+) -> Vec<(String, i64)> {
+    tenant
+        .leases
+        .iter()
+        .filter(|lease| !lease.revoked && predicate(lease))
+        .map(|lease| {
+            (
+                lease.jti.clone(),
+                lease
+                    .expires_at
+                    .max(now_sec.saturating_add(MAX_ACCESS_TOKEN_TTL_SECS)),
+            )
+        })
+        .collect()
+}
+
 pub fn revoke_tenant_leases(
     tenant: &mut TenantFederationState,
     now_sec: i64,
@@ -309,6 +329,28 @@ pub fn orphan_sponsor_instances(
         revoked,
         targets,
     })
+}
+
+pub(super) fn update_tenant_persisted<T>(
+    st: &FederationState,
+    rt: &mut FederationRuntime,
+    tenant_id: &str,
+    change: impl FnOnce(&mut TenantFederationState) -> Result<T, FedError>,
+) -> Result<T, FedError> {
+    let mut candidate = rt.tenant(tenant_id).cloned().unwrap_or_else(|| {
+        TenantFederationState::new(tenant_id, &rt.limits.federation.ssf_events_requested)
+    });
+    let result = change(&mut candidate)?;
+    let previous = rt.tenants.insert(tenant_id.to_owned(), candidate);
+    if let Err(err) = st.persist_runtime(rt) {
+        if let Some(previous) = previous {
+            rt.tenants.insert(tenant_id.to_owned(), previous);
+        } else {
+            rt.tenants.remove(tenant_id);
+        }
+        return Err(err);
+    }
+    Ok(result)
 }
 
 pub fn require_console_scope<'a>(
