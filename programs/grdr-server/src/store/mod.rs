@@ -140,7 +140,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-pub(crate) use operator_realm::OperatorAuditRecord;
+pub(crate) use operator_realm::{AuditHistory, OperatorAuditRecord};
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
@@ -331,9 +331,11 @@ impl AppState {
             &signing_key,
             &limits.server.operator,
         )?);
-        let (_, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.operator_ceiling =
-            operator_ceiling::OperatorCeiling::from_snapshot(&governance.current);
+        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.held_ceiling = operator_ceiling::HeldCeiling::Current {
+            version,
+            ceiling: operator_ceiling::OperatorCeiling::from_snapshot(&governance.current),
+        };
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }

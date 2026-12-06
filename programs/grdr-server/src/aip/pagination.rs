@@ -266,6 +266,22 @@ pub fn paginate_keyset<T: KeysetItem + Clone>(
     })
 }
 
+/// The direction and sort value a page token points at. A caller whose items are already in
+/// `default_order` uses it to pass `paginate_keyset` only the items next to the cursor.
+pub fn peek_cursor(
+    ctx: &PageContext<'_>,
+    aead_key: &AeadKey,
+    allowed_sort: &[&'static str],
+    default_order: OrderSpec,
+) -> Result<Option<(CursorDir, SortKeyValue)>, PaginationError> {
+    if ctx.page_token.trim().is_empty() {
+        return Ok(None);
+    }
+    let order = parse_order_by(ctx.order_by, allowed_sort, default_order)?;
+    let cursor = decode_cursor(aead_key, &build_aad(ctx, order), ctx.page_token, ctx.now)?;
+    Ok(Some((cursor.dir, cursor.sort_val)))
+}
+
 fn compare_items<T: KeysetItem>(a: &T, b: &T, order: OrderSpec) -> Ordering {
     let key_cmp = a.sort_key(order.field).cmp(&b.sort_key(order.field));
     let oriented = if order.desc {

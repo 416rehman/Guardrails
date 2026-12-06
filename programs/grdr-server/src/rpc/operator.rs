@@ -316,14 +316,14 @@ pub async fn approve_server_certificate_switch(
         request,
         move |state, auth, req: ApproveServerCertificateSwitchRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let progress = state
+            let (progress, revision) = state
                 .approve_server_certificate_switch(&req.next_pin, &auth, if_match.as_deref())
                 .await?;
             Ok((
                 ApproveServerCertificateSwitchResponse {
                     rotation: Some(rotation_to_proto(&progress)),
                 },
-                None,
+                Some(revision),
             ))
         },
     )

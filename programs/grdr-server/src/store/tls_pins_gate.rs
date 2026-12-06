@@ -8,7 +8,7 @@
 use jiff::Timestamp;
 
 use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
+use grdr_model::error::{CODE_CONFLICT, CODE_STORE_IO};
 use grdr_ports::operator_namespaces::SERVER_TLS_ROTATION;
 
 use crate::store::AppState;
@@ -92,7 +92,9 @@ impl AppState {
             .is_none_or(|storage| storage.claim_store_writer().is_ok())
     }
 
-    /// Removes the switch it read, and only that one: a record changed since is left alone.
+    /// Removes the switch it read, and only that one. A record changed since it was read is left
+    /// alone and nothing is audited; a change that lands between the audit entry and the delete
+    /// makes the delete miss, and the abort entry records that the withdrawal did not happen.
     fn withdraw_switch(
         &self,
         stored: Option<&Versioned<SwitchRecord>>,
@@ -101,17 +103,27 @@ impl AppState {
         let Some(stored) = stored else {
             return Ok(());
         };
+        if self.stored_switch()?.as_ref() != Some(stored) {
+            return Ok(());
+        }
         self.audited_switch_write(
             "operator.server_certificate.switch_withdrawn",
             &format!("Withdrew the server certificate switch: {why}"),
             &stored.value.to,
             || {
-                if self.stored_switch()?.as_ref() == Some(stored) {
-                    self.operator_kv
-                        .delete(SERVER_TLS_ROTATION, SWITCH)
-                        .map_err(coded)?;
+                let deleted = self
+                    .operator_kv
+                    .delete_if_version(SERVER_TLS_ROTATION, SWITCH, stored.version)
+                    .map_err(coded)?;
+                if deleted {
+                    Ok(())
+                } else {
+                    Err(CodedError::new(
+                        CODE_CONFLICT,
+                        "The server certificate switch changed before it could be withdrawn.",
+                        "Nothing to do: the next rotation check reads the new switch.",
+                    ))
                 }
-                Ok(())
             },
         )
     }
@@ -158,5 +170,89 @@ pub(crate) async fn run_server_certificate_gate(state: AppState) {
         if let Err(err) = result {
             tracing::warn!(code = %err.code, message = %err.message, "Server certificate rotation check failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::StorageBackend;
+
+    fn switch(to: char) -> SwitchRecord {
+        SwitchRecord {
+            from: "a".repeat(64),
+            to: to.to_string().repeat(64),
+            reason: SwitchReason::Approved,
+            actor: Some("op-admin".into()),
+            at: Timestamp::now(),
+        }
+    }
+
+    fn withdrawals(state: &AppState) -> usize {
+        state
+            .operator_audit_entries()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "operator.server_certificate.switch_withdrawn")
+            .count()
+    }
+
+    #[test]
+    fn a_switch_changed_since_it_was_read_is_neither_withdrawn_nor_audited() {
+        let state = AppState::init(StorageBackend::Memory, false).unwrap();
+        let kv = &state.operator_kv;
+        kv.put(SERVER_TLS_ROTATION, SWITCH, Expect::Absent, &switch('b'))
+            .unwrap();
+        let read = state.stored_switch().unwrap();
+        let current = read.as_ref().unwrap().version;
+        kv.put(
+            SERVER_TLS_ROTATION,
+            SWITCH,
+            Expect::Version(current),
+            &switch('c'),
+        )
+        .unwrap();
+
+        state.withdraw_switch(read.as_ref(), "test").unwrap();
+        assert_eq!(
+            state.switch_record().unwrap().map(|s| s.to),
+            Some("c".repeat(64)),
+            "the newer switch stays"
+        );
+        assert_eq!(withdrawals(&state), 0, "nothing withdrawn, nothing audited");
+
+        let read = state.stored_switch().unwrap();
+        state.withdraw_switch(read.as_ref(), "test").unwrap();
+        assert_eq!(state.switch_record().unwrap(), None);
+        assert_eq!(withdrawals(&state), 1);
+    }
+
+    #[test]
+    fn a_conditional_delete_only_removes_the_version_it_names() {
+        let kv = crate::store::kv::DurableKv::new_operator(None).unwrap();
+        let first = kv
+            .put(SERVER_TLS_ROTATION, SWITCH, Expect::Absent, &"x")
+            .unwrap();
+        let second = kv
+            .put(SERVER_TLS_ROTATION, SWITCH, Expect::Version(first), &"y")
+            .unwrap();
+        assert!(
+            !kv.delete_if_version(SERVER_TLS_ROTATION, SWITCH, first)
+                .unwrap()
+        );
+        assert!(
+            kv.get::<String>(SERVER_TLS_ROTATION, SWITCH)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            kv.delete_if_version(SERVER_TLS_ROTATION, SWITCH, second)
+                .unwrap()
+        );
+        assert!(
+            kv.get::<String>(SERVER_TLS_ROTATION, SWITCH)
+                .unwrap()
+                .is_none()
+        );
     }
 }

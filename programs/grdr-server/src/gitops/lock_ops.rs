@@ -194,7 +194,9 @@ impl GitopsStore {
         let expires_unix = now.saturating_add(lifetime);
 
         let _gate = self.op_kv.lock().await;
-        let mut op = self.load_open_operation(operation_id, now)?;
+        let mut op = self
+            .load_open_operation(app_state, &auth.principal_id, operation_id, now)
+            .await?;
         let version = op.version;
         op.challenges
             .retain(|c| c.principal_id != auth.principal_id);
@@ -245,7 +247,9 @@ impl GitopsStore {
         let now = Timestamp::now().as_second();
         let _policy = self.lock_policy_writes().await;
         let _gate = self.op_kv.lock().await;
-        let mut op = self.load_open_operation(operation_id, now)?;
+        let mut op = self
+            .load_open_operation(app_state, &auth.principal_id, operation_id, now)
+            .await?;
         let version = op.version;
         if let Some(want) = expected_version
             && want != version
@@ -345,7 +349,8 @@ impl GitopsStore {
         } else {
             GitopsOperationState::Expired
         };
-        self.settle_operation(&mut op).await;
+        self.settle_operation(app_state, &auth.principal_id, &mut op)
+            .await;
         outcome.map(|binding| AttestOutcome {
             operation: op,
             binding: Some(binding),
@@ -353,24 +358,46 @@ impl GitopsStore {
     }
 
     /// Records how an applying operation ended. The operation was claimed as `Applying` before
-    /// the change, so it can never be replayed; if this write fails it stays `Applying`, and the
-    /// caller still gets the change's own result rather than a storage error.
-    async fn settle_operation(&self, op: &mut GitopsOperation) {
-        match self
+    /// the change, so it can never be replayed. If this write fails, the caller still gets the
+    /// change's own result; the operator audit trail records the outcome that could not be
+    /// stored, and the operation is settled as `Expired` once its approval window ends.
+    async fn settle_operation(&self, app_state: &AppState, actor: &str, op: &mut GitopsOperation) {
+        let err = match self
             .op_kv
             .put(NS_OPERATIONS, &op.id, Expect::Version(op.version), &*op)
         {
-            Ok(stored) => op.version = stored,
-            Err(err) => tracing::error!(
-                operation = %op.id,
-                error = ?err,
-                "GitOps operation outcome could not be recorded; it stays Applying"
-            ),
+            Ok(stored) => {
+                op.version = stored;
+                return;
+            }
+            Err(err) => err,
+        };
+        tracing::error!(operation = %op.id, error = ?err, "GitOps operation outcome could not be recorded");
+        let summary = format!(
+            "The outcome ({:?}) of a two-operator GitOps change could not be recorded; the \
+             operation stays Applying until its approval window ends",
+            op.state
+        );
+        if let Err(err) = audit_operation(
+            app_state,
+            actor,
+            "policy.gitops.operation.settle_failed",
+            &summary,
+            &op.id,
+        )
+        .await
+        {
+            tracing::error!(operation = %op.id, reason = err.reason(), "settle failure could not be audited");
         }
     }
 
-    fn load_open_operation(
+    /// Loads an operation that still takes challenges and proofs. An operation left `Applying`
+    /// past its approval window (its outcome write failed) is settled as `Expired` here, audited
+    /// first, so it never stays indistinguishable from an apply in progress.
+    async fn load_open_operation(
         &self,
+        app_state: &AppState,
+        actor: &str,
         operation_id: &str,
         now: i64,
     ) -> Result<GitopsOperation, ApiError> {
@@ -384,15 +411,41 @@ impl GitopsStore {
         op.version = loaded.version;
         let ttl = self.limits.server.rest.edit_anyway_ttl_secs;
         let age = now.saturating_sub(op.created_unix);
-        if op.state != GitopsOperationState::AwaitingAttestations
-            || u64::try_from(age).is_ok_and(|age| age >= ttl)
-        {
-            return Err(failed_precondition(
-                "GITOPS_OPERATION_NOT_PENDING",
-                "This operation was already applied or has expired.",
-            ));
+        let expired = u64::try_from(age).is_ok_and(|age| age >= ttl);
+        if op.state == GitopsOperationState::Applying && expired {
+            self.settle_stale(app_state, actor, op).await?;
+        } else if op.state == GitopsOperationState::AwaitingAttestations && !expired {
+            return Ok(op);
         }
-        Ok(op)
+        Err(failed_precondition(
+            "GITOPS_OPERATION_NOT_PENDING",
+            "This operation was already applied or has expired.",
+        ))
+    }
+
+    async fn settle_stale(
+        &self,
+        app_state: &AppState,
+        actor: &str,
+        mut op: GitopsOperation,
+    ) -> Result<(), ApiError> {
+        let intent = audit_operation(
+            app_state,
+            actor,
+            "policy.gitops.operation.settled_stale",
+            "Settled a two-operator GitOps change whose outcome was never recorded as Expired",
+            &op.id,
+        )
+        .await?;
+        op.state = GitopsOperationState::Expired;
+        if let Err(err) = self
+            .op_kv
+            .put(NS_OPERATIONS, &op.id, Expect::Version(op.version), &op)
+        {
+            app_state.record_operator_abort(&intent).await;
+            return Err(err.into());
+        }
+        Ok(())
     }
 }
 

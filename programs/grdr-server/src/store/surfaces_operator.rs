@@ -314,7 +314,7 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&mutated.governance.current)
+        self.refresh_operator_ceiling(mutated.version, &mutated.governance.current)
             .await;
         Ok((
             config_to_proto(&mutated.outcome.config),
@@ -428,7 +428,7 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&mutated.governance.current)
+        self.refresh_operator_ceiling(mutated.version, &mutated.governance.current)
             .await;
         Ok((
             config_to_proto(&mutated.outcome.config),

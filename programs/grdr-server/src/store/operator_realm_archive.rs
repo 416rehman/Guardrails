@@ -11,15 +11,25 @@ use grdr_ports::operator_namespaces::OPERATOR_AUDIT_ARCHIVE;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::store::kv::{DurableKv, Expect};
+use crate::store::kv::{DurableKv, Expect, KvError};
 
-use super::ledger::{OperatorAuditLedger, OperatorAuditRecord, kv_io_error, verify_chain};
+use super::ledger::{
+    OperatorAuditLedger, OperatorAuditRecord, kv_io_error, load_ledger, tampered, verify_chain,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ArchiveSegment {
     pub first_seq: u64,
     pub prev_digest: String,
     pub entries: Vec<OperatorAuditRecord>,
+}
+
+/// Whether a segment is in place for the ledger row that will count it. `Conflict` means another
+/// writer committed the archive at this key since the ledger was read, so the append starts over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SegmentWrite {
+    Stored,
+    Conflict,
 }
 
 impl ArchiveSegment {
@@ -45,18 +55,73 @@ fn segment_key(first_seq: u64) -> String {
     format!("{first_seq:020}")
 }
 
-/// Writes a segment before the ledger row that drops its entries. A segment already stored under
-/// the same key lies past the ledger's archived range (a write whose ledger update lost a race or
-/// failed), so it is not yet evidence and is replaced.
-pub(crate) fn store_segment(kv: &DurableKv, segment: &ArchiveSegment) -> Result<(), CodedError> {
-    kv.put(
+fn load_segment(
+    kv: &DurableKv,
+    first_seq: u64,
+) -> Result<Option<(u64, ArchiveSegment)>, CodedError> {
+    Ok(kv
+        .get::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, &segment_key(first_seq))
+        .map_err(kv_io_error)?
+        .map(|stored| (stored.version, stored.value)))
+}
+
+/// Writes a segment before the ledger row that drops its entries. A segment a committed ledger
+/// already counts is evidence and is never replaced. A segment no committed ledger counts was left
+/// by a write whose ledger update failed or is still in flight on this writer; it is replaced
+/// under compare-and-swap, which also makes a concurrent replacement of the same leftover lose.
+/// Only the store writer reaches this (`D-70`), so two writers with different segment sizes
+/// never race on one key.
+pub(crate) fn store_segment(
+    kv: &DurableKv,
+    segment: &ArchiveSegment,
+) -> Result<SegmentWrite, CodedError> {
+    let key = segment_key(segment.first_seq);
+    match kv.put(OPERATOR_AUDIT_ARCHIVE, &key, Expect::Absent, segment) {
+        Ok(_) => return Ok(SegmentWrite::Stored),
+        Err(KvError::Mismatch { .. }) => {}
+        Err(err) => return Err(kv_io_error(err)),
+    }
+    let Some((version, existing)) = load_segment(kv, segment.first_seq)? else {
+        return Ok(SegmentWrite::Conflict);
+    };
+    let committed =
+        load_ledger(kv)?.is_some_and(|stored| stored.value.rotated_count() >= existing.first_seq);
+    if committed {
+        return Ok(SegmentWrite::Conflict);
+    }
+    match kv.put(
         OPERATOR_AUDIT_ARCHIVE,
-        &segment_key(segment.first_seq),
-        Expect::Any,
+        &key,
+        Expect::Version(version),
         segment,
-    )
-    .map(|_| ())
-    .map_err(kv_io_error)
+    ) {
+        Ok(_) => Ok(SegmentWrite::Stored),
+        Err(KvError::Mismatch { .. }) => Ok(SegmentWrite::Conflict),
+        Err(err) => Err(kv_io_error(err)),
+    }
+}
+
+/// Checks in one read that the newest segment the signed head names is stored and ends where the
+/// row's chain begins, so an append never extends a ledger whose archive was deleted or altered.
+pub(crate) fn check_newest_segment(
+    kv: &DurableKv,
+    ledger: &OperatorAuditLedger,
+) -> Result<(), CodedError> {
+    if ledger.rotated_count() <= ledger.pruned_count() {
+        return Ok(());
+    }
+    match load_segment(kv, ledger.newest_segment())? {
+        Some((_, newest))
+            if newest.first_seq == ledger.newest_segment()
+                && newest.last_seq() == ledger.rotated_count()
+                && newest.last_digest() == ledger.checkpoint_digest() =>
+        {
+            Ok(())
+        }
+        _ => Err(tampered(
+            "the newest operator audit archive segment is missing or altered",
+        )),
+    }
 }
 
 /// The segments the ledger counts as archived, in sequence order. Segments below the pruned
@@ -102,30 +167,30 @@ pub(crate) fn verified_entries(
     Ok(entries)
 }
 
-/// How far the archive floor can advance: the run of oldest segments whose newest entry is older
-/// than `retention` at `now`. Returns the new pruned count and the digest it ends at.
+/// Whether the oldest archived segment aged out: every entry in it is older than `retention`
+/// before `reference`. Returns the new pruned count and the digest it ends at. The floor moves one
+/// segment at a time, so no single append can sweep the archive.
 pub(crate) fn aged_out(
     kv: &DurableKv,
     ledger: &OperatorAuditLedger,
     retention: SignedDuration,
-    now: Timestamp,
+    reference: Timestamp,
 ) -> Result<Option<(u64, String)>, CodedError> {
-    let Ok(cutoff) = now.checked_sub(retention) else {
+    if ledger.rotated_count() <= ledger.pruned_count() {
+        return Ok(None);
+    }
+    let Ok(cutoff) = reference.checked_sub(retention) else {
         return Ok(None);
     };
-    let mut floor: Option<(u64, String)> = None;
-    let mut seq = ledger.pruned_count();
-    let mut digest = ledger.floor_digest().to_owned();
-    for segment in archived_segments(kv, ledger)? {
-        let linked = segment.first_seq == seq.saturating_add(1) && segment.prev_digest == digest;
-        if !linked || segment.newest_at().is_none_or(|at| at >= cutoff) {
-            break;
-        }
-        seq = segment.last_seq();
-        digest = segment.last_digest().to_owned();
-        floor = Some((seq, digest.clone()));
+    let Some((_, oldest)) = load_segment(kv, ledger.pruned_count().saturating_add(1))? else {
+        return Ok(None);
+    };
+    let linked =
+        oldest.prev_digest == ledger.floor_digest() && oldest.last_seq() <= ledger.rotated_count();
+    if !linked || oldest.newest_at().is_none_or(|at| at >= cutoff) {
+        return Ok(None);
     }
-    Ok(floor)
+    Ok(Some((oldest.last_seq(), oldest.last_digest().to_owned())))
 }
 
 /// Deletes segments that lie wholly below the pruned floor. A failed delete leaves a segment the

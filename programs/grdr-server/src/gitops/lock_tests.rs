@@ -619,3 +619,73 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     );
     assert_eq!(reason(&bi_chal_body), "STEP_UP_KEY_NOT_REGISTERED");
 }
+
+#[tokio::test]
+async fn an_operation_left_applying_past_its_window_is_settled_expired_and_audited() {
+    use super::store::NS_OPERATIONS;
+    use super::types::{GitopsOperation, GitopsOperationState};
+    use crate::store::kv::Expect;
+
+    let (state, _app, op_app) = bound_apps().await;
+    let (st, requested) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:edit-anyway",
+        "op-alice",
+        Some(&idem("stuck")),
+        Some(json!({
+            "reason": "emergency break-glass",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "watch"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{requested}");
+    let op_id = requested["operation"]["id"].as_str().unwrap().to_owned();
+    let stored = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap();
+    let mut stuck = stored.value;
+    stuck.state = GitopsOperationState::Applying;
+    stuck.created_unix = 0;
+    state
+        .operator_kv
+        .put(
+            NS_OPERATIONS,
+            &op_id,
+            Expect::Version(stored.version),
+            &stuck,
+        )
+        .unwrap();
+
+    let (st, refused) = send_req(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{op_id}:challenge"),
+        "op-alice",
+        Some(&idem("late")),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(reason(&refused), "GITOPS_OPERATION_NOT_PENDING");
+    let settled = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(settled.state, GitopsOperationState::Expired);
+    assert!(
+        state
+            .operator_audit_entries()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "policy.gitops.operation.settled_stale" && e.target == op_id)
+    );
+}

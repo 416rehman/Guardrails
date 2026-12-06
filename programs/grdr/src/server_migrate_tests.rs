@@ -509,7 +509,11 @@ fn migrate_writes_state_into_the_configured_data_dir() {
     opts.target_data_dir = Some(&data_dir);
     let report = migrate_with_targets(&opts, &offline()).unwrap();
     assert_eq!(report.state_dir, data_dir.display().to_string());
-    assert!(data_dir.join("signing.key").is_file());
+    assert_eq!(
+        std::fs::read(data_dir.join("signing.key")).unwrap(),
+        b"signing-key-bytes",
+        "the server key travels unchanged, so the operator audit ledger verifies on the cluster"
+    );
     assert!(!fx.state().exists());
 }
 

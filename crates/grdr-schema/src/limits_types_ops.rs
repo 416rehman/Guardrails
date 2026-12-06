@@ -64,6 +64,7 @@ pub struct ServerOperatorLimits {
     pub max_audit_entries: usize,
     pub audit_archive_segment_entries: usize,
     pub ceiling_refresh_interval_ms: u64,
+    pub ceiling_stale_after_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -8,28 +8,29 @@
 //! The row holds the newest entries; older ones move to archive segments
 //! (`operator_realm_archive.rs`), so no burst of operator calls can push evidence out. The signed
 //! head commits to every boundary: the archive floor (digest before the oldest kept entry), the
-//! checkpoint (digest before the oldest entry in the row) and both counts.
+//! checkpoint (digest before the oldest entry in the row), both counts and the key of the newest
+//! archive segment, which every append checks so a damaged archive is never extended.
 
 use grdr_crypto::{SigningKeypair, domain_sha256_digest, domain_sha256_hex, verify_bytes};
 use grdr_model::CodedError;
-use grdr_ports::operator_namespaces::{OPERATOR_AUDIT, OPERATOR_AUDIT_HWM};
+use grdr_ports::operator_namespaces::OPERATOR_AUDIT;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::store::CODE_STORE_IO;
 use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
+use crate::store::{CODE_STORE_IO, CODE_STORE_WRITER_STANDBY};
 
-use super::archive::{self, ArchiveSegment};
+use super::archive::{self, ArchiveSegment, SegmentWrite};
+use super::hwm::{load_hwm, raise_hwm};
 
 const KEY_LEDGER: &str = "entries";
-const KEY_HWM: &str = "hwm";
-const CHECKPOINT_DOMAIN: &str = "grdr.operator.audit-checkpoint.v2";
+const CHECKPOINT_DOMAIN: &str = "grdr.operator.audit-checkpoint.v3";
 const ENTRY_DOMAIN: &str = "grdr.operator.audit-entry.v1";
 const AUDIT_KEY_DOMAIN: &str = "grdr.operator.audit-signing-key.v1";
 pub(super) const GENESIS_DIGEST: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
-const MAX_CAS_ATTEMPTS: usize = 4;
+pub(super) const MAX_CAS_ATTEMPTS: usize = 4;
 pub(crate) const CODE_OPERATOR_AUDIT_TAMPERED: &str = "GRDR-OPERATOR-0001";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,20 +64,36 @@ pub(crate) struct LedgerPolicy {
 
 /// Entries are newest first. Sequence numbers `1..=pruned_count` left the archive under
 /// retention; `pruned_count+1..=rotated_count` sit in archive segments chained from
-/// `floor_digest`; the rest are in `entries`, chained from `checkpoint_digest`.
+/// `floor_digest`, the newest of them starting at `newest_segment`; the rest are in `entries`,
+/// chained from `checkpoint_digest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OperatorAuditLedger {
     floor_digest: String,
     pruned_count: u64,
     checkpoint_digest: String,
     rotated_count: u64,
+    newest_segment: u64,
     head_signature_b64: String,
     entries: Vec<OperatorAuditRecord>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct HighWaterMark {
-    entry_count: u64,
+/// Everything the signed head says about the archive. Two ledgers with the same boundary have
+/// the same archived entries, so a verified archive can be reused until it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ArchiveBoundary {
+    floor_digest: String,
+    pruned_count: u64,
+    checkpoint_digest: String,
+    rotated_count: u64,
+    newest_segment: u64,
+}
+
+/// An append that did not complete. `committed` is the entry when the ledger row took it but the
+/// high-water mark did not, so the caller can record that the change it announced did not happen.
+#[derive(Debug)]
+pub(crate) struct AppendError {
+    pub error: CodedError,
+    pub committed: Option<Box<OperatorAuditRecord>>,
 }
 
 #[derive(Serialize)]
@@ -97,6 +114,7 @@ struct HeadPayload<'a> {
     pruned_count: u64,
     checkpoint_digest: &'a str,
     rotated_count: u64,
+    newest_segment: u64,
     entry_count: u64,
     head_digest: &'a str,
 }
@@ -108,8 +126,18 @@ impl Default for OperatorAuditLedger {
             pruned_count: 0,
             checkpoint_digest: GENESIS_DIGEST.to_owned(),
             rotated_count: 0,
+            newest_segment: 0,
             head_signature_b64: String::new(),
             entries: Vec::new(),
+        }
+    }
+}
+
+impl From<CodedError> for AppendError {
+    fn from(error: CodedError) -> Self {
+        Self {
+            error,
+            committed: None,
         }
     }
 }
@@ -152,6 +180,29 @@ impl OperatorAuditLedger {
         &self.checkpoint_digest
     }
 
+    pub(super) fn newest_segment(&self) -> u64 {
+        self.newest_segment
+    }
+
+    pub(super) fn archive_boundary(&self) -> ArchiveBoundary {
+        ArchiveBoundary {
+            floor_digest: self.floor_digest.clone(),
+            pruned_count: self.pruned_count,
+            checkpoint_digest: self.checkpoint_digest.clone(),
+            rotated_count: self.rotated_count,
+            newest_segment: self.newest_segment,
+        }
+    }
+
+    /// The entries the row holds, newest first.
+    pub(super) fn into_entries(self) -> Vec<OperatorAuditRecord> {
+        self.entries
+    }
+
+    fn newest_recorded_at(&self) -> Option<Timestamp> {
+        self.entries.first().map(|e| e.recorded_at)
+    }
+
     pub(crate) fn head_digest(&self) -> &str {
         self.entries
             .first()
@@ -164,6 +215,7 @@ impl OperatorAuditLedger {
             pruned_count: self.pruned_count,
             checkpoint_digest: &self.checkpoint_digest,
             rotated_count: self.rotated_count,
+            newest_segment: self.newest_segment,
             entry_count: self.entry_count(),
             head_digest: self.head_digest(),
         })
@@ -207,6 +259,7 @@ impl OperatorAuditLedger {
         };
         self.checkpoint_digest = segment.last_digest().to_owned();
         self.rotated_count = segment.last_seq();
+        self.newest_segment = segment.first_seq;
         Some(segment)
     }
 
@@ -298,20 +351,17 @@ pub(crate) fn load_ledger(
     kv.get(OPERATOR_AUDIT, KEY_LEDGER).map_err(kv_io_error)
 }
 
-fn load_hwm(kv: &DurableKv) -> Result<Option<Versioned<HighWaterMark>>, CodedError> {
-    kv.get(OPERATOR_AUDIT_HWM, KEY_HWM).map_err(kv_io_error)
-}
-
-/// Verifies the stored ledger row against its signature and the high-water mark kept beside it.
-pub(crate) fn verify_stored(
+/// Verifies the stored ledger row against its signature, the high-water mark kept beside it and
+/// the newest archive segment the head names. Returns the row's store version with it.
+fn load_verified(
     kv: &DurableKv,
     public_key_b64: &str,
-) -> Result<OperatorAuditLedger, CodedError> {
-    let ledger = load_ledger(kv)?.map(|v| v.value);
+) -> Result<(Option<u64>, OperatorAuditLedger), CodedError> {
+    let stored = load_ledger(kv)?;
     let hwm = load_hwm(kv)?.map_or(0, |v| v.value.entry_count);
-    let ledger = match ledger {
-        Some(ledger) => ledger,
-        None if hwm == 0 => OperatorAuditLedger::default(),
+    let (version, ledger) = match stored {
+        Some(stored) => (Some(stored.version), stored.value),
+        None if hwm == 0 => (None, OperatorAuditLedger::default()),
         None => return Err(tampered("the operator audit ledger is missing")),
     };
     ledger.verify(public_key_b64).map_err(|e| tampered(&e))?;
@@ -320,94 +370,77 @@ pub(crate) fn verify_stored(
             "the operator audit ledger holds fewer entries than it has recorded",
         ));
     }
-    Ok(ledger)
+    archive::check_newest_segment(kv, &ledger)?;
+    Ok((version, ledger))
 }
 
-/// Every retained entry, newest first: the verified row followed by the verified archive.
-pub(crate) fn verified_history(
+pub(crate) fn verify_stored(
     kv: &DurableKv,
     public_key_b64: &str,
-) -> Result<Vec<OperatorAuditRecord>, CodedError> {
-    let ledger = verify_stored(kv, public_key_b64)?;
-    let archived = archive::verified_entries(kv, &ledger).map_err(|e| tampered(&e))?;
-    let mut history = ledger.entries;
-    history.extend(archived.into_iter().rev());
-    Ok(history)
+) -> Result<OperatorAuditLedger, CodedError> {
+    load_verified(kv, public_key_b64).map(|(_, ledger)| ledger)
 }
 
 /// Appends one entry under compare-and-swap after verifying the stored ledger. Entries the row
 /// no longer holds are archived before the row is replaced, and the high-water mark is raised
 /// before the append counts as done. A ledger that fails verification is never extended.
+///
+/// Retention is measured from the newest entry already in the ledger, not this replica's clock,
+/// at most one segment ages out per append, and nothing ages out while this clock reads earlier
+/// than that entry, so a writer whose clock runs ahead cannot sweep the archive.
 pub(crate) fn append_entry(
     kv: &DurableKv,
     key: &SigningKeypair,
     policy: &LedgerPolicy,
     spec: &OperatorAuditSpec,
-) -> Result<OperatorAuditRecord, CodedError> {
+) -> Result<OperatorAuditRecord, AppendError> {
     let public_key = key.public_key_b64();
     for attempt in 0..MAX_CAS_ATTEMPTS {
-        let stored_version = load_ledger(kv)?.map(|v| v.version);
-        let mut ledger = verify_stored(kv, &public_key)?;
+        let retry = attempt.saturating_add(1) < MAX_CAS_ATTEMPTS;
+        let (stored_version, mut ledger) = load_verified(kv, &public_key)?;
         let pruned_before = ledger.pruned_count;
+        let previous_at = ledger.newest_recorded_at();
         let entry = ledger.push(spec);
-        if let Some(segment) = ledger.take_segment(policy) {
-            archive::store_segment(kv, &segment)?;
-            if let Some(retention) = policy.retention
-                && let Some((count, digest)) =
-                    archive::aged_out(kv, &ledger, retention, entry.recorded_at)?
-            {
-                ledger.advance_floor(count, digest);
+        if let Some(segment) = ledger.take_segment(policy)
+            && archive::store_segment(kv, &segment)? == SegmentWrite::Conflict
+        {
+            if retry {
+                continue;
             }
+            break;
+        }
+        if let Some(retention) = policy.retention
+            && let Some(reference) = previous_at
+            && entry.recorded_at >= reference
+            && let Some((count, digest)) = archive::aged_out(kv, &ledger, retention, reference)?
+        {
+            ledger.advance_floor(count, digest);
         }
         ledger.seal(key);
         let expect = stored_version.map_or(Expect::Absent, Expect::Version);
         match kv.put(OPERATOR_AUDIT, KEY_LEDGER, expect, &ledger) {
             Ok(_) => {
-                raise_hwm(kv, ledger.entry_count())?;
+                if let Err(error) = raise_hwm(kv, ledger.entry_count()) {
+                    return Err(AppendError {
+                        error,
+                        committed: Some(Box::new(entry)),
+                    });
+                }
                 if ledger.pruned_count > pruned_before {
                     archive::delete_pruned(kv, ledger.pruned_count);
                 }
                 return Ok(entry);
             }
-            Err(KvError::Mismatch { .. }) if attempt.saturating_add(1) < MAX_CAS_ATTEMPTS => {}
-            Err(err) => return Err(kv_io_error(err)),
+            Err(KvError::Mismatch { .. }) if retry => {}
+            Err(err) => return Err(kv_io_error(err).into()),
         }
     }
     Err(CodedError::new(
         CODE_STORE_IO,
         "Operator audit writes kept conflicting.",
         "Retry the operator request.",
-    ))
-}
-
-/// Raises the high-water mark to `entry_count`. Failing here fails the append, so the caller
-/// never acts on an entry whose rollback could go unnoticed.
-fn raise_hwm(kv: &DurableKv, entry_count: u64) -> Result<(), CodedError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let current = load_hwm(kv)?;
-        if current
-            .as_ref()
-            .is_some_and(|v| v.value.entry_count >= entry_count)
-        {
-            return Ok(());
-        }
-        let expect = current.map_or(Expect::Absent, |v| Expect::Version(v.version));
-        match kv.put(
-            OPERATOR_AUDIT_HWM,
-            KEY_HWM,
-            expect,
-            &HighWaterMark { entry_count },
-        ) {
-            Ok(_) => return Ok(()),
-            Err(KvError::Mismatch { .. }) => {}
-            Err(err) => return Err(kv_io_error(err)),
-        }
-    }
-    Err(CodedError::new(
-        CODE_STORE_IO,
-        "The operator audit high-water mark kept conflicting.",
-        "Retry the operator request.",
-    ))
+    )
+    .into())
 }
 
 pub(super) fn tampered(detail: &str) -> CodedError {
@@ -415,11 +448,18 @@ pub(super) fn tampered(detail: &str) -> CodedError {
     CodedError::new(
         CODE_OPERATOR_AUDIT_TAMPERED,
         format!("The operator audit ledger failed verification: {detail}."),
-        "Treat this as a security incident: restore the operator_kv table from a verified backup.",
+        "If this server was just migrated, start it with the signing.key the source server used.          Otherwise treat this as a security incident: restore the operator_kv table from a verified backup.",
     )
 }
 
+/// A storage failure as the caller sees it: internal detail stays in the log. A standby's refusal
+/// keeps its own code, so the client knows to retry against the writer.
 pub(crate) fn kv_io_error(err: KvError) -> CodedError {
+    if let KvError::Storage(coded) = &err
+        && coded.code == CODE_STORE_WRITER_STANDBY
+    {
+        return coded.clone();
+    }
     tracing::error!(error = ?err, "operator realm persistence operation failed");
     CodedError::new(
         CODE_STORE_IO,

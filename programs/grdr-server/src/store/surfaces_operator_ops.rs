@@ -186,8 +186,8 @@ impl AppState {
         match probe {
             TargetProbe::OperatorStore => self.probe_operator_store(),
             TargetProbe::OperatorAudit => self
-                .operator_realm
-                .verified_history(&self.operator_kv)
+                .operator_audit_history()
+                .await
                 .map(|history| format!("{} audit entries verified", history.len()))
                 .map_err(|e| e.message),
             TargetProbe::EventLake => match &self.storage {
@@ -205,7 +205,7 @@ impl AppState {
             TargetProbe::TelemetryExporter => {
                 let guard = self.inner.read().await;
                 let enabled = guard
-                    .operator_ceiling
+                    .operator_ceiling()
                     .telemetry_export(guard.otlp_config.enabled);
                 let collectors = guard.otlp_config.downstream_targets.len();
                 if !enabled {

@@ -23,18 +23,57 @@ pub struct OperatorCeiling {
     default_preset: RetentionPreset,
 }
 
-impl Default for OperatorCeiling {
-    fn default() -> Self {
-        Self {
-            works_council: false,
-            max_capture: CaptureLevel::ContentGrantOnly,
-            telemetry_export: true,
-            default_preset: RetentionPreset::Default,
+/// The ceiling this replica enforces and the governance version it was read at. Until a read
+/// succeeds, and once reads have failed for `ceiling_stale_after_ms`, the most private ceiling
+/// applies: a replica never holds on to a wider ceiling it cannot confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HeldCeiling {
+    #[default]
+    Unread,
+    Current {
+        version: u64,
+        ceiling: OperatorCeiling,
+    },
+    Stale {
+        version: u64,
+    },
+}
+
+impl HeldCeiling {
+    pub(crate) fn effective(self) -> OperatorCeiling {
+        match self {
+            Self::Current { ceiling, .. } => ceiling,
+            Self::Unread | Self::Stale { .. } => OperatorCeiling::MOST_PRIVATE,
+        }
+    }
+
+    /// Whether a ceiling read at `version` replaces this one. Governance versions only grow, so a
+    /// read that finishes late never puts back a ceiling a newer apply or rollback replaced.
+    fn admits(self, version: u64) -> bool {
+        match self {
+            Self::Unread => true,
+            Self::Current { version: held, .. } => version > held,
+            Self::Stale { version: held } => version >= held,
+        }
+    }
+
+    fn stale(self) -> Self {
+        match self {
+            Self::Current { version, .. } => Self::Stale { version },
+            other => other,
         }
     }
 }
 
 impl OperatorCeiling {
+    /// What a replica enforces when it cannot confirm the applied configuration.
+    pub(crate) const MOST_PRIVATE: Self = Self {
+        works_council: true,
+        max_capture: CaptureLevel::MetadataOnly,
+        telemetry_export: false,
+        default_preset: RetentionPreset::Default,
+    };
+
     /// Reads the applied operator revision. A value that does not parse narrows to the most
     /// private choice rather than leaving tenants unbounded.
     pub(crate) fn from_snapshot(cfg: &OperatorConfigSnapshot) -> Self {
@@ -102,16 +141,46 @@ impl OperatorCeiling {
 }
 
 impl AppState {
-    /// Loads the applied operator revision as the tenant-plane ceiling. Tenant collections whose
-    /// effective view it narrows or widens get a new revision so cached reads refresh; nothing is
-    /// written to tenant rows or the tenant audit log.
-    pub(crate) async fn refresh_operator_ceiling(&self, current: &OperatorConfigSnapshot) {
-        let ceiling = OperatorCeiling::from_snapshot(current);
+    /// Enforces the ceiling of the operator configuration stored at governance `version`, unless
+    /// this replica already holds a newer one. Tenant collections whose effective view changes get
+    /// a new revision so cached reads refresh; nothing is written to tenant rows or the tenant
+    /// audit log. The tenant lock is taken for writing only when the held ceiling changes.
+    pub(crate) async fn refresh_operator_ceiling(
+        &self,
+        version: u64,
+        current: &OperatorConfigSnapshot,
+    ) {
+        if !self.inner.read().await.held_ceiling.admits(version) {
+            return;
+        }
+        let next = HeldCeiling::Current {
+            version,
+            ceiling: OperatorCeiling::from_snapshot(current),
+        };
+        self.replace_held_ceiling(|held| held.admits(version).then_some(next))
+            .await;
+    }
+
+    /// Falls back to the most private ceiling after reads of the operator store kept failing.
+    pub(crate) async fn mark_operator_ceiling_stale(&self) {
+        if !matches!(
+            self.inner.read().await.held_ceiling,
+            HeldCeiling::Current { .. }
+        ) {
+            return;
+        }
+        self.replace_held_ceiling(|held| Some(held.stale())).await;
+    }
+
+    async fn replace_held_ceiling(&self, next: impl FnOnce(HeldCeiling) -> Option<HeldCeiling>) {
         let changed = {
             let mut guard = self.inner.write().await;
-            let changed = guard.operator_ceiling != ceiling;
-            guard.operator_ceiling = ceiling;
-            changed
+            let held = guard.held_ceiling;
+            let Some(next) = next(held) else {
+                return;
+            };
+            guard.held_ceiling = next;
+            held.effective() != next.effective()
         };
         if changed {
             for kind in [
@@ -129,7 +198,7 @@ impl AppState {
     /// ceiling here, so an apply or rollback on any replica reaches this one.
     pub(crate) async fn sync_operator_ceiling(&self) -> Result<(), CodedError> {
         let realm = self.clone();
-        let (_, governance) = tokio::task::spawn_blocking(move || {
+        let (version, governance) = tokio::task::spawn_blocking(move || {
             realm.operator_realm.snapshot_governance(&realm.operator_kv)
         })
         .await
@@ -140,21 +209,33 @@ impl AppState {
                 "Retry.",
             )
         })??;
-        self.refresh_operator_ceiling(&governance.current).await;
+        self.refresh_operator_ceiling(version, &governance.current)
+            .await;
         Ok(())
     }
 }
 
-/// Keeps every replica on the applied operator ceiling (`D-11`). The interval bounds
-/// how long a replica that did not serve the apply keeps its previous ceiling.
+/// Keeps every replica on the applied operator ceiling (`D-11`). The interval bounds how long a
+/// replica that did not serve the apply keeps its previous ceiling; after `ceiling_stale_after_ms`
+/// without a successful read it enforces the most private ceiling until a read succeeds.
 pub(crate) async fn run_operator_ceiling_sync(state: AppState) {
-    let interval_ms = state.limits.server.operator.ceiling_refresh_interval_ms;
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
+    let limits = &state.limits.server.operator;
+    let stale_after = std::time::Duration::from_millis(limits.ceiling_stale_after_ms);
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(
+        limits.ceiling_refresh_interval_ms,
+    ));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_read = tokio::time::Instant::now();
     loop {
         interval.tick().await;
-        if let Err(err) = state.sync_operator_ceiling().await {
-            tracing::warn!(code = %err.code, message = %err.message, "Operator ceiling refresh failed");
+        match state.sync_operator_ceiling().await {
+            Ok(()) => last_read = tokio::time::Instant::now(),
+            Err(err) => {
+                tracing::warn!(code = %err.code, message = %err.message, "Operator ceiling refresh failed");
+                if last_read.elapsed() >= stale_after {
+                    state.mark_operator_ceiling_stale().await;
+                }
+            }
         }
     }
 }
@@ -200,7 +281,8 @@ mod tests {
         assert_eq!(ceiling.capture_level("content-grant-only"), "metadata-only");
         assert!(!ceiling.telemetry_export(true));
 
-        let open = OperatorCeiling::default();
+        let open =
+            OperatorCeiling::from_snapshot(&snapshot("standard", "content-grant-only", true));
         assert_eq!(open.privacy(&named), named);
         assert_eq!(
             open.capture_level("metadata-and-signals"),
@@ -210,31 +292,33 @@ mod tests {
     }
 
     /// A second replica: its own in-memory tenant state, the same shared operator store.
-    fn second_replica(a: &AppState) -> AppState {
+    /// A second replica: its own in-memory tenant state booted from the same shared operator
+    /// store.
+    async fn second_replica(a: &AppState) -> AppState {
         let mut b = a.clone();
-        b.inner = std::sync::Arc::new(tokio::sync::RwLock::new(super::super::StoreData::default()));
+        let data = super::super::StoreData {
+            held_ceiling: a.inner.read().await.held_ceiling,
+            ..super::super::StoreData::default()
+        };
+        b.inner = std::sync::Arc::new(tokio::sync::RwLock::new(data));
         b.revisions = std::sync::Arc::new(crate::aip::revision::RevisionTable::new());
         b
     }
 
-    #[tokio::test]
-    async fn an_apply_on_one_replica_narrows_reads_on_another() {
+    fn operator() -> crate::auth::AuthContext {
         use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
-        use grdr_proto::api::operator::StageConfigRevisionRequest;
-
-        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
-        let b = second_replica(&a);
-        b.inner.write().await.privacy.identity_mode = IdentityMode::Named;
-        b.inner.write().await.otlp_config.enabled = true;
-        let before = b.revisions.current(CollectionKind::PrivacyConfig);
-        let operator = AuthContext {
+        AuthContext {
             principal_id: "op-admin".into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
             scopes: vec!["operator:write".into()],
             confirmation: ConfirmAssertion::StepUpVerified,
-        };
-        let (staged, _) = a
+        }
+    }
+
+    async fn apply_works_council(state: &AppState) -> grdr_proto::common::RevisionMeta {
+        use grdr_proto::api::operator::StageConfigRevisionRequest;
+        let (staged, _) = state
             .stage_config_revision(
                 StageConfigRevisionRequest {
                     capture_level: "metadata-only".into(),
@@ -244,22 +328,103 @@ mod tests {
                     release_channel: "stable".into(),
                     summary: "Works council ceiling".into(),
                 },
-                &operator,
+                &operator(),
                 None,
             )
             .await
             .unwrap();
-        let (_, _, applied) = a
-            .apply_config_revision(&staged.revision_id, &operator, None)
+        state
+            .apply_config_revision(&staged.revision_id, &operator(), None)
             .await
+            .unwrap()
+            .2
+    }
+
+    #[tokio::test]
+    async fn a_read_that_finishes_after_an_apply_never_widens_the_ceiling() {
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        a.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        let (old_version, old) = a
+            .operator_realm
+            .snapshot_governance(&a.operator_kv)
             .unwrap();
-        let (_, current) = a
+        apply_works_council(&a).await;
+        let narrowed = a.revisions.current(CollectionKind::PrivacyConfig);
+
+        a.refresh_operator_ceiling(old_version, &old.current).await;
+        let guard = a.inner.read().await;
+        assert_eq!(
+            guard.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous,
+            "the older read does not put back the wider ceiling"
+        );
+        assert!(!guard.operator_ceiling().telemetry_export(true));
+        drop(guard);
+        assert_eq!(
+            a.revisions.current(CollectionKind::PrivacyConfig),
+            narrowed,
+            "an ignored read does not bump revisions"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replica_that_cannot_read_the_operator_store_falls_back_to_the_most_private() {
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        a.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        a.inner.write().await.otlp_config.enabled = true;
+        assert_eq!(
+            a.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Named
+        );
+
+        a.mark_operator_ceiling_stale().await;
+        let guard = a.inner.read().await;
+        assert_eq!(
+            guard.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous
+        );
+        assert!(!guard.operator_ceiling().telemetry_export(true));
+        assert_eq!(
+            guard.operator_ceiling().capture_level("content-grant-only"),
+            "metadata-only"
+        );
+        drop(guard);
+
+        a.sync_operator_ceiling().await.unwrap();
+        assert_eq!(
+            a.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Named,
+            "a successful read of the same version restores the applied ceiling"
+        );
+    }
+
+    #[test]
+    fn a_replica_enforces_the_most_private_ceiling_until_its_first_read() {
+        let unread = super::super::StoreData::default();
+        assert_eq!(unread.operator_ceiling(), OperatorCeiling::MOST_PRIVATE);
+        assert_eq!(
+            unread.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous
+        );
+    }
+
+    #[tokio::test]
+    async fn an_apply_on_one_replica_narrows_reads_on_another() {
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        let b = second_replica(&a).await;
+        b.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        b.inner.write().await.otlp_config.enabled = true;
+        let before = b.revisions.current(CollectionKind::PrivacyConfig);
+        let operator = operator();
+        let applied = apply_works_council(&a).await;
+        let current = a
             .get_operator_state(
                 super::super::OperatorView::Configuration,
                 &operator.tenant_id,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .1;
         assert_eq!(applied, current, "a mutation returns the new ETag");
         assert_eq!(
             a.inner.read().await.effective_privacy().identity_mode,
@@ -280,12 +445,12 @@ mod tests {
         );
         assert!(
             !guard
-                .operator_ceiling
+                .operator_ceiling()
                 .telemetry_export(guard.otlp_config.enabled),
             "telemetry export is off on the other replica too"
         );
         assert_eq!(
-            guard.operator_ceiling.capture_level("content-grant-only"),
+            guard.operator_ceiling().capture_level("content-grant-only"),
             "metadata-only"
         );
         drop(guard);

@@ -267,6 +267,39 @@ impl DurableKv {
         }
     }
 
+    /// Deletes the entry only while it is still at `version`. Returns whether it was deleted, so
+    /// a record another writer changed since it was read is left in place.
+    pub fn delete_if_version(
+        &self,
+        namespace: &str,
+        key: &str,
+        version: u64,
+    ) -> Result<bool, KvError> {
+        let Some(raw) = self.get_raw(namespace, key)? else {
+            return Ok(false);
+        };
+        if decode_version(namespace, key, &raw)? != version {
+            return Ok(false);
+        }
+        match (&self.backend, self.realm) {
+            (KvBackend::Relational(_), KvRealm::Tenant) => Err(io_err(format!(
+                "conditional delete of `{namespace}/{key}` is not offered in the tenant realm"
+            ))),
+            (KvBackend::Relational(store), KvRealm::Operator) => store
+                .operator_kv_delete_if_unchanged(namespace, key, &raw)
+                .map_err(KvError::Storage),
+            (KvBackend::Process { map, .. }, _) => {
+                let mut guard = lock_process(map)?;
+                let slot = (namespace.to_owned(), key.to_owned());
+                if guard.get(&slot) != Some(&raw) {
+                    return Ok(false);
+                }
+                guard.remove(&slot);
+                Ok(true)
+            }
+        }
+    }
+
     pub(crate) fn replace_if_unchanged<T: Serialize + DeserializeOwned + PartialEq>(
         &self,
         namespace: &str,

@@ -380,13 +380,24 @@ fn live_postgres_start_upgrade_and_rollback() {
             .unwrap()
             .is_none()
     );
-    runtime
-        .delete_operator_kv("operator.test", "op-k1")
-        .unwrap();
+    assert!(
+        !runtime
+            .delete_operator_kv_if_unchanged("operator.test", "op-k1", "{\"rev\":1}")
+            .unwrap(),
+        "a conditional delete leaves a changed entry"
+    );
+    assert!(
+        runtime
+            .delete_operator_kv_if_unchanged("operator.test", "op-k1", "{\"rev\": 2}")
+            .unwrap()
+    );
     assert_eq!(
         runtime.get_operator_kv("operator.test", "op-k1").unwrap(),
         None
     );
+    runtime
+        .delete_operator_kv("operator.test", "op-k1")
+        .unwrap();
 
     let mut failing = POSTGRES_MIGRATIONS.to_vec();
     failing.push(DialectMigration {

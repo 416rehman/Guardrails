@@ -39,6 +39,7 @@ pub enum PostgresStatementId {
     GetOperatorKv,
     ListOperatorKv,
     DeleteOperatorKv,
+    DeleteOperatorKvIfUnchanged,
     DeleteSearchParent,
     InsertSearchRow,
     SearchEntities,
@@ -80,6 +81,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetOperatorKv,
         PostgresStatementId::ListOperatorKv,
         PostgresStatementId::DeleteOperatorKv,
+        PostgresStatementId::DeleteOperatorKvIfUnchanged,
         PostgresStatementId::DeleteSearchParent,
         PostgresStatementId::InsertSearchRow,
         PostgresStatementId::SearchEntities,
@@ -263,6 +265,11 @@ impl PostgresSqlRegistry {
             }
             PostgresStatementId::DeleteOperatorKv => {
                 "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2"
+            }
+            PostgresStatementId::DeleteOperatorKvIfUnchanged => {
+                "DELETE FROM operator_kv
+                 WHERE namespace = $1 AND entry_key = $2 AND value_json = $3::jsonb
+                 RETURNING 1"
             }
             PostgresStatementId::DeleteSearchParent => {
                 "DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $2"

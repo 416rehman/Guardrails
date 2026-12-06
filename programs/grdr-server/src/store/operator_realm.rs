@@ -10,6 +10,10 @@
 
 #[path = "operator_realm_archive.rs"]
 mod archive;
+#[path = "operator_realm_history.rs"]
+mod history;
+#[path = "operator_realm_hwm.rs"]
+mod hwm;
 #[path = "operator_realm_ledger.rs"]
 mod ledger;
 #[path = "operator_realm_seed.rs"]
@@ -30,6 +34,7 @@ use super::AppState;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
 use super::surfaces_types::OperatorGovernanceState;
 
+pub(crate) use history::AuditHistory;
 pub(crate) use ledger::{OperatorAuditRecord, OperatorAuditSpec};
 
 const KEY_OPERATOR_STATE: &str = "state";
@@ -45,6 +50,7 @@ pub(crate) struct OperatorRealmStore {
     audit_key: SigningKeypair,
     max_audit_entries: usize,
     audit_segment_entries: usize,
+    archive: history::VerifiedArchive,
     gate: Mutex<()>,
 }
 
@@ -79,6 +85,7 @@ impl OperatorRealmStore {
             audit_key: ledger::derive_audit_key(server_key),
             max_audit_entries: limits.max_audit_entries.max(1),
             audit_segment_entries: limits.audit_archive_segment_entries.max(1),
+            archive: history::VerifiedArchive::default(),
             gate: Mutex::new(()),
         };
         if let Err(err) = store.verified_history(kv) {
@@ -97,11 +104,8 @@ impl OperatorRealmStore {
 
     /// Every retained operator audit entry, newest first, after verifying the ledger row and
     /// the archive behind it.
-    pub(crate) fn verified_history(
-        &self,
-        kv: &DurableKv,
-    ) -> Result<Vec<OperatorAuditRecord>, CodedError> {
-        ledger::verified_history(kv, &self.audit_key.public_key_b64())
+    pub(crate) fn verified_history(&self, kv: &DurableKv) -> Result<AuditHistory, CodedError> {
+        self.archive.history(kv, &self.audit_key.public_key_b64())
     }
 
     /// Applies one governance change, audited write-ahead, under compare-and-swap. `If-Match`
@@ -180,18 +184,31 @@ impl OperatorRealmStore {
         self.append_abort(kv, intent);
     }
 
-    /// Records that an audited change did not land. A failure here is logged: the intent entry
-    /// stays, which over-reports rather than hides a change.
     pub(crate) async fn record_abort(&self, kv: &DurableKv, intent: &OperatorAuditRecord) {
         let _gate = self.gate.lock().await;
         self.append_abort(kv, intent);
     }
 
+    /// Appends one entry. When the ledger took the entry but the append still failed, an abort
+    /// entry names it, so the trail never shows an intent for a change the caller then dropped.
     fn append(
         &self,
         kv: &DurableKv,
         spec: &OperatorAuditSpec,
     ) -> Result<OperatorAuditRecord, CodedError> {
+        self.append_entry(kv, spec).map_err(|failed| {
+            if let Some(intent) = &failed.committed {
+                self.append_abort(kv, intent);
+            }
+            failed.error
+        })
+    }
+
+    fn append_entry(
+        &self,
+        kv: &DurableKv,
+        spec: &OperatorAuditSpec,
+    ) -> Result<OperatorAuditRecord, ledger::AppendError> {
         let policy = ledger::LedgerPolicy {
             max_entries: self.max_audit_entries,
             segment_entries: self.audit_segment_entries,
@@ -200,6 +217,8 @@ impl OperatorRealmStore {
         ledger::append_entry(kv, &self.audit_key, &policy, spec)
     }
 
+    /// Records that an audited change did not land. A failure here is logged: the intent entry
+    /// stays, which over-reports rather than hides a change.
     fn append_abort(&self, kv: &DurableKv, intent: &OperatorAuditRecord) {
         let spec = OperatorAuditSpec {
             actor: intent.actor.clone(),
@@ -207,10 +226,10 @@ impl OperatorRealmStore {
             summary: format!("The change recorded as {} did not take effect", intent.id),
             target: intent.id.clone(),
         };
-        if let Err(err) = self.append(kv, &spec) {
+        if let Err(failed) = self.append_entry(kv, &spec) {
             tracing::error!(
                 intent = %intent.id,
-                code = %err.code,
+                code = %failed.error.code,
                 "operator audit abort entry could not be written"
             );
         }
@@ -274,7 +293,22 @@ impl AppState {
     }
 
     /// The verified operator audit ledger, newest entry first.
-    pub(crate) fn operator_audit_entries(&self) -> Result<Vec<OperatorAuditRecord>, CodedError> {
+    pub(crate) fn operator_audit_entries(&self) -> Result<AuditHistory, CodedError> {
         self.operator_realm.verified_history(&self.operator_kv)
+    }
+
+    /// The verified operator audit ledger, read on a blocking thread so a first verification of a
+    /// long archive never stalls the async workers.
+    pub(crate) async fn operator_audit_history(&self) -> Result<AuditHistory, CodedError> {
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || state.operator_audit_entries())
+            .await
+            .map_err(|err| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Operator audit read did not finish: {err}"),
+                    "Retry.",
+                )
+            })?
     }
 }

@@ -252,12 +252,13 @@ impl AppState {
     /// Switches to the staged key without waiting for the remaining devices. The operator audit
     /// entry is chained before the switch, so the switch never takes effect unaudited. `If-Match`
     /// is checked against the rotation revision, and the switch is written under compare-and-swap.
+    /// Returns the progress with its new revision, so a client can chain the next `If-Match`.
     pub(crate) async fn approve_server_certificate_switch(
         &self,
         next_pin: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<RotationProgress, ApiError> {
+    ) -> Result<(RotationProgress, RevisionMeta), ApiError> {
         if !auth.confirmation.is_step_up() {
             return Err(ApiError::from(CodedError::new(
                 CODE_POLICY_STEP_UP,
@@ -301,17 +302,21 @@ impl AppState {
             actor: Some(auth.principal_id.clone()),
             at: Timestamp::now(),
         };
-        if let Err(err) = self
+        let version = match self
             .operator_kv
             .put(SERVER_TLS_ROTATION, SWITCH, expect, &record)
         {
-            self.record_operator_abort(&intent).await;
-            return Err(coded(err).into());
-        }
+            Ok(version) => version,
+            Err(err) => {
+                self.record_operator_abort(&intent).await;
+                return Err(coded(err).into());
+            }
+        };
         self.tls_rotation.set_open(Some(record.opens()));
         let progress = self.count_rotation(Some(&record))?;
         self.tls_rotation.cache_progress(&progress);
-        Ok(progress)
+        let revision = rotation_revision(&auth.tenant_id, version, &progress)?;
+        Ok((progress, revision))
     }
 
     fn switch_record(&self) -> Result<Option<SwitchRecord>, CodedError> {

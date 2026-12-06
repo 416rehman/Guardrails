@@ -1544,7 +1544,8 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(listed.entries.len(), 2);
     assert_eq!(
-        listed.entries[0].entry_id, op_audit[0].id,
+        listed.entries[0].entry_id,
+        op_audit.first().unwrap().id,
         "newest entry first"
     );
     assert!(!listed.entries[0].chain_digest.is_empty());
