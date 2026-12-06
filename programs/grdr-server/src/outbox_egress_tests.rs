@@ -281,3 +281,91 @@ async fn building_the_worker_saves_no_settings_until_they_are_audited() {
         && e.actor == DESTINATIONS_FILE_ACTOR
         && e.summary.contains("10.0.0.0/8")));
 }
+
+#[tokio::test]
+async fn a_failed_egress_save_persists_its_audit_entry_without_saving_the_setting() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-outbox-egress-fail-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let org = OrgId::new("org_egress_fail").expect("org");
+    let onsite = OrgEgressSettings {
+        allowed_internal_ranges: vec!["10.0.0.0/8".to_owned()],
+        ..OrgEgressSettings::default()
+    };
+    let open_worker = |app: &AppState, name: &str| {
+        let (journal, store) =
+            super::bootstrap::open_journal_and_store(&app.backend).expect("open");
+        OutboxWorker::new(
+            name.to_owned(),
+            journal,
+            std::sync::Arc::new(store),
+            app.signing_key.clone(),
+        )
+        .expect("worker")
+    };
+    let worker = open_worker(&state, "egress-fail");
+    {
+        let conn = worker.store.lock().expect("sqlite");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_org_egress BEFORE INSERT ON outbox_org_egress
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected egress save failure');
+             END;",
+        )
+        .expect("trigger");
+    }
+
+    let err = state
+        .apply_egress_settings(
+            &worker,
+            &[(org.clone(), onsite.clone())],
+            DESTINATIONS_FILE_ACTOR,
+        )
+        .await
+        .expect_err("commit_org_egress failure must fail apply_egress_settings");
+    assert_eq!(err.code, grdr_model::error::CODE_STORE_IO);
+    assert!(worker.store.load_org_egress().expect("stored").is_empty());
+
+    {
+        let conn = worker.store.lock().expect("sqlite");
+        conn.execute_batch("DROP TRIGGER fail_org_egress;")
+            .expect("drop trigger");
+    }
+    drop(worker);
+    drop(state);
+
+    let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("reopened");
+    let persisted_audit = {
+        let data = reopened.inner.read().await;
+        reopened.audit_snapshot(&data).expect("persisted audit")
+    };
+    assert!(persisted_audit.iter().any(|entry| {
+        entry.kind == "egress.settings.changed"
+            && entry.target == org.as_str()
+            && entry.actor == DESTINATIONS_FILE_ACTOR
+            && entry.summary.contains("10.0.0.0/8")
+    }));
+
+    let worker2 = open_worker(&reopened, "egress-retry");
+    assert_eq!(
+        reopened
+            .apply_egress_settings(
+                &worker2,
+                &[(org.clone(), onsite.clone())],
+                DESTINATIONS_FILE_ACTOR,
+            )
+            .await
+            .expect("retry succeeds"),
+        1
+    );
+    assert_eq!(
+        worker2.store.load_org_egress().expect("stored"),
+        vec![(org, onsite)]
+    );
+    drop(worker2);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}

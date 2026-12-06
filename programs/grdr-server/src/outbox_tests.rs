@@ -760,3 +760,73 @@ fn opening_the_outbox_loads_its_queue_read_only_before_bind_and_prunes_after_bin
     drop(state);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_failed_worker_build_after_bind_existing_organisation_keeps_the_binding() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-outbox-bind-cleanup-fail-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
+    let db_path = dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    let org_a = OrgId::new("org_alpha").expect("org a");
+
+    let (journal, store) = open_journal_and_store(&state.backend).expect("seed");
+    let ctx = SingleCtx::new(org_a.clone());
+    journal
+        .enqueue(
+            &ctx,
+            &grdr_ports::JobEnqueueRequest {
+                kind: format!("{}.siem", super::OUTBOX_JOB_KIND),
+                idempotency_key: "seed-1".to_owned(),
+                payload_json: "{}".to_owned(),
+                not_before_ms: 0,
+            },
+        )
+        .expect("enqueue");
+    drop(store);
+    drop(journal);
+
+    let opened = super::bootstrap::OutboxInputs::read(&state, Default::default())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    {
+        let conn = opened.store.lock().unwrap();
+        conn.execute(
+            "INSERT INTO outbox_dlq (organisation_id, item_id, entry_json, dead_lettered_at_secs)
+             VALUES (?1, 'expired-1', '{}', 0)",
+            [org_a.as_str()],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_dlq_prune BEFORE DELETE ON outbox_dlq
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected dlq prune failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        OutboxWorker::with_opened(&state, || Ok(opened))
+            .err()
+            .unwrap()
+            .code,
+        grdr_model::error::CODE_STORE_IO
+    );
+    drop(state);
+
+    let bound_org: String =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT organisation_id FROM outbox_local_organisation WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+    assert_eq!(bound_org, org_a.as_str());
+    let _ = std::fs::remove_dir_all(dir);
+}
