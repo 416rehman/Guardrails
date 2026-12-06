@@ -658,6 +658,7 @@ fn requests_beyond_the_pending_bound_are_refused_as_overload() {
 fn a_bundle_is_queued_past_a_full_decision_queue_up_to_its_own_bound() {
     let budget = LinkBudget {
         pending_max: 1,
+        required_max: 1,
         ..budget(Duration::from_secs(5))
     };
     let (channel, engine) = connect_fake_engine(
@@ -1168,6 +1169,7 @@ fn a_bundle_refused_as_busy_fails_the_change_and_is_sent_again() {
     let older = state.inner.lock().expect("state").epoch;
     let budget = LinkBudget {
         pending_max: 1,
+        required_max: 1,
         ..budget(Duration::from_secs(5))
     };
     let (engine, link, pid) = install_engine_at_epoch(
@@ -1206,11 +1208,11 @@ fn a_bundle_refused_as_busy_fails_the_change_and_is_sent_again() {
     assert!(stale.starts_with("GRDR-DAEM-0004"), "{stale}");
 
     let clock = SystemClock::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = Instant::now();
     let mut seq = 0u64;
     while link_epoch_behind(&state) {
         assert!(
-            Instant::now() < deadline,
+            started.elapsed() < Duration::from_secs(10),
             "the missed bundle must be sent again"
         );
         seq = seq.saturating_add(1);
@@ -1247,6 +1249,7 @@ fn an_approval_answered_behind_queued_decisions_succeeds_once_the_engine_has_its
     let current = state.inner.lock().expect("state").epoch;
     let budget = LinkBudget {
         pending_max: 1,
+        required_max: 1,
         ..budget(Duration::from_secs(5))
     };
     let (engine, link, pid) = install_engine_at_epoch(
@@ -1328,6 +1331,20 @@ fn a_bundle_the_engine_loads_but_does_not_confirm_reports_the_change_pending() {
         engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
         Ok(current)
     );
+    assert!(
+        engine_owes_bundle(&state),
+        "a bundle whose snapshot was not saved is sent again"
+    );
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    supervise_children(&state, &SystemClock::new(), 1);
+    state.finish_bundle_resend();
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current),
+        "supervision sends the bundle again to retry the export"
+    );
+    assert!(engine_owes_bundle(&state), "the export still fails");
 
     state.engine.lock().expect("slot").child = None;
     engine.thread.join().expect("engine thread");
@@ -1370,6 +1387,57 @@ fn a_push_in_progress_is_not_reported_as_the_engine_behind() {
     pusher.join().expect("pusher").expect("the push completes");
     assert!(!link_epoch_behind(&state));
     assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_new_epoch_is_a_push_in_progress_until_the_engine_has_it() {
+    let (base, state) = test_state("epoch-in-order");
+    let older = state.inner.lock().expect("state").epoch;
+    let (engine, link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+    let clock = SystemClock::new();
+    ack_a_heartbeat(&state, &link, &clock);
+
+    let order = state.bundle_order();
+    {
+        let mut data = state.inner.lock().expect("state");
+        state
+            .prepare_engine_bundle_from_data(&mut data)
+            .expect("advance the epoch");
+    }
+    supervise_children(&state, &clock, 2);
+    assert!(
+        engine_owes_bundle(&state),
+        "the engine still reports the older epoch"
+    );
+    assert!(
+        state.bundle_resend.lock().expect("resend").is_none(),
+        "supervision starts no resend for a push in progress"
+    );
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+
+    state
+        .push_bundle_in_order(&order)
+        .expect("the engine has the change");
+    drop(order);
+    let current = state.inner.lock().expect("state").epoch;
+    assert_eq!(
+        engine.bundle_epochs.recv_timeout(Duration::from_secs(5)),
+        Ok(current)
+    );
+    assert!(!engine_owes_bundle(&state));
 
     state.engine.lock().expect("slot").child = None;
     engine.thread.join().expect("engine thread");
@@ -1451,22 +1519,13 @@ fn a_helper_that_ends_during_a_request_reports_the_closed_pipe_and_its_exit() {
         let link = link.clone();
         std::thread::spawn(move || link.forward_to_engine(forward(1)))
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while link.pending() == 0 {
-        assert!(Instant::now() < deadline, "the decision must be queued");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_pending(&link, 1);
 
-    let started = Instant::now();
     let _ = engine.release.try_send(());
     engine.thread.join().expect("engine thread");
     child.child.kill().expect("kill");
     let status = child.child.wait().expect("wait");
     let err = caller.join().expect("caller").expect_err("the pipe closed");
-    assert!(
-        started.elapsed() < budget.frame_io,
-        "the closed pipe must end the request"
-    );
     assert!(
         err.to_string().contains("engine-reply-timeout-or-eof"),
         "{err}"

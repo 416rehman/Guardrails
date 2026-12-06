@@ -98,6 +98,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             read_timeout_ms: req_u64(sections, i, "read_timeout_ms")?,
             command_hold_max_ms: req_u64(sections, i, "command_hold_max_ms")?,
             child_queue_max: req_u32(sections, i, "child_queue_max")?,
+            child_required_queue_max: req_u32(sections, i, "child_required_queue_max")?,
             child_hang_factor: req_u32(sections, i, "child_hang_factor")?,
             child_credit_skip_max: req_u32(sections, i, "child_credit_skip_max")?,
         },

@@ -118,6 +118,10 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     for (k, v) in [
         ("endpoint.ipc.child_queue_max", ep.ipc.child_queue_max),
         (
+            "endpoint.ipc.child_required_queue_max",
+            ep.ipc.child_required_queue_max,
+        ),
+        (
             "endpoint.ipc.child_credit_skip_max",
             ep.ipc.child_credit_skip_max,
         ),

@@ -12,8 +12,9 @@ pub(crate) const ENGINE_POLICY_BEHIND: &str = "engine-policy-behind";
 pub(crate) struct BundleDelivery {
     /// The epoch of the newest bundle written to the child.
     epoch: AtomicU64,
-    /// Set when the newest bundle was not written, so supervision sends it again. A grant added
-    /// or spent changes the bundle without moving the epoch, so the epoch alone cannot tell.
+    /// Set when the newest bundle was not written, or the engine's snapshot after it was not
+    /// saved, so supervision sends it again. A grant added or spent changes the bundle without
+    /// moving the epoch, so the epoch alone cannot tell.
     missed: AtomicBool,
 }
 

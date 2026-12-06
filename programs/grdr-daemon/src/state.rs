@@ -41,8 +41,9 @@ pub struct DaemonState {
     pub updater_child: Arc<Mutex<ChildSlot>>,
     pub ipc_drops: Arc<AtomicU64>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
-    /// Held from reading a bundle until the engine has it and its snapshot is saved, so bundles
-    /// reach the engine in epoch order. Supervision never takes it while it holds a slot.
+    /// Held from advancing the epoch, or reading a bundle, until the engine has it and its
+    /// snapshot is saved, so bundles reach the engine in epoch order and a new epoch is never
+    /// mistaken for a missed bundle. Supervision never takes it while it holds a slot.
     pub(crate) bundle_push: Arc<Mutex<()>>,
     /// The worker sending the engine a bundle it missed; supervision runs one at a time and
     /// shutdown waits for it.
@@ -394,6 +395,7 @@ impl DaemonState {
 
     pub fn recompile_floor(&self, packs: Option<Vec<PolicyPack>>) -> Result<(), String> {
         let now = now_wall_checked()?;
+        let order = self.bundle_order();
         {
             let mut guard = self
                 .inner
@@ -413,7 +415,7 @@ impl DaemonState {
                 return Err(err);
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 
     /// The mode a rule holds now: the daemon's packs first, the Essentials baseline otherwise.
@@ -442,6 +444,7 @@ impl DaemonState {
         caller: Option<&CallerPrincipal>,
     ) -> Result<(), String> {
         let now = now_wall_checked()?;
+        let order = self.bundle_order();
         {
             let mut guard = self
                 .inner
@@ -459,7 +462,7 @@ impl DaemonState {
                 return Err(err);
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 }
 

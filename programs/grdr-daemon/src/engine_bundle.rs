@@ -4,7 +4,7 @@
 
 //! Pushing the policy bundle to the running engine and keeping the snapshot it exports.
 
-use std::sync::{PoisonError, TryLockError};
+use std::sync::{MutexGuard, PoisonError, TryLockError};
 
 use crate::receipt_audit::build_bundle_frame;
 use crate::state::DaemonState;
@@ -13,15 +13,30 @@ use crate::state::DaemonState;
 /// written, or the engine did not export its snapshot after it.
 pub(crate) const ENGINE_UPDATE_PENDING: &str = "GRDR-DAEM-0017";
 
+/// Proof that the caller holds `bundle_push`, so pushes reach the engine in epoch order.
+pub(crate) type BundleOrder<'a> = MutexGuard<'a, ()>;
+
 impl DaemonState {
+    /// Takes the bundle push order. A change that advances the epoch takes it first and pushes
+    /// with [`Self::push_bundle_in_order`], so nothing sees the new epoch without a push under way.
+    pub(crate) fn bundle_order(&self) -> BundleOrder<'_> {
+        self.bundle_push
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sends the current bundle to the running engine; see [`Self::push_bundle_in_order`].
+    pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
+        let order = self.bundle_order();
+        self.push_bundle_in_order(&order)
+    }
+
     /// Sends the current bundle to the running engine and persists the snapshot it exports. The
     /// change is already saved, so a failure to reach the engine is reported as
-    /// [`ENGINE_UPDATE_PENDING`]; a bundle that was not written is sent again by supervision.
-    pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
-        let _in_order = self
-            .bundle_push
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+    /// [`ENGINE_UPDATE_PENDING`] and supervision sends the bundle again until the engine has it
+    /// and its snapshot is saved. With no engine running this returns `Ok`: the next engine loads
+    /// the current bundle while it starts, before it decides anything.
+    pub(crate) fn push_bundle_in_order(&self, _order: &BundleOrder<'_>) -> Result<(), String> {
         let Some(child) = crate::child_loop::live_link(&self.engine) else {
             return Ok(());
         };
@@ -61,7 +76,10 @@ impl DaemonState {
             epoch,
             dir_trust,
         )
-        .map_err(unconfirmed)
+        .map_err(|err| {
+            child.bundle().record_missed();
+            unconfirmed(err)
+        })
     }
 
     /// Whether a bundle push holds `bundle_push`; until it ends, the engine trailing the daemon's

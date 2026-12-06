@@ -78,6 +78,7 @@ pub fn apply_checkin_reply(
     response_cert_b64: &str,
 ) -> Result<(), String> {
     let now = now_wall_checked()?;
+    let order = state.bundle_order();
     let outcome = {
         let mut guard = state
             .inner
@@ -125,7 +126,7 @@ pub fn apply_checkin_reply(
         Ok(()) => {
             store_published_server_pins(state);
             crate::engine_snapshot::sync_engine_trust_keys(state)?;
-            state.push_bundle_to_engine_slot()
+            state.push_bundle_in_order(&order)
         }
         Err(reason) => Err(reason),
     }

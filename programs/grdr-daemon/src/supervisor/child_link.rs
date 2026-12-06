@@ -74,9 +74,10 @@ pub(crate) struct LinkBudget {
     /// How long one request may stay in flight before the child counts as unresponsive.
     pub(crate) hang_after: Duration,
     /// Sheddable requests that may be queued or in flight at once; more are refused as busy.
-    /// Required frames get the same number again on top, so queued decisions never crowd out a
-    /// bundle.
     pub(crate) pending_max: u32,
+    /// Required requests that may be queued on top of `pending_max`, so queued decisions never
+    /// crowd out a bundle.
+    pub(crate) required_max: u32,
     /// Flow-control frames skipped while waiting for one reply.
     pub(crate) credit_skip_max: u32,
 }
@@ -139,6 +140,7 @@ impl LinkBudget {
             queue_wait: frame_io,
             hang_after: frame_io.saturating_mul(limits.child_hang_factor),
             pending_max: limits.child_queue_max,
+            required_max: limits.child_required_queue_max,
             credit_skip_max: limits.child_credit_skip_max,
         })
     }
@@ -147,7 +149,7 @@ impl LinkBudget {
     const fn admits(self, delivery: Delivery) -> u32 {
         match delivery {
             Delivery::Shed => self.pending_max,
-            Delivery::Required => self.pending_max.saturating_mul(2),
+            Delivery::Required => self.pending_max.saturating_add(self.required_max),
         }
     }
 

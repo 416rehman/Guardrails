@@ -31,6 +31,7 @@ type RuleSig<'a> = (
 impl DaemonState {
     pub fn set_kill_switch(&self, note: &str, caller: &CallerPrincipal) -> Result<bool, String> {
         let now = now_wall_checked()?;
+        let order = self.bundle_order();
         let active = {
             let mut guard = self
                 .inner
@@ -58,7 +59,7 @@ impl DaemonState {
                 }
             }
         };
-        self.push_bundle_to_engine_slot()?;
+        self.push_bundle_in_order(&order)?;
         Ok(active)
     }
 
@@ -68,6 +69,7 @@ impl DaemonState {
         caller: Option<&CallerPrincipal>,
     ) -> Result<(), String> {
         let now = now_wall_checked()?;
+        let order = self.bundle_order();
         {
             let mut guard = self
                 .inner
@@ -83,11 +85,12 @@ impl DaemonState {
                 return Err(err);
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 
     pub fn revoke_grant(&self, note: &str, caller: &CallerPrincipal) -> Result<(), String> {
         let now = now_wall_checked()?;
+        let order = self.bundle_order();
         {
             let mut guard = self
                 .inner
@@ -114,7 +117,7 @@ impl DaemonState {
                 }
             }
         }
-        self.push_bundle_to_engine_slot()
+        self.push_bundle_in_order(&order)
     }
 }
 
