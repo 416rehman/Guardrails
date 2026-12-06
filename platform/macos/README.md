@@ -1,10 +1,10 @@
 # macOS Native Container App, Network Extension & Endpoint Security (`platform/macos/`)
 
-This directory scaffolds the macOS System Extensions and Container App wrapping the `grdr-sensor-macos` Rust static library (`libgrdr_sensor_macos.a`) over its `catch_unwind`-guarded fixed `#[repr(C)]` ABI (`Bridge/GrdrSensorMacOS.h`).
+This directory scaffolds the macOS System Extensions and Container App wrapping the `grdr-sensor-macos` Rust static library (`libgrdr_sensor_macos.a`) over its `catch_unwind`-guarded fixed `#[repr(C)]` ABI, whose header [`contracts/abi/grdr_sensor_macos.h`](../../contracts/abi/grdr_sensor_macos.h) is generated from the Rust crate.
 
 ## Layout
 
-- `Bridge/`: `GrdrSensorMacOS.h` + `module.modulemap` exposing `grdr_macos_*` fixed C-ABI structs and entry points from `crates/grdr-sensor-macos`.
+- `Bridge/`: `module.modulemap` exposing the generated `grdr_macos_*` header to Swift as the `GrdrSensorMacOSBridge` module. Regenerate the header after an interface change with `GRDR_WRITE_ABI=1 cargo test -p grdr-sensor-macos --test abi`.
 - `ContainerApp/`: `com.guardrailshq.grdr` menu-bar / activation host invoking `OSSystemExtensionRequest` to activate the Network Extension and Endpoint Security system extensions. A first install activates at once; an upgrade of the Network Extension waits for the screen to sleep, the Mac to wake or the session to restart, so open connections are not dropped.
 - `NetworkExtension/`: `com.guardrailshq.grdr.netext` (`NEFilterDataProvider` Inspector grade + multi-record TLS ClientHello SNI peek + QUIC UDP/443 drop, opt-in `NEDNSProxyProvider` UDP/TCP resolver, opt-in `NETransparentProxyProvider` audit-token routed relay). Under default-deny only destinations an Allow rule names leave; a flow that ends before its ClientHello is complete is decided on what is known. DNS answers name only the flows of the process that asked (uid, audit session, pid). Flow verdicts and DNS answers of agent processes are queued for the daemon (`drainFlowTelemetry`).
 - `EndpointSecurityExtension/`: `com.guardrailshq.grdr.esext` (4 isolated `es_new_client` concerns with inverted muting, `ES_DEADLINE_MISS_MODE_FAIL_OPEN` on macOS 27 and later, `es_new_descendants_client` supervisor for macOS 27+, and audit-token/Team-ID verified XPC daemon bridge). `AUTH_OPEN` is answered with `es_respond_flags_result`; an exec allow is cached only for a root-owned, hardened-runtime binary that no agent-scoped rule restricts. `AUTH_EXEC` telemetry carries bounded argv, working directory, script and cdhash.

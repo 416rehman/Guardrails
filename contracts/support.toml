@@ -54,6 +54,15 @@ embedded = "sqlite-log"
 ha = "postgresql-log"
 distributed = "nats-jetstream-2.15.2"
 
+# Whether a profile's adapter set lets more than one server replica serve one deployment:
+# true only when every replica reads and writes the same durable state and no replica keeps
+# state of its own. The server Helm chart refuses more than one replica for a profile marked
+# false; deploy/helm/grdr-server/templates/_replicas.tpl mirrors this table.
+[platform.replica_safe]
+embedded = false
+ha = false
+distributed = false
+
 [platform.nats]
 # Leafnode and MQTT default ports; preflight refuses a NATS host that answers on either.
 unused_listener_ports = ["7422", "1883"]

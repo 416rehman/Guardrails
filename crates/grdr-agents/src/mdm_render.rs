@@ -49,13 +49,13 @@ pub fn render_mdm_snippet(
         .unwrap_or("PreToolUse");
     validate_mdm_scalar("hook.event", primary_event)?;
 
-    let cmd = format_hook_command(manifest, hook_command);
+    let cmd = format_hook_command(manifest, hook_command, primary_event);
     let default_domain = format!("{}.agent", brand.macos_agent_label);
     let default_subkey = format!(r"Software\Policies\{}\Agent", brand.windows_program_dir);
 
     match format {
         MdmTemplateFormat::Json => {
-            let entry = build_entry_for_manifest(manifest, hook_command);
+            let entry = build_entry_for_manifest(manifest, hook_command, primary_event);
             let payload = match manifest.hook.version_field {
                 Some(ver) => json!({
                     "version": ver,

@@ -15,7 +15,7 @@ The native macOS components in [`platform/macos`](../../platform/macos/) (as a s
 - **Host probes**: lists installed system extensions (`systemextensionsctl list`) and connected VPN or proxy services (`scutil --nc list`) so the slot broker knows which Network Extension slots are taken.
 - **Seatbelt** profile helpers, code-signing identity checks (signature status read with dynamic information; an entitlement counts only when it is `true` or a non-empty list) and Apple Team ID validation.
 - **Transcript tailing**: follows agent transcript files and delivers a JSONL line longer than one read chunk whole, read in bounded chunks up to the line cap; only a line over the cap is skipped and counted.
-- A fixed C-compatible interface (`ffi*`) that the Swift app calls. The crate builds as both a Rust library and a static library.
+- A fixed C-compatible interface (`ffi*`) that the Swift app calls. The crate builds as both a Rust library and a static library, and its C header is generated into [`contracts/abi/grdr_sensor_macos.h`](../../contracts/abi/grdr_sensor_macos.h); after changing an exported function or `#[repr(C)]` struct, rewrite it with `GRDR_WRITE_ABI=1 cargo test -p grdr-sensor-macos --test abi`.
 
 ## Use it
 

@@ -56,6 +56,8 @@ pub struct Abi {
     pub guard: &'static str,
     pub constants: Vec<ConstDesc>,
     pub enums: Vec<EnumDesc>,
+    /// Types the caller only holds by pointer; the header declares them incomplete.
+    pub opaque_types: Vec<&'static str>,
     pub structs: Vec<StructDesc>,
     pub functions: Vec<FuncDesc>,
 }
@@ -146,9 +148,9 @@ fn c_declaration(rust: &str, name: &str) -> String {
     if let Some((element, len)) = rust
         .strip_prefix('[')
         .and_then(|r| r.strip_suffix(']'))
-        .and_then(|inner| inner.split_once(';'))
+        .and_then(|inner| inner.rsplit_once(';'))
     {
-        return format!("{} {name}[{}]", c_type(element), len.trim());
+        return c_declaration(element, &format!("{name}[{}]", len.trim()));
     }
     format!("{} {name}", c_type(rust))
 }
@@ -186,6 +188,14 @@ impl Abi {
             })
             .collect();
         let _ = writeln!(out, "{}\n  ],", enums.join(",\n"));
+        if !self.opaque_types.is_empty() {
+            let opaque: Vec<String> = self
+                .opaque_types
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect();
+            let _ = writeln!(out, "  \"opaque_types\": [{}],", opaque.join(", "));
+        }
         let _ = writeln!(out, "  \"structs\": [");
         let structs: Vec<String> = self
             .structs
@@ -266,6 +276,9 @@ impl Abi {
                 .map(|v| format!("    {} = {}", v.name, v.value))
                 .collect();
             let _ = writeln!(out, "{}\n}} {};\n", lines.join(",\n"), e.name);
+        }
+        for name in &self.opaque_types {
+            let _ = writeln!(out, "typedef struct {name} {name};\n");
         }
         for s in &self.structs {
             let _ = writeln!(out, "typedef struct {} {{", s.name);

@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::sha256_hex;
 use grdr_model::CodedError;
+use grdr_server_config::dir_lock;
 use grdr_server_config::state_layout::{
-    self, DEPLOYMENT_ID_FILE, EMBEDDED_STORE_LEASE, EntryKind, JOBS_FILE, LayoutEntry,
-    OUTBOX_JOBS_FILE, OUTBOX_OPERATOR_TABLES,
+    self, DEPLOYMENT_ID_FILE, EntryKind, LayoutEntry, OUTBOX_JOBS_FILE, OUTBOX_OPERATOR_TABLES,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::fs_safe;
 use crate::server_migrate::{
@@ -35,7 +35,7 @@ impl SourceInventory {
 
 /// Lists the source directory, refusing anything the server does not own, a running server
 /// and an outbox this release cannot move.
-pub(super) fn inspect_source(dir: &Path, now_ms: i64) -> Result<SourceInventory, CodedError> {
+pub(super) fn inspect_source(dir: &Path) -> Result<SourceInventory, CodedError> {
     fs_safe::reject_symlinks_on_existing_prefixes(dir)
         .map_err(|e| invalid(format!("Refused source directory: {e}")))?;
     let listing = fs::read_dir(dir).map_err(|e| {
@@ -92,9 +92,7 @@ pub(super) fn inspect_source(dir: &Path, now_ms: i64) -> Result<SourceInventory,
             )));
         }
     }
-    if let Some(jobs) = inventory.path_of(JOBS_FILE) {
-        refuse_running_server(jobs, now_ms)?;
-    }
+    refuse_running_server(dir)?;
     if let Some(outbox) = inventory.path_of(OUTBOX_JOBS_FILE) {
         refuse_outbox_state(outbox)?;
     }
@@ -116,29 +114,19 @@ fn fingerprint(dir: &Path, entries: &[(&LayoutEntry, PathBuf)]) -> Result<String
     Ok(sha256_hex(&identity))
 }
 
-fn refuse_running_server(jobs: &Path, now_ms: i64) -> Result<(), CodedError> {
-    let conn = open_sqlite_readonly(jobs)?;
-    if !table_exists(&conn, "lease")? {
-        return Ok(());
-    }
-    let held: Option<(Option<String>, i64)> = conn
-        .query_row(
-            "SELECT holder, expiry_ms FROM lease WHERE name = ?1",
-            [EMBEDDED_STORE_LEASE],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(migrate_sql_err)?;
-    match held {
-        Some((Some(holder), expiry_ms)) if expiry_ms > now_ms => Err(CodedError::new(
+/// A running embedded server holds the lock on its data directory until it exits.
+fn refuse_running_server(dir: &Path) -> Result<(), CodedError> {
+    if dir_lock::dir_in_use(dir)? {
+        return Err(CodedError::new(
             CODE_MIGRATE_SOURCE_RUNNING,
             format!(
-                "The embedded server (`{holder}`) still holds its store lease, so it is running."
+                "An embedded server is still running on `{}`.",
+                dir.display()
             ),
-            "Stop the embedded server, wait for its lease to lapse (about a minute), then retry.",
-        )),
-        _ => Ok(()),
+            "Stop the embedded server, then retry.",
+        ));
     }
+    Ok(())
 }
 
 fn refuse_outbox_state(outbox: &Path) -> Result<(), CodedError> {

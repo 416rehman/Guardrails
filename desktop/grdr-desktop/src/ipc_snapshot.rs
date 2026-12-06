@@ -161,6 +161,6 @@ pub(crate) fn query_live_snapshot(
         grants,
         rules,
         conditions,
-        last_sync_label: "live".to_owned(),
+        last_sync_label: say(detect_locale(), MessageKey::UiModelSyncLive, &[]),
     })
 }

@@ -453,3 +453,21 @@ fn strict_support_toml_and_manifest_validation_fail_closed() {
         NegotiationOutcome::Incompatible { ref code, .. } if code == CODE_COMPAT_INVALID_CONTRACT
     ));
 }
+
+#[test]
+fn replica_safe_names_known_profiles_with_booleans() {
+    load_embedded_support_contract().expect("the committed replica_safe table parses");
+    for (from, to) in [
+        ("ha = false", "ha = \"no\""),
+        ("ha = false", "ha = false\nclustered = true"),
+    ] {
+        let bad = EMBEDDED_SUPPORT_TOML.replacen(from, to, 1);
+        assert_ne!(bad, EMBEDDED_SUPPORT_TOML);
+        assert_eq!(
+            parse_support_toml(&bad)
+                .expect_err("invalid replica_safe entry rejected")
+                .code(),
+            CODE_COMPAT_INVALID_CONTRACT
+        );
+    }
+}

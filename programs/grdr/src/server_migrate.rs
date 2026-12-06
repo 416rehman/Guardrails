@@ -5,6 +5,8 @@
 mod bus;
 #[path = "server_migrate_copy.rs"]
 mod copy;
+#[path = "server_migrate_jobs.rs"]
+mod jobs;
 #[path = "server_migrate_schema.rs"]
 pub(crate) mod schema;
 #[path = "server_migrate_source.rs"]
@@ -28,13 +30,12 @@ use grdr_server_config::state_layout::{
     BUS_FILE, ClusterDirs, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
     resolve_cluster_dirs,
 };
-use jiff::Timestamp;
 use serde::Serialize;
 
 use source::SourceInventory;
 use stage::StagedPair;
 pub use state::ParityRecord;
-use target::{MarkerState, Targets};
+use target::{ImportLease, MarkerState, Targets};
 
 pub const CODE_MIGRATE_BUCKET_NOT_EMPTY: &str = "GRDR-MIGRATE-0001";
 pub const CODE_MIGRATE_INVALID_TARGET: &str = "GRDR-MIGRATE-0002";
@@ -138,7 +139,7 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     })?;
     let profile = target::parse_target_profile(to)?;
     target::required_targets(profile, opts)?;
-    let inventory = source::inspect_source(opts.from_data_dir, Timestamp::now().as_millisecond())?;
+    let inventory = source::inspect_source(opts.from_data_dir)?;
     let dirs = resolve_cluster_dirs(
         opts.target_data_dir.map(Path::to_path_buf),
         opts.target_object_store_dir.map(Path::to_path_buf),
@@ -219,7 +220,7 @@ fn write_targets(
     let fingerprint = plan.inventory.fingerprint.as_str();
     let source_dir = opts.from_data_dir.display().to_string();
     let lease = target::take_import_lease(t.leases.as_ref(), fingerprint)?;
-    if let Err(err) = admit(plan, opts, t, orgs) {
+    if let Err(err) = admit(plan, opts, t, orgs, &lease) {
         if lease.fresh {
             let _ = target::release_import_lease(t.leases.as_ref(), &lease);
         }
@@ -241,7 +242,12 @@ fn write_targets(
         fingerprint,
     )
     .map_err(incomplete)?;
-    let verification = match copy_everything(plan, orgs, Some(t), Some(&staged)) {
+    let copied = copy_everything(plan, orgs, Some(t), Some(&staged)).and_then(|v| {
+        t.leases
+            .raise_fence_floor(jobs::fence_floor(&plan.inventory)?)
+            .map(|()| v)
+    });
+    let verification = match copied {
         Ok(v) => v,
         Err(err) => {
             staged.discard();
@@ -276,15 +282,22 @@ fn write_targets(
     Ok(verification)
 }
 
-/// Refuses an organisation or bus partition the target already holds, unless it belongs to
-/// an earlier run of this very migration and `--resume` was passed.
+/// Refuses an organisation, operator realm or bus partition the target already holds, unless
+/// it belongs to an earlier run of this very migration and `--resume` was passed.
 fn admit(
     plan: &Plan,
     opts: &MigrateOptions<'_>,
     t: &Targets,
     orgs: &[SingleCtx],
+    lease: &ImportLease,
 ) -> Result<(), CodedError> {
+    target::refuse_running_cluster(t.leases.as_ref())?;
     let rel_path = plan.source(RELATIONAL_FILE)?;
+    // A cluster server cannot start while an import lease is held, so operator rows under a
+    // lease this run inherited were written by its own earlier attempt.
+    if !(opts.resume && !lease.fresh) {
+        copy::ensure_target_operator_empty(&t.relational, rel_path)?;
+    }
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
         target::admit_org(
@@ -315,6 +328,7 @@ fn copy_everything(
     for org in orgs {
         copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
     }
+    copy::copy_operator(&src_rel, dst_rel, rel_path, &mut ledger)?;
     let mut verification = ledger.records(dst_rel.is_some());
     let objects = staged.map(|s| s.objects.staging.as_path());
     let state = staged.map(|s| s.state.staging.as_path());
@@ -331,9 +345,17 @@ fn copy_everything(
                 verification.push(replay_bus(plan, path, targets)?);
                 continue;
             }
-            // The outbox was checked to hold no operator state, and host-bound secrets cannot
-            // be opened on another machine.
-            (Migration::Rows | Migration::Outbox | Migration::HostBound, _) => continue,
+            (Migration::Jobs, _) => {
+                let leases = targets.map(|t| t.leases.as_ref() as &dyn grdr_ports::JobPort);
+                verification.push(jobs::copy_jobs(path, leases)?);
+                continue;
+            }
+            // The outbox was checked to hold no operator state, host-bound secrets cannot be
+            // opened on another machine, and the lock file belongs to a running server.
+            (
+                Migration::Rows | Migration::Outbox | Migration::HostBound | Migration::Runtime,
+                _,
+            ) => continue,
         };
         verification.push(state::copy_entry(
             entry,
