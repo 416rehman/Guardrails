@@ -16,6 +16,7 @@ pub mod dialer;
 mod dialer_net;
 pub mod endpoint;
 pub mod enrolment_file;
+pub mod hook_spool;
 pub mod socket_units;
 pub use codes::{
     CODE_WIRE_CODEC, CODE_WIRE_CRYPTO, CODE_WIRE_EGRESS_BLOCKED, CODE_WIRE_EXPIRED_TIMESTAMP,

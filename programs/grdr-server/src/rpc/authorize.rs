@@ -8,19 +8,20 @@ use grdr_proto::common::{ConfirmClass, ErrorClass};
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, ConnectCode};
 
-use super::{CODE_PERMISSION_DENIED, OPERATOR_SVC};
+use super::{CODE_PERMISSION_DENIED, OPERATOR_PACKAGE_PREFIX};
 
 pub(super) fn authorize_descriptor(
     desc: &grdr_proto::common::MethodDescriptor,
     auth: &AuthContext,
 ) -> Result<(), ApiError> {
-    if desc.service == OPERATOR_SVC && auth.plane != AuthPlane::Operator {
+    let operator_service = desc.service.starts_with(OPERATOR_PACKAGE_PREFIX);
+    if operator_service && auth.plane != AuthPlane::Operator {
         return Err(permission_denied_err(
             "OperatorService requires the dedicated Operator Plane listener and realm (D-70).",
             "Send operator RPCs to --operator-bind with --operator-token.",
         ));
     }
-    if auth.plane == AuthPlane::Operator && desc.service != OPERATOR_SVC {
+    if auth.plane == AuthPlane::Operator && !operator_service {
         return Err(permission_denied_err(
             "Operator Plane cannot access tenant content or policy APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",

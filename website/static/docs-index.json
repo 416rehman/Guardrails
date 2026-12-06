@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "fa365cc6a3f986112a24973b4fee59a5500e3f94a7bc987479df323f34de7506",
-      "bytes": 46076
+      "sha256": "4f38fb34874a6208c8637d3016724c97676a1ffff70e42aa98c386479b0915dc",
+      "bytes": 46494
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
@@ -221,8 +221,8 @@
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "7aa99ec2b88bf5ba76e2b1a3535ed4eb215642ff38a2ba854c7a0e6816af906b",
-      "bytes": 5166
+      "sha256": "da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c",
+      "bytes": 5244
     }
   ]
 }

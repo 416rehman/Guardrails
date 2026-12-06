@@ -12,7 +12,7 @@ use grdr_schema::registry::REGISTERED_FIELDS;
 use grdr_strings::sanitize_untrusted_text;
 use serde_json::Value;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::ApiError;
 use crate::store::AppState;
 use crate::store::access_audit::{AccessChannel, AccessRead};
@@ -36,6 +36,7 @@ pub(crate) fn record_sensitive_read(
             organisation: &auth.tenant_id,
             principal: &auth.principal_id,
             channel,
+            operator: auth.plane == AuthPlane::Operator,
             method: format!("{}/{}", short_service(desc.service), desc.method),
             target: target(desc, request),
             rows: rows(response),

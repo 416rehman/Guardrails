@@ -82,7 +82,17 @@ pub fn expected_version(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {
 }
 
 pub fn check_if_match_tag(headers: &HeaderMap, current: &str) -> Result<(), ApiError> {
-    let Some(raw) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) else {
+    let Some(raw_val) = headers.get(header::IF_MATCH) else {
+        return Ok(());
+    };
+    let raw = raw_val
+        .to_str()
+        .map_err(|_| etag_mismatch("If-Match does not match the resource's current etag."))?;
+    check_if_match_raw(Some(raw), current)
+}
+
+pub fn check_if_match_raw(raw: Option<&str>, current: &str) -> Result<(), ApiError> {
+    let Some(raw) = raw else {
         return Ok(());
     };
     let matches = raw.split(',').map(str::trim).any(|candidate| {

@@ -200,6 +200,38 @@ impl EmbeddedStorage {
         self.relational.list_kv(&ctx, namespace)
     }
 
+    pub(crate) fn operator_kv_get(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        self.relational.get_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_put_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
+        self.relational
+            .put_operator_kv_if_unchanged(namespace, key, expected, value)
+    }
+
+    pub(crate) fn operator_kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        self.relational.delete_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_list(
+        &self,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        self.relational.list_operator_kv(namespace)
+    }
+
     pub(crate) fn jobs(&self) -> &(dyn JobPort + Send + Sync) {
         self.jobs.as_ref()
     }

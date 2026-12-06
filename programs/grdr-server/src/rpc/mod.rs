@@ -10,6 +10,7 @@ pub mod inventory;
 pub(crate) mod inventory_checkin;
 pub mod operations;
 pub mod operator;
+pub mod operator_audit;
 pub mod overview;
 pub mod policy;
 pub(crate) mod quota;
@@ -56,7 +57,8 @@ pub use contract::RpcContract;
 
 pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
-const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
+/// Every service in the operator proto package is served on the operator plane only (`D-70`).
+const OPERATOR_PACKAGE_PREFIX: &str = "grdr.operator.";
 pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
 
 pub struct PageParams<'a> {
@@ -300,7 +302,10 @@ impl Call {
     {
         let desc = self.desc;
         let mutation = desc.idempotency != IdempotencyLevel::NoSideEffects;
-        let writes = mutation.then_some(desc.collection).flatten();
+        let operator_plane = self.auth.plane == AuthPlane::Operator;
+        let writes = (mutation && !operator_plane)
+            .then_some(desc.collection)
+            .flatten();
         let _write_lock = match writes {
             Some(collection) => Some(
                 state
@@ -310,7 +315,7 @@ impl Call {
             ),
             None => None,
         };
-        if mutation {
+        if mutation && !operator_plane {
             contract::check_if_match(state, desc, &self.auth, &parts.headers)?;
         }
         let audited_request = (desc.audit == AuditClass::SensitiveRead)
@@ -391,9 +396,27 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
     spec: CollectionPageSpec,
 ) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
     let hwm = state.revisions.current(spec.collection);
-    let tenant = auth.tenant_id.as_str();
+    let digest_seed = format!(
+        "ps={}&pt={}&f={}&o={}",
+        params.page_size, params.page_token, params.filter, params.order_by
+    );
+    let collection = spec.collection;
+    let paged = page_collection_at(state, auth, hwm, items, params, spec)?;
+    let rev = revision_for_ctx(state, auth, collection, &digest_seed);
+    Ok((paged, rev))
+}
+
+/// Pages a collection whose revision the caller keeps itself, at high-water mark `hwm`.
+pub fn page_collection_at<T: KeysetItem + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    hwm: u64,
+    items: Vec<T>,
+    params: PageParams<'_>,
+    spec: CollectionPageSpec,
+) -> Result<PagedSlice<T>, ApiError> {
     let ctx = PageContext {
-        tenant,
+        tenant: auth.tenant_id.as_str(),
         principal: auth.principal_id.as_str(),
         method: spec.method,
         page_size: params.page_size,
@@ -404,20 +427,14 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         hwm,
         now: Timestamp::now(),
     };
-    let paged = paginate_keyset(
+    Ok(paginate_keyset(
         items,
         &ctx,
         &state.page_key,
         spec.allowed_filters,
         spec.allowed_sort,
         spec.default_order,
-    )?;
-    let digest_seed = format!(
-        "ps={}&pt={}&f={}&o={}",
-        params.page_size, params.page_token, params.filter, params.order_by
-    );
-    let rev = revision_for_ctx(state, auth, spec.collection, &digest_seed);
-    Ok((paged, rev))
+    )?)
 }
 
 pub fn revision_for_ctx(

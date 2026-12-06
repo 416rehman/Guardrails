@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! HTTPS transport for OpenBao Transit. Calls run on a small runtime owned by the transport
-//! (`kms_client_threads` workers), so the synchronous `KeyPort` can be called from any
-//! thread, concurrently, and a runtime that cannot start fails construction.
+//! HTTPS transport for OpenBao Transit. Calls run on the transport's own `ClientRuntime`.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Certificate, Client, Identity, Method, redirect};
 use serde_json::Value;
-use tokio::runtime::Runtime;
 use url::Url;
 use zeroize::Zeroizing;
 
 use grdr_crypto::{CryptoError, KeyFileScope, read_verified_key_bytes};
 use grdr_ports::KeyError;
 
+use crate::http_reply::{ReplyError, read_capped, require_https};
 use crate::openbao::{TransitMethod, TransitReply, TransitTransport};
+use crate::runtime::{ClientRuntime, call_deadline};
 
 const TOKEN_HEADER: &str = "x-vault-token";
 const NAMESPACE_HEADER: &str = "x-vault-namespace";
@@ -48,29 +46,22 @@ pub struct OpenBaoEndpoint {
 pub struct HttpTransit {
     endpoint: OpenBaoEndpoint,
     client: Client,
-    runtime: Option<Runtime>,
+    runtime: ClientRuntime,
 }
 
 impl HttpTransit {
     pub fn new(endpoint: OpenBaoEndpoint) -> Result<Self, KeyError> {
-        validate_address(&endpoint.address)?;
+        require_https(&endpoint.address, "OpenBao address")?;
         let client = build_client(&endpoint)?;
-        let threads = usize::try_from(endpoint.client_threads).unwrap_or(1).max(1);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(threads)
-            .thread_name("grdr-keys-openbao")
-            .enable_all()
-            .build()
-            .map_err(|e| {
-                KeyError::unavailable(
-                    format!("Cannot start the OpenBao client runtime: {e}"),
-                    "Check the server's thread limits.",
-                )
-            })?;
+        let runtime = ClientRuntime::new(
+            "grdr-keys-openbao",
+            endpoint.client_threads,
+            call_deadline(endpoint.connect_timeout_ms, endpoint.request_timeout_ms),
+        )?;
         Ok(Self {
             endpoint,
             client,
-            runtime: Some(runtime),
+            runtime,
         })
     }
 
@@ -115,28 +106,12 @@ impl TransitTransport for HttpTransit {
             TransitMethod::Post => Method::POST,
         };
         let headers = self.headers()?;
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| unavailable("client stopped"))?;
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let client = self.client.clone();
         let max_bytes = self.endpoint.max_response_bytes;
         let body = body.cloned();
-        runtime.spawn(async move {
-            let res = execute(&client, max_bytes, method, url, headers, body).await;
-            let _ = reply_tx.send(res);
-        });
-        reply_rx.recv().map_err(|_| unavailable("client stopped"))?
-    }
-}
-
-impl Drop for HttpTransit {
-    /// Shuts the runtime down without blocking, so dropping is safe on an async thread too.
-    fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
+        self.runtime
+            .run(async move { execute(&client, max_bytes, method, url, headers, body).await })
+            .map_err(|e| e.into_key_error("OpenBao"))?
     }
 }
 
@@ -157,20 +132,12 @@ async fn execute(
         .await
         .map_err(|e| unavailable(&format!("request failed: {e}")))?;
     let status = resp.status().as_u16();
-    let mut buf = Zeroizing::new(Vec::new());
-    while let Some(chunk) = resp
-        .chunk()
+    let buf = read_capped(&mut resp, max_bytes)
         .await
-        .map_err(|e| unavailable(&format!("reading reply failed: {e}")))?
-    {
-        let next_len = u64::try_from(buf.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
-        if next_len > max_bytes {
-            return Err(unavailable(
-                "reply exceeds server.keys.kms_max_response_bytes",
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
+        .map_err(|e| match e {
+            ReplyError::Read => unavailable("reading the reply failed"),
+            ReplyError::TooLarge => unavailable("reply exceeds server.keys.kms_max_response_bytes"),
+        })?;
     let body = if buf.is_empty() {
         Value::Null
     } else {
@@ -213,24 +180,6 @@ fn build_client(endpoint: &OpenBaoEndpoint) -> Result<Client, KeyError> {
             "Check the TLS settings.",
         )
     })
-}
-
-/// HTTPS is required; plain HTTP is accepted only on loopback (the OpenBao dev server).
-fn validate_address(address: &Url) -> Result<(), KeyError> {
-    let loopback = match address.host() {
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    };
-    match address.scheme() {
-        "https" => Ok(()),
-        "http" if loopback => Ok(()),
-        _ => Err(KeyError::invalid(
-            format!("OpenBao address {address} must use https."),
-            "Use an https:// address; plain http is allowed only on loopback.",
-        )),
-    }
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Zeroizing<Vec<u8>>, KeyError> {
@@ -313,9 +262,12 @@ mod tests {
             "http://localhost:8200",
         ];
         for raw in ok {
-            assert!(validate_address(&Url::parse(raw).unwrap()).is_ok(), "{raw}");
+            assert!(
+                require_https(&Url::parse(raw).unwrap(), "address").is_ok(),
+                "{raw}"
+            );
         }
         let bad = Url::parse("http://bao.example:8200").unwrap();
-        assert!(validate_address(&bad).is_err());
+        assert!(require_https(&bad, "address").is_err());
     }
 }

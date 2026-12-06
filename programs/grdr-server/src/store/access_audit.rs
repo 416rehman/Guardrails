@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::AppState;
-use super::kv::KvError;
+use super::kv::{DurableKv, KvError};
 
 const NAMESPACE: &str = "audit.access";
+const OPERATOR_NAMESPACE: &str = grdr_ports::operator_namespaces::OPERATOR_ACCESS_AUDIT;
 
 /// How the reader reached the data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +52,8 @@ pub(crate) struct AccessRead<'a> {
     pub organisation: &'a str,
     pub principal: &'a str,
     pub channel: AccessChannel,
+    /// Whether the reader is on the Operator Plane, whose trail never enters the tenant store.
+    pub operator: bool,
     pub method: String,
     pub target: String,
     pub rows: u64,
@@ -71,13 +74,17 @@ impl AppState {
             target: read.target,
             rows: read.rows,
         };
-        self.kv
-            .append(
-                NAMESPACE,
-                &format!("{}/{}", record.organisation, record.id),
-                &record,
-            )
-            .map_err(access_error)
+        let (kv, namespace): (&DurableKv, &str) = if read.operator {
+            (&self.operator_kv, OPERATOR_NAMESPACE)
+        } else {
+            (&self.kv, NAMESPACE)
+        };
+        kv.append(
+            namespace,
+            &format!("{}/{}", record.organisation, record.id),
+            &record,
+        )
+        .map_err(access_error)
     }
 
     /// The organisation's access records, newest first.
