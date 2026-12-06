@@ -94,6 +94,10 @@ fn declared_abi() -> Abi {
                 NotifyRename => "GRDR_MAC_ES_NOTIFY_RENAME",
                 NotifyUnlink => "GRDR_MAC_ES_NOTIFY_UNLINK",
                 NotifyBootstrapLookup => "GRDR_MAC_ES_NOTIFY_BOOTSTRAP_LOOKUP",
+                AuthSetMode => "GRDR_MAC_ES_AUTH_SETMODE",
+                AuthExchangeData => "GRDR_MAC_ES_AUTH_EXCHANGEDATA",
+                NotifyCsInvalidated => "GRDR_MAC_ES_NOTIFY_CS_INVALIDATED",
+                NotifyMmap => "GRDR_MAC_ES_NOTIFY_MMAP",
             }),
             abi_enum!(GrdrMacEsConcernCode: u8 {
                 Recorder => "GRDR_MAC_ES_CONCERN_RECORDER",

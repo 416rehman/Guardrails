@@ -56,12 +56,19 @@ max_frame_bytes = 1048576
 connect_timeout_ms = 500
 read_timeout_ms = 1500
 command_hold_max_ms = 1000
-# Requests the daemon queues for one helper before it refuses more as busy.
+# Decisions the daemon queues for one helper before it refuses more as busy.
 child_queue_max = 64
+# Policy bundles and engine commands the daemon queues for one helper on top of its decisions, so
+# queued decisions never crowd them out.
+child_required_queue_max = 64
 # A helper request in flight for this many read timeouts marks the helper unresponsive.
 child_hang_factor = 3
 # Flow-control frames the daemon skips while it waits for one helper reply.
 child_credit_skip_max = 16
+# Bounded backoff and retry cap before supervision restarts an engine that keeps missing bundles.
+bundle_resend_initial_backoff_ms = 1000
+bundle_resend_max_backoff_ms = 30000
+bundle_resend_max_attempts = 6
 
 [endpoint.enrolment]
 record_max_bytes = 65536

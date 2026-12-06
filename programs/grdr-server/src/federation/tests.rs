@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::federation::FederationState;
+use crate::federation::runtime::test_limits;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
@@ -137,7 +138,8 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     let issuer = boot
         .public_origin("0.0.0.0:8787".parse().expect("listener address"))
         .expect("configured public URL");
-    let fed = FederationState::try_new(state.clone(), issuer.clone(), None).expect("federation");
+    let fed =
+        FederationState::try_new(state.clone(), issuer.clone(), test_limits()).expect("federation");
     let app =
         routes::build_console_router_with_federation(state, None, test_security_config(), fed);
     let tok = Some("console-secret");
@@ -2247,7 +2249,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let fail_err = match FederationState::try_new(
         reloaded.clone(),
         FederationState::TEST_PUBLIC_URL.to_owned(),
-        None,
+        test_limits(),
     ) {
         Ok(_) => panic!("tampered snapshot must fail try_new"),
         Err(err) => err,
@@ -2286,7 +2288,7 @@ async fn embedded_ipv6_loopback_publishes_its_mcp_resource() {
         .expect("boot configuration")
         .public_origin("[::1]:8787".parse().expect("IPv6 loopback address"))
         .expect("public URL from loopback listener");
-    let fed = FederationState::try_new(state.clone(), issuer, None).expect("federation");
+    let fed = FederationState::try_new(state.clone(), issuer, test_limits()).expect("federation");
     let app =
         routes::build_console_router_with_federation(state, None, test_security_config(), fed);
     let (status, metadata) = send_json(
@@ -2402,7 +2404,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     let fed = FederationState::try_new(
         state.clone(),
         FederationState::TEST_PUBLIC_URL.to_owned(),
-        None,
+        test_limits(),
     )
     .expect("federation");
     let app = routes::build_console_router_with_federation(

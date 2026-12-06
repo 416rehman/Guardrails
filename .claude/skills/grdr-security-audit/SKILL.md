@@ -22,7 +22,7 @@ To keep PR throughput under 10 minutes per issue while maintaining strict advers
    - **D5. Privacy & Supply Chain (`P8`, `P16`, `D-51`, `D-62`):** Zero secret/raw-prompt leaks, `deny.toml` compliance, SHA-pinned CI actions, isolated egress.
    - **D6. Protocol Conformance (`P10`):** Protobuf/`buf`, Cedar, TUF/DSSE, OCSF/OSCAL, RFC 9421, WebAuthn.
    - **D7. Adversarial Test Coverage:** Rejection, tamper, malformed-input, and fault-injection tests present without relaxed assertions.
-   - **D8. Severity Floor (`blocker` / `major` ONLY):** Surface actionable `file:line` blockers/majors with exploit mechanics; never spin multi-round style/nitpick loops.
+   - **D8. Severity Floor (`blocker` / `major` ONLY) & Grouping:** Surface actionable `file:line` blockers/majors with exploit mechanics; sweep the diff in scope and group all similar bug/vulnerability instances into one finding with one shared fix; on follow-up PR rounds (`--scope`) focus strictly on newly modified code plus closure of prior findings, and stop incremental patching after 3 failed rounds to reconsider the design (`node .claude/hooks/review-check.mjs --reconsider`); never spin style/nitpick loops.
 4. **Action findings via fast-ship fix PRs & advance watermark:**
    - Put suspected pre-existing weaknesses into private draft advisories (D-62) and file neutral fast-ship fix issues for `blocker`/`major` findings.
    - Record wave completion with `node scripts/dev/batch-audit.mjs mark --sha <headSha> --wave <waveId>`.

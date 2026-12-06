@@ -2,15 +2,15 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // One Claude Code PreToolUse process for shell commands: parses the command once and runs
 // the branch and PR rules (docs-check), structure rules (structure-check), the screenshot
-// ban (screenshot-ban) and the unbounded wait-loop rule (wait-loop-check). Separate hook
-// processes each re-parsed the command and timed out together on a loaded machine. Each
-// check keeps its own failure mode: docs, structure and wait-loop fail open, the screenshot
-// ban fails closed.
+// ban (screenshot-ban), the unbounded wait-loop rule (wait-loop-check), and the 3-round
+// review gate (review-check). Each check keeps its own failure mode: docs, structure,
+// wait-loop and review-check fail open, the screenshot ban fails closed.
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveCommandPlan } from "./command-cwd.mjs";
 import { evaluateEngineeringPayload, evaluateHookCommand } from "./docs-check.mjs";
+import { evaluateReviewCommand } from "./review-check.mjs";
 import { checkCommandPlanScreenshots } from "./screenshot-ban.mjs";
 import { printableText } from "./security-audit-git.mjs";
 import { evaluateStructurePayload } from "./structure-check.mjs";
@@ -49,6 +49,7 @@ export function evaluateShellPayload(payload) {
     ...runCheck("structure-check", false, () => evaluateStructurePayload(payload, cwd), notes),
     ...runCheck("visual-audit", true, () => checkCommandPlanScreenshots(plan), notes),
     ...runCheck("wait-loop", false, () => evaluateWaitLoop(command), notes),
+    ...runCheck("review-check", false, () => evaluateReviewCommand(command, cwd, { commandPlan: plan }), notes),
   ];
   return { findings: [...new Set(findings)], notes };
 }

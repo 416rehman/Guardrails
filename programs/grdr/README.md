@@ -32,6 +32,7 @@ More commands (run each with `--help`):
 | `comply` | Evidence, exports, notices and deadlines for audits |
 | `airgap build` and `airgap verify` | Package and verify content for offline sites |
 | `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
+| `uninstall [--keep-data]`, `uninstall --authorisation <file>` | Put every agent setting back, remove the services, accounts and data, then remove the package |
 | `server preflight` and `server migrate` | Check that PostgreSQL, NATS JetStream and S3 storage are ready (add `--check-object-store-data` to exercise the bucket); move a stopped embedded install into the cluster its `--config` describes, with verified counts and digests and `--resume` after a failure |
 
 `grdr join <server>` reads the enrolment key from exactly one place: the `enrol.toml` the console or `grdr server init` produced (`--enrol-file`), a key file (`--key-file`, or `--key-file -` to read standard input) or `GRDR_ENROL_KEY`. The key is never a command-line argument. The command checks the server's TLS, fetches the terms the server signed and verifies them against a fleet key pinned before it asked: the key in the signed `enrol.toml`, or, without one, the key the server presents when you pin its certificate with `--server-fingerprint sha256:<hex>` (or confirm the key's fingerprint at the terminal). It then shows the organisation, what is recorded, who reads it and which rules are locked, and asks before it joins; `--yes` skips the question for deployment tools. The Guardrails service writes the enrolment record and waits for the first verified check-in. `join` reports `joined`, or `waiting_for_approval` when the organisation approves new machines first, and exits nonzero if the server refuses the key or does not answer in time. A loopback or private server needs an enrolment file that carries its TLS root, or `--server-fingerprint`. A completed join deletes an enrolment file that carried the key.
@@ -53,6 +54,18 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
 - `check`, `status`, `run` and `mcp-proxy` talk to the local service over its peer-verified local socket or named pipe, never HTTP. `--endpoint` (or `GRDR_LOCAL_ENDPOINT` for `status`, `GRDR_DECIDE_ENDPOINT` for the rest) names another local socket or pipe; an `http://` or `https://` address is refused with exit code 2, and the Protected profile refuses any override. When nothing answers, `check` uses the built-in Essentials rules and prints `offline-essentials` as the source; `status` exits 5.
 - Exit codes follow `contracts/interface/cli.toml`: `check` exits 0 for Allow, 1 for any other verdict, 2 for invalid usage, 4 when refused, and 5 when the Protected service is unreachable.
 - `hook install` previews by default and only changes files with `--apply`.
+
+## Removing Guardrails
+
+`grdr uninstall` is the one way out, on every system. It restores every agent settings file Guardrails changed to its earlier bytes (or deletes a file Guardrails created), stops and removes the services, deletes the accounts, state and this device's key, and then removes the package through the system installer. It restores the settings of everyone on the machine when it runs elevated.
+
+- `--keep-data` keeps the device's state and identity, so a reinstall finds the same device.
+- On a machine that is enrolled and Protected, removal needs an uninstall authorisation your console signed for this device: `grdr uninstall --authorisation uninstall.json`. Without it the command stops with `GRDR-UNINSTALL-0001`, exit code 4, and changes nothing. The same applies to `apt remove`, `dnf remove` and `msiexec /x`, which run the same routine (`msiexec /x ... GRDR_UNINSTALL_AUTHORISATION=<file>`, or the `GRDR_UNINSTALL_AUTHORISATION` environment variable for the Linux package managers).
+- If an agent file cannot be restored, nothing else is removed (`GRDR-UNINSTALL-0003`).
+- macOS: `sudo "/Library/Application Support/grdr/uninstall.sh"` runs the same command.
+- What it removes besides settings and data is listed in `deploy/packaging/uninstall.toml`.
+
+An authorisation is a JSON document with `version`, `deployment_id`, `device_key_id`, `issued_at`, `not_after`, `key_id` and `signature_b64`. The signature is Ed25519 over those fields as compact JSON in that order, under the domain `grdr.uninstall.authorisation.v1`, made by a deployment key pinned for `grant`.
 
 ## Related
 

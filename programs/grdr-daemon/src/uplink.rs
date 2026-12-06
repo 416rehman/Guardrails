@@ -116,6 +116,7 @@ pub(crate) fn apply_checkin_reply_coded(
     signature_b64: &str,
     response_cert_b64: &str,
 ) -> Result<(), CheckinRejected> {
+    let order = state.bundle_order();
     let now = now_wall_checked().map_err(CheckinRejected::local)?;
     let outcome = {
         let mut guard = state
@@ -162,9 +163,8 @@ pub(crate) fn apply_checkin_reply_coded(
     };
     outcome?;
     store_published_server_pins(state);
-    crate::engine_snapshot::sync_engine_trust_keys(state).map_err(CheckinRejected::local)?;
     state
-        .push_bundle_to_engine_slot()
+        .push_checkin_bundle_in_order(&order)
         .map_err(CheckinRejected::local)
 }
 
@@ -1205,6 +1205,47 @@ mod tests {
             matches!(&guard.uplink, UplinkState::Degraded { reason } if reason.starts_with("GRDR-UPLINK-0006"))
         );
         drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_checkin_reply_reads_the_clock_after_waiting_for_bundle_order() {
+        let (state, base) = private_state("clock-order");
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (bytes, sig) = {
+            let guard = state.inner.lock().expect("lock");
+            let resp = reply_for(&guard, now);
+            let bytes = reply_json(&resp);
+            let sig = chain.sign(&bytes);
+            (bytes, sig)
+        };
+
+        let order = state.bundle_order();
+        let worker = {
+            let state = state.clone();
+            let cert = chain.cert_b64.clone();
+            std::thread::spawn(move || {
+                apply_checkin_reply(&state, "https://fleet.example.test", &bytes, &sig, &cert)
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let released_at = now_wall_checked().expect("clock");
+        drop(order);
+
+        assert!(worker.join().expect("worker").is_err());
+        let refused_at = state
+            .inner
+            .lock()
+            .expect("lock")
+            .last_refusal
+            .as_ref()
+            .expect("refusal recorded")
+            .refused_at;
+        assert!(
+            refused_at >= released_at,
+            "refused_at {refused_at} must be read after bundle_order released at {released_at}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

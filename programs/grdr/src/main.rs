@@ -42,6 +42,11 @@ mod status;
 mod support_bundle;
 mod support_redact;
 mod tar_archive;
+mod uninstall;
+mod uninstall_auth;
+mod uninstall_host;
+mod uninstall_plan;
+mod uninstall_restore;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -305,6 +310,8 @@ pub(crate) enum Command {
     Join(enrol::JoinCliArgs),
     /// Return an enrolled endpoint to standalone mode while preserving local history.
     Leave(enrol::LeaveCliArgs),
+    /// Restore agent settings, remove services, accounts and data, then remove the package.
+    Uninstall(uninstall::UninstallCliArgs),
     /// Upgrade User mode to Protected mode from a verified signed bundle or update source.
     Protect(enrol::ProtectCliArgs),
     /// Server storage preflight checks and profile migrations.

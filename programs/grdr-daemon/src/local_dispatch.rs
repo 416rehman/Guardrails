@@ -531,6 +531,22 @@ pub(crate) fn local_err(req: &LocalRequestFrame, code: &str, msg: &str) -> Local
     }
 }
 
+fn leading_daemon_code(err: &str) -> Option<&str> {
+    let (prefix, _) = err.trim_start().split_once(':')?;
+    let code = prefix.trim();
+    let suffix = code.strip_prefix("GRDR-DAEM-")?;
+    (suffix.len() == 4 && suffix.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+}
+
+pub(crate) fn local_err_for_message(
+    req: &LocalRequestFrame,
+    default_code: &str,
+    err: &str,
+) -> LocalResponseFrame {
+    let code = leading_daemon_code(err).unwrap_or(default_code);
+    local_err(req, code, &scrub_p8_text(err))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1593,5 +1609,32 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&hw_dir);
         let _ = std::fs::remove_dir_all(&sw_dir);
+    }
+
+    #[test]
+    fn local_err_for_message_preserves_daemon_codes_and_falls_back() {
+        let req = LocalRequestFrame {
+            request_id: "err-map".into(),
+            ..LocalRequestFrame::default()
+        };
+        let pending = local_err_for_message(
+            &req,
+            "GRDR-DAEM-0004",
+            "GRDR-DAEM-0017: change saved, not yet confirmed by the engine: GRDR-DAEM-0013: busy",
+        );
+        assert_eq!(pending.error_code, "GRDR-DAEM-0017");
+
+        let policy = local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-DAEM-0004: unknown rule");
+        assert_eq!(policy.error_code, "GRDR-DAEM-0004");
+
+        let floor = local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-DAEM-0006: floor failed");
+        assert_eq!(floor.error_code, "GRDR-DAEM-0006");
+
+        let fallback = local_err_for_message(&req, "GRDR-DAEM-0004", "Approval request not found.");
+        assert_eq!(fallback.error_code, "GRDR-DAEM-0004");
+
+        let non_daemon =
+            local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-WIRE-0006: untrusted key");
+        assert_eq!(non_daemon.error_code, "GRDR-DAEM-0002");
     }
 }
