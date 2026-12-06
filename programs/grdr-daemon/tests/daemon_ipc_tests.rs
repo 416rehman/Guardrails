@@ -301,6 +301,8 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
         receipts: vec![],
         pending_attempts: vec![],
         pending_receipts: vec![],
+        session_owners: Vec::new(),
+        receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id: None,
     })?;
@@ -902,6 +904,8 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
+        session_owners: Vec::new(),
+        receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id: None,
     };
@@ -1766,6 +1770,7 @@ fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {
         &PipeSecurityProfile::ProtectedService {
             service_sid: "S-1-5-18".to_string(),
             mandatory_label: PipeMandatoryLabel::Medium,
+            app_container_clients: grdr_os_service::pipe_dacl::AppContainerClients::Refused,
         },
         &[
             NamedPipeAccessRight::FileReadData,

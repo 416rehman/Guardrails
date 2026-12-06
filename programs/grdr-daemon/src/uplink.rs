@@ -134,13 +134,14 @@ pub fn apply_checkin_reply(
 /// Keeps the server certificate pins of the reply for the next uplink start, which follows the
 /// change on the next supervision tick.
 fn store_published_server_pins(state: &DaemonState) {
-    let (state_dir, basis, published) = {
+    let (state_dir, dir_trust, basis, published) = {
         let Ok(mut guard) = state.inner.lock() else {
             return;
         };
         let published = guard.server_pins.published.take();
         (
             guard.state_dir.clone(),
+            guard.dir_trust,
             guard.server_pins.basis.clone(),
             published,
         )
@@ -148,7 +149,8 @@ fn store_published_server_pins(state: &DaemonState) {
     let (Some(basis), Some(pins)) = (basis, published) else {
         return;
     };
-    if let Err(err) = crate::server_pins::store_published_pins(&state_dir, &basis, &pins) {
+    if let Err(err) = crate::server_pins::store_published_pins(&state_dir, dir_trust, &basis, &pins)
+    {
         tracing::warn!(error = %err, "could not keep the server certificate pins of the reply");
     }
 }

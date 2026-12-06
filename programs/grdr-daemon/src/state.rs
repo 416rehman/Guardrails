@@ -23,10 +23,10 @@ use jiff::Timestamp;
 
 use crate::brand::platform_hostname;
 use crate::catalogue_guard::discover_installed_agents;
-use crate::dir_guard::{derive_device_id, ensure_dir_secure, key_scope_for_profile};
+use crate::dir_guard::{DirTrust, derive_device_id, ensure_dir_secure, key_scope_for_profile};
 use crate::floor_compiler::CompiledFloorCache;
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
-use crate::receipt_audit::{build_bundle_frame, now_wall_checked, persist_snapshot};
+use crate::receipt_audit::{now_wall_checked, persist_snapshot};
 use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
 pub use crate::types::{
@@ -108,8 +108,11 @@ impl DaemonState {
         state_dir: PathBuf,
         profile: InstallProfile,
     ) -> Result<Self, String> {
-        let ks = key_scope_for_profile(profile);
-        Self::initialize_with_keystore(data_dir, state_dir, profile, ks, None)
+        let (ks, dirs) = (
+            key_scope_for_profile(profile),
+            DirTrust::for_profile(profile),
+        );
+        Self::initialize_with_keystore(data_dir, state_dir, profile, ks, dirs, None)
     }
 
     pub fn initialize_with_keystore(
@@ -117,12 +120,13 @@ impl DaemonState {
         state_dir: PathBuf,
         profile: InstallProfile,
         key_scope: KeyFileScope,
+        dir_trust: DirTrust,
         primary_store: Option<Box<dyn DeviceKeyStore>>,
     ) -> Result<Self, String> {
-        ensure_dir_secure(&data_dir, false)?;
-        ensure_dir_secure(&state_dir, true)?;
+        ensure_dir_secure(&data_dir, false, dir_trust)?;
+        ensure_dir_secure(&state_dir, true, dir_trust)?;
         let engine_state_dir = crate::engine_snapshot::engine_state_dir(&state_dir);
-        ensure_dir_secure(&engine_state_dir, false)?;
+        ensure_dir_secure(&engine_state_dir, false, dir_trust)?;
 
         let signing_key =
             load_or_create_keypair_with_scope(&data_dir.join(DAEMON_SIGNING_KEY_FILE), key_scope)
@@ -166,6 +170,8 @@ impl DaemonState {
             .as_ref()
             .map(|s| s.operator_pins.clone())
             .unwrap_or_default();
+        let (session_owners, receipt_owners) =
+            crate::session_owners::restore_owners(snap.as_ref())?;
         let (approvals, approval_streaks) = snap
             .as_ref()
             .map(|s| (s.approvals.clone(), s.approval_streaks.clone()))
@@ -278,6 +284,7 @@ impl DaemonState {
             device_id,
             hostname,
             install_profile: profile,
+            dir_trust,
             uplink: UplinkState::LocalOnly,
             fleet: FleetEnrollment::Unenrolled,
             lifecycle,
@@ -316,7 +323,8 @@ impl DaemonState {
             epoch,
             receipts_total: u64::try_from(recent_receipts.len()).unwrap_or(0),
             recent_receipts,
-            receipt_owners: Vec::new(),
+            receipt_owners,
+            session_owners,
             last_recorder_head_seq,
             persistence_errors: 0,
             sensors: Vec::new(),
@@ -364,43 +372,6 @@ impl DaemonState {
         self.inner
             .lock()
             .map_or_else(|_| String::new(), |g| g.device_id.clone())
-    }
-
-    pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
-        let _in_order = self
-            .bundle_push
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(child) = crate::child_loop::live_link(&self.engine) else {
-            return Ok(());
-        };
-        let (bundle, data_dir, state_dir, signing_key, device_id, epoch, in_recovery) = {
-            let data = self
-                .inner
-                .lock()
-                .map_err(|_| "daemon state lock poisoned".to_string())?;
-            (
-                build_bundle_frame(&data)?,
-                data.data_dir.clone(),
-                data.state_dir.clone(),
-                data.signing_key.clone(),
-                data.device_id.clone(),
-                data.epoch,
-                data.lifecycle.is_recovery(),
-            )
-        };
-        child.send_bundle(bundle).map_err(|e| e.to_string())?;
-        if in_recovery {
-            return Ok(());
-        }
-        crate::engine_snapshot::export_and_persist_child_snapshot(
-            &child,
-            &data_dir,
-            &state_dir,
-            &signing_key,
-            &device_id,
-            epoch,
-        )
     }
 
     pub fn prepare_engine_bundle_from_data(&self, guard: &mut DaemonData) -> Result<(), String> {
@@ -515,7 +486,14 @@ mod tests {
             state_dir: PathBuf,
             profile: InstallProfile,
         ) -> Result<Self, String> {
-            Self::initialize_with_keystore(data_dir, state_dir, profile, KeyFileScope::User, None)
+            Self::initialize_with_keystore(
+                data_dir,
+                state_dir,
+                profile,
+                KeyFileScope::User,
+                DirTrust::UserOwned,
+                None,
+            )
         }
     }
 
@@ -562,14 +540,30 @@ mod tests {
         {
             let err = DaemonState::initialize(data_dir, state_dir, InstallProfile::Protected)
                 .err()
-                .expect("Protected initialize must refuse User-owned signing key");
-            assert!(err.contains("load daemon keypair"), "unexpected err: {err}");
+                .expect("Protected initialize must refuse User-owned directories and keys");
+            assert!(
+                err.contains("verify private dir") || err.contains("load daemon keypair"),
+                "unexpected err: {err}"
+            );
         }
         #[cfg(not(windows))]
         {
-            let state =
-                DaemonState::initialize(data_dir, state_dir, InstallProfile::Protected).unwrap();
-            assert!(state.device_key_report().is_some());
+            let as_root =
+                grdr_peer_os::unix_peer::current_effective_ids().is_some_and(|ids| ids.0 == 0);
+            let result = DaemonState::initialize(data_dir, state_dir, InstallProfile::Protected);
+            if as_root {
+                assert!(
+                    result
+                        .expect("root-owned dirs")
+                        .device_key_report()
+                        .is_some()
+                );
+            } else {
+                let err = result
+                    .err()
+                    .expect("Protected refuses user-owned directories");
+                assert!(err.contains("verify private dir"), "unexpected err: {err}");
+            }
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -689,6 +683,7 @@ mod tests {
             &CallerPrincipal {
                 uid: None,
                 windows_sid: None,
+                containment: crate::types::Containment::Standard,
             },
         );
         assert!(!mode_resp.ok);

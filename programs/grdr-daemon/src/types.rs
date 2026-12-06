@@ -13,9 +13,9 @@ use grdr_model::{
     PolicyPack, TrustedKeyInfo,
 };
 use grdr_os_service::ladder::LadderRung;
-use grdr_store_local::LocalStore;
 use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::SegmentedSpool;
+use grdr_store_local::{LocalStore, StoredContainment, StoredPrincipal};
 use grdr_wire::floor_bin::FloorRuleRecord;
 use grdr_wire::peer_auth::VerifiedPeer;
 
@@ -57,10 +57,22 @@ pub enum UplinkState {
     Degraded { reason: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The local account behind a connection. It has no `PartialEq` on purpose: every check names
+/// what it compares, [`CallerPrincipal::same_account`] or [`CallerPrincipal::may_use_grants_of`].
+#[derive(Debug, Clone)]
 pub struct CallerPrincipal {
     pub uid: Option<u32>,
     pub windows_sid: Option<String>,
+    pub containment: Containment,
+}
+
+/// Whether the caller runs contained (an AppContainer or Low integrity), which only a Protected
+/// `Decide` pipe admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Containment {
+    #[default]
+    Standard,
+    Contained,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +82,7 @@ pub enum LocalAccess {
     Privileged,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
     pub local_access: LocalAccess,
@@ -92,6 +104,8 @@ pub struct DaemonData {
     pub device_id: String,
     pub hostname: String,
     pub install_profile: InstallProfile,
+    /// Who must own the daemon's private directories, fixed by the install profile.
+    pub(crate) dir_trust: crate::dir_guard::DirTrust,
     pub uplink: UplinkState,
     pub fleet: FleetEnrollment,
     pub lifecycle: DaemonLifecycle,
@@ -134,6 +148,7 @@ pub struct DaemonData {
     pub receipts_total: u64,
     pub recent_receipts: Vec<DecisionReceipt>,
     pub(crate) receipt_owners: Vec<ReceiptOwner>,
+    pub(crate) session_owners: crate::session_owners::SessionOwners,
     pub last_recorder_head_seq: u64,
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,
@@ -188,7 +203,66 @@ impl DaemonLifecycle {
 impl CallerPrincipal {
     #[must_use]
     pub fn from_peer(peer: &VerifiedPeer) -> Self {
-        crate::dir_guard::caller_principal_from_peer(peer)
+        let contained = peer
+            .integrity_rid()
+            .is_some_and(|rid| rid < crate::peer_transport::MIN_STANDARD_INTEGRITY_RID);
+        Self {
+            uid: peer.uid(),
+            windows_sid: peer.windows_sid().map(ToOwned::to_owned),
+            containment: if contained {
+                Containment::Contained
+            } else {
+                Containment::Standard
+            },
+        }
+    }
+
+    /// Whether the OS named an account for this caller; an unnamed caller owns nothing.
+    #[must_use]
+    pub fn identified(&self) -> bool {
+        self.uid.is_some() || self.windows_sid.is_some()
+    }
+
+    /// The same OS account, in any login session and at any integrity level.
+    #[must_use]
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.is_account(other.uid, other.windows_sid.as_deref())
+    }
+
+    #[must_use]
+    pub fn is_account(&self, uid: Option<u32>, windows_sid: Option<&str>) -> bool {
+        self.identified() && self.uid == uid && self.windows_sid.as_deref() == windows_sid
+    }
+
+    /// Whether this caller may spend a Grant held by `owner`: the same account, and a contained
+    /// caller only when the owner was contained too.
+    #[must_use]
+    pub fn may_use_grants_of(&self, owner: &Self) -> bool {
+        self.same_account(owner)
+            && (self.containment == Containment::Standard
+                || owner.containment == Containment::Contained)
+    }
+
+    pub(crate) fn to_stored(&self) -> StoredPrincipal {
+        StoredPrincipal {
+            uid: self.uid,
+            windows_sid: self.windows_sid.clone(),
+            containment: match self.containment {
+                Containment::Standard => StoredContainment::Standard,
+                Containment::Contained => StoredContainment::Contained,
+            },
+        }
+    }
+
+    pub(crate) fn from_stored(stored: StoredPrincipal) -> Self {
+        Self {
+            uid: stored.uid,
+            windows_sid: stored.windows_sid,
+            containment: match stored.containment {
+                StoredContainment::Standard => Containment::Standard,
+                StoredContainment::Contained => Containment::Contained,
+            },
+        }
     }
 }
 

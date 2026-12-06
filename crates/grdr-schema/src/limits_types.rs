@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_keys::ServerKeysLimits;
+pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_tls::ServerTlsLimits;
@@ -69,6 +70,8 @@ pub struct EndpointLimits {
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
+    pub local_identity: EndpointLocalIdentityLimits,
+    pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
 }
@@ -401,6 +404,7 @@ pub struct ServerRestLimits {
     pub edit_anyway_ttl_secs: u64,
     pub step_up_challenge_secs: u64,
     pub console_launch_secs: u64,
+    pub shutdown_drain_ms: u64,
     pub console_session_secs: u64,
     pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
@@ -456,6 +460,8 @@ pub struct ServerRelationalLimits {
     pub schema_health_interval_ms: u64,
     pub migration_copy_chunk_bytes: usize,
     pub migration_bus_batch: usize,
+    pub writer_lease_ttl_ms: u64,
+    pub writer_lease_renew_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

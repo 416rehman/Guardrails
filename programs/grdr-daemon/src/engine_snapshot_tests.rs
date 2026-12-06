@@ -19,8 +19,8 @@ impl Dirs {
         ));
         let data = root.join("data");
         let state = root.join("state");
-        ensure_dir_secure(&data, false).unwrap();
-        ensure_dir_secure(&state, true).unwrap();
+        ensure_dir_secure(&data, false, crate::dir_guard::DirTrust::UserOwned).unwrap();
+        ensure_dir_secure(&state, true, crate::dir_guard::DirTrust::UserOwned).unwrap();
         Self { root, data, state }
     }
 
@@ -33,8 +33,16 @@ impl Dirs {
     }
 
     fn persist(&self, key: &SigningKeypair, epoch: u64, body: &[u8]) {
-        persist_encrypted_engine_snapshot(&self.data, &self.state, key, DEVICE_ID, epoch, body)
-            .unwrap();
+        persist_encrypted_engine_snapshot(
+            &self.data,
+            &self.state,
+            key,
+            DEVICE_ID,
+            epoch,
+            crate::dir_guard::DirTrust::UserOwned,
+            body,
+        )
+        .unwrap();
     }
 
     fn load(&self, key: &SigningKeypair) -> Result<Option<serde_json::Value>, String> {

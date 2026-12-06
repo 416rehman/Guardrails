@@ -6,6 +6,7 @@ pub mod checkpoint;
 pub mod crc32c;
 pub mod daemon_codecs;
 pub mod fs_hardening;
+mod principal_records;
 pub mod recorder;
 mod recorder_retention;
 pub mod snapshot_seal;
@@ -32,6 +33,9 @@ use serde::{Deserialize, Serialize};
 use crate::fs_hardening::{
     atomic_write_private, ensure_private_dir_all, open_nofollow_append_create,
     read_bounded_nofollow, redact_path_label,
+};
+pub use crate::principal_records::{
+    StoredContainment, StoredPrincipal, StoredReceiptOwner, StoredSessionOwner,
 };
 pub use crate::snapshot_seal::{
     CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, CODE_STORE_SEAL_INVALID, PersistedSnapshotState,
@@ -103,6 +107,12 @@ pub struct PersistedDaemonSnapshot {
     /// Server time of the newest accepted check-in reply, kept so a restart cannot replay older ones.
     #[serde(default)]
     pub last_checkin_server_s: Option<i64>,
+    /// The local principal each agent session belongs to.
+    #[serde(default)]
+    pub session_owners: Vec<StoredSessionOwner>,
+    /// The local principal each recent Receipt belongs to.
+    #[serde(default)]
+    pub receipt_owners: Vec<StoredReceiptOwner>,
     /// Id of the last `grdr-daemon --reset-state` request carried out, so it cannot be replayed.
     #[serde(default)]
     pub last_state_reset_id: Option<String>,
@@ -402,6 +412,8 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
             receipts: s.receipts.clone(),
             pending_attempts: s.pending_attempts.clone(),
             pending_receipts: s.pending_receipts.clone(),
+            session_owners: Vec::new(),
+            receipt_owners: Vec::new(),
             last_checkin_server_s: None,
             last_state_reset_id: None,
         }
@@ -508,6 +520,8 @@ mod tests {
             receipts: vec![receipt.clone()],
             pending_attempts: vec![],
             pending_receipts: vec![receipt.clone()],
+            session_owners: Vec::new(),
+            receipt_owners: Vec::new(),
             last_checkin_server_s: Some(1_760_000_000),
             last_state_reset_id: None,
         };
@@ -554,6 +568,8 @@ mod tests {
             receipts: vec![],
             pending_attempts: vec![],
             pending_receipts: vec![],
+            session_owners: Vec::new(),
+            receipt_owners: Vec::new(),
             last_checkin_server_s: None,
             last_state_reset_id: None,
         }

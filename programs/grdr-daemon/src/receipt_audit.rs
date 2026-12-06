@@ -26,12 +26,13 @@ use jiff::Timestamp;
 
 use crate::approval_ops::approval_action_digest;
 use crate::decision_outcome::EngineOutcome;
-use crate::dir_guard::{scrub_p8_text, session_recorder_key};
+use crate::dir_guard::session_recorder_key;
+use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData};
 
 const MAX_ENGINE_AUTHORED_RECORDS: usize = 16;
 const MAX_ENGINE_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
-const MAX_RECENT_RECEIPTS: usize = 128;
+pub(crate) const MAX_RECENT_RECEIPTS: usize = 128;
 
 pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
     if let Some(reason) = guard.lifecycle.recovery_reason_string() {
@@ -75,6 +76,14 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
         last_checkin_server_s: guard.last_checkin_server_s,
+        session_owners: guard.session_owners.to_stored(
+            &crate::session_owners::fleet_granted_sessions(
+                &guard.grants,
+                &guard.local_grant_owners,
+                now_wall_checked()?,
+            ),
+        ),
+        receipt_owners: crate::session_owners::receipt_owners_to_stored(&guard.receipt_owners),
         last_state_reset_id: guard.last_state_reset_id.clone(),
     };
     guard
@@ -340,8 +349,10 @@ pub(crate) fn record_decision_audit_with_id(
                 ));
             }
         };
-        let payload = if lane == SpoolLane::Evidence || rec.record_type == "detection_finding" {
-            crate::dir_guard::scrub_p8_json_bytes(&rec.payload)
+        let payload = if lane == SpoolLane::Spine {
+            crate::p8_scrub::scrub_p8_spine_json_bytes(&rec.payload)
+        } else if lane == SpoolLane::Evidence || rec.record_type == "detection_finding" {
+            crate::p8_scrub::scrub_p8_json_bytes(&rec.payload)
         } else {
             rec.payload.clone()
         };
@@ -367,11 +378,7 @@ pub(crate) fn record_decision_audit_with_id(
         .map_err(|e| format!("append receipt WAL: {e}"))?;
     for rec in auxiliary_records {
         crate::engine_snapshot::persist_auxiliary_authored_record(
-            &guard.data_dir,
-            &guard.state_dir,
-            &guard.signing_key,
-            &guard.device_id,
-            guard.epoch,
+            guard,
             allow_snapshot_writes,
             rec,
         )?;
@@ -671,6 +678,36 @@ mod tests {
         assert_eq!(rejected.verdict, WireVerdict::Block);
         assert!(rejected.consumed_grant_ids.is_empty());
 
+        let owner = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: Some("S-1-5-21-7-8-9-1000".to_owned()),
+            containment: crate::types::Containment::Standard,
+        };
+        crate::session_owners::claim_session(&mut guard, "sess-authorized", &owner, now);
+        let other_user = CallerPrincipal {
+            uid: Some(1001),
+            windows_sid: Some("S-1-5-21-7-8-9-1001".to_owned()),
+            containment: crate::types::Containment::Standard,
+        };
+        crate::session_owners::claim_session(&mut guard, "sess-authorized", &other_user, now);
+        let contained_owner = CallerPrincipal {
+            containment: crate::types::Containment::Contained,
+            ..owner.clone()
+        };
+        for intruder in [None, Some(&other_user), Some(&contained_owner)] {
+            let refused = resolve_outcome(
+                &mut guard,
+                &authorized_req,
+                None,
+                Ok(result.clone()),
+                now,
+                DecisionOrigin::Interactive,
+                intruder,
+            );
+            assert_eq!(refused.verdict, WireVerdict::Block, "{intruder:?}");
+            assert!(refused.consumed_grant_ids.is_empty());
+        }
+
         let ok_out = resolve_outcome(
             &mut guard,
             &authorized_req,
@@ -678,7 +715,7 @@ mod tests {
             Ok(result),
             now,
             DecisionOrigin::Interactive,
-            None,
+            Some(&owner),
         );
         assert_eq!(ok_out.verdict, WireVerdict::Allow);
         assert_eq!(ok_out.consumed_grant_ids, ["gr-valid-ssh-read"]);
@@ -798,6 +835,8 @@ mod tests {
         };
         {
             let mut guard = state.inner.lock().expect("lock for consume");
+            let owner = default_principal();
+            crate::session_owners::claim_session(&mut guard, "sess-restart", &owner, now);
             let outcome = resolve_outcome(
                 &mut guard,
                 &read_req,
@@ -820,7 +859,7 @@ mod tests {
                 }),
                 now,
                 DecisionOrigin::Interactive,
-                None,
+                Some(&owner),
             );
             assert_eq!(outcome.verdict, WireVerdict::Allow);
             assert_eq!(outcome.consumed_grant_ids, ["gr-once-restart"]);
@@ -914,21 +953,13 @@ mod tests {
         {
             let guard = normal.inner.lock().expect("lock normal");
             crate::engine_snapshot::persist_auxiliary_authored_record(
-                &guard.data_dir,
-                &guard.state_dir,
-                &guard.signing_key,
-                &guard.device_id,
-                guard.epoch,
+                &guard,
                 true,
                 &engine_snap_rec,
             )
             .expect("seed engine.snapshot");
             crate::engine_snapshot::persist_auxiliary_authored_record(
-                &guard.data_dir,
-                &guard.state_dir,
-                &guard.signing_key,
-                &guard.device_id,
-                guard.epoch,
+                &guard,
                 true,
                 &compiled_down_rec,
             )

@@ -15,8 +15,9 @@ use grdr_store_local::{
 };
 
 use crate::brand::platform_hostname;
-use crate::dir_guard::{derive_device_id, scrub_p8_text};
+use crate::dir_guard::derive_device_id;
 use crate::engine_snapshot::ENGINE_SNAPSHOT_HWM_FILE;
+use crate::p8_scrub::scrub_p8_text;
 
 pub(crate) const CODE_DAEM_SAFE_RECOVERY: &str = "GRDR-DAEM-0012";
 
@@ -218,6 +219,8 @@ fn first_start_snapshot(
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
+        session_owners: Vec::new(),
+        receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id,
     }

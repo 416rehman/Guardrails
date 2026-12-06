@@ -22,7 +22,7 @@ use crate::schema::configure_and_init_jobs;
 
 #[derive(Debug)]
 pub struct SqliteJobJournal {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
 }
 
 impl SqliteJobJournal {

@@ -13,6 +13,14 @@ const MAX_PIPE_LEAF_LEN: usize = 240;
 const WINDOWS_SID_MAX_AUTHORITY: u64 = 0x0000_FFFF_FFFF_FFFF;
 const WINDOWS_SID_MAX_SUBAUTHORITIES: usize = 15;
 const BROAD_SIDS: &[&str] = &["S-1-1-0", "S-1-5-7", "S-1-5-11", "S-1-5-32-545"];
+/// `FILE_GENERIC_READ | FILE_GENERIC_WRITE`, which includes `FILE_CREATE_PIPE_INSTANCE`: what the
+/// server needs to create further instances, and nothing that rewrites the DACL or owner.
+const PIPE_SERVER_INSTANCE_MASK: u32 = 0x0012_019f;
+/// `ALL APPLICATION PACKAGES` (`S-1-15-2-1`): every AppContainer token carries it.
+const ALL_APP_PACKAGES_SDDL: &str = "AC";
+const LOW_INTEGRITY_RID: u32 = 0x1000;
+const MEDIUM_INTEGRITY_RID: u32 = 0x2000;
+const HIGH_INTEGRITY_RID: u32 = 0x3000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +43,17 @@ pub enum PipeMandatoryLabel {
     High,
 }
 
+/// Whether AppContainer clients may open the pipe. Windows checks an AppContainer token twice,
+/// and the second pass counts only ACEs for package or capability SIDs, so admitting them takes an
+/// ACE of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppContainerClients {
+    #[default]
+    Refused,
+    AllPackages,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PipeSecurityProfile {
@@ -42,6 +61,8 @@ pub enum PipeSecurityProfile {
         service_sid: String,
         #[serde(default)]
         mandatory_label: PipeMandatoryLabel,
+        #[serde(default)]
+        app_container_clients: AppContainerClients,
     },
     UserSession {
         user_sid: String,
@@ -93,6 +114,27 @@ impl NamedPipeAccessRight {
 }
 
 impl PipeMandatoryLabel {
+    /// The no-write-up label that admits exactly the clients at or above `minimum_rid`.
+    #[must_use]
+    pub const fn for_minimum_integrity(minimum_rid: u32) -> Self {
+        if minimum_rid < MEDIUM_INTEGRITY_RID {
+            Self::Low
+        } else if minimum_rid < HIGH_INTEGRITY_RID {
+            Self::Medium
+        } else {
+            Self::High
+        }
+    }
+
+    #[must_use]
+    pub const fn integrity_rid(self) -> u32 {
+        match self {
+            Self::Low => LOW_INTEGRITY_RID,
+            Self::Medium => MEDIUM_INTEGRITY_RID,
+            Self::High => HIGH_INTEGRITY_RID,
+        }
+    }
+
     #[must_use]
     pub const fn sddl_code(self) -> &'static str {
         match self {
@@ -184,24 +226,38 @@ pub fn build_named_pipe_dacl(
     };
     let owner_sid = validate_windows_sid(raw_owner_sid)?;
 
-    let (client_ace, label_code) = match profile {
+    // A user-session pipe's server and clients share one SID. Owner Rights (`OW`) replaces the
+    // owner's implicit READ_CONTROL and WRITE_DAC, so no same-user process can rewrite the DACL,
+    // but every token holding that SID matches `OW` and so still holds FILE_CREATE_PIPE_INSTANCE.
+    // The DACL cannot separate them: a same-user squatter is stopped by
+    // PIPE_FLAG_FIRST_PIPE_INSTANCE on the first instance and by the client's check of the server
+    // process (owner SID and pid) before it sends anything.
+    let (owner_ace, client_ace, label_code) = match profile {
         PipeSecurityProfile::ProtectedService {
-            mandatory_label, ..
-        } => (
-            format!("(A;;0x{access_mask:08x};;;AU)"),
-            mandatory_label.sddl_code(),
-        ),
-        PipeSecurityProfile::UserSession { user_sid } => {
-            let sid = validate_windows_sid(user_sid)?;
+            mandatory_label,
+            app_container_clients,
+            ..
+        } => {
+            let mut client_ace = format!("(A;;0x{access_mask:08x};;;AU)");
+            if *app_container_clients == AppContainerClients::AllPackages {
+                client_ace.push_str(&format!(
+                    "(A;;0x{access_mask:08x};;;{ALL_APP_PACKAGES_SDDL})"
+                ));
+            }
             (
-                format!("(A;;0x{access_mask:08x};;;{sid})"),
-                PipeMandatoryLabel::Medium.sddl_code(),
+                format!("(A;;GA;;;{owner_sid})"),
+                client_ace,
+                mandatory_label.sddl_code(),
             )
         }
+        PipeSecurityProfile::UserSession { .. } => (
+            format!("(A;;0x{PIPE_SERVER_INSTANCE_MASK:08x};;;OW)"),
+            format!("(A;;0x{access_mask:08x};;;{owner_sid})"),
+            PipeMandatoryLabel::Medium.sddl_code(),
+        ),
     };
-    let sddl = format!(
-        "O:{owner_sid}D:P(A;;GA;;;SY)(A;;GA;;;{owner_sid}){client_ace}S:(ML;;NW;;;{label_code})"
-    );
+    let sddl =
+        format!("O:{owner_sid}D:P(A;;GA;;;SY){owner_ace}{client_ace}S:(ML;;NW;;;{label_code})");
 
     Ok(NamedPipeDaclSpec {
         pipe_name: pipe_name.to_string(),
@@ -242,6 +298,7 @@ mod tests {
         let injected = PipeSecurityProfile::ProtectedService {
             service_sid: "S-1-5-80-1)(A;;GA;;;WD".into(),
             mandatory_label: PipeMandatoryLabel::Medium,
+            app_container_clients: AppContainerClients::Refused,
         };
         assert!(matches!(
             build_named_pipe_dacl(r"\\.\pipe\grdr-decide", &injected, &[]),
@@ -255,10 +312,12 @@ mod tests {
         let profile = PipeSecurityProfile::ProtectedService {
             service_sid: "S-1-5-80-12345".into(),
             mandatory_label: PipeMandatoryLabel::Medium,
+            app_container_clients: AppContainerClients::Refused,
         };
         let decide_profile = PipeSecurityProfile::ProtectedService {
             service_sid: "S-1-5-80-12345".into(),
             mandatory_label: PipeMandatoryLabel::Low,
+            app_container_clients: AppContainerClients::AllPackages,
         };
         assert!(matches!(
             build_named_pipe_dacl(r"\\.\pipe\..\evil", &profile, &[]),
@@ -287,11 +346,13 @@ mod tests {
         assert!(ro_spec.sddl.contains(";;;AU)"));
         assert!(!ro_spec.sddl.contains(";;;WD"));
         assert!(ro_spec.sddl.contains("S:(ML;;NW;;;ME)"));
+        assert!(!ro_spec.sddl.contains(";;;AC)"));
         let low_spec =
             build_named_pipe_dacl(r"\\.\pipe\grdr-decide", &decide_profile, &[]).unwrap();
         assert!(low_spec.sddl.contains(";;;AU)"));
         assert!(!low_spec.sddl.contains(";;;WD"));
         assert!(low_spec.sddl.contains("S:(ML;;NW;;;LW)"));
+        assert!(low_spec.sddl.contains("(A;;0x00120083;;;AC)"));
         assert_eq!(
             NamedPipeAccessRight::FileReadAttributes.sddl_code(),
             "0x00000080"
@@ -314,5 +375,44 @@ mod tests {
             0
         );
         assert_ne!(default_spec.pipe_mode_flags & PIPE_REJECT_REMOTE_CLIENTS, 0);
+    }
+
+    #[test]
+    fn user_session_owner_rights_replace_the_implicit_owner_grant() {
+        let user_sid = "S-1-5-21-1-2-3-1001";
+        let profile = PipeSecurityProfile::UserSession {
+            user_sid: user_sid.into(),
+        };
+        let spec = build_named_pipe_dacl(r"\\.\pipe\grdr-local", &profile, &[]).expect("dacl");
+        assert_eq!(
+            spec.sddl,
+            format!(
+                "O:{user_sid}D:P(A;;GA;;;SY)(A;;0x0012019f;;;OW)(A;;0x00120083;;;{user_sid})S:(ML;;NW;;;ME)"
+            )
+        );
+        assert_eq!(
+            PIPE_SERVER_INSTANCE_MASK & 0x000c_0000,
+            0,
+            "no WRITE_DAC or WRITE_OWNER"
+        );
+        assert_ne!(spec.open_mode_flags & PIPE_FLAG_FIRST_PIPE_INSTANCE, 0);
+    }
+
+    #[test]
+    fn mandatory_label_follows_the_integrity_floor() {
+        for label in [
+            PipeMandatoryLabel::Low,
+            PipeMandatoryLabel::Medium,
+            PipeMandatoryLabel::High,
+        ] {
+            assert_eq!(
+                PipeMandatoryLabel::for_minimum_integrity(label.integrity_rid()),
+                label
+            );
+        }
+        assert_eq!(
+            PipeMandatoryLabel::for_minimum_integrity(0x2fff),
+            PipeMandatoryLabel::Medium
+        );
     }
 }

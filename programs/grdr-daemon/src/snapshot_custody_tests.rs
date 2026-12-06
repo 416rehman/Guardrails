@@ -129,6 +129,8 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
+        session_owners: Vec::new(),
+        receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id: None,
     }
@@ -319,8 +321,10 @@ fn deleting_state_and_sealing_key_on_a_device_that_ran_enters_safe_recovery() {
 fn failed_first_start_leaves_sealed_state_so_the_retry_is_healthy() {
     let dirs = Dirs::create();
     let engine_dir = crate::engine_snapshot::engine_state_dir(&dirs.state);
-    crate::dir_guard::ensure_dir_secure(&dirs.state, true).unwrap();
-    crate::dir_guard::ensure_dir_secure(&engine_dir, false).unwrap();
+    crate::dir_guard::ensure_dir_secure(&dirs.state, true, crate::dir_guard::DirTrust::UserOwned)
+        .unwrap();
+    crate::dir_guard::ensure_dir_secure(&engine_dir, false, crate::dir_guard::DirTrust::UserOwned)
+        .unwrap();
     let stale = engine_dir.join(crate::engine_snapshot::ENGINE_SNAPSHOT_FILE);
     std::fs::write(&stale, b"left by an earlier install").unwrap();
 
@@ -340,7 +344,8 @@ fn failed_first_start_leaves_sealed_state_so_the_retry_is_healthy() {
 #[test]
 fn first_start_interrupted_after_key_creation_reuses_the_key() {
     let dirs = Dirs::create();
-    crate::dir_guard::ensure_dir_secure(&dirs.data, false).unwrap();
+    crate::dir_guard::ensure_dir_secure(&dirs.data, false, crate::dir_guard::DirTrust::UserOwned)
+        .unwrap();
     let signing_key = grdr_crypto::load_or_create_keypair_with_scope(
         &dirs.data.join(DAEMON_SIGNING_KEY_FILE),
         KeyFileScope::User,
@@ -373,7 +378,8 @@ fn sealed_state_whose_sealing_key_was_deleted_reports_an_unreadable_key() {
 #[test]
 fn first_start_that_cannot_check_its_files_fails_instead_of_entering_safe_recovery() {
     let dirs = Dirs::create();
-    crate::dir_guard::ensure_dir_secure(&dirs.data, false).unwrap();
+    crate::dir_guard::ensure_dir_secure(&dirs.data, false, crate::dir_guard::DirTrust::UserOwned)
+        .unwrap();
     let blocked = dirs.data.join(SNAPSHOT_DIR_NAME);
     std::fs::write(&blocked, b"not a directory").unwrap();
 

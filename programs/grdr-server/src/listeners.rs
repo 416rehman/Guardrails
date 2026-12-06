@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::future::Future;
 use std::io;
 
 use axum::Router;
@@ -39,10 +40,21 @@ pub async fn bind(boot: &BootConfig) -> Result<BoundListeners, BindFailure> {
     })
 }
 
-pub async fn serve_management(listener: Option<TcpListener>, state: AppState) -> io::Result<()> {
+pub async fn serve_management(
+    listener: Option<TcpListener>,
+    state: AppState,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
     match listener {
-        Some(listener) => axum::serve(listener, management_router(state)).await,
-        None => std::future::pending().await,
+        Some(listener) => {
+            axum::serve(listener, management_router(state))
+                .with_graceful_shutdown(stop)
+                .await
+        }
+        None => {
+            stop.await;
+            Ok(())
+        }
     }
 }
 
