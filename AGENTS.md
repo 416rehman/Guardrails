@@ -42,7 +42,7 @@ Nobody is at the machine to answer a UAC prompt, so never trigger one (`Start-Pr
 - **Axiomatic design:** every issue and PR states its functional requirements, design parameters and design matrix (MIT axiomatic design); designs must be uncoupled or decoupled and carry the least information content. Reviewers fail coupled designs, hardcoding and duplicated sources of truth.
 - **Production only:** no demo data, mock backends, placeholder values or stubs in shipped code paths; operator-tunable values come from config, packs, manifests or `contracts/limits.toml`.
 - **No direct edits to `.git` internals or unpinned external CI actions.**
-- **Design doc alignment:** every non-trivial feature, refactor or PR cites its governing `docs/design/` document or decision/principle IDs (`D-01`..`D-71`, `P1`..`P17`) alongside `Closes #<n>`. Never deviate silently from the planned architecture or add an unapproved framework; update `docs/design/` first before changing a chosen architecture component.
+- **Design doc alignment:** every non-trivial feature, refactor or PR cites its governing `docs/design/` document or decision/principle IDs (`D-01`..`D-72`, `P1`..`P17`) alongside `Closes #<n>`. Never deviate silently from the planned architecture or add an unapproved framework; update `docs/design/` first before changing a chosen architecture component.
 
 ## Engineering principles
 Read the full text in `.agents/engineering-principles.md` before designing a change. In short:
@@ -58,4 +58,5 @@ Read the full text in `.agents/engineering-principles.md` before designing a cha
 10. Performance, network and storage cost are part of every design: state the budget, cache with a named key, invalidation, bound and tenancy scope, batch and stream, paginate, measure.
 
 ## Verification
+- A loop that sleeps until a condition holds needs a time limit (`timeout <seconds> bash -c '...'`, or a PowerShell deadline); an unbounded one stalls the run forever when the condition never comes true. The PreToolUse gate refuses it (`.claude/hooks/wait-loop-check.mjs`); Codex runs without that gate and follows this line.
 Run `node scripts/dev/build-pool.mjs verify --cwd <wt>` before shipping: it runs only the gates for the areas you touched (`scripts/dev/verify-areas.json`, the one list of area commands), and `--plan` prints them without running. A folder's `AGENTS.md` lists only manual extras the gate does not run; run whole-workspace suites only for workspace-wide changes (CI runs the full matrix on every PR).

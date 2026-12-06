@@ -5,6 +5,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod dir_lock;
 mod io;
 mod public_url;
 pub mod render;

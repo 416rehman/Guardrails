@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::SigningKeypair;
 use grdr_update::tuf_types::canonical_json;
 use grdr_update::{
-    PackKind, RootMetadata, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
-    TargetsMetadata, TimestampMetadata, TufRole, UpdateError, canonical_sha256,
-    decode_ed25519_pubkey, sign_metadata,
+    RootMetadata, SignedMetadata, SnapshotMetadata, SnapshotTargetRef, TargetsMetadata,
+    TimestampMetadata, TufRole, UpdateError, canonical_sha256, decode_ed25519_pubkey,
+    sign_metadata,
 };
 use jiff::Timestamp;
 use zeroize::Zeroize;
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::airgap_bundle_online::OnlineSigners;
 use crate::airgap::airgap_bundle_sign::refuse_shared_key_file_directory;
-use crate::airgap_bundle::PATH_MANIFEST_JSON;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
     path_exists_nofollow, read_bounded_utf8, reject_symlinks_on_existing_prefixes,
@@ -31,41 +31,15 @@ pub fn root_fingerprint(root: &RootMetadata) -> Result<String, AirgapCliError> {
     Ok(format!("fp_{}", canonical_sha256(&canonical_json(root)?)))
 }
 
+/// Signs the snapshot over the merged `targets` and the timestamp over the snapshot.
 pub fn build_signed_tuf_chain(
-    ops_signer: &SigningKeypair,
-    version: &str,
-    tuf_version: u64,
-    manifest_sha: &str,
-    manifest_bytes: &[u8],
+    targets: &SignedMetadata<TargetsMetadata>,
+    signers: &OnlineSigners,
     expires: Timestamp,
 ) -> Result<SignedTufChainJson, AirgapCliError> {
-    if tuf_version < 1 {
-        return Err(AirgapCliError::InvalidInput(
-            "tuf_version must be >= 1".into(),
-        ));
-    }
-    let manifest_len = u64::try_from(manifest_bytes.len()).unwrap_or(u64::MAX);
-    let targets = sign_metadata(
-        TargetsMetadata {
-            role: TufRole::Targets,
-            version: tuf_version,
-            expires,
-            targets: BTreeMap::from([(
-                PATH_MANIFEST_JSON.into(),
-                TargetDescriptor {
-                    role: TufRole::Targets,
-                    pack_kind: PackKind::SchemaPolicy,
-                    signer_class: SignerClass::ProjectContent,
-                    version: version.to_owned(),
-                    generation: tuf_version,
-                    sha256: manifest_sha.to_owned(),
-                    length: manifest_len,
-                },
-            )]),
-        },
-        &[ops_signer],
-    )?;
+    let tuf_version = targets.signed.version;
     let targets_bytes = serde_json::to_vec(&targets.signed).map_err(bad_input)?;
+    let snapshot_signers: Vec<&SigningKeypair> = signers.snapshot.iter().collect();
     let snapshot = sign_metadata(
         SnapshotMetadata {
             version: tuf_version,
@@ -79,9 +53,10 @@ pub fn build_signed_tuf_chain(
                 },
             )]),
         },
-        &[ops_signer],
+        &snapshot_signers,
     )?;
     let snap_bytes = serde_json::to_vec(&snapshot.signed).map_err(bad_input)?;
+    let timestamp_signers: Vec<&SigningKeypair> = signers.timestamp.iter().collect();
     let timestamp = sign_metadata(
         TimestampMetadata {
             version: tuf_version,
@@ -92,7 +67,7 @@ pub fn build_signed_tuf_chain(
                 length: u64::try_from(snap_bytes.len()).unwrap_or(u64::MAX),
             },
         },
-        &[ops_signer],
+        &timestamp_signers,
     )?;
     Ok((
         serde_json::to_vec_pretty(&timestamp).map_err(bad_input)?,
