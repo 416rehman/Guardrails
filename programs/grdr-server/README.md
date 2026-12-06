@@ -72,7 +72,7 @@ Terminate external edge TLS at a reverse proxy or load balancer only on private/
 
 The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
 
-The server also accepts `--memory`, `--demo-seed`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`.
+The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`.
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
@@ -125,7 +125,7 @@ Review device enrollment, credential changes, and refused reports in the organis
 
 ## Limits
 
-- `--demo-seed` is for trying the product; do not use it on a real deployment.
+- `--demo-seed` is not part of a release build. A development build with `--features demo-seed` accepts it to fill a local server with sample data; the feature cannot be enabled in a release build.
 - Run `grdr server preflight` before a production start (see [`grdr`](../grdr/)).
 
 ## Related

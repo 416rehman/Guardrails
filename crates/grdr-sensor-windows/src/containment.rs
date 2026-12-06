@@ -28,6 +28,7 @@ pub enum LaunchRoute {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobObjectPlan {
+    /// The job's object name; empty creates an anonymous job, reachable only through its handle.
     pub job_name: String,
     pub no_breakaway: bool,
     pub kill_on_close: bool,
