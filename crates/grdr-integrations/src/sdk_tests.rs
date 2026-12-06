@@ -488,35 +488,48 @@ async fn wasm_runtime_extender_sdk_cassettes_and_fault_suite_pass() {
     let scaffold = scaffold_integration_template("custom-siem", "com.example", ConnectorKind::Sink);
     assert!(parse_integration_yaml_manifest(&scaffold.manifest_yaml).is_ok());
 
-    let markers = load_dynamic_scrub_markers();
+    let markers = grdr_export::default_secret_markers().expect("markers");
+    let api_key = format!("sk-proj-{}", "A1b2C3d4".repeat(4));
     let cassette = HttpCassette {
         integration_id: "splunk-hec".to_owned(),
         recorded_at_secs: 1_700_000_000,
         interactions: vec![CassetteInteraction {
             method: "POST".to_owned(),
             path: "/services/collector/event".to_owned(),
-            request_headers: BTreeMap::from([(
-                "Authorization".to_owned(),
-                "Splunk topsecret".to_owned(),
-            )]),
-            request_body: "{\"token\":\"sk-secret-key-12345\"}".to_owned(),
+            request_headers: BTreeMap::from([
+                ("Authorization".to_owned(), "Splunk topsecret".to_owned()),
+                (
+                    "Proxy-Authorization".to_owned(),
+                    "Bearer opaque-token-123".to_owned(),
+                ),
+                (
+                    "X-Upstream-Auth".to_owned(),
+                    "Bearer opaque-token-123".to_owned(),
+                ),
+            ]),
+            request_body: format!(
+                "{{\"token\":\"{api_key}\",\"auth\":\"Bearer opaque-token-123\"}}"
+            ),
             http_status: 200,
             response_headers: BTreeMap::new(),
             response_body: "ok".to_owned(),
         }],
     };
-    let scrubbed = record_and_scrub_cassette(cassette, &markers);
-    assert_eq!(
-        scrubbed.interactions[0]
-            .request_headers
-            .get("Authorization")
-            .map(String::as_str),
-        Some("[scrubbed]")
-    );
+    let scrubbed = record_and_scrub_cassette(cassette, markers);
+    let ix = &scrubbed.interactions[0];
+    for header in ["Authorization", "Proxy-Authorization"] {
+        assert_eq!(
+            ix.request_headers.get(header).map(String::as_str),
+            Some(markers.replacement.as_str())
+        );
+    }
+    let upstream = ix.request_headers.get("X-Upstream-Auth").expect("header");
+    assert!(!upstream.contains("opaque-token-123"), "{upstream}");
+    assert!(!ix.request_body.contains(&api_key));
     assert!(
-        !scrubbed.interactions[0]
-            .request_body
-            .contains("sk-secret-key-12345")
+        !ix.request_body.contains("opaque-token-123"),
+        "{}",
+        ix.request_body
     );
     assert!(check_cassette_freshness(&scrubbed, SupportTier::Tier1, 1_720_000_000).is_err());
 

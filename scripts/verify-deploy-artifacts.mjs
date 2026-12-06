@@ -31,7 +31,6 @@ const REQUIRED_FILES = [
   "deploy/release/release-manifest.schema.json",
   "deploy/docker/Containerfile.server",
   "deploy/docker/Containerfile.node-sensor",
-  "deploy/docker/Containerfile.keys-pkcs11",
   "deploy/compose/embedded.yml",
   "deploy/compose/ha.yml",
   "deploy/helm/grdr-server/Chart.yaml",
@@ -258,11 +257,39 @@ json.loads(Path("deploy/packaging/windows/grdr-services.json").read_text("utf-8"
   }
 }
 
+function workspacePackageNames() {
+  const names = new Set();
+  for (const base of ["crates", "programs"]) {
+    const dir = join(ROOT, base);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      const manifest = join(dir, entry, "Cargo.toml");
+      if (!existsSync(manifest)) continue;
+      const name = readFileSync(manifest, "utf8").match(/^\s*name\s*=\s*"([^"]+)"/m);
+      if (name) names.add(name[1]);
+    }
+  }
+  return names;
+}
+
+function checkDanglingReferences(errors) {
+  const dist = readRel("deploy/release/dist.toml");
+  for (const m of dist.matchAll(/^\s*\w+_path\s*=\s*"([^"]+)"/gm)) {
+    if (!existsSync(join(ROOT, m[1]))) errors.push(`deploy/release/dist.toml: path "${m[1]}" does not exist`);
+  }
+  const packages = workspacePackageNames();
+  const dockerDir = join(ROOT, "deploy/docker");
+  for (const file of readdirSync(dockerDir).filter((f) => f.startsWith("Containerfile."))) {
+    for (const m of readRel(`deploy/docker/${file}`).matchAll(/^\s*ARG\s+\w*PACKAGE\w*=(\S+)/gm)) {
+      if (!packages.has(m[1])) errors.push(`deploy/docker/${file}: build package "${m[1]}" is not in the workspace`);
+    }
+  }
+}
+
 function checkContainersAndCompose(errors) {
   for (const cf of [
     "deploy/docker/Containerfile.server",
     "deploy/docker/Containerfile.node-sensor",
-    "deploy/docker/Containerfile.keys-pkcs11",
   ]) {
     const txt = readRel(cf);
     for (const line of txt.split(/\r?\n/)) {
@@ -278,13 +305,6 @@ function checkContainersAndCompose(errors) {
   }
   if (!readRel("deploy/docker/Containerfile.server").includes("FROM scratch")) {
     errors.push("deploy/docker/Containerfile.server: runtime stage must use scratch");
-  }
-  const pkcs11Code = readRel("deploy/docker/Containerfile.keys-pkcs11")
-    .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith("#"))
-    .join("\n");
-  if (pkcs11Code.includes("grdr-server")) {
-    errors.push("deploy/docker/Containerfile.keys-pkcs11: must not alias grdr-server");
   }
 
   for (const comp of ["deploy/compose/embedded.yml", "deploy/compose/ha.yml"]) {
@@ -755,7 +775,6 @@ function checkPackagingUnits(errors) {
 const ROOT_CONTEXT_CONTAINERFILES = [
   "deploy/docker/Containerfile.server",
   "deploy/docker/Containerfile.node-sensor",
-  "deploy/docker/Containerfile.keys-pkcs11",
   "deploy/release/fips/Containerfile.server-fips",
 ];
 
@@ -781,6 +800,19 @@ function initCommand(text, origin) {
   const joined = text.replace(/\\\r?\n\s*/g, " ");
   const m = joined.match(/server init [^\n|`]*/);
   return m ? m[0].replaceAll(origin, "<origin>").replace(/\s+/g, " ").trim() : null;
+}
+
+function stageLines(text, stageName) {
+  const lines = text.split(/\r?\n/);
+  const marker = ` as ${stageName.toLowerCase()}`;
+  const start = lines.findIndex((line) => {
+    const lower = line.trim().toLowerCase();
+    return lower.startsWith("from ") && (lower.endsWith(marker) || lower.includes(`${marker} `));
+  });
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1);
+  const nextFrom = rest.findIndex((line) => /^FROM\s/i.test(line));
+  return nextFrom < 0 ? rest : rest.slice(0, nextFrom);
 }
 
 // One list of build inputs: .dockerignore. Every image copies from it as a whole, and the images
@@ -809,15 +841,14 @@ function checkImageBuildContext(errors) {
     }
   }
   for (const file of ROOT_CONTEXT_CONTAINERFILES) {
-    const copies = readRel(file)
-      .split(/\r?\n/)
-      .filter((line) => /^COPY\s/.test(line) && !line.includes("--from="));
+    const rustStage = stageLines(readRel(file), "rust-builder");
+    const copies = (rustStage ?? []).filter((line) => /^COPY\s/.test(line) && !line.includes("--from="));
     const handKept = copies.filter((line) => /\b(?:Cargo\.toml|crates|programs|contracts|bpf|packs|spec)\b/.test(line));
     const whole = copies.filter((line) => {
       const words = line.split(" ");
       return words.slice(1, -2).every((word) => word.startsWith("--exclude=")) && words.slice(-2).join(" ") === ". ./";
     });
-    if (handKept.length > 0 || whole.length !== 1) {
+    if (!rustStage || handKept.length > 0 || whole.length !== 1) {
       errors.push(`${file}: the Rust stage must take the build context whole with "COPY . ./", not a hand-kept folder list`);
     }
   }
@@ -915,6 +946,7 @@ function main() {
   checkHygiene(errors, targetFiles);
   checkTomlAndSchemas(errors, findPython());
   checkContainersAndCompose(errors);
+  checkDanglingReferences(errors);
   checkImageBuildContext(errors);
   checkHelmCharts(errors);
   checkReplicaSafety(errors);
