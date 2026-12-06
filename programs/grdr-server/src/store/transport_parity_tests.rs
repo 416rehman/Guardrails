@@ -57,14 +57,18 @@ fn startup_judges_shared_backend_transport_cases() {
         )
         .err()
         .map(|err| err.code);
-        assert_eq!(verdict.as_deref(), case.expected_code, "{case:?}");
+        assert_eq!(
+            verdict.as_deref(),
+            case.refusals.first().copied(),
+            "{case:?}"
+        );
 
         let started =
             AppState::init_with_boot_trust(case.profile, backend_for(case, dsn, dir), false, trust)
                 .err()
                 .map(|err| err.code);
         // Accepted settings get as far as dialing 127.0.0.1:1, which nothing answers.
-        let expected = case.expected_code.unwrap_or(CODE_PG_WIRE);
+        let expected = case.refusals.first().copied().unwrap_or(CODE_PG_WIRE);
         assert_eq!(started.as_deref(), Some(expected), "{case:?}");
     }
     let _ = std::fs::remove_dir_all(&base);

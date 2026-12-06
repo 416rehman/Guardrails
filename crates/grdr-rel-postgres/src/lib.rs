@@ -32,7 +32,7 @@ mod wire_repos;
 pub use bus_pg::PostgresLogBus;
 pub use config::{
     CODE_PG_CODEC, CODE_PG_CONFIG, CODE_PG_IO, CODE_PG_MIGRATION, CODE_PG_RLS, CODE_PG_WIRE,
-    PostgresCaSource, PostgresConfig, PostgresSslMode, PostgresTransport,
+    PostgresConfig, PostgresSslMode, PostgresTransport,
 };
 pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
@@ -48,6 +48,7 @@ pub use pool::{PgConnectionPool, PgPoolStats};
 pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
+pub use transport_policy::PostgresCaSource;
 pub use wire::{PostgresWireState, TransactionStatus, WireConnParams};
 
 #[cfg(test)]

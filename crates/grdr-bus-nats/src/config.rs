@@ -9,7 +9,7 @@ use zeroize::Zeroize;
 
 use grdr_model::CodedError;
 use grdr_ports::OrgId;
-use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, PeerVerification};
+use grdr_ports::transport::BackendTransportPolicy;
 
 use crate::nkey::{parse_nats_creds, validate_nkey_seed};
 use crate::tls::validate_ca_pem;
@@ -160,11 +160,6 @@ impl NatsConfig {
         }
     }
 
-    pub fn with_transport_policy(mut self, policy: BackendTransportPolicy) -> Self {
-        self.transport_policy = policy;
-        self
-    }
-
     pub fn with_ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
         self.tls_ca_pem = Some(pem.into());
         self
@@ -208,37 +203,8 @@ impl NatsConfig {
         Ok(cfg)
     }
 
-    /// Builds server NATS connection settings under the profile transport rule.
-    pub fn for_policy(
-        server_url: &str,
-        ca_pem: Option<&str>,
-        credentials: Option<&str>,
-        policy: BackendTransportPolicy,
-    ) -> Result<Self, CodedError> {
-        let mut config = Self::parse_url(server_url)?.with_transport_policy(policy);
-        config.tls_ca_pem = ca_pem.map(str::to_owned);
-        if let Some(credentials) = credentials {
-            config = config.with_creds_bundle(credentials)?;
-        }
-        config.validate()?;
-        Ok(config)
-    }
-
-    /// Only `tls://` verifies the server; the in-process bus has no network peer.
-    pub fn peer_verification(&self) -> PeerVerification {
-        match &self.transport {
-            NatsTransportMode::JetStreamTcp { server_url } if !server_url.starts_with("tls://") => {
-                PeerVerification::Unverified
-            }
-            NatsTransportMode::EmbeddedMemory | NatsTransportMode::JetStreamTcp { .. } => {
-                PeerVerification::VerifiedTls
-            }
-        }
-    }
-
     pub fn validate(&self) -> Result<(), CodedError> {
-        self.transport_policy
-            .check(BackendConnection::Nats, self.peer_verification())?;
+        self.check_transport_policy()?;
         self.listener_guard.validate()?;
         if self.client_name.trim().is_empty()
             || self

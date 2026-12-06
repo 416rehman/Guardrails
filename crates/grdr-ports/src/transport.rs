@@ -79,7 +79,7 @@ impl BackendTransportPolicy {
         let (name, setting) = match backend {
             BackendConnection::Postgres => (
                 "PostgreSQL",
-                "Set sslmode=verify-full, or sslmode=verify-ca with an sslrootcert file holding one private CA, in GRDR_POSTGRES_DSN or --postgres-dsn.",
+                "Set sslmode=verify-full, or sslmode=verify-ca with an sslrootcert file holding one private root CA, in GRDR_POSTGRES_DSN or --postgres-dsn.",
             ),
             BackendConnection::Nats => (
                 "NATS",
@@ -124,6 +124,27 @@ mod tests {
                 BackendTransportPolicy::RequireVerifiedTls
             );
         }
+    }
+
+    #[test]
+    fn support_contract_declares_exactly_the_profile_kinds() {
+        let all = [
+            ProfileKind::Embedded,
+            ProfileKind::Ha,
+            ProfileKind::Distributed,
+        ];
+        // A new variant fails to compile here until it joins `all` above.
+        for profile in all {
+            match profile {
+                ProfileKind::Embedded | ProfileKind::Ha | ProfileKind::Distributed => {}
+            }
+            assert_eq!(ProfileKind::parse(profile.as_str()).unwrap(), profile);
+        }
+        let contract = load_embedded_support_contract().unwrap();
+        let declared: Vec<&str> = contract.profile_tls.keys().map(String::as_str).collect();
+        let mut kinds: Vec<&str> = all.iter().map(|profile| profile.as_str()).collect();
+        kinds.sort_unstable();
+        assert_eq!(declared, kinds);
     }
 
     #[test]

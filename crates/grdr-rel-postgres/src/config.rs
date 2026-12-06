@@ -11,6 +11,8 @@ use zeroize::Zeroizing;
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 
+use crate::transport_policy::PostgresCaSource;
+
 pub const CODE_PG_IO: &str = "GRDR-PG-0001";
 pub const CODE_PG_MIGRATION: &str = "GRDR-PG-0002";
 pub const CODE_PG_CODEC: &str = "GRDR-PG-0003";
@@ -28,19 +30,6 @@ pub enum PostgresSslMode {
     Require,
     VerifyCa,
     VerifyFull,
-}
-
-/// Where the pinned CA roots in `ca_cert_pem` came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PostgresCaSource {
-    /// No pinned roots: platform trust anchors verify the server.
-    #[default]
-    Platform,
-    /// Roots pinned for this connection (`sslrootcert` or an explicit PEM).
-    SslRootCert,
-    /// The deployment-wide `tls.ca_file` bundle, or `sslrootcert` roots that also appear in it.
-    Deployment,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -258,11 +247,7 @@ impl PostgresConfig {
             application_name: "grdr-server".into(),
             statement_timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
-            ca_source: if ca_cert_pem.is_some() {
-                PostgresCaSource::SslRootCert
-            } else {
-                PostgresCaSource::Platform
-            },
+            ca_source: PostgresCaSource::of_dsn_roots(ca_cert_pem.as_deref()),
             ca_cert_pem,
             max_pool_size,
             transport_policy: BackendTransportPolicy::default(),

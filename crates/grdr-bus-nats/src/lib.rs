@@ -12,6 +12,7 @@ mod js_wire;
 mod listener_probe;
 pub mod nkey;
 mod tls;
+mod transport_policy;
 pub mod wire;
 pub mod wire_codec;
 

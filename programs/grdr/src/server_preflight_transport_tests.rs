@@ -31,8 +31,7 @@ fn preflight_judges_shared_backend_transport_cases() {
             .filter(|check| check.outcome == CheckOutcome::Fail)
             .filter_map(|check| check.code.as_deref())
             .collect();
-        let expected: Vec<&str> = case.expected_code.into_iter().collect();
-        assert_eq!(failed, expected, "{case:?}: {:?}", report.checks);
+        assert_eq!(failed, case.refusals, "{case:?}: {:?}", report.checks);
     }
     let _ = std::fs::remove_dir_all(&base);
 }

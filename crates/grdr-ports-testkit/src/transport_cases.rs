@@ -47,7 +47,9 @@ pub struct BackendTransportCase {
     pub postgres_dsn: &'static str,
     pub nats_url: Option<&'static str>,
     pub object_store_endpoint: Option<&'static str>,
-    pub expected_code: Option<&'static str>,
+    /// One code per refused back end, in check order: preflight reports them all, start-up
+    /// stops at the first.
+    pub refusals: &'static [&'static str],
 }
 
 const fn case(
@@ -55,14 +57,14 @@ const fn case(
     postgres_dsn: &'static str,
     nats_url: Option<&'static str>,
     object_store_endpoint: Option<&'static str>,
-    expected_code: Option<&'static str>,
+    refusals: &'static [&'static str],
 ) -> BackendTransportCase {
     BackendTransportCase {
         profile,
         postgres_dsn,
         nats_url,
         object_store_endpoint,
-        expected_code,
+        refusals,
     }
 }
 
@@ -82,16 +84,18 @@ impl BackendTransportCase {
 
 const PG_VERIFY_FULL: &str = "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-full";
 const NATS_TLS: Option<&str> = Some("tls://127.0.0.1:1");
-const REFUSED: Option<&str> = Some(CODE_BACKEND_TLS);
+const ACCEPTED: &[&str] = &[];
+const REFUSED: &[&str] = &[CODE_BACKEND_TLS];
+const REFUSED_TWICE: &[&str] = &[CODE_BACKEND_TLS, CODE_BACKEND_TLS];
 
 pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
-    case(ProfileKind::Ha, PG_VERIFY_FULL, None, None, None),
+    case(ProfileKind::Ha, PG_VERIFY_FULL, None, None, ACCEPTED),
     case(
         ProfileKind::Ha,
         "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-ca&sslrootcert={pinned_ca_file}",
         None,
         None,
-        None,
+        ACCEPTED,
     ),
     case(
         ProfileKind::Ha,
@@ -133,7 +137,7 @@ pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
         PG_VERIFY_FULL,
         None,
         Some("https://s3.example.test"),
-        None,
+        ACCEPTED,
     ),
     case(
         ProfileKind::Ha,
@@ -147,7 +151,7 @@ pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
         PG_VERIFY_FULL,
         NATS_TLS,
         None,
-        None,
+        ACCEPTED,
     ),
     case(
         ProfileKind::Distributed,
@@ -169,5 +173,19 @@ pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
         NATS_TLS,
         Some("http://s3.example.test"),
         REFUSED,
+    ),
+    case(
+        ProfileKind::Ha,
+        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=require",
+        None,
+        Some("http://127.0.0.1:9000"),
+        REFUSED_TWICE,
+    ),
+    case(
+        ProfileKind::Distributed,
+        PG_VERIFY_FULL,
+        Some("nats://127.0.0.1:4222"),
+        Some("http://s3.example.test"),
+        REFUSED_TWICE,
     ),
 ];
