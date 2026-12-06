@@ -25,6 +25,7 @@ const BOB: &str = "bob-token";
 const NO_SCOPE: &str = "no-scope-token";
 const READ_ONLY: &str = "read-only-token";
 const OPERATOR: &str = "operator-principal-token";
+const OTHER_ORG: &str = "other-org-token";
 const WINDOW: &str = r#"{ "window": { "relativeWindow": { "seconds": 3600 } } }"#;
 
 fn principal(id: &str, plane: AuthPlane, scopes: &[&str]) -> PrincipalIdentity {
@@ -33,6 +34,16 @@ fn principal(id: &str, plane: AuthPlane, scopes: &[&str]) -> PrincipalIdentity {
         tenant_id: crate::auth::DEFAULT_TENANT.into(),
         plane,
         scopes: scopes.iter().map(ToString::to_string).collect(),
+        assurance: ConfirmAssertion::None,
+    }
+}
+
+fn other_org_principal() -> PrincipalIdentity {
+    PrincipalIdentity {
+        principal_id: "acc_carol".into(),
+        tenant_id: "org_other".into(),
+        plane: AuthPlane::Console,
+        scopes: vec!["activity:read".into()],
         assurance: ConfirmAssertion::None,
     }
 }
@@ -59,6 +70,7 @@ fn security() -> ServerSecurityConfig {
                 READ_ONLY.into(),
                 principal("acc_reader", console, &["activity:read"]),
             ),
+            (OTHER_ORG.into(), other_org_principal()),
             (
                 OPERATOR.into(),
                 principal("opr_ops", AuthPlane::Operator, &["operator:*"]),
@@ -440,4 +452,109 @@ async fn list_sessions_page_tokens_stay_with_their_lens() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn an_organisation_reads_only_its_own_activity() {
+    let (state, app) = app().await;
+    state
+        .inner
+        .write()
+        .await
+        .respond
+        .session_orgs
+        .insert("ses_2".into(), "org_other".into());
+
+    let reads = [
+        ("SearchEvents", json!({ "lens": window() })),
+        (
+            "AggregateEvents",
+            json!({ "lens": window(), "group_by": ["session_id"] }),
+        ),
+        (
+            "GetFacetCounts",
+            json!({ "lens": window(), "facets": ["session_id"] }),
+        ),
+        ("ListEventPatterns", json!({ "lens": window() })),
+        ("TailEvents", json!({ "lens": window() })),
+    ];
+    for (method, req) in &reads {
+        let path = format!("{ACTIVITY}{method}");
+        let (status, mine) = post_as(&app, ALICE, &path, req).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {mine}");
+        assert!(
+            !mine.to_string().contains("ses_2"),
+            "{method} showed another organisation's session: {mine}"
+        );
+        let (status, theirs) = post_as(&app, OTHER_ORG, &path, req).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {theirs}");
+        let text = theirs.to_string();
+        assert!(
+            !text.contains("ses_0") && !text.contains("ses_1"),
+            "{method} showed the default organisation's sessions: {theirs}"
+        );
+    }
+
+    let (_, totals) = post_as(
+        &app,
+        OTHER_ORG,
+        &format!("{ACTIVITY}AggregateEvents"),
+        &json!({ "lens": window() }),
+    )
+    .await;
+    assert_eq!(
+        totals["totals"][0]["values"][0]["value"].as_u64(),
+        Some(8),
+        "{totals}"
+    );
+
+    for (method, req) in [
+        ("GetEvent", json!({ "id": "att_000" })),
+        ("GetSessionSummary", json!({ "id": "ses_0" })),
+        ("ListSessionEvents", json!({ "id": "ses_0" })),
+    ] {
+        let path = format!("{ACTIVITY}{method}");
+        let (status, body) = post_as(&app, OTHER_ORG, &path, &req).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {body}");
+        let (status, body) = post_as(&app, ALICE, &path, &req).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {body}");
+    }
+    let (status, body) = post_as(
+        &app,
+        OTHER_ORG,
+        &format!("{ACTIVITY}GetEvent"),
+        &json!({ "id": "att_002" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn saved_views_are_listed_a_page_at_a_time() {
+    let (_, app) = app().await;
+    for name in ["A", "B", "C"] {
+        create_view(&app, ALICE, name, "organisation").await;
+    }
+    let list = |req: Value| {
+        let app = app.clone();
+        async move { post_as(&app, BOB, &format!("{VIEWS}ListSavedViews"), &req).await }
+    };
+    let (status, first) = list(json!({ "page_size": 2 })).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["views"].as_array().map(Vec::len), Some(2), "{first}");
+    let token = first["pageInfo"]["nextPageToken"].as_str().unwrap();
+    assert!(!token.is_empty(), "{first}");
+
+    let (status, rest) = list(json!({ "page_size": 2, "page_token": token })).await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    assert_eq!(rest["views"][0]["name"], "C", "{rest}");
+    assert_eq!(rest["pageInfo"]["nextPageToken"].as_str().unwrap_or(""), "");
+
+    let (status, body) =
+        list(json!({ "page_size": 2, "page_token": token, "route_id": "other" })).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a token stays with its route: {body}"
+    );
 }

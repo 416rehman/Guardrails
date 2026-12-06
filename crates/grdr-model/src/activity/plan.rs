@@ -101,9 +101,15 @@ pub fn check_field_use(
     Ok(spec)
 }
 
-/// Refuses a read whose estimated size is above the background threshold, before it scans.
-pub(super) fn check_size(ctx: &ActivityContext<'_>, estimate: u64) -> Result<(), ActivityError> {
-    if estimate > ctx.limits.background_threshold_rows {
+/// Refuses an exact read, which loads and orders every matching event, above the interactive
+/// scan budget: it cannot sample its way under it (P10).
+pub(super) fn check_exact(ctx: &ActivityContext<'_>, estimate: u64) -> Result<(), ActivityError> {
+    refuse_above(estimate, ctx.limits.interactive_scan_rows)
+}
+
+/// Refuses a read whose estimated size is above `limit`, before it scans.
+fn refuse_above(estimate: u64, limit: u64) -> Result<(), ActivityError> {
+    if estimate > limit {
         return Err(ActivityError::new(
             ActivityErrorKind::ResourceExhausted,
             CODE_ACTIVITY_TOO_LARGE,
@@ -120,7 +126,7 @@ pub(super) fn check_size(ctx: &ActivityContext<'_>, estimate: u64) -> Result<(),
 /// above the background threshold with their estimated size.
 pub(super) fn sample_rate(ctx: &ActivityContext<'_>, estimate: u64) -> Result<u32, ActivityError> {
     let limits = ctx.limits;
-    check_size(ctx, estimate)?;
+    refuse_above(estimate, limits.background_threshold_rows)?;
     if estimate <= limits.interactive_scan_rows {
         return Ok(1);
     }
@@ -313,9 +319,10 @@ impl Cell {
 }
 
 /// Hides person-linked cells smaller than the operator's threshold, then hides the smallest shown
-/// cells until everything hidden adds up to at least the threshold, so no hidden count can be
-/// recovered by subtracting the shown ones from a total another read returns. Returns whether it
-/// hid anything. Nothing is hidden from a person reading their own activity.
+/// cells until everything not shown (suppressed, or withheld beyond the top K) adds up to 0 or
+/// at least the threshold, so no hidden count can be recovered by subtracting the shown ones
+/// from a total another read returns. Returns whether it hid anything. Nothing is hidden from a
+/// person reading their own activity.
 pub(super) fn suppress_cells(
     ctx: &ActivityContext<'_>,
     person_linked: bool,
@@ -333,15 +340,12 @@ pub(super) fn suppress_cells(
         }
     }
     loop {
-        if !cells.iter().any(|c| c.suppressed) {
-            return changed;
-        }
         let hidden = cells
             .iter()
             .filter(|c| !c.shown())
             .map(|c| c.raw)
             .fold(0, u64::saturating_add);
-        if hidden >= min {
+        if hidden == 0 || hidden >= min {
             return changed;
         }
         let smallest = cells

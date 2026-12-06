@@ -456,8 +456,8 @@ pub fn get_facet_counts(
             .collect();
         let person_linked = lens.pins_person || spec.grouping == Grouping::PersonLinked;
         suppress_cells(ctx, person_linked, &mut cells);
-        // Suppressed values count in `other_count`, which the suppression keeps at or above
-        // the threshold, so subtracting the shown values from a total recovers none of them.
+        // Suppressed and withheld values make up `other_count`, which the suppression keeps
+        // at 0 or at least the threshold.
         let shown: u64 = ranked
             .iter()
             .zip(&cells)

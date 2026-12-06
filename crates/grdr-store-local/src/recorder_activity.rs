@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
 use crate::fs_hardening::redact_path_label;
 use crate::recorder::{
@@ -24,20 +24,40 @@ fn sqlite(err: rusqlite::Error) -> RecorderError {
     }
 }
 
-/// Adds the `owner` column to a recorder created before records carried their account, and the
-/// index owned reads use.
-pub(crate) fn ensure_owner_column(conn: &Connection) -> Result<(), RecorderError> {
-    let has_owner = conn
-        .prepare("SELECT 1 FROM pragma_table_info('recorder_events') WHERE name = 'owner'")
-        .and_then(|mut stmt| stmt.exists([]))
-        .map_err(sqlite)?;
-    if !has_owner {
-        conn.execute_batch("ALTER TABLE recorder_events ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+/// The local account a record belongs to (an account key such as `uid=1000;sid=`) and the key
+/// one record is found by within that account's records of its kind.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RecordOwner<'a> {
+    pub account: &'a str,
+    pub key: &'a str,
+}
+
+/// Adds the `owner` and `record_key` columns to a recorder created before records carried
+/// them, and the indexes owned reads use.
+pub(crate) fn ensure_owner_columns(conn: &Connection) -> Result<(), RecorderError> {
+    for (column, ddl) in [
+        (
+            "owner",
+            "ALTER TABLE recorder_events ADD COLUMN owner TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "record_key",
+            "ALTER TABLE recorder_events ADD COLUMN record_key TEXT NOT NULL DEFAULT ''",
+        ),
+    ] {
+        let present = conn
+            .prepare("SELECT 1 FROM pragma_table_info('recorder_events') WHERE name = ?1")
+            .and_then(|mut stmt| stmt.exists([column]))
             .map_err(sqlite)?;
+        if !present {
+            conn.execute_batch(ddl).map_err(sqlite)?;
+        }
     }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_recorder_kind_owner_ts \
-         ON recorder_events (kind, owner, ts_unix_s, id)",
+         ON recorder_events (kind, owner, ts_unix_s, id); \
+         CREATE INDEX IF NOT EXISTS idx_recorder_kind_owner_key \
+         ON recorder_events (kind, owner, record_key)",
     )
     .map_err(sqlite)
 }
@@ -130,6 +150,50 @@ impl FlightRecorderDb {
         Ok(out)
     }
 
+    /// The newest record of `kind` the account holds under `owner.key`, from the index.
+    pub fn query_owned_by_key(
+        &self,
+        kind: &str,
+        owner: RecordOwner<'_>,
+    ) -> Result<Option<RecordedEntry>, RecorderError> {
+        if owner.key.is_empty() {
+            return Ok(None);
+        }
+        let found = self
+            .conn
+            .query_row(
+                "SELECT id, ts_unix_s, lane, kind, session_id, payload_zstd \
+                 FROM recorder_events \
+                 WHERE kind = ?1 AND owner = ?2 AND record_key = ?3 \
+                 ORDER BY id DESC LIMIT 1",
+                params![kind, owner.account, owner.key],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Vec<u8>>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sqlite)?;
+        found
+            .map(|(id, ts_unix_s, lane, kind, session_id, blob)| {
+                Ok(RecordedEntry {
+                    id,
+                    ts_unix_s,
+                    lane,
+                    kind,
+                    session_id,
+                    payload: decompress_zstd_frame(&blob, MAX_DECOMPRESSED_RECORD_BYTES)?,
+                })
+            })
+            .transpose()
+    }
+
     /// How many records of `kind` owned by `owner` have `since <= ts <= until`, from the index.
     pub fn count_owned(
         &self,
@@ -168,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorder_without_owners_gains_the_column_and_its_rows_belong_to_nobody() {
+    fn a_recorder_without_owners_gains_the_columns_and_its_rows_belong_to_nobody() {
         let path = temp_db();
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         let old = Connection::open(&path).expect("open");
@@ -182,7 +246,11 @@ mod tests {
         let mut db = FlightRecorderDb::open(&path).expect("reopen");
         db.append_event(100, "decision", "receipt", "s", b"{}")
             .expect("unowned");
-        db.append_owned_event(100, "decision", "receipt", "s", "uid=1;sid=", b"{}")
+        let owner = RecordOwner {
+            account: "uid=1;sid=",
+            key: "att_1",
+        };
+        db.append_owned_event(100, "decision", "receipt", "s", owner, b"{}")
             .expect("owned");
         let reader = db.open_reader().expect("reader");
         assert_eq!(
@@ -201,6 +269,15 @@ mod tests {
             .query_owned_after("receipt", "uid=1;sid=", 0, 200, (i64::MIN, i64::MIN), 10)
             .expect("rows");
         assert_eq!(rows.len(), 1);
+        let by_key = |account, key| {
+            reader
+                .query_owned_by_key("receipt", RecordOwner { account, key })
+                .expect("lookup")
+                .map(|e| e.id)
+        };
+        assert_eq!(by_key("uid=1;sid=", "att_1"), Some(rows[0].id));
+        assert_eq!(by_key("uid=2;sid=", "att_1"), None, "another account's key");
+        assert_eq!(by_key("uid=1;sid=", ""), None);
         drop((reader, db));
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }

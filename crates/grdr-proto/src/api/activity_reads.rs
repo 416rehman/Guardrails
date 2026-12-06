@@ -254,6 +254,8 @@ pub struct EventPattern {
     pub last_seen: String,
     #[prost(uint64, repeated, tag = "7")]
     pub sparkline: Vec<u64>,
+    #[prost(bool, tag = "8")]
+    pub suppressed: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

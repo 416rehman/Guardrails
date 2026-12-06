@@ -16,7 +16,7 @@ use super::error::{
 };
 use super::lens::{TimeWindow, cursor_time, resolve_lens};
 use super::plan::{
-    FieldUse, bounded, check_field_use, check_size, coverage, revision, sample_rate,
+    FieldUse, bounded, check_exact, check_field_use, coverage, revision, sample_rate,
 };
 use super::row::{ActivityRow, wire_value};
 use super::source::{ActivityContext, ScanRequest, sample_weight};
@@ -74,7 +74,7 @@ pub fn search_events(
         ctx.limits.page_size_default,
         ctx.limits.page_size_max,
     );
-    check_size(ctx, ctx.source.estimate(&lens.scan(1))?)?;
+    check_exact(ctx, ctx.source.estimate(&lens.scan(1))?)?;
     let mut rows: Vec<ActivityRow> = ctx
         .source
         .scan(&lens.scan(1))?
@@ -199,7 +199,7 @@ pub fn tail_events(
     req: &TailEventsRequest,
 ) -> Result<TailEventsResponse, ActivityError> {
     let lens = resolve_lens(req.lens.as_ref(), ctx)?;
-    check_size(ctx, ctx.source.estimate(&lens.scan(1))?)?;
+    check_exact(ctx, ctx.source.estimate(&lens.scan(1))?)?;
     let rows: Vec<ActivityRow> = ctx
         .source
         .scan(&lens.scan(1))?

@@ -19,10 +19,13 @@ use grdr_proto::api::activity::{
     DeleteSavedViewResponse, ListSavedViewsRequest, ListSavedViewsResponse, SavedView,
     SavedViewVisibility, UpdateSavedViewRequest, UpdateSavedViewResponse,
 };
+use grdr_proto::common::CollectionKind;
 
+use crate::aip::filter::{FilterRecord, FilterValue};
+use crate::aip::pagination::{KeysetItem, OrderSpec, SortKeyValue};
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
-use crate::rpc::run_rpc_ctx;
+use crate::rpc::{CollectionPageSpec, PageBinding, PageParams, page_collection_bound, run_rpc_ctx};
 use crate::store::AppState;
 use crate::store::kv::{Expect, Versioned};
 
@@ -30,6 +33,28 @@ const NAMESPACE: &str = "activity_saved_views";
 const AUDIT_KIND: &str = "activity.saved_view";
 const ID_PREFIX: &str = "svw_";
 const ID_HEX_LEN: usize = 32;
+const VIEW_SORT: &[&str] = &["name"];
+const VIEW_DEFAULT_ORDER: OrderSpec = OrderSpec {
+    field: "name",
+    desc: false,
+};
+
+/// Views are listed by name only; nothing filters them but `route_id`.
+impl FilterRecord for SavedView {
+    fn field_value(&self, _field: &str) -> Option<FilterValue> {
+        None
+    }
+}
+
+impl KeysetItem for SavedView {
+    fn item_id(&self) -> &str {
+        &self.id
+    }
+
+    fn sort_key(&self, _field: &str) -> SortKeyValue {
+        SortKeyValue::Text(self.name.clone())
+    }
+}
 
 /// The organisation part of a view's key is a digest, so no organisation id can reach into
 /// another's key range, and every key under one organisation shares the prefix `key(tenant, "")`.
@@ -154,7 +179,10 @@ async fn audit_or_undo(
         .audit_endpoint(AUDIT_KIND, &auth.principal_id, id, summary)
         .await
     {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            state.bump_revision(CollectionKind::SavedViews);
+            Ok(())
+        }
         Err(err) => {
             undo()?;
             Err(ApiError::from(err))
@@ -168,19 +196,41 @@ pub async fn list_saved_views(State(state): State<AppState>, request: Request<Bo
         state,
         request,
         |state, auth, req: ListSavedViewsRequest| async move {
-            let mut views: Vec<SavedView> = tenant_views(&state, &auth.tenant_id)?
+            let views: Vec<SavedView> = tenant_views(&state, &auth.tenant_id)?
                 .into_iter()
                 .map(|v| v.value)
                 .filter(|v| visible_to(v, &auth))
                 .filter(|v| req.route_id.is_empty() || v.route_id == req.route_id)
                 .collect();
-            views.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+            let (paged, rev) = page_collection_bound(
+                &state,
+                &auth,
+                views,
+                PageParams {
+                    page_size: req.page_size,
+                    page_token: &req.page_token,
+                    filter: "",
+                    order_by: "",
+                },
+                CollectionPageSpec {
+                    collection: CollectionKind::SavedViews,
+                    method: "ListSavedViews",
+                    allowed_filters: &[],
+                    allowed_sort: VIEW_SORT,
+                    default_order: VIEW_DEFAULT_ORDER,
+                },
+                PageBinding {
+                    token: &req.route_id,
+                    etag: &req.route_id,
+                },
+            )?;
             Ok((
                 ListSavedViewsResponse {
-                    views,
-                    revision: None,
+                    views: paged.items,
+                    page_info: Some(paged.page_info),
+                    revision: Some(rev.clone()),
                 },
-                None,
+                Some(rev),
             ))
         },
     )

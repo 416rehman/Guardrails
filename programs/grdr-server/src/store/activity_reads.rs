@@ -5,11 +5,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use grdr_model::IdentityMode;
+use grdr_core::session;
 use grdr_model::activity::{SnapshotRecords, SnapshotSource};
+use grdr_model::{IdentityMode, summarize_sessions};
 use grdr_ports::SingleCtx;
 
 use super::AppState;
+use super::surfaces_exports::{OutboxMode, tenant_evidence};
 use super::users;
 
 /// Activity reads in flight per organisation, bounded by `[activity] concurrent_reads_per_org`.
@@ -97,23 +99,25 @@ impl TailPollGate {
 
 impl AppState {
     /// Activity rows over the receipts, attempts and Findings this server holds for `tenant`,
-    /// with people shown the way the organisation's privacy settings say. The store keeps
-    /// the newest `MAX_RETAINED_EVENTS` receipts; what it dropped is reported as a gap, and the
-    /// revision counts every receipt it ever took in, so it only moves forward.
-    ///
-    /// This store holds one organisation, so the caller's context selects nothing yet; it is
-    /// required so a multi-organisation store cannot be read without one (D-35).
-    pub(crate) async fn org_activity(&self, _tenant: &SingleCtx) -> OrgActivity {
-        let sessions = self.sessions().await;
+    /// with people shown the way the organisation's privacy settings say. Only records the
+    /// organisation owns are read, the same ownership every other tenant read uses (D-35). The
+    /// store keeps the newest `MAX_RETAINED_EVENTS` receipts; what it dropped is reported as a
+    /// gap, and the revision counts every receipt it ever took in, so it only moves forward.
+    pub(crate) async fn org_activity(&self, tenant: &SingleCtx) -> OrgActivity {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let mut attempts = guard.attempts.clone();
-        users::mask_attempts(&mut attempts, &guard);
+        let mut owned = tenant_evidence(&guard, tenant, local);
+        let states = session::replay_session_states(&owned.attempts, &owned.receipts);
+        let mut sessions = summarize_sessions(&owned.attempts, &owned.receipts);
+        session::attach_session_labels(&mut sessions, &states);
+        users::mask_sessions(&mut sessions, &guard);
+        users::mask_attempts(&mut owned.attempts, &guard);
         let taken_in = u64::try_from(guard.receipts.len().saturating_add(guard.findings.len()))
             .unwrap_or(u64::MAX);
         let source = SnapshotSource::new(&SnapshotRecords {
-            receipts: &guard.receipts,
-            attempts: &attempts,
-            findings: &guard.findings,
+            receipts: &owned.receipts,
+            attempts: &owned.attempts,
+            findings: &owned.findings,
             sessions: &sessions,
             revision: taken_in.saturating_add(guard.retained.dropped_receipts),
             dropped_through: guard.retained.dropped_through,

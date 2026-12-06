@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::RevisionMeta;
+use crate::common::{PageInfo, RevisionMeta};
 use crate::proto_enum_codec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
@@ -47,6 +47,12 @@ pub struct ListSavedViewsRequest {
     #[prost(string, tag = "1")]
     #[serde(alias = "route_id")]
     pub route_id: String,
+    #[prost(uint32, tag = "2")]
+    #[serde(alias = "page_size")]
+    pub page_size: u32,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "page_token")]
+    pub page_token: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -56,6 +62,9 @@ pub struct ListSavedViewsResponse {
     pub views: Vec<SavedView>,
     #[prost(message, optional, tag = "2")]
     pub revision: Option<RevisionMeta>,
+    #[prost(message, optional, tag = "3")]
+    #[serde(alias = "page_info")]
+    pub page_info: Option<PageInfo>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

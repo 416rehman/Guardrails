@@ -128,5 +128,6 @@ fn collection_key(kind: CollectionKind) -> &'static str {
         CollectionKind::ComplianceWorkspace => "compliance_workspace",
         CollectionKind::ProviderWorkspace => "provider_workspace",
         CollectionKind::OperatorState => "operator_state",
+        CollectionKind::SavedViews => "saved_views",
     }
 }

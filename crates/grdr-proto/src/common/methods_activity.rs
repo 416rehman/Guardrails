@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use super::methods::{IdempotencyLevel, MethodDescriptor};
-use super::types::{AuditClass, ConfirmClass, RateClass};
+use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
 
 const ACTIVITY_SVC: &str = "grdr.api.activity.v1alpha1.ActivityService";
 const SAVED_VIEW_SVC: &str = "grdr.api.activity.v1alpha1.SavedViewService";
@@ -121,13 +121,16 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         AuditClass::Read,
         RateClass::Standard,
     ),
-    read(
-        SAVED_VIEW_SVC,
-        "ListSavedViews",
-        "/grdr.api.activity.v1alpha1.SavedViewService/ListSavedViews",
-        AuditClass::Read,
-        RateClass::Standard,
-    ),
+    MethodDescriptor {
+        collection: Some(CollectionKind::SavedViews),
+        ..read(
+            SAVED_VIEW_SVC,
+            "ListSavedViews",
+            "/grdr.api.activity.v1alpha1.SavedViewService/ListSavedViews",
+            AuditClass::Read,
+            RateClass::Standard,
+        )
+    },
     write(
         "CreateSavedView",
         "/grdr.api.activity.v1alpha1.SavedViewService/CreateSavedView",

@@ -417,16 +417,22 @@ message EventPattern {
   string template = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Matching events.
   uint64 count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
-  // Events per Verdict.
+  // Events per Verdict. On a person-linked Lens a Verdict below the organisation threshold is
+  // left out.
   repeated VerdictCount verdict_mix = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
-  // Watch hits among the events.
+  // Watch hits among the events; zero on a person-linked Lens when below the organisation
+  // threshold.
   uint64 watch_hits = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // RFC 3339 time of the first event.
   string first_seen = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // RFC 3339 time of the last event.
   string last_seen = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Events per equal slice of the range, oldest first.
+  // Events per equal slice of the range, oldest first. On a person-linked Lens a slice below
+  // the organisation threshold reads zero.
   repeated uint64 sparkline = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Fewer events than the organisation threshold on a person-linked Lens; every count is zero,
+  // the times are empty and the mix is empty.
+  bool suppressed = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   reserved 900 to 999;
 }
 

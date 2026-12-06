@@ -18,7 +18,7 @@ use grdr_proto::api::activity::{
     SuggestValuesRequest, TimeRange,
 };
 use grdr_schema::limits::LimitsConfig;
-use grdr_store_local::activity_local::{LocalActivitySource, RECEIPT_KIND, read_for_account};
+use grdr_store_local::activity_local::{LocalActivitySource, read_for_account, record_receipt};
 use grdr_store_local::recorder::FlightRecorderDb;
 use prost::Message;
 use serde_json::{Value, json};
@@ -51,12 +51,11 @@ fn recorder(receipts: &[DecisionReceipt]) -> (FlightRecorderDb, std::path::PathB
     ));
     let mut db = FlightRecorderDb::open(dir.join("recorder.db")).expect("open recorder");
     for r in receipts {
-        db.append_owned_event(
-            r.decided_at.as_second(),
-            "decision",
-            RECEIPT_KIND,
+        record_receipt(
+            &mut db,
             "hashed-session",
             ACCOUNT_A,
+            r,
             &serde_json::to_vec(r).expect("encode"),
         )
         .expect("append");

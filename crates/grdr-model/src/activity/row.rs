@@ -95,6 +95,15 @@ impl FilterRecord for ActivityRow {
     }
 }
 
+/// The Activity event id of a decision: its attempt, or the receipt when it has none.
+pub fn receipt_event_id(receipt: &DecisionReceipt) -> &str {
+    if receipt.attempt_id.is_empty() {
+        &receipt.receipt_id
+    } else {
+        &receipt.attempt_id
+    }
+}
+
 /// Builds the row for one decision; `attempt` adds the turn, the person and the raw target
 /// the template is computed from, and `finding_linked` marks evidence of a Finding.
 pub fn row_from_receipt(
@@ -116,11 +125,7 @@ pub fn row_from_receipt(
     };
     let watch_hit =
         receipt.verdict == Verdict::Allow && receipt.would_be.is_some_and(|w| w != Verdict::Allow);
-    let event_id = if receipt.attempt_id.is_empty() {
-        receipt.receipt_id.clone()
-    } else {
-        receipt.attempt_id.clone()
-    };
+    let event_id = receipt_event_id(receipt).to_owned();
     ActivityRow {
         observed_ms: receipt.decided_at.as_millisecond(),
         event: ActivityEvent {

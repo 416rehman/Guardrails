@@ -32,7 +32,7 @@ pub use read_compare::{compare_events, list_event_patterns};
 pub use read_events::{get_event, search_events, suggest_values, tail_events};
 pub use read_sessions::{get_session_summary, list_session_events, session_match_counts};
 pub use registry::{RegistryField, activity_schema, registry};
-pub use row::{ActivityRow, RowValue, row_from_receipt};
+pub use row::{ActivityRow, RowValue, receipt_event_id, row_from_receipt};
 pub use snapshot::{SnapshotRecords, SnapshotSource};
 pub use source::{
     ActivityContext, ActivitySource, Capability, EventDetail, ReadAudience, ReadPrivacy, RollupRow,

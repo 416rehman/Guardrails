@@ -7,8 +7,10 @@
 #![allow(clippy::arithmetic_side_effects, clippy::get_unwrap)]
 
 use grdr_proto::api::activity::{
-    AggregateEventsRequest, GetEventRequest, GetFacetCountsRequest, GetSessionSummaryRequest, Lens,
-    LensWindow, ListSessionEventsRequest, SearchEventsRequest, TailEventsRequest, TimeRange,
+    AggregateEventsRequest, CompareEventsRequest, GetEventRequest, GetFacetCountsRequest,
+    GetSessionSummaryRequest, Lens, LensWindow, ListEventPatternsRequest,
+    ListEventPatternsResponse, ListSessionEventsRequest, SearchEventsRequest, TailEventsRequest,
+    TimeRange, ValueShare,
 };
 use grdr_proto::common::{CouldNotLookReason, CoverageState};
 use jiff::Timestamp;
@@ -215,6 +217,176 @@ fn a_suppressed_facet_value_cannot_be_recovered_by_differencing() {
     assert!(all - shown >= u64::from(lim.small_group_min));
 }
 
+/// 30 events on `dev_a`, 10 on `dev_b` and one on `dev_c`.
+fn skewed_devices() -> MemSource {
+    let mut rows = seeded(41, 0, 0, 0);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.event.device_id = match i {
+            0..30 => "dev_a",
+            30..40 => "dev_b",
+            _ => "dev_c",
+        }
+        .into();
+    }
+    MemSource::new(rows)
+}
+
+#[test]
+fn values_beyond_the_top_k_cannot_be_recovered_from_the_remainder() {
+    let src = skewed_devices();
+    let lim = limits();
+    let min = u64::from(lim.small_group_min);
+    let ctx = org_ctx(&src, &lim);
+    let facets = get_facet_counts(
+        &ctx,
+        &GetFacetCountsRequest {
+            lens: Some(hour_lens()),
+            facets: vec!["device_id".into()],
+            top_k: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let other = facets.facets[0].other_count;
+    assert!(other == 0 || other >= min, "other_count {other} is dev_c");
+
+    let grouped = aggregate_events(
+        &ctx,
+        &AggregateEventsRequest {
+            lens: Some(hour_lens()),
+            group_by: vec!["device_id".into()],
+            top_k: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let shown: u64 = grouped
+        .totals
+        .iter()
+        .filter(|r| !r.suppressed)
+        .map(|r| r.values[0].value)
+        .sum();
+    let rest = 41 - shown;
+    assert!(
+        rest == 0 || rest >= min,
+        "a grand total less {shown} is dev_c"
+    );
+}
+
+#[test]
+fn compare_divergence_treats_hidden_values_as_one() {
+    // dev_c is over-represented in the selection and dev_d under-represented, so their
+    // separate share differences add up to far more than the difference of their sum.
+    let mut rows = seeded(50, 20, 0, 0);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.event.device_id = match i {
+            0..30 | 50..65 => "dev_a",
+            30..40 => "dev_b",
+            65..68 => "dev_c",
+            _ => "dev_d",
+        }
+        .into();
+    }
+    let src = MemSource::new(rows);
+    let lim = limits();
+    let resp = compare_events(
+        &org_ctx(&src, &lim),
+        &CompareEventsRequest {
+            selection: Some(Lens {
+                filter: "verdict = deny".into(),
+                ..hour_lens()
+            }),
+            baseline: Some(hour_lens()),
+            dimensions: vec!["device_id".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let dim = &resp.dimensions[0];
+    let shown: Vec<_> = dim.values.iter().filter(|v| !v.suppressed).collect();
+    assert!(
+        dim.values
+            .iter()
+            .any(|v| v.value == "dev_c" && v.suppressed)
+    );
+    let rest = |side: &dyn Fn(&ValueShare) -> u32| {
+        1_000_000 - shown.iter().map(|v| i64::from(side(v))).sum::<i64>()
+    };
+    let shown_diff: i64 = shown
+        .iter()
+        .map(|v| (i64::from(v.selection_ppm) - i64::from(v.baseline_ppm)).abs())
+        .sum();
+    let expected =
+        (shown_diff + (rest(&|v| v.selection_ppm) - rest(&|v| v.baseline_ppm)).abs()) / 2;
+    assert!(
+        (i64::from(dim.divergence_ppm) - expected).abs() <= 4,
+        "divergence {} reveals how dev_c and dev_d split, expected about {expected}",
+        dim.divergence_ppm
+    );
+}
+
+#[test]
+fn patterns_under_a_pinned_lens_hide_small_groups_except_from_their_owner() {
+    let mut rows = seeded(40, 2, 0, 0);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.event.device_id = "dev_p".into();
+        r.event.target_template = match i {
+            0..28 | 40.. => "t_big",
+            28..38 => "t_mid",
+            _ => "t_small",
+        }
+        .into();
+    }
+    let src = MemSource::new(rows);
+    let lim = limits();
+    let req = ListEventPatternsRequest {
+        lens: Some(Lens {
+            filter: "device_id = dev_p".into(),
+            ..hour_lens()
+        }),
+        ..Default::default()
+    };
+    let org = list_event_patterns(&org_ctx(&src, &lim), &req).unwrap();
+    let pattern = |resp: &ListEventPatternsResponse, t: &str| {
+        resp.patterns
+            .iter()
+            .find(|p| p.template == t)
+            .cloned()
+            .unwrap()
+    };
+    let small = pattern(&org, "t_small");
+    assert!(small.suppressed && small.count == 0 && small.sparkline.is_empty());
+    assert!(
+        pattern(&org, "t_mid").suppressed,
+        "the hidden patterns add up to at least the threshold"
+    );
+    let big = pattern(&org, "t_big");
+    assert_eq!(big.count, 30);
+    assert!(
+        big.verdict_mix
+            .iter()
+            .all(|v| v.count >= u64::from(lim.small_group_min)),
+        "{:?}",
+        big.verdict_mix
+    );
+    assert!(
+        big.sparkline
+            .iter()
+            .all(|n| *n == 0 || *n >= u64::from(lim.small_group_min))
+    );
+
+    let owner = ActivityContext {
+        privacy: ReadPrivacy {
+            identity_mode: IdentityMode::Named,
+            audience: ReadAudience::Owner,
+        },
+        ..org_ctx(&src, &lim)
+    };
+    let own = list_event_patterns(&owner, &req).unwrap();
+    assert_eq!(pattern(&own, "t_small").count, 2);
+    assert_eq!(pattern(&own, "t_big").verdict_mix.len(), 2);
+}
+
 #[test]
 fn a_lens_pinned_to_a_session_suppresses_small_counts_except_for_their_owner() {
     let src = MemSource::new(seeded(30, 2, 1, 0));
@@ -260,8 +432,8 @@ fn events_older_than_retention_are_not_returned_by_identifier() {
 }
 
 #[test]
-fn search_and_tail_are_refused_above_the_size_threshold() {
-    let src = MemSource::new(seeded(3_000, 0, 0, 0));
+fn exact_reads_are_refused_above_the_interactive_scan_budget() {
+    let src = MemSource::new(seeded(1_500, 0, 0, 0));
     let mut lim = limits();
     lim.interactive_scan_rows = 1_000;
     lim.background_threshold_rows = 2_000;
@@ -284,6 +456,8 @@ fn search_and_tail_are_refused_above_the_size_threshold() {
     )
     .unwrap_err();
     assert_eq!(tail.coded.code, CODE_ACTIVITY_TOO_LARGE);
+    let sessions = session_match_counts(&ctx, &hour_lens()).unwrap_err();
+    assert_eq!(sessions.coded.code, CODE_ACTIVITY_TOO_LARGE);
     assert_eq!(src.scans.get(), 0);
 }
 

@@ -13,7 +13,7 @@ use prost::Message;
 
 use super::error::ActivityError;
 use super::lens::{ResolvedLens, TimeWindow, cursor_time, parse_lens_filter, resolve_lens};
-use super::plan::{bounded, check_size, coverage, revision};
+use super::plan::{bounded, check_exact, coverage, revision};
 use super::read_events::{cursor, session_rows};
 use super::row::ActivityRow;
 use super::source::ActivityContext;
@@ -222,9 +222,9 @@ pub fn session_match_counts(
     lens: &Lens,
 ) -> Result<(BTreeMap<String, u64>, Coverage), ActivityError> {
     // A sampled read would drop sessions that only allowed actions from the list, so this read
-    // is exact and refused above the size threshold instead.
+    // is exact and refused above the interactive scan budget instead.
     let resolved = resolve_lens(Some(lens), ctx)?;
-    check_size(ctx, ctx.source.estimate(&resolved.scan(1))?)?;
+    check_exact(ctx, ctx.source.estimate(&resolved.scan(1))?)?;
     let mut out: BTreeMap<String, u64> = BTreeMap::new();
     for row in ctx
         .source

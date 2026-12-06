@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use grdr_model::activity::{
     ActivityContext, ActivityError, ActivityRow, ActivitySource, Capability, EventDetail,
     ReadAudience, ReadPrivacy, RollupRow, ScanRequest, TimeWindow, keep_in_sample, read_encoded,
-    row_from_receipt,
+    receipt_event_id, row_from_receipt,
 };
 use grdr_model::proto_conv::receipt_to_proto;
 use grdr_model::{DecisionReceipt, IdentityMode};
@@ -19,7 +19,7 @@ use grdr_proto::common::{CouldNotLookReason, CoverageGap, RollupGrain, SessionSu
 use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
 use jiff::Timestamp;
 
-use crate::recorder::{FlightRecorderDb, RecordedEntry, RecorderError};
+use crate::recorder::{FlightRecorderDb, RecordOwner, RecordedEntry, RecorderError};
 
 /// Record kind the daemon writes each signed receipt under.
 pub const RECEIPT_KIND: &str = "receipt";
@@ -57,6 +57,28 @@ pub fn read_for_account(
         now_ms,
     };
     read_encoded(&ctx, method, request)
+}
+
+/// Records a signed receipt (`payload` is its encoding) for the local account `account`,
+/// keyed by its Activity event id so `GetEvent` finds it without a scan.
+pub fn record_receipt(
+    db: &mut FlightRecorderDb,
+    session_key: &str,
+    account: &str,
+    receipt: &DecisionReceipt,
+    payload: &[u8],
+) -> Result<i64, RecorderError> {
+    db.append_owned_event(
+        receipt.decided_at.as_second(),
+        "decision",
+        RECEIPT_KIND,
+        session_key,
+        RecordOwner {
+            account,
+            key: receipt_event_id(receipt),
+        },
+        payload,
+    )
 }
 
 /// An [`ActivitySource`] over the receipts one local account owns in `recorder.db`.
@@ -175,19 +197,21 @@ impl ActivitySource for LocalActivitySource<'_> {
     }
 
     fn event(&self, event_id: &str) -> Result<Option<EventDetail>, ActivityError> {
-        let mut found = None;
-        self.each_receipt((i64::MIN, i64::MAX), |receipt| {
-            let row = row(&receipt);
-            if row.event.event_id != event_id {
-                return true;
-            }
-            found = Some(EventDetail {
-                row,
+        let owner = RecordOwner {
+            account: self.owner,
+            key: event_id,
+        };
+        let entry = self
+            .db
+            .query_owned_by_key(RECEIPT_KIND, owner)
+            .map_err(recorder_error)?;
+        Ok(entry
+            .as_ref()
+            .and_then(decode_receipt)
+            .map(|receipt| EventDetail {
+                row: row(&receipt),
                 receipt: Some(receipt_to_proto(&receipt)),
-            });
-            false
-        })?;
-        Ok(found)
+            }))
     }
 
     fn rollup_grains(&self) -> &[RollupGrain] {

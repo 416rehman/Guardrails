@@ -79,14 +79,30 @@ fn counts(rows: &[(ActivityRow, u64)], field: &RegistryField) -> BTreeMap<String
 }
 
 /// Values hidden on either side: each side's totals are returned, so each side is suppressed
-/// with its complement, and a value hidden on one side is hidden on both.
-fn hidden_values(ctx: &ActivityContext<'_>, person_linked: bool, raws: &[(u64, u64)]) -> Vec<bool> {
-    let cell = |raw: u64| Cell {
+/// with its complement, and a value hidden on one side is hidden on both. `withheld` marks the
+/// values cut off by the top K, which count toward each side's hidden remainder and, on a
+/// person-linked read, are hidden too.
+fn hidden_values(
+    ctx: &ActivityContext<'_>,
+    person_linked: bool,
+    raws: &[(u64, u64)],
+    withheld: &[bool],
+) -> Vec<bool> {
+    let cell = |raw: u64, withheld: bool| Cell {
         raw,
-        ..Cell::default()
+        withheld,
+        suppressed: false,
     };
-    let mut sel: Vec<Cell> = raws.iter().map(|(s, _)| cell(*s)).collect();
-    let mut base: Vec<Cell> = raws.iter().map(|(_, b)| cell(*b)).collect();
+    let mut sel: Vec<Cell> = raws
+        .iter()
+        .zip(withheld)
+        .map(|((s, _), w)| cell(*s, *w))
+        .collect();
+    let mut base: Vec<Cell> = raws
+        .iter()
+        .zip(withheld)
+        .map(|((_, b), w)| cell(*b, *w))
+        .collect();
     loop {
         let changed_sel = suppress_cells(ctx, person_linked, &mut sel);
         let changed_base = suppress_cells(ctx, person_linked, &mut base);
@@ -99,7 +115,10 @@ fn hidden_values(ctx: &ActivityContext<'_>, person_linked: bool, raws: &[(u64, u
             }
         }
         if !(changed_sel || changed_base || synced) {
-            return sel.iter().map(|c| c.suppressed).collect();
+            return sel
+                .iter()
+                .map(|c| c.suppressed || (person_linked && c.withheld))
+                .collect();
         }
     }
 }
@@ -158,42 +177,54 @@ pub fn compare_events(
                 base.get(value).copied().unwrap_or_default(),
             )
         };
-        let raws: Vec<(u64, u64)> = values
-            .iter()
-            .map(|v| {
-                let ((_, s), (_, b)) = pair(v);
-                (s, b)
+        let mut ranked: Vec<(&String, (u64, u64), (u64, u64))> = values
+            .into_iter()
+            .map(|value| {
+                let (s, b) = pair(value);
+                (value, s, b)
             })
             .collect();
-        let hidden_flags = hidden_values(ctx, person_linked, &raws);
-        let mut shares: Vec<(u32, ValueShare)> = values
-            .into_iter()
-            .zip(hidden_flags)
-            .map(|(value, hidden)| {
-                let ((s, _), (b, _)) = pair(value);
-                let (sp, bp) = (share(s, sel_total), share(b, base_total));
-                let share = ValueShare {
+        ranked.sort_by(|a, b| {
+            let diff = |(_, (s, _), (b, _)): &(&String, (u64, u64), (u64, u64))| {
+                share(*s, sel_total).abs_diff(share(*b, base_total))
+            };
+            diff(b).cmp(&diff(a)).then_with(|| a.0.cmp(b.0))
+        });
+        let raws: Vec<(u64, u64)> = ranked.iter().map(|(_, s, b)| (s.1, b.1)).collect();
+        let withheld: Vec<bool> = (0..ranked.len()).map(|i| i >= top_k).collect();
+        let hidden_flags = hidden_values(ctx, person_linked, &raws, &withheld);
+        // The hidden values count as one value, so the divergence never depends on how they
+        // split between themselves.
+        let (mut divergence, mut rest_sel, mut rest_base) = (0u64, 0u64, 0u64);
+        let mut shares = Vec::new();
+        for (((value, (s, _), (b, _)), hidden), withheld) in
+            ranked.into_iter().zip(hidden_flags).zip(withheld)
+        {
+            let (sp, bp) = (share(s, sel_total), share(b, base_total));
+            if hidden {
+                rest_sel = rest_sel.saturating_add(s);
+                rest_base = rest_base.saturating_add(b);
+            } else {
+                divergence = divergence.saturating_add(u64::from(sp.abs_diff(bp)));
+            }
+            if !withheld {
+                shares.push(ValueShare {
                     value: value.clone(),
                     selection_count: if hidden { 0 } else { s },
                     baseline_count: if hidden { 0 } else { b },
                     selection_ppm: if hidden { 0 } else { sp },
                     baseline_ppm: if hidden { 0 } else { bp },
                     suppressed: hidden,
-                };
-                (sp.abs_diff(bp), share)
-            })
-            .collect();
-        let divergence = shares
-            .iter()
-            .map(|(d, _)| u64::from(*d))
-            .fold(0, u64::saturating_add)
-            .checked_div(2)
-            .unwrap_or(0);
-        shares.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.value.cmp(&b.1.value)));
+                });
+            }
+        }
+        let rest = share(rest_sel, sel_total).abs_diff(share(rest_base, base_total));
+        let divergence = divergence.saturating_add(u64::from(rest)).checked_div(2);
+        shares.sort_by_key(|s| s.suppressed);
         out.push(DimensionComparison {
             field: field.name.clone(),
-            divergence_ppm: u32::try_from(divergence).unwrap_or(u32::MAX),
-            values: shares.into_iter().take(top_k).map(|(_, s)| s).collect(),
+            divergence_ppm: u32::try_from(divergence.unwrap_or(0)).unwrap_or(u32::MAX),
+            values: shares,
         });
     }
     out.sort_by(|a, b| {
@@ -213,14 +244,79 @@ pub fn compare_events(
     })
 }
 
+/// One pattern's weighted counts, each beside the events actually read.
 #[derive(Default)]
 struct PatternAcc {
     count: u64,
-    verdicts: BTreeMap<i32, u64>,
-    watch_hits: u64,
+    raw: u64,
+    verdicts: BTreeMap<i32, (u64, u64)>,
+    watch_hits: (u64, u64),
     first: Option<(i64, String)>,
     last: Option<(i64, String)>,
-    sparkline: Vec<u64>,
+    sparkline: Vec<(u64, u64)>,
+}
+
+fn add(slot: &mut (u64, u64), weight: u64) {
+    slot.0 = slot.0.saturating_add(weight);
+    slot.1 = slot.1.saturating_add(1);
+}
+
+/// Which of `raws` a person-linked read hides, each suppressed with the rest of the pattern.
+fn hidden_parts(ctx: &ActivityContext<'_>, person_linked: bool, raws: &[u64]) -> Vec<bool> {
+    let mut cells: Vec<Cell> = raws
+        .iter()
+        .map(|raw| Cell {
+            raw: *raw,
+            ..Cell::default()
+        })
+        .collect();
+    suppress_cells(ctx, person_linked, &mut cells);
+    cells.iter().map(|c| c.suppressed).collect()
+}
+
+/// A listed pattern; on a person-linked read its Verdicts, watch hits and sparkline slices
+/// below the threshold are hidden like any other small group.
+fn shown_pattern(
+    ctx: &ActivityContext<'_>,
+    person_linked: bool,
+    template: String,
+    acc: PatternAcc,
+) -> EventPattern {
+    let verdict_raws: Vec<u64> = acc.verdicts.values().map(|(_, raw)| *raw).collect();
+    let verdict_mix = acc
+        .verdicts
+        .into_iter()
+        .zip(hidden_parts(ctx, person_linked, &verdict_raws))
+        .filter(|(_, hidden)| !hidden)
+        .map(|((verdict, (count, _)), _)| VerdictCount { verdict, count })
+        .collect();
+    let (hits, hits_raw) = acc.watch_hits;
+    let watch_hidden = hidden_parts(
+        ctx,
+        person_linked,
+        &[hits_raw, acc.raw.saturating_sub(hits_raw)],
+    );
+    let slice_raws: Vec<u64> = acc.sparkline.iter().map(|(_, raw)| *raw).collect();
+    let sparkline = acc
+        .sparkline
+        .iter()
+        .zip(hidden_parts(ctx, person_linked, &slice_raws))
+        .map(|((count, _), hidden)| if hidden { 0 } else { *count })
+        .collect();
+    EventPattern {
+        template,
+        count: acc.count,
+        verdict_mix,
+        watch_hits: if watch_hidden.first() == Some(&true) {
+            0
+        } else {
+            hits
+        },
+        first_seen: acc.first.map(|f| f.1).unwrap_or_default(),
+        last_seen: acc.last.map(|l| l.1).unwrap_or_default(),
+        sparkline,
+        suppressed: false,
+    }
 }
 
 /// Events grouped by target template, largest first.
@@ -247,14 +343,14 @@ pub fn list_event_patterns(
         let acc = patterns
             .entry(row.event.target_template.clone())
             .or_insert_with(|| PatternAcc {
-                sparkline: vec![0; points],
+                sparkline: vec![(0, 0); points],
                 ..PatternAcc::default()
             });
         acc.count = acc.count.saturating_add(*weight);
-        let v = acc.verdicts.entry(row.event.verdict).or_default();
-        *v = v.saturating_add(*weight);
+        acc.raw = acc.raw.saturating_add(1);
+        add(acc.verdicts.entry(row.event.verdict).or_default(), *weight);
         if row.event.watch_hit {
-            acc.watch_hits = acc.watch_hits.saturating_add(*weight);
+            add(&mut acc.watch_hits, *weight);
         }
         let at = (row.observed_ms, row.event.observed_time.clone());
         if acc.first.as_ref().is_none_or(|f| at.0 < f.0) {
@@ -271,31 +367,37 @@ pub fn list_event_patterns(
             .unwrap_or(0)
             .min(points.saturating_sub(1));
         if let Some(slot) = acc.sparkline.get_mut(idx) {
-            *slot = slot.saturating_add(*weight);
+            add(slot, *weight);
         }
     }
     let mut ranked: Vec<(String, PatternAcc)> = patterns.into_iter().collect();
     ranked.sort_by(|a, b| b.1.count.cmp(&a.1.count).then_with(|| a.0.cmp(&b.0)));
-    ranked.truncate(bounded(
-        req.top_k,
-        ctx.limits.top_k_default,
-        ctx.limits.top_k_max,
-    ));
+    let top_k = bounded(req.top_k, ctx.limits.top_k_default, ctx.limits.top_k_max);
+    let mut cells: Vec<Cell> = ranked
+        .iter()
+        .enumerate()
+        .map(|(i, (_, acc))| Cell {
+            raw: acc.raw,
+            withheld: i >= top_k,
+            suppressed: false,
+        })
+        .collect();
+    suppress_cells(ctx, lens.pins_person, &mut cells);
+    ranked.truncate(top_k);
     Ok(ListEventPatternsResponse {
         patterns: ranked
             .into_iter()
-            .map(|(template, acc)| EventPattern {
-                template,
-                count: acc.count,
-                verdict_mix: acc
-                    .verdicts
-                    .into_iter()
-                    .map(|(verdict, count)| VerdictCount { verdict, count })
-                    .collect(),
-                watch_hits: acc.watch_hits,
-                first_seen: acc.first.map(|f| f.1).unwrap_or_default(),
-                last_seen: acc.last.map(|l| l.1).unwrap_or_default(),
-                sparkline: acc.sparkline,
+            .zip(cells)
+            .map(|((template, acc), cell)| {
+                if cell.suppressed {
+                    EventPattern {
+                        template,
+                        suppressed: true,
+                        ..EventPattern::default()
+                    }
+                } else {
+                    shown_pattern(ctx, lens.pins_person, template, acc)
+                }
             })
             .collect(),
         coverage: Some(coverage(ctx, &lens, rate, CoverageSource::Raw)?),

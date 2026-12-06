@@ -389,12 +389,11 @@ pub(crate) fn record_decision_audit_with_id(
 
     let hashed_session = session_recorder_key(&guard.device_id, &req.session_id);
     let owner = principal.account_key().unwrap_or_default();
-    let recorder_seq = match guard.recorder.append_owned_event(
-        now.as_second(),
-        "decision",
-        grdr_store_local::activity_local::RECEIPT_KIND,
+    let recorder_seq = match grdr_store_local::activity_local::record_receipt(
+        &mut guard.recorder,
         &hashed_session,
         &owner,
+        &signed,
         &receipt_bytes,
     ) {
         Ok(id) => {
