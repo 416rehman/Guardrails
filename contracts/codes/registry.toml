@@ -239,6 +239,7 @@ GRDR-EXP-0002 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" 
 GRDR-EXP-0003 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0004 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0005 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
+GRDR-EXP-0006 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EGRESS-0001 = { owner = "grdr-egress", file = "crates/grdr-egress/src/error.rs" }
 GRDR-EGRESS-0002 = { owner = "grdr-egress", file = "crates/grdr-egress/src/error.rs" }
 GRDR-EGRESS-0003 = { owner = "grdr-egress", file = "crates/grdr-egress/src/error.rs" }
