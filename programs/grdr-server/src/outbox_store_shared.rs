@@ -14,6 +14,10 @@ use super::{
     DeadLetterEntry, OutboxDestinationSpec, OutboxStorage, OutboxStore, StoredJobEnvelope,
 };
 
+#[cfg(test)]
+#[path = "outbox_store_shared_tests.rs"]
+mod tests;
+
 const ENDPOINT_DOMAIN: &str = "grdr.outbox.endpoint.v1";
 const JOB_DOMAIN: &str = "grdr.outbox.job.v1";
 const DEAD_LETTER_DOMAIN: &str = "grdr.outbox.dead-letter.v1";
@@ -130,17 +134,7 @@ impl SharedOutbox {
         postgres: Arc<PostgresRelationalStore>,
         key: AeadKey,
     ) -> Result<Self, CodedError> {
-        let candidate = SigningKeypair::generate().map_err(|_| protected_data_error())?;
-        let seed = Zeroizing::new(candidate.seed_b64());
-        let sealed = seal_token(&key, SIGNING_SEED_DOMAIN, &[], seed.as_bytes())
-            .map_err(|_| protected_data_error())?;
-        let stored = postgres.outbox_signing_seed(&sealed)?;
-        let seed = Zeroizing::new(
-            open_token(&key, SIGNING_SEED_DOMAIN, &[], &stored)
-                .map_err(|_| protected_data_error())?,
-        );
-        let decoded = std::str::from_utf8(&seed).map_err(|_| protected_data_error())?;
-        let signer = SigningKeypair::from_seed_b64(decoded).map_err(|_| protected_data_error())?;
+        let signer = cluster_signer(&key, |sealed| postgres.outbox_signing_seed(sealed))?;
         Ok(Self {
             postgres,
             key,
@@ -259,4 +253,22 @@ fn endpoint_error() -> CodedError {
         "The shared delivery endpoint could not be protected or read.",
         "Check the shared outbox key and destination settings.",
     )
+}
+
+/// The cluster's outbox signing key. `store_seed` saves the sealed candidate when no seed is
+/// stored yet and returns the stored one; a key that cannot open it is refused.
+fn cluster_signer(
+    key: &AeadKey,
+    store_seed: impl FnOnce(&str) -> Result<String, CodedError>,
+) -> Result<SigningKeypair, CodedError> {
+    let candidate = SigningKeypair::generate().map_err(|_| protected_data_error())?;
+    let seed = Zeroizing::new(candidate.seed_b64());
+    let sealed = seal_token(key, SIGNING_SEED_DOMAIN, &[], seed.as_bytes())
+        .map_err(|_| protected_data_error())?;
+    let stored = store_seed(&sealed)?;
+    let seed = Zeroizing::new(
+        open_token(key, SIGNING_SEED_DOMAIN, &[], &stored).map_err(|_| protected_data_error())?,
+    );
+    let decoded = std::str::from_utf8(&seed).map_err(|_| protected_data_error())?;
+    SigningKeypair::from_seed_b64(decoded).map_err(|_| protected_data_error())
 }

@@ -42,6 +42,10 @@ async fn send(
         .unwrap()
 }
 
+fn launch_code(state: &AppState) -> LaunchCode {
+    LaunchCode::new(&state.limits.server.rest).unwrap()
+}
+
 async fn error_detail(response: Response) -> Value {
     let body = to_bytes(response.into_body(), 32_768).await.unwrap();
     let json: Value = serde_json::from_slice(&body).unwrap();
@@ -55,7 +59,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, code) = ConsoleLaunch::new(
         HOST.parse().unwrap(),
-        &state.limits.server.rest,
+        launch_code(&state),
         None,
         bff.clone(),
     )
@@ -333,7 +337,7 @@ fn expired_launch_link_cannot_issue_a_session() {
     let bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &state.limits.server.rest, None, bff).unwrap();
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
     launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
     assert!(launch.exchange(token.as_bytes()).is_none());
     assert!(launch.access.lock().unwrap().is_none());
@@ -416,7 +420,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     assert!(
         ConsoleLaunch::new(
             HOST.parse().unwrap(),
-            &state.limits.server.rest,
+            launch_code(&state),
             None,
             https_bff.clone(),
         )
@@ -436,13 +440,8 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
 
     let http_bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
-    let (launch, code) = ConsoleLaunch::new(
-        HOST.parse().unwrap(),
-        &state.limits.server.rest,
-        None,
-        http_bff,
-    )
-    .unwrap();
+    let (launch, code) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, http_bff).unwrap();
     let security = ServerSecurityConfig {
         console_launch: Some(Arc::new(launch)),
         ..Default::default()

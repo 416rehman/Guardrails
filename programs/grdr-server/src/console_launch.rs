@@ -87,6 +87,13 @@ struct LaunchToken {
     expires_at: Instant,
 }
 
+/// A one-time launch token drawn before any port opens, so a start never refuses after bind
+/// because the random source failed.
+pub struct LaunchCode {
+    token: Zeroizing<String>,
+    access: LaunchToken,
+}
+
 pub struct ConsoleLaunch {
     host: String,
     origin: String,
@@ -98,30 +105,24 @@ pub struct ConsoleLaunch {
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
-        limits: &ServerRestLimits,
+        code: LaunchCode,
         overview: Option<String>,
         bff: Arc<Bff>,
     ) -> Option<(Self, Zeroizing<String>)> {
         if !launch_reaches(bff.origin(), address) {
             return None;
         }
-        let token = new_token()?;
         let origin = bff.origin().origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
-        let access = LaunchToken {
-            digest: sha256_digest(token.as_bytes()),
-            expires_at: Instant::now()
-                .checked_add(Duration::from_secs(limits.console_launch_secs))?,
-        };
         Some((
             Self {
                 host,
                 origin,
                 bff,
                 overview,
-                access: Mutex::new(Some(access)),
+                access: Mutex::new(Some(code.access)),
             },
-            token,
+            code.token,
         ))
     }
 
@@ -131,7 +132,7 @@ impl ConsoleLaunch {
 
     pub(crate) fn prepare_for_server(
         address: SocketAddr,
-        limits: &ServerRestLimits,
+        code: LaunchCode,
         web_dir: Option<&std::path::Path>,
         bff: Option<Arc<Bff>>,
     ) -> Option<(Arc<Self>, Zeroizing<String>)> {
@@ -147,7 +148,7 @@ impl ConsoleLaunch {
             ))
         };
         let bff = bff?;
-        let (launch, token) = Self::new(address, limits, overview, bff)?;
+        let (launch, token) = Self::new(address, code, overview, bff)?;
         let link = launch.link(&token);
         Some((Arc::new(launch), link))
     }
@@ -228,10 +229,19 @@ pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
             .is_some_and(|port| port != 0 && port == address.port())
 }
 
-fn new_token() -> Option<Zeroizing<String>> {
-    let mut raw = Zeroizing::new([0; TOKEN_BYTES]);
-    fill_random(raw.as_mut()).ok()?;
-    Some(Zeroizing::new(encode_lower_hex(raw.as_ref())))
+impl LaunchCode {
+    /// Draws the token; its lifetime starts now.
+    pub fn new(limits: &ServerRestLimits) -> Option<Self> {
+        let mut raw = Zeroizing::new([0; TOKEN_BYTES]);
+        fill_random(raw.as_mut()).ok()?;
+        let token = Zeroizing::new(encode_lower_hex(raw.as_ref()));
+        let access = LaunchToken {
+            digest: sha256_digest(token.as_bytes()),
+            expires_at: Instant::now()
+                .checked_add(Duration::from_secs(limits.console_launch_secs))?,
+        };
+        Some(Self { token, access })
+    }
 }
 
 async fn launch_page(State(launch): State<Arc<ConsoleLaunch>>, request: Request) -> Response {

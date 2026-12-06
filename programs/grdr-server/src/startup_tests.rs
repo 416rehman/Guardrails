@@ -247,7 +247,7 @@ fn a_listen_name_bound_on_a_later_address_moves_its_issuer_and_launch_link_there
     assert_eq!(issuer, "http://127.0.0.1:8787");
     let (_, link) = crate::console_launch::ConsoleLaunch::prepare_for_server(
         fallback,
-        &app.limits.server.rest,
+        crate::console_launch::LaunchCode::new(&app.limits.server.rest).unwrap(),
         None,
         browser.console.clone(),
     )
@@ -331,8 +331,29 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[tokio::test]
-async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
+fn declared_poller() -> crate::pollers::PollerSourceSpec {
+    crate::pollers::PollerSourceSpec {
+        organisation_id: crate::auth::DEFAULT_TENANT.to_owned(),
+        source_id: "registry-feed".to_owned(),
+        kind: crate::pollers::PollerKind::McpRegistry,
+        endpoint_url: "https://registry.example/v0/servers".to_owned(),
+        secret_ref: None,
+        cursor_param: "cursor".to_owned(),
+        host_constraints: Vec::new(),
+        interval_secs: 60,
+        paused: false,
+    }
+}
+
+fn running_tasks() -> usize {
+    tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks()
+}
+
+/// Prepares and, when that succeeds, starts the runtime services of a fresh server with one
+/// declared poller source, returning the server and how many tasks the attempt spawned.
+async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize) {
     let dir = crate::boot_config::private_test_base_dir().join(format!(
         "grdr-startup-workers-{}",
         uuid::Uuid::now_v7().simple()
@@ -355,29 +376,45 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
         false,
     )
     .unwrap();
-    state
-        .operator_kv
-        .put(
-            BFF_OPERATOR_REALM,
-            "bootstrap",
-            Expect::Absent,
-            &"unreadable",
-        )
-        .unwrap();
+    if !bootstrap_readable {
+        state
+            .operator_kv
+            .put(
+                BFF_OPERATOR_REALM,
+                "bootstrap",
+                Expect::Absent,
+                &"unreadable",
+            )
+            .unwrap();
+    }
+    let mut integrations = prepare_integrations(&state).unwrap();
+    integrations.poller_sources.push(declared_poller());
+    let idle = running_tasks();
 
-    let refused = prepare_runtime_services(
-        &state,
-        browser.operator.as_deref(),
-        None,
-        prepare_integrations(&state).unwrap(),
-    )
-    .await;
-    assert!(refused.is_err());
+    let prepared =
+        prepare_runtime_services(&state, browser.operator.as_deref(), None, integrations).await;
+    let started = prepared.is_ok();
+    if let Ok(services) = prepared {
+        services.start(&state);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    (state, started, running_tasks().saturating_sub(idle))
+}
+
+#[tokio::test]
+async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
+    let (state, started, spawned) = start_with_a_poller(false).await;
+    assert!(!started);
+    assert_eq!(spawned, 0);
     let worker = crate::store::outbox::OutboxWorker::for_app_state(&state).unwrap();
     assert!(
         !worker
             .loop_started
             .load(std::sync::atomic::Ordering::SeqCst)
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+
+    // The outbox loop, the certificate pin gate and the poller.
+    let (_, started, spawned) = start_with_a_poller(true).await;
+    assert!(started);
+    assert_eq!(spawned, 3);
 }

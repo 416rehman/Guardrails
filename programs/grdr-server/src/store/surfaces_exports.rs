@@ -4,8 +4,6 @@
 #[path = "../outbox.rs"]
 pub(crate) mod outbox;
 
-use std::sync::Arc;
-
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -22,9 +20,7 @@ use grdr_ports::SingleCtx;
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
 use self::outbox::OutboxWorker;
-use self::outbox::bootstrap::{OpenedOutbox, OutboxInputs};
 use self::outbox::dispatch::OutboxDispatchPayload;
-use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
 use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
 
 use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
@@ -164,53 +160,6 @@ impl AppState {
         OutboxWorker::for_app_state(self)?
             .provision_secret(&org_id, key, value)
             .await
-    }
-
-    /// What the delivery worker is built from, read before any port opens; none when nothing
-    /// at start needs a worker: delivery is disabled and no poller is declared.
-    pub fn outbox_inputs(
-        &self,
-        pollers_declared: bool,
-    ) -> Result<Option<OutboxInputs>, CodedError> {
-        if self.outbox_mode() == OutboxMode::Disabled && !pollers_declared {
-            return Ok(None);
-        }
-        OutboxInputs::read(self, OutboxWorker::serving_declaration(self)?).map(Some)
-    }
-
-    /// Builds the worker from the store opened before bind and, unless delivery is disabled or
-    /// shared, brings the declared egress settings into force, each change audited before it
-    /// is saved. Starts nothing.
-    pub async fn install_outbox_delivery(
-        &self,
-        opened: Option<OpenedOutbox>,
-    ) -> Result<Option<Arc<OutboxWorker>>, CodedError> {
-        let worker = opened
-            .map(|opened| OutboxWorker::with_opened(self, || Ok(opened)))
-            .transpose()?;
-        if let Some(worker) = &worker
-            && matches!(
-                self.outbox_mode(),
-                OutboxMode::Ephemeral | OutboxMode::Embedded
-            )
-        {
-            self.apply_egress_settings(worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
-                .await?;
-        }
-        Ok(worker)
-    }
-
-    /// Starts delivering through `worker`, unless delivery is disabled.
-    pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
-        match worker {
-            Some(worker) if self.outbox_mode() != OutboxMode::Disabled => {
-                tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
-                worker.ensure_background_loop(self.clone());
-            }
-            _ => tracing::warn!(
-                "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
-            ),
-        }
     }
 
     /// Records the store as it is now, so only records written after startup reach destinations.

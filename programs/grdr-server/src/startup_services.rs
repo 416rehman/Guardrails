@@ -24,7 +24,7 @@ pub(crate) struct Integrations {
     outbox: Option<OpenedOutbox>,
     vpa_hooks: Vec<VpaInstanceSpec>,
     chat_callbacks: Vec<ChatCallbackSpec>,
-    poller_sources: Vec<PollerSourceSpec>,
+    pub(super) poller_sources: Vec<PollerSourceSpec>,
 }
 
 /// The workers a start built after bind and has not started, and the Operator bootstrap
@@ -47,17 +47,21 @@ pub(crate) fn prepare_integrations(state: &AppState) -> Result<Integrations, Exi
     let poller_sources = state
         .declared_poller_sources()
         .map_err(failed("Invalid poller sources file"))?;
-    let outbox = state
+    let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
+    let chat_callbacks =
+        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    let inputs = state
         .outbox_inputs(!poller_sources.is_empty())
-        .map_err(failed("Invalid outbox delivery settings"))?
+        .map_err(failed("Invalid outbox delivery settings"))?;
+    // Opened last: opening creates the embedded outbox database or stores the cluster seed.
+    let outbox = inputs
         .map(|inputs| inputs.open(state))
         .transpose()
         .map_err(failed("Failed opening the outbox delivery store"))?;
     Ok(Integrations {
         outbox,
-        vpa_hooks: declared_instances().map_err(failed("Invalid vendor hook instances file"))?,
-        chat_callbacks: declared_callbacks()
-            .map_err(failed("Invalid chat callback instances file"))?,
+        vpa_hooks,
+        chat_callbacks,
         poller_sources,
     })
 }

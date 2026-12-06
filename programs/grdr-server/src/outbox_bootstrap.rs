@@ -16,7 +16,9 @@ use grdr_ports::{JobPort, OrgId};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use super::OutboxWorker;
 use super::dispatch::OutboxDestinationSpec;
+use super::egress::DESTINATIONS_FILE_ACTOR;
 use super::engine::egress_policy_for;
 use super::secrets::{open_openbao, validate_secret_refs};
 use super::store::OutboxStore;
@@ -113,6 +115,55 @@ impl OutboxInputs {
             openbao: self.openbao,
             declared: self.declared,
         })
+    }
+}
+
+impl AppState {
+    /// What the delivery worker is built from, read before any port opens; none when nothing
+    /// at start needs a worker: delivery is disabled and no poller is declared.
+    pub fn outbox_inputs(
+        &self,
+        pollers_declared: bool,
+    ) -> Result<Option<OutboxInputs>, CodedError> {
+        if self.outbox_mode() == OutboxMode::Disabled && !pollers_declared {
+            return Ok(None);
+        }
+        OutboxInputs::read(self, OutboxWorker::serving_declaration(self)?).map(Some)
+    }
+
+    /// Builds the worker from the store opened before bind and, unless delivery is disabled or
+    /// shared, brings the declared egress settings into force, each change audited before it
+    /// is saved. Starts nothing.
+    pub async fn install_outbox_delivery(
+        &self,
+        opened: Option<OpenedOutbox>,
+    ) -> Result<Option<Arc<OutboxWorker>>, CodedError> {
+        let worker = opened
+            .map(|opened| OutboxWorker::with_opened(self, || Ok(opened)))
+            .transpose()?;
+        if let Some(worker) = &worker
+            && matches!(
+                self.outbox_mode(),
+                OutboxMode::Ephemeral | OutboxMode::Embedded
+            )
+        {
+            self.apply_egress_settings(worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+                .await?;
+        }
+        Ok(worker)
+    }
+
+    /// Starts delivering through `worker`, unless delivery is disabled.
+    pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
+        match worker {
+            Some(worker) if self.outbox_mode() != OutboxMode::Disabled => {
+                tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
+                worker.ensure_background_loop(self.clone());
+            }
+            _ => tracing::warn!(
+                "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
+            ),
+        }
     }
 }
 

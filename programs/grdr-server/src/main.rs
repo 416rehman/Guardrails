@@ -419,6 +419,20 @@ async fn main() -> ExitCode {
         Ok(integrations) => integrations,
         Err(code) => return code,
     };
+    let launch_code = if needs_launch_link {
+        match console_launch::LaunchCode::new(&state.limits.server.rest) {
+            Some(code) => Some(code),
+            None => {
+                error!(
+                    code = CODE_STARTUP_AUTH,
+                    "Failed generating the Console launch link"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
 
     let bound = match listeners::bind(&planned).await {
         Ok(bound) => bound,
@@ -446,22 +460,23 @@ async fn main() -> ExitCode {
         Ok(None) => {}
         Err(code) => return code,
     }
-    let launch_link = if !needs_launch_link {
-        None
-    } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
-        console_address,
-        &state.limits.server.rest,
-        boot.api.web_dir.as_deref(),
-        browser.console.clone(),
-    ) {
+    let launch_link = if let Some(code) = launch_code {
+        let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
+            console_address,
+            code,
+            boot.api.web_dir.as_deref(),
+            browser.console.clone(),
+        ) else {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed generating the Console launch link"
+            );
+            return ExitCode::FAILURE;
+        };
         security.console_launch = Some(launch);
         Some(link)
     } else {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Failed generating the Console launch link"
-        );
-        return ExitCode::FAILURE;
+        None
     };
     let services = match startup::prepare_runtime_services(
         &state,
