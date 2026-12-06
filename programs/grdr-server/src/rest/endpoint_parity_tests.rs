@@ -61,28 +61,31 @@ async fn every_manifest_endpoint_is_mounted_on_the_router() {
     let mut unmounted = Vec::new();
     for endpoint in endpoints {
         let uri = sample_path(&endpoint.path);
-        let (app, token) = match endpoint.plane {
-            EndpointPlane::Operator => (&operator, "op-tok"),
-            EndpointPlane::Public | EndpointPlane::Console | EndpointPlane::Device => {
-                (&console, "rest-tok")
+        for &plane in &endpoint.planes {
+            let (app, token) = match plane {
+                EndpointPlane::Operator => (&operator, "op-tok"),
+                EndpointPlane::Public | EndpointPlane::Console | EndpointPlane::Device => {
+                    (&console, "rest-tok")
+                }
+            };
+            let resp = app
+                .clone()
+                .oneshot(request_for(endpoint.method, &uri, token))
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let route_missing = status == StatusCode::NOT_FOUND && body.is_empty();
+            if route_missing || status == StatusCode::METHOD_NOT_ALLOWED {
+                unmounted.push(format!(
+                    "{:?} {} {} -> {status}",
+                    plane,
+                    endpoint.method.as_str(),
+                    endpoint.path
+                ));
             }
-        };
-        let resp = app
-            .clone()
-            .oneshot(request_for(endpoint.method, &uri, token))
-            .await
-            .unwrap();
-        let status = resp.status();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let route_missing = status == StatusCode::NOT_FOUND && body.is_empty();
-        if route_missing || status == StatusCode::METHOD_NOT_ALLOWED {
-            unmounted.push(format!(
-                "{} {} -> {status}",
-                endpoint.method.as_str(),
-                endpoint.path
-            ));
         }
     }
     assert!(

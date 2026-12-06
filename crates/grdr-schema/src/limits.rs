@@ -266,6 +266,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             bridge_connections_max: req_u32(sections, sb, "bridge_connections_max")?,
         },
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
+        hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
     })
 }
@@ -463,6 +464,10 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
             boot_file_max_bytes: req_u64(sections, o, "boot_file_max_bytes")?,
+            max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
+            max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
+            max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
@@ -574,6 +579,15 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "server.operator.boot_file_max_bytes"
+            ));
+        }
+        let mut rev_cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 2, 4_097] {
+            rev_cfg.server.operator.max_config_revisions = bad;
+            assert!(matches!(
+                validate_limits(&rev_cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.max_config_revisions"
             ));
         }
     }
