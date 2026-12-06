@@ -560,11 +560,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Queues an approval `caller` may answer, and returns the answer that approves it with a
-    /// valid proof.
-    pub(crate) fn approvable(state: &DaemonState, caller: &CallerPrincipal) -> Vec<u8> {
-        let now = now_wall_checked().unwrap();
-        let req = DecideRequestFrame {
+    /// The rule that asks for the approval [`approvable`] queues.
+    pub(crate) const APPROVABLE_RULE: &str = "local.review";
+
+    /// The request [`approvable`] queues an approval for; retried, it may spend that approval.
+    pub(crate) fn approvable_request() -> DecideRequestFrame {
+        DecideRequestFrame {
             request_id: "approvable".into(),
             agent: "test-agent".into(),
             session_id: "approvable-session".into(),
@@ -572,10 +573,17 @@ pub(crate) mod tests {
             control_point: WireControlPoint::Hook as i32,
             action_class: WireActionClass::FileRead as i32,
             ..DecideRequestFrame::default()
-        };
+        }
+    }
+
+    /// Queues an approval `caller` may answer, and returns the answer that approves it with a
+    /// valid proof.
+    pub(crate) fn approvable(state: &DaemonState, caller: &CallerPrincipal) -> Vec<u8> {
+        let now = now_wall_checked().unwrap();
+        let req = approvable_request();
         let verdict = DecideVerdictFrame {
             verdict: WireVerdict::Ask as i32,
-            rule_id: "local.review".into(),
+            rule_id: APPROVABLE_RULE.into(),
             receipt_id: "rcp-approvable".into(),
             ..DecideVerdictFrame::default()
         };

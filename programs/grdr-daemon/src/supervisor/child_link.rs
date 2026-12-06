@@ -82,6 +82,9 @@ pub(crate) struct LinkBudget {
     pub(crate) credit_skip_max: u32,
 }
 
+/// What a queued request gets back: its reply frame, `None` for a frame that expects none.
+type OpResult = Result<Option<WireFrame>, SupervisorError>;
+
 /// A cloneable handle to a child's I/O thread.
 #[derive(Clone)]
 pub(crate) struct ChildLink {
@@ -101,7 +104,9 @@ struct LinkOp {
     frame: WireFrame,
     expect: ReplyExpectation,
     shed_after: Option<Instant>,
-    reply: Option<SyncSender<Result<Option<WireFrame>, SupervisorError>>>,
+    /// The number [`BundleDelivery::next_bundle`] gave a bundle frame.
+    bundle: Option<u64>,
+    reply: Option<SyncSender<OpResult>>,
 }
 
 enum HeartbeatSlot {
@@ -209,7 +214,7 @@ impl LinkShared {
         }
     }
 
-    fn finish_heartbeat(&self, result: &Result<Option<WireFrame>, SupervisorError>) {
+    fn finish_heartbeat(&self, result: &OpResult) {
         *self.heartbeat() = HeartbeatSlot::Empty;
         if let Ok(Some(WireFrame {
             payload: Some(WirePayload::Heartbeat(hb)),
@@ -222,6 +227,21 @@ impl LinkShared {
 
     fn release_pending(&self) {
         self.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Settles a queued request: records a bundle's delivery, frees its queue place, and answers
+    /// its caller if it still waits.
+    fn finish_op(&self, op: LinkOp, result: OpResult) {
+        if let Some(number) = op.bundle {
+            match &result {
+                Ok(_) => self.bundle.record_written(number),
+                Err(_) => self.bundle.record_missed(),
+            }
+        }
+        self.release_pending();
+        if let Some(reply) = op.reply {
+            let _ = reply.try_send(result);
+        }
     }
 }
 
@@ -294,6 +314,7 @@ impl ChildLink {
                 expect: ReplyExpectation::Heartbeat { seq: heartbeat.seq },
                 frame: WireFrame::with_payload(1, 0, WirePayload::Heartbeat(heartbeat)),
                 shed_after: None,
+                bundle: None,
                 reply: None,
             }));
         }
@@ -372,15 +393,23 @@ impl ChildLink {
         }
     }
 
+    /// Queues `bundle` and waits for it to be written. The I/O thread records whether a queued
+    /// bundle was written, so one still queued when the caller stops waiting is not counted as
+    /// missed and sent twice.
     pub(crate) fn send_bundle(&self, bundle: BundleLoadFrame) -> Result<(), SupervisorError> {
         let epoch = bundle.epoch;
+        let number = self.shared.bundle.next_bundle();
         let frame = WireFrame::with_payload(1, 0, WirePayload::BundleLoad(bundle));
-        let sent = self.submit(frame, ReplyExpectation::NoReply, Delivery::Required);
-        match &sent {
-            Ok(_) => self.shared.bundle.record_written(epoch),
-            Err(_) => self.shared.bundle.record_missed(),
-        }
-        sent.map(|_| ())
+        let reply = self
+            .enqueue(
+                frame,
+                ReplyExpectation::NoReply,
+                Delivery::Required,
+                Some(number),
+            )
+            .inspect_err(|_| self.shared.bundle.record_missed())?;
+        self.shared.bundle.record_queued(epoch);
+        self.await_reply(&reply).map(|_| ())
     }
 
     #[must_use]
@@ -414,12 +443,18 @@ impl ChildLink {
         self.request(frame, expect, Delivery::Shed)
     }
 
-    fn submit(
+    fn submit(&self, frame: WireFrame, expect: ReplyExpectation, delivery: Delivery) -> OpResult {
+        let reply = self.enqueue(frame, expect, delivery, None)?;
+        self.await_reply(&reply)
+    }
+
+    fn enqueue(
         &self,
         frame: WireFrame,
         expect: ReplyExpectation,
         delivery: Delivery,
-    ) -> Result<Option<WireFrame>, SupervisorError> {
+        bundle: Option<u64>,
+    ) -> Result<Receiver<OpResult>, SupervisorError> {
         if let Some(fault) = self.shared.fault() {
             return Err(fault.error(self.role));
         }
@@ -438,6 +473,7 @@ impl ChildLink {
                 Delivery::Shed => Some(deadline_after(self.budget.queue_wait)),
                 Delivery::Required => None,
             },
+            bundle,
             reply: Some(reply_tx),
         };
         if let Err(err) = self.ops.try_send(Queued::Op(Box::new(op))) {
@@ -447,7 +483,11 @@ impl ChildLink {
                 TrySendError::Disconnected(_) => self.shared.final_fault().error(self.role),
             });
         }
-        match reply_rx.recv_timeout(self.budget.caller_wait()) {
+        Ok(reply_rx)
+    }
+
+    fn await_reply(&self, reply: &Receiver<OpResult>) -> OpResult {
+        match reply.recv_timeout(self.budget.caller_wait()) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(SupervisorError::LinkFailed {
                 role: self.role.name(),
@@ -486,10 +526,7 @@ fn run_io_loop<S: FrameStream>(
             Ok(Queued::Wake) => shared.wake_queued.store(false, Ordering::Release),
             Ok(Queued::Op(op)) => {
                 let result = run_op(role, budget, &mut channel, &op, shared);
-                shared.release_pending();
-                if let Some(reply) = op.reply {
-                    let _ = reply.try_send(result);
-                }
+                shared.finish_op(*op, result);
             }
             Err(_) => break,
         }
@@ -498,10 +535,7 @@ fn run_io_loop<S: FrameStream>(
     let fault = shared.final_fault();
     while let Ok(queued) = rx.try_recv() {
         if let Queued::Op(op) = queued {
-            shared.release_pending();
-            if let Some(reply) = op.reply {
-                let _ = reply.try_send(Err(fault.error(role)));
-            }
+            shared.finish_op(*op, Err(fault.error(role)));
         }
     }
 }
@@ -512,7 +546,7 @@ fn run_op<S: FrameStream>(
     channel: &mut AuthenticatedChannel<S>,
     op: &LinkOp,
     shared: &LinkShared,
-) -> Result<Option<WireFrame>, SupervisorError> {
+) -> OpResult {
     if let Some(fault) = shared.fault() {
         return Err(fault.error(role));
     }

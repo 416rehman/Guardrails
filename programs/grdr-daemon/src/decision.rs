@@ -202,8 +202,10 @@ impl DaemonState {
             );
             commit_outcome_and_queue(&mut guard, &attempt_id, req, out, now, principal, origin)?
         };
-        if spent_grants {
-            self.push_bundle_to_engine_slot()?;
+        // The verdict, receipt and spend are committed; the engine is only offered spent grants
+        // the daemon still holds, and supervision sends a missed bundle again.
+        if spent_grants && let Err(err) = self.push_bundle_to_engine_slot() {
+            tracing::warn!(error = %err, "grant spend saved; engine update pending");
         }
         Ok(frame)
     }
