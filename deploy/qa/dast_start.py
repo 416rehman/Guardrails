@@ -48,7 +48,6 @@ def main() -> None:
         "--profile",
         "embedded",
         "--memory",
-        "--demo-seed",
         "--web-dir",
         str(root / "web" / "dist"),
     ]

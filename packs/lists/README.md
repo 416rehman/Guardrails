@@ -12,9 +12,12 @@ Lists the policy engine and the scanners share, kept as data so changing them ne
 - `intel-governance.yaml`: rules for what threat intelligence may be published and trusted ([`grdr-intel`](../../crates/grdr-intel/)).
 - `l0-agent-images.yaml`: program image names of agents, used by the [`l0`](../l0/) detections.
 - `compile-targets.yaml`: how a deny rule is written for other agents' own settings formats: Claude Code, Codex, OpenShell, DefenseClaw and Numbat.
+- `seccomp-syscalls.yaml`, `seccomp-sockets.yaml`: the system calls and socket families the Linux launcher filter acts on ([`grdr-sandbox-engine`](../../crates/grdr-sandbox-engine/)).
+- `sandbox-worker-profiles.yaml`: the system-call profile of each worker Guardrails starts itself, the engine and wrapped MCP servers, as additions to and removals from the default denials.
+- `macos-runtime-read-paths.yaml`: what a process under a generated macOS Seatbelt profile may read besides its own folders, and the macOS credential stores it may never touch ([`grdr-sensor-macos`](../../crates/grdr-sensor-macos/)).
 - `pack.toml`: the manifest.
 
-The engine embeds these files when it is built (`grdr-core`, `grdr-intel`, `grdr-export`), so a change takes effect after a rebuild.
+The programs that read these files embed them when they are built (`grdr-core`, `grdr-intel`, `grdr-export`, `grdr-sandbox-engine`, `grdr-sensor-macos`), so a change takes effect after a rebuild.
 
 ## Use it
 
@@ -22,6 +25,7 @@ The engine embeds these files when it is built (`grdr-core`, `grdr-intel`, `grdr
 cargo test -p grdr-core --locked
 cargo test -p grdr-intel --locked
 cargo test -p grdr-export -p grdr-integrations -p grdr-conformance --locked
+cargo test -p grdr-sandbox-engine -p grdr-sensor-macos --locked
 ```
 
 ## Related
