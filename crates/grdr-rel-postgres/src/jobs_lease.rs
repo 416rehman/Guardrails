@@ -8,18 +8,23 @@ use serde::Deserialize;
 use crate::PostgresRelationalStore;
 use crate::jobs::{stale_fence, strings};
 
+/// Milliseconds on the database clock, fixed for the whole statement.
+const DB_NOW_MS: &str = "floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint";
+
 #[derive(Deserialize)]
 struct LeaseRow {
     holder: Option<String>,
     fence: FencingToken,
     expiry: i64,
+    /// The database clock the statement read.
+    now: i64,
 }
 
 impl LeaseRow {
-    fn state(self, now_ms: i64) -> LeaseState {
+    fn state(self) -> LeaseState {
         match self.holder {
             None => LeaseState::Vacant,
-            Some(last_holder) if self.expiry <= now_ms => LeaseState::Expired {
+            Some(last_holder) if self.expiry <= self.now => LeaseState::Expired {
                 last_holder,
                 last_fence: self.fence,
                 expired_at_ms: self.expiry,
@@ -34,27 +39,35 @@ impl LeaseRow {
 }
 
 impl PostgresRelationalStore {
+    /// Takes, renews or reports a named lease. Expiry comes from the database clock inside
+    /// this statement, so replicas with skewed clocks agree on who holds the lease.
     pub(crate) fn acquire_named_lease(
         &self,
         name: &str,
         holder: &str,
-        now_ms: i64,
         ttl_ms: i64,
     ) -> Result<LeaseAcquireOutcome, CodedError> {
-        let row: LeaseRow = self.statement_json(
-            &[],
-            "INSERT INTO grdr_job_lease (name, holder, fence, expiry)
-             VALUES ($1, $2, nextval('grdr_job_fence'), $4::bigint)
+        let sql = format!(
+            "INSERT INTO grdr_job_lease AS lease (name, holder, fence, expiry)
+             VALUES ($1, $2, nextval('grdr_job_fence'),
+                     LEAST({DB_NOW_MS}::numeric + $3::bigint, 9223372036854775807)::bigint)
              ON CONFLICT (name) DO UPDATE SET
-                holder = CASE WHEN grdr_job_lease.expiry <= $3::bigint THEN EXCLUDED.holder ELSE grdr_job_lease.holder END,
-                fence = CASE WHEN grdr_job_lease.expiry <= $3::bigint OR grdr_job_lease.holder = $2
-                             THEN nextval('grdr_job_fence') ELSE grdr_job_lease.fence END,
-                expiry = CASE WHEN grdr_job_lease.expiry <= $3::bigint OR grdr_job_lease.holder = $2
-                              THEN EXCLUDED.expiry ELSE grdr_job_lease.expiry END
-             RETURNING to_jsonb(grdr_job_lease)::text",
-            strings([name.into(), holder.into(), now_ms.to_string(), now_ms.saturating_add(ttl_ms.max(1)).to_string()]),
-        )?.ok_or_else(stale_fence)?;
-        Ok(match row.state(now_ms) {
+                holder = CASE WHEN lease.expiry <= {DB_NOW_MS} THEN EXCLUDED.holder ELSE lease.holder END,
+                fence = CASE WHEN lease.expiry <= {DB_NOW_MS} OR lease.holder = $2
+                             THEN nextval('grdr_job_fence') ELSE lease.fence END,
+                expiry = CASE WHEN lease.expiry <= {DB_NOW_MS} OR lease.holder = $2
+                              THEN EXCLUDED.expiry ELSE lease.expiry END
+             RETURNING jsonb_build_object('holder', lease.holder, 'fence', lease.fence,
+                'expiry', lease.expiry, 'now', {DB_NOW_MS})::text"
+        );
+        let row: LeaseRow = self
+            .statement_json(
+                &[],
+                &sql,
+                strings([name.into(), holder.into(), ttl_ms.max(1).to_string()]),
+            )?
+            .ok_or_else(stale_fence)?;
+        Ok(match row.state() {
             LeaseState::Held {
                 holder: current_holder,
                 fence,
@@ -71,19 +84,18 @@ impl PostgresRelationalStore {
         })
     }
 
-    pub(crate) fn inspect_named_lease(
-        &self,
-        name: &str,
-        now_ms: i64,
-    ) -> Result<LeaseRecord, CodedError> {
+    pub(crate) fn inspect_named_lease(&self, name: &str) -> Result<LeaseRecord, CodedError> {
         let row: Option<LeaseRow> = self.statement_json(
             &[],
-            "SELECT to_jsonb(grdr_job_lease)::text FROM grdr_job_lease WHERE name = $1",
+            &format!(
+                "SELECT jsonb_build_object('holder', holder, 'fence', fence, 'expiry', expiry,
+                    'now', {DB_NOW_MS})::text FROM grdr_job_lease WHERE name = $1"
+            ),
             strings([name.into()]),
         )?;
         Ok(LeaseRecord {
             name: name.into(),
-            state: row.map_or(LeaseState::Vacant, |r| r.state(now_ms)),
+            state: row.map_or(LeaseState::Vacant, LeaseRow::state),
         })
     }
 

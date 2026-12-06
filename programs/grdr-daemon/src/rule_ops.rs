@@ -17,9 +17,9 @@ use grdr_wire::messages::{
 use jiff::Timestamp;
 use prost::Message as _;
 
-use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::{consume_grant, minimum_grade, valid_grant_issuer};
 use crate::local_dispatch::{local_err, local_ok};
+use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
 const MAX_RULE_ID_LEN: usize = 128;
@@ -150,7 +150,7 @@ fn find_active_config_change_grant(
             && guard
                 .local_grant_owners
                 .get(&grant.grant_id)
-                .is_none_or(|owner| caller == Some(owner))
+                .is_none_or(|owner| caller.is_some_and(|caller| caller.may_use_grants_of(owner)))
             && valid_grant_issuer(guard, grant)
         {
             return Some(grant.grant_id.clone());
@@ -373,6 +373,7 @@ mod tests {
         let principal = CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
 
         // Narrow unlocked rule -> succeeds and persists across Status + DaemonState restart.
@@ -748,6 +749,7 @@ mod tests {
         CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         }
     }
 

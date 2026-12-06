@@ -38,7 +38,24 @@ pub const CLASSIFICATION_KEYS: [&str; 16] = [
     "mcp_substrings",
 ];
 
+/// The facts a hook payload carries; `fields` in the table names the keys of each.
+pub const FIELD_SLOTS: [&str; 10] = [
+    "tool_input",
+    "event",
+    "fallback_event",
+    "tool",
+    "session",
+    "command",
+    "file_path",
+    "url",
+    "cwd",
+    "prompt",
+];
+/// The fact every dialect's `session_keys` also name.
+pub const SESSION_SLOT: &str = "session";
+
 const CODE_TABLE_INVALID: &str = "GRDR-AGENTS-0007";
+const FIELD_SCOPE_KEYS: [&str; 2] = ["root", "tool_input"];
 const CODE_NO_HOOK_FORMAT: &str = "GRDR-AGENTS-0008";
 const DIALECT_KEYS: [&str; 9] = [
     "id",
@@ -77,9 +94,17 @@ pub struct HookDialectSpec {
     pub default_event: String,
 }
 
+/// The keys that name one fact: at the payload root and inside the tool's input object.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookFieldKeys {
+    pub root: Vec<String>,
+    pub tool_input: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookDialectTable {
     pub classification: BTreeMap<&'static str, Vec<String>>,
+    pub fields: BTreeMap<&'static str, HookFieldKeys>,
     pub dialects: Vec<HookDialectSpec>,
 }
 
@@ -126,7 +151,11 @@ impl HookDialectTable {
         let map = root
             .as_map()
             .ok_or_else(|| table_err("hook format table root must be a YAML map"))?;
-        reject_unknown_keys(map, &["schema", "classification", "dialects"], "table")?;
+        reject_unknown_keys(
+            map,
+            &["schema", "classification", "fields", "dialects"],
+            "table",
+        )?;
         let schema = map.get("schema").and_then(YamlValue::as_str).unwrap_or("");
         if schema != HOOK_DIALECTS_SCHEMA {
             return Err(table_err(format!(
@@ -165,8 +194,14 @@ impl HookDialectTable {
             names.extend(own);
             dialects.push(spec);
         }
+        let fields = match map.get("fields") {
+            None => BTreeMap::new(),
+            Some(val) => parse_fields(val)?,
+        };
+        reject_shared_field_keys(&fields, &dialects)?;
         Ok(Self {
             classification,
+            fields,
             dialects,
         })
     }
@@ -241,6 +276,59 @@ fn parse_classification(
         out.insert(key, string_list(map, key)?);
     }
     Ok(out)
+}
+
+fn parse_fields(val: &YamlValue) -> Result<BTreeMap<&'static str, HookFieldKeys>, CodedError> {
+    let map = val
+        .as_map()
+        .ok_or_else(|| table_err("`fields` must be a YAML map"))?;
+    reject_unknown_keys(map, &FIELD_SLOTS, "fields")?;
+    let mut out = BTreeMap::new();
+    for slot in FIELD_SLOTS {
+        let Some(entry) = map.get(slot) else {
+            continue;
+        };
+        let scopes = entry
+            .as_map()
+            .ok_or_else(|| table_err(format!("field `{slot}` must be a YAML map")))?;
+        reject_unknown_keys(scopes, &FIELD_SCOPE_KEYS, &format!("field `{slot}`"))?;
+        out.insert(
+            slot,
+            HookFieldKeys {
+                root: string_list(scopes, "root")?,
+                tool_input: string_list(scopes, "tool_input")?,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// One key must name one fact in each scope, or a payload could not be read unambiguously.
+/// Every dialect's `session_keys` count as root keys of the session fact.
+fn reject_shared_field_keys(
+    fields: &BTreeMap<&'static str, HookFieldKeys>,
+    dialects: &[HookDialectSpec],
+) -> Result<(), CodedError> {
+    let session_keys = dialects.iter().flat_map(|d| d.session_keys.iter());
+    let mut root: BTreeMap<&str, &str> = session_keys.map(|k| (k.as_str(), SESSION_SLOT)).collect();
+    let mut tool_input: BTreeMap<&str, &str> = BTreeMap::new();
+    for (slot, keys) in fields {
+        for (scope, seen, list) in [
+            ("root", &mut root, &keys.root),
+            ("tool_input", &mut tool_input, &keys.tool_input),
+        ] {
+            for key in list {
+                if let Some(other) = seen.insert(key.as_str(), slot)
+                    && other != *slot
+                {
+                    return Err(table_err(format!(
+                        "{scope} key `{key}` names both `{other}` and `{slot}`"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_dialect(item: &YamlValue) -> Result<HookDialectSpec, CodedError> {
@@ -363,6 +451,56 @@ mod tests {
         assert!(HookDialectTable::from_yaml(&schema).is_err());
         let missing = MINIMAL.replace("    response_format: decision-reason\n", "");
         assert!(HookDialectTable::from_yaml(&missing).is_err());
+    }
+
+    #[test]
+    fn embedded_fields_declare_every_alias_once() {
+        let table = HookDialectTable::embedded().unwrap();
+        assert!(
+            table.fields["command"]
+                .tool_input
+                .contains(&"cmd".to_owned())
+        );
+        assert!(
+            table.fields["session"]
+                .root
+                .contains(&"sessionId".to_owned())
+        );
+        let shared = MINIMAL.replace(
+            "dialects:",
+            "fields:
+  command:
+    root: [cmd]
+  url:
+    root: [cmd]
+dialects:",
+        );
+        let err = HookDialectTable::from_yaml(&shared).unwrap_err();
+        assert!(err.message.contains("`cmd`"), "{}", err.message);
+        let session_clash = MINIMAL
+            .replace(
+                "dialects:",
+                "fields:
+  tool:
+    root: [thread]
+dialects:",
+            )
+            .replace(
+                "    aliases: [acme, bot99]
+",
+                "    aliases: [acme, bot99]
+    session_keys: [thread]
+",
+            );
+        assert!(HookDialectTable::from_yaml(&session_clash).is_err());
+        let unknown = MINIMAL.replace(
+            "dialects:",
+            "fields:
+  argv:
+    root: [a]
+dialects:",
+        );
+        assert!(HookDialectTable::from_yaml(&unknown).is_err());
     }
 
     #[test]

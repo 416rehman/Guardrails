@@ -23,7 +23,9 @@ fn run(args: &[&str], home: &Path) -> Result<Output, Box<dyn Error>> {
 }
 
 fn home() -> Result<PathBuf, Box<dyn Error>> {
-    let dir = std::env::temp_dir().join(format!("grdr-exit-{}", uuid::Uuid::now_v7().simple()));
+    let id = uuid::Uuid::now_v7().simple().to_string();
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("x{}", id.get(20..).unwrap_or(&id)));
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

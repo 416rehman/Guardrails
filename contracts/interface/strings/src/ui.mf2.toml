@@ -856,3 +856,284 @@ max = 140
 risk = "normal"
 msg = "That mode is not recognised, so nothing was changed."
 
+# View-model text the desktop console renders (D-69).
+
+["ui.model.state_ready"]
+rust_variant = "UiModelStateReady"
+desc = "View-model text shared by the desktop console: state ready"
+max = 16
+risk = "safety"
+msg = "Live"
+
+["ui.model.state_loading"]
+rust_variant = "UiModelStateLoading"
+desc = "View-model text shared by the desktop console: state loading"
+max = 24
+risk = "safety"
+msg = "Connecting"
+
+["ui.model.state_empty"]
+rust_variant = "UiModelStateEmpty"
+desc = "View-model text shared by the desktop console: state empty"
+max = 24
+risk = "safety"
+msg = "No activity yet"
+
+["ui.model.state_partial"]
+rust_variant = "UiModelStatePartial"
+desc = "View-model text shared by the desktop console: state partial"
+max = 24
+risk = "safety"
+msg = "Partial view"
+
+["ui.model.state_stale"]
+rust_variant = "UiModelStateStale"
+desc = "View-model text shared by the desktop console: state stale"
+max = 24
+risk = "safety"
+msg = "Stale bundle"
+
+["ui.model.state_lagging"]
+rust_variant = "UiModelStateLagging"
+desc = "View-model text shared by the desktop console: state lagging"
+max = 24
+risk = "safety"
+msg = "Audit lagging"
+
+["ui.model.state_unreachable"]
+rust_variant = "UiModelStateUnreachable"
+desc = "View-model text shared by the desktop console: state unreachable"
+max = 24
+risk = "safety"
+msg = "Service offline"
+
+["ui.model.state_unavailable"]
+rust_variant = "UiModelStateUnavailable"
+desc = "View-model text shared by the desktop console: state unavailable"
+max = 24
+risk = "safety"
+msg = "Unavailable"
+
+["ui.model.state_error"]
+rust_variant = "UiModelStateError"
+desc = "View-model text shared by the desktop console: state error"
+max = 16
+risk = "safety"
+msg = "Error"
+
+["ui.model.state_degraded"]
+rust_variant = "UiModelStateDegraded"
+desc = "View-model text shared by the desktop console: state degraded"
+max = 16
+risk = "safety"
+msg = "Degraded"
+
+["ui.model.state_read_only"]
+rust_variant = "UiModelStateReadOnly"
+desc = "View-model text shared by the desktop console: state read only"
+max = 24
+risk = "safety"
+msg = "Read-only"
+
+["ui.model.banner_loading"]
+rust_variant = "UiModelBannerLoading"
+desc = "View-model text shared by the desktop console: banner loading"
+max = 64
+risk = "safety"
+msg = "Connecting to the local protection service."
+
+["ui.model.banner_empty"]
+rust_variant = "UiModelBannerEmpty"
+desc = "View-model text shared by the desktop console: banner empty"
+max = 64
+risk = "safety"
+msg = "Connected. No agent actions recorded yet."
+
+["ui.model.banner_partial"]
+rust_variant = "UiModelBannerPartial"
+desc = "View-model text shared by the desktop console: banner partial"
+max = 64
+risk = "safety"
+msg = "Showing local discovery while live data catches up."
+
+["ui.model.banner_stale"]
+rust_variant = "UiModelBannerStale"
+desc = "View-model text shared by the desktop console: banner stale"
+max = 64
+risk = "safety"
+msg = "Rules or update signatures are overdue for refresh."
+
+["ui.model.banner_lagging"]
+rust_variant = "UiModelBannerLagging"
+desc = "View-model text shared by the desktop console: banner lagging"
+max = 64
+risk = "safety"
+msg = "Local audit spool has pending backlog items."
+
+["ui.model.banner_unreachable"]
+rust_variant = "UiModelBannerUnreachable"
+desc = "View-model text shared by the desktop console: banner unreachable"
+max = 80
+risk = "safety"
+msg = "The protection service is offline. Showing the last known local state."
+
+["ui.model.banner_unavailable"]
+rust_variant = "UiModelBannerUnavailable"
+desc = "View-model text shared by the desktop console: banner unavailable"
+max = 64
+risk = "safety"
+msg = "This diagnostic view is not available on this host."
+
+["ui.model.banner_error"]
+rust_variant = "UiModelBannerError"
+desc = "View-model text shared by the desktop console: banner error"
+max = 64
+risk = "safety"
+msg = "Could not read the service status. Run diagnostics."
+
+["ui.model.banner_degraded"]
+rust_variant = "UiModelBannerDegraded"
+desc = "View-model text shared by the desktop console: banner degraded"
+max = 64
+risk = "safety"
+msg = "Protection is degraded. Check health conditions."
+
+["ui.model.banner_read_only"]
+rust_variant = "UiModelBannerReadOnly"
+desc = "View-model text shared by the desktop console: banner read only"
+max = 64
+risk = "safety"
+msg = "Viewing from an agent session. Changes are locked."
+
+["ui.model.sync_never"]
+rust_variant = "UiModelSyncNever"
+desc = "View-model text shared by the desktop console: sync never"
+max = 24
+risk = "normal"
+msg = "not yet synced"
+
+["ui.model.os_host"]
+rust_variant = "UiModelOsHost"
+desc = "View-model text shared by the desktop console: os host"
+max = 16
+risk = "normal"
+msg = "Host"
+
+["ui.model.sync_live"]
+rust_variant = "UiModelSyncLive"
+desc = "View-model text shared by the desktop console: sync live"
+max = 16
+risk = "normal"
+msg = "live"
+
+["ui.model.telemetry_unavailable"]
+rust_variant = "UiModelTelemetryUnavailable"
+desc = "View-model text shared by the desktop console: telemetry unavailable"
+max = 40
+risk = "normal"
+msg = "Local telemetry unavailable."
+
+["ui.model.remediation_offline"]
+rust_variant = "UiModelRemediationOffline"
+desc = "View-model text shared by the desktop console: remediation offline"
+max = 64
+risk = "normal"
+msg = "Start the protection service or run diagnostics."
+
+["ui.model.hooks_boundary"]
+rust_variant = "UiModelHooksBoundary"
+desc = "View-model text shared by the desktop console: hooks boundary"
+max = 32
+risk = "normal"
+msg = "Hooks and sandbox active"
+
+["ui.model.hooks_request"]
+rust_variant = "UiModelHooksRequest"
+desc = "View-model text shared by the desktop console: hooks request"
+max = 40
+risk = "normal"
+msg = "Hooks active (requests checked)"
+
+["ui.model.hooks_observe"]
+rust_variant = "UiModelHooksObserve"
+desc = "View-model text shared by the desktop console: hooks observe"
+max = 32
+risk = "normal"
+msg = "Hooks not yet verified"
+
+["ui.model.refuse_triage"]
+rust_variant = "UiModelRefuseTriage"
+desc = "View-model text shared by the desktop console: refuse triage"
+max = 64
+risk = "safety"
+msg = "Agent callers cannot modify review triage status."
+
+["ui.model.refuse_profile"]
+rust_variant = "UiModelRefuseProfile"
+desc = "View-model text shared by the desktop console: refuse profile"
+max = 64
+risk = "safety"
+msg = "Agent callers cannot modify install profile."
+
+["ui.model.refuse_widening"]
+rust_variant = "UiModelRefuseWidening"
+desc = "View-model text shared by the desktop console: refuse widening"
+max = 64
+risk = "safety"
+msg = "Agent callers cannot confirm widening changes."
+
+["ui.model.refuse_protection"]
+rust_variant = "UiModelRefuseProtection"
+desc = "View-model text shared by the desktop console: refuse protection"
+max = 64
+risk = "safety"
+msg = "Agent callers cannot confirm protection settings."
+
+["ui.model.refuse_approve"]
+rust_variant = "UiModelRefuseApprove"
+desc = "View-model text shared by the desktop console: refuse approve"
+max = 48
+risk = "safety"
+msg = "Agent callers cannot approve requests."
+
+["ui.model.refuse_revoke"]
+rust_variant = "UiModelRefuseRevoke"
+desc = "View-model text shared by the desktop console: refuse revoke"
+max = 48
+risk = "safety"
+msg = "Agent callers cannot revoke grants."
+
+["ui.model.refuse_pause"]
+rust_variant = "UiModelRefusePause"
+desc = "View-model text shared by the desktop console: refuse pause"
+max = 48
+risk = "safety"
+msg = "Agent callers cannot pause protection."
+
+["ui.model.refuse_pause_confirm"]
+rust_variant = "UiModelRefusePauseConfirm"
+desc = "View-model text shared by the desktop console: refuse pause confirm"
+max = 64
+risk = "safety"
+msg = "Agent callers cannot confirm pause protection."
+
+["ui.model.refuse_preset"]
+rust_variant = "UiModelRefusePreset"
+desc = "View-model text shared by the desktop console: refuse preset"
+max = 64
+risk = "safety"
+msg = "Agent callers cannot alter policy presets."
+
+["ui.model.refuse_rule_mode"]
+rust_variant = "UiModelRefuseRuleMode"
+desc = "View-model text shared by the desktop console: refuse rule mode"
+max = 64
+risk = "safety"
+msg = "Agent callers cannot modify rule enforcement modes."
+
+["ui.model.refuse_locked_rule"]
+rust_variant = "UiModelRefuseLockedRule"
+desc = "View-model text shared by the desktop console: refuse locked rule"
+max = 48
+risk = "safety"
+msg = "Locked rules cannot be changed locally."

@@ -4,8 +4,11 @@
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use crate::words::tr_with;
 use grdr_strings::MessageKey;
-use grdr_ui_model::{AppVm, InstallProfile, Intent, ViewState, detect_locale, reduce, say};
+use grdr_ui_model::{
+    AppVm, InstallProfile, Intent, ViewState, detect_locale, mode_label, reduce, say,
+};
 use rune::Waker;
 
 use crate::ipc_client::{
@@ -198,9 +201,12 @@ fn execute_effect(
         grdr_ui_model::Effect::ProposeWidening {
             rule_id,
             target_mode,
-        } => Ok(format!(
-            "Confirmation required to widen {rule_id} -> {}",
-            target_mode.as_str()
+        } => Ok(tr_with(
+            MessageKey::DesktopNoticeConfirmationWiden,
+            &[
+                ("rule", rule_id),
+                ("mode", &mode_label(detect_locale(), *target_mode)),
+            ],
         )),
         grdr_ui_model::Effect::ConfirmWideningStepUp {
             target_id,
@@ -214,13 +220,15 @@ fn execute_effect(
             toggle_kill_switch_remote(profile, *pause)
         }
         grdr_ui_model::Effect::RunDiagnostics => Ok(run_diagnostics_probe(profile)),
-        grdr_ui_model::Effect::CopyText { text } => {
-            Ok(format!("Copied reference ({} chars)", text.len()))
-        }
+        grdr_ui_model::Effect::CopyText { text } => Ok(tr_with(
+            MessageKey::DesktopNoticeCopiedReference,
+            &[("count", &text.len().to_string())],
+        )),
         grdr_ui_model::Effect::OpenWebConsole { route } => launch_web_console(profile, route),
-        grdr_ui_model::Effect::InspectWhyCard { reference } => {
-            Ok(format!("Inspecting Why Card for {reference}"))
-        }
+        grdr_ui_model::Effect::InspectWhyCard { reference } => Ok(tr_with(
+            MessageKey::DesktopNoticeInspectingWhy,
+            &[("reference", reference)],
+        )),
         grdr_ui_model::Effect::ApplyReviewDecision { .. } => {
             Err(EffectFailure::said(MessageKey::UiFailReviewUnavailable))
         }
@@ -249,7 +257,10 @@ fn revoke_grant_remote(profile: InstallProfile, grant_id: &str) -> Result<String
     if !status.success() {
         return Err(EffectFailure::said(MessageKey::UiFailRevokeRejected));
     }
-    Ok(format!("Revoked grant {grant_id}"))
+    Ok(tr_with(
+        MessageKey::DesktopNoticeRevokedGrant,
+        &[("id", grant_id)],
+    ))
 }
 
 #[cfg(test)]

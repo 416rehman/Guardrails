@@ -461,14 +461,14 @@ pub(crate) fn comply_to_coded(err: ComplyError) -> CodedError {
     )
 }
 
-fn profile_str(profile: PrivacyCeilingProfile) -> &'static str {
+pub(crate) fn profile_str(profile: PrivacyCeilingProfile) -> &'static str {
     match profile {
         PrivacyCeilingProfile::Standard => "standard",
         PrivacyCeilingProfile::WorksCouncil => "works-council",
     }
 }
 
-fn preset_str(preset: RetentionPreset) -> &'static str {
+pub(crate) fn preset_str(preset: RetentionPreset) -> &'static str {
     match preset {
         RetentionPreset::Default => "default",
         RetentionPreset::EuAiActDeployer => "eu-ai-act-deployer",

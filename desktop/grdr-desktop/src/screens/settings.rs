@@ -9,9 +9,12 @@ use rune::{El, Tx, col, icon, row, spacer, text};
 use rune_kit::{SegmentedControl, State};
 
 use crate::icons;
-use crate::kit::{DesktopApp, ledger_header, locked_button, primary_button, secondary_button};
-use crate::theme::{StudioTheme, space};
+use crate::kit::{
+    DesktopApp, count_text, ledger_header, locked_button, primary_button, secondary_button,
+};
+use crate::theme::{StudioTheme, icon_size, radius, space};
 use crate::viz::attention_card;
+use crate::words::{tr, tr_with};
 
 #[must_use]
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
@@ -61,8 +64,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             })
             .build(&t.kit);
 
-    let theme_ctrl = SegmentedControl::new(&["Light", "Dark"], theme_idx)
-        .label("Appearance theme")
+    let theme_names = [
+        tr(MessageKey::DesktopSettingsThemeLight),
+        tr(MessageKey::DesktopSettingsThemeDark),
+    ];
+    let theme_refs: Vec<&str> = theme_names.iter().map(String::as_str).collect();
+    let theme_ctrl = SegmentedControl::new(&theme_refs, theme_idx)
+        .label(tr(MessageKey::DesktopSettingsThemeLabel))
         .fit()
         .on_pick(|s: &mut DesktopApp, idx: usize, _: &mut Tx| {
             let want_dark = idx == 1;
@@ -73,8 +81,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         })
         .build(&t.kit);
 
-    let contrast_ctrl = SegmentedControl::new(&["Standard", "High contrast"], contrast_idx)
-        .label("Contrast mode")
+    let contrast_names = [
+        tr(MessageKey::DesktopSettingsContrastStandard),
+        tr(MessageKey::DesktopSettingsContrastHigh),
+    ];
+    let contrast_refs: Vec<&str> = contrast_names.iter().map(String::as_str).collect();
+    let contrast_ctrl = SegmentedControl::new(&contrast_refs, contrast_idx)
+        .label(tr(MessageKey::DesktopSettingsContrastLabel))
         .fit()
         .on_pick(|s: &mut DesktopApp, idx: usize, _: &mut Tx| {
             let want_high = idx == 1;
@@ -85,8 +98,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         })
         .build(&t.kit);
 
-    let motion_ctrl = SegmentedControl::new(&["Standard", "Reduced"], motion_idx)
-        .label("Motion mode")
+    let motion_names = [
+        tr(MessageKey::DesktopSettingsMotionStandard),
+        tr(MessageKey::DesktopSettingsMotionReduced),
+    ];
+    let motion_refs: Vec<&str> = motion_names.iter().map(String::as_str).collect();
+    let motion_ctrl = SegmentedControl::new(&motion_refs, motion_idx)
+        .label(tr(MessageKey::DesktopSettingsMotionLabel))
         .fit()
         .on_pick(|s: &mut DesktopApp, idx: usize, _: &mut Tx| {
             let want_reduced = idx == 1;
@@ -101,8 +119,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .w_full()
         .gap(space::xs())
         .child(ledger_header(
-            "Preferences",
-            &format!("Sync: {}", settings.last_sync_label),
+            &tr(MessageKey::DesktopSettingsPreferences),
+            &tr_with(
+                MessageKey::DesktopSettingsSync,
+                &[("label", &settings.last_sync_label)],
+            ),
             t,
         ))
         .child(
@@ -112,7 +133,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .pb(space::sm())
                 .center_y()
                 .gap(space::sm())
-                .child(icon(&icons::SHIELD_CHECK, 15.0).color(t.c.ink_muted))
+                .child(icon(&icons::SHIELD_CHECK, icon_size::lg()).color(t.c.ink_muted))
                 .child(
                     text(profile_label.as_str())
                         .font(t.body_strong)
@@ -128,9 +149,9 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .pb(space::sm())
                 .center_y()
                 .gap(space::sm())
-                .child(icon(&icons::SUN, 15.0).color(t.c.ink_muted))
+                .child(icon(&icons::SUN, icon_size::lg()).color(t.c.ink_muted))
                 .child(
-                    text("Appearance")
+                    text(tr(MessageKey::DesktopSettingsRowAppearance))
                         .font(t.body_strong)
                         .color(t.c.ink_primary),
                 )
@@ -144,8 +165,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .pb(space::sm())
                 .center_y()
                 .gap(space::sm())
-                .child(icon(&icons::EYE, 15.0).color(t.c.ink_muted))
-                .child(text("Contrast").font(t.body_strong).color(t.c.ink_primary))
+                .child(icon(&icons::EYE, icon_size::lg()).color(t.c.ink_muted))
+                .child(
+                    text(tr(MessageKey::DesktopSettingsRowContrast))
+                        .font(t.body_strong)
+                        .color(t.c.ink_primary),
+                )
                 .child(spacer())
                 .child(contrast_ctrl),
         )
@@ -156,20 +181,27 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .pb(space::sm())
                 .center_y()
                 .gap(space::sm())
-                .child(icon(&icons::ACTIVITY, 15.0).color(t.c.ink_muted))
-                .child(text("Motion").font(t.body_strong).color(t.c.ink_primary))
+                .child(icon(&icons::ACTIVITY, icon_size::lg()).color(t.c.ink_muted))
+                .child(
+                    text(tr(MessageKey::DesktopSettingsRowMotion))
+                        .font(t.body_strong)
+                        .color(t.c.ink_primary),
+                )
                 .child(spacer())
                 .child(motion_ctrl),
         );
 
     let mut grants_col = col().w_full().gap(space::sm()).child(ledger_header(
-        "Active temporary grants",
-        &format!("{} active", settings.active_grants.len()),
+        &tr(MessageKey::DesktopSettingsGrantsHeader),
+        &count_text(
+            MessageKey::DesktopKitHeaderCountActive,
+            settings.active_grants.len(),
+        ),
         t,
     ));
     if settings.active_grants.is_empty() {
         grants_col = grants_col.child(
-            text("No temporary approval grants active.")
+            text(tr(MessageKey::DesktopSettingsGrantsNone))
                 .font(t.caption)
                 .color(t.c.ink_secondary),
         );
@@ -204,35 +236,40 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             ),
                     )
                     .child(if read_only {
-                        locked_button(&btn_key, "Revoke", t)
+                        locked_button(&btn_key, &tr(MessageKey::DesktopActionRevoke), t)
                     } else {
-                        secondary_button(&btn_key, "Revoke", t, move |s| {
-                            s.dispatch(Intent::RevokeGrant {
-                                grant_id: gid.clone(),
-                            });
-                        })
+                        secondary_button(
+                            &btn_key,
+                            &tr(MessageKey::DesktopActionRevoke),
+                            t,
+                            move |s| {
+                                s.dispatch(Intent::RevokeGrant {
+                                    grant_id: gid.clone(),
+                                });
+                            },
+                        )
                     }),
             );
         }
     }
 
-    let pause_btn_label = match settings.pause_state {
-        PauseState::Active => "Freeze agent actions",
-        PauseState::PendingConfirm => "Confirm in the approval dialog",
-        PauseState::Paused => "Resume agent actions",
-    };
+    let pause_btn_label = tr(match settings.pause_state {
+        PauseState::Active => MessageKey::DesktopActionFreeze,
+        PauseState::PendingConfirm => MessageKey::DesktopActionConfirmInDialog,
+        PauseState::Paused => MessageKey::DesktopActionResume,
+    });
 
     let mut root = col()
         .key("screen-settings")
         .w_full()
         .gap(space::md())
         .child(
-            text("Settings")
+            text(tr(MessageKey::NavSettings))
                 .font(t.display_headline)
                 .color(t.c.ink_primary),
         )
         .child(
-            text("Choose the protection profile and accessibility contrast, manage grants, and run diagnostics.")
+            text(tr(MessageKey::DesktopSettingsTitleBlurb))
                 .font(t.body)
                 .color(t.c.ink_secondary),
         );
@@ -241,7 +278,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         root = root.child(
             attention_card(
                 "settings-widening-card",
-                12.0,
+                radius::lg(),
                 t,
                 row()
                     .w_full()
@@ -260,12 +297,22 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                                     .wrap(),
                             ),
                     )
-                    .child(secondary_button("widen-cancel", "Keep Protected", t, |s| {
-                        s.dispatch(Intent::DismissWidening);
-                    }))
-                    .child(primary_button("widen-confirm", "Confirm step-up", t, |s| {
-                        s.dispatch(Intent::ConfirmWidening);
-                    })),
+                    .child(secondary_button(
+                        "widen-cancel",
+                        &tr(MessageKey::DesktopActionKeepProtected),
+                        t,
+                        |s| {
+                            s.dispatch(Intent::DismissWidening);
+                        },
+                    ))
+                    .child(primary_button(
+                        "widen-confirm",
+                        &tr(MessageKey::DesktopActionConfirmStepUp),
+                        t,
+                        |s| {
+                            s.dispatch(Intent::ConfirmWidening);
+                        },
+                    )),
             )
             .w_full(),
         );
@@ -274,14 +321,14 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     let pause_btn = if read_only {
         col()
             .gap(space::xs())
-            .child(locked_button("pause-prot-btn", pause_btn_label, t))
+            .child(locked_button("pause-prot-btn", &pause_btn_label, t))
             .child(
                 text(say(locale, MessageKey::DesktopFreezeOffAgent, &[]))
                     .font(t.caption)
                     .color(t.c.ink_secondary),
             )
     } else {
-        secondary_button("pause-prot-btn", pause_btn_label, t, |s| {
+        secondary_button("pause-prot-btn", &pause_btn_label, t, |s| {
             if s.vm.settings.pause_state == PauseState::PendingConfirm {
                 s.dispatch(Intent::ConfirmPauseProtection);
             } else {
@@ -295,7 +342,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             .gap(space::md())
             .child(primary_button(
                 "open-web-settings",
-                "Open web console",
+                &tr(MessageKey::DesktopActionOpenWebConsole),
                 t,
                 |s| {
                     s.dispatch(Intent::OpenWebConsole {
@@ -305,7 +352,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             ))
             .child(secondary_button(
                 "run-diag-btn",
-                "Run diagnostics",
+                &tr(MessageKey::DesktopActionRunDiagnostics),
                 t,
                 |s| {
                     s.dispatch(Intent::TriggerDiagnostics);

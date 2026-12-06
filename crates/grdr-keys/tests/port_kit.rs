@@ -14,7 +14,7 @@ use grdr_ports::{KeyFailure, KeyPort};
 use grdr_ports_testkit::assert_key_port_contract;
 use grdr_schema::limits::load_embedded_limits;
 
-use support::{TransitServer, temp_dir, write_owner_only};
+use support::{BINDING, TransitServer, temp_dir, write_owner_only};
 
 const MAX_VERSIONS: u32 = 64;
 
@@ -65,11 +65,11 @@ fn default_config_creates_a_local_root_key_in_the_data_dir() {
     let limits = load_embedded_limits().unwrap().server.keys;
     let port = open_key_port(&KeyBackendConfig::default(), &dir, &limits).unwrap();
     assert!(dir.join("root.key").is_file());
-    let wrapped = port.root_wrap(b"aad", b"secret").unwrap();
+    let wrapped = port.root_wrap(&BINDING, b"secret").unwrap();
     let reopened = open_key_port(&KeyBackendConfig::default(), &dir, &limits).unwrap();
     assert_eq!(reopened.key_ref(), port.key_ref());
     assert_eq!(
-        reopened.root_unwrap(b"aad", &wrapped).unwrap().expose(),
+        reopened.root_unwrap(&BINDING, &wrapped).unwrap().expose(),
         b"secret"
     );
 }
@@ -81,10 +81,10 @@ fn local_rotation_survives_restart_and_is_seen_by_running_servers() {
     let server = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
     let cli = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
     assert_eq!(cli.rotate_root().unwrap(), 2);
-    let wrapped_v2 = cli.root_wrap(b"aad", b"after rotation").unwrap();
+    let wrapped_v2 = cli.root_wrap(&BINDING, b"after rotation").unwrap();
     assert!(wrapped_v2.ciphertext.starts_with("v2."));
     assert_eq!(
-        server.root_unwrap(b"aad", &wrapped_v2).unwrap().expose(),
+        server.root_unwrap(&BINDING, &wrapped_v2).unwrap().expose(),
         b"after rotation"
     );
 }
@@ -95,21 +95,23 @@ fn concurrent_rotations_from_two_handles_never_lose_a_version() {
     let cli = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
     let server = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
     assert_eq!(cli.rotate_root().unwrap(), 2);
-    let under_v2 = cli.root_wrap(b"aad", b"wrapped by the cli").unwrap();
+    let under_v2 = cli.root_wrap(&BINDING, b"wrapped by the cli").unwrap();
     assert_eq!(
         server.rotate_root().unwrap(),
         3,
         "the stale handle re-reads under the lock"
     );
-    let under_v3 = server.root_wrap(b"aad", b"wrapped by the server").unwrap();
+    let under_v3 = server
+        .root_wrap(&BINDING, b"wrapped by the server")
+        .unwrap();
 
     let reopened = LocalRootKeys::open(LocalRootSource::File(path), MAX_VERSIONS).unwrap();
     assert_eq!(
-        reopened.root_unwrap(b"aad", &under_v2).unwrap().expose(),
+        reopened.root_unwrap(&BINDING, &under_v2).unwrap().expose(),
         b"wrapped by the cli"
     );
     assert_eq!(
-        reopened.root_unwrap(b"aad", &under_v3).unwrap().expose(),
+        reopened.root_unwrap(&BINDING, &under_v3).unwrap().expose(),
         b"wrapped by the server"
     );
 }
@@ -119,17 +121,17 @@ fn rotating_to_the_version_cap_leaves_a_file_that_reopens() {
     let max = 120;
     let path = temp_dir().join("root.key");
     let port = LocalRootKeys::open(LocalRootSource::File(path.clone()), max).unwrap();
-    let first = port.root_wrap(b"aad", b"v1").unwrap();
+    let first = port.root_wrap(&BINDING, b"v1").unwrap();
     for _ in 1..max {
         port.rotate_root().unwrap();
     }
     assert_eq!(port.rotate_root().unwrap_err().failure, KeyFailure::Invalid);
     let reopened = LocalRootKeys::open(LocalRootSource::File(path), max).unwrap();
     assert_eq!(
-        reopened.root_unwrap(b"aad", &first).unwrap().expose(),
+        reopened.root_unwrap(&BINDING, &first).unwrap().expose(),
         b"v1"
     );
-    let last = reopened.root_wrap(b"aad", b"latest").unwrap();
+    let last = reopened.root_wrap(&BINDING, b"latest").unwrap();
     assert!(last.ciphertext.starts_with(&format!("v{max}.")));
 }
 
@@ -150,7 +152,7 @@ fn openbao_token_file_must_be_owner_only_and_may_briefly_vanish() {
     let missing = HttpTransit::new(endpoint(dir.join("absent"))).unwrap();
     let port = OpenBaoTransit::new(missing, None, "transit", "grdr-root").unwrap();
     assert_eq!(
-        port.root_wrap(b"aad", b"s").unwrap_err().failure,
+        port.root_wrap(&BINDING, b"s").unwrap_err().failure,
         KeyFailure::Unavailable
     );
 
@@ -160,7 +162,7 @@ fn openbao_token_file_must_be_owner_only_and_may_briefly_vanish() {
     let transport = HttpTransit::new(endpoint(shared)).unwrap();
     let port = OpenBaoTransit::new(transport, None, "transit", "grdr-root").unwrap();
     assert_eq!(
-        port.root_wrap(b"aad", b"s").unwrap_err().failure,
+        port.root_wrap(&BINDING, b"s").unwrap_err().failure,
         KeyFailure::Invalid
     );
 }
@@ -188,8 +190,8 @@ fn local_refuses_a_different_root_key_file() {
         MAX_VERSIONS,
     )
     .unwrap();
-    let wrapped = a.root_wrap(b"aad", b"secret").unwrap();
-    let err = b.root_unwrap(b"aad", &wrapped).unwrap_err();
+    let wrapped = a.root_wrap(&BINDING, b"secret").unwrap();
+    let err = b.root_unwrap(&BINDING, &wrapped).unwrap_err();
     assert_eq!(err.failure, KeyFailure::Invalid);
 }
 
@@ -205,10 +207,10 @@ fn systemd_credential_is_read_only() {
     let dir = temp_dir();
     let path = dir.join("root.key");
     let writer = LocalRootKeys::open(LocalRootSource::File(path.clone()), MAX_VERSIONS).unwrap();
-    let wrapped = writer.root_wrap(b"aad", b"secret").unwrap();
+    let wrapped = writer.root_wrap(&BINDING, b"secret").unwrap();
     let cred = LocalRootKeys::open(LocalRootSource::Credential(path), MAX_VERSIONS).unwrap();
     assert_eq!(
-        cred.root_unwrap(b"aad", &wrapped).unwrap().expose(),
+        cred.root_unwrap(&BINDING, &wrapped).unwrap().expose(),
         b"secret"
     );
     assert_eq!(cred.rotate_root().unwrap_err().failure, KeyFailure::Invalid);
@@ -268,7 +270,7 @@ fn openbao_unreachable_is_unavailable() {
     })
     .unwrap();
     let port = OpenBaoTransit::new(transport, None, "transit", "grdr-root").unwrap();
-    let err = port.root_wrap(b"aad", b"secret").unwrap_err();
+    let err = port.root_wrap(&BINDING, b"secret").unwrap_err();
     assert_eq!(err.failure, KeyFailure::Unavailable);
 }
 
