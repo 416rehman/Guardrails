@@ -18,9 +18,9 @@ pub use message::{
 };
 pub use present::{
     DegradedText, action_class_id, action_label, action_label_key, approval_expiry_label,
-    approval_grade_label, decision_code, degraded_text, derive_preset, failure_text,
-    grant_expiry_label, grant_scope_label, mode_label, offline_detail, rule_effective_note,
-    rule_target_label, rule_title_in, with_code,
+    approval_grade_label, assurance_label, decision_code, degraded_text, derive_preset,
+    failure_text, grant_expiry_label, grant_scope_label, mode_label, offline_detail,
+    rule_effective_note, rule_target_label, rule_title_in, with_code,
 };
 pub use reduce::{WATCH_ONLY_PRESET_ID, reduce, rollback_failed_effect};
 pub use sync::{
