@@ -199,11 +199,7 @@ pub enum MessageKey {
     DesktopHomeWaitingHeader,
     HomeWaitingNone,
     DesktopHomeWaitingOffline,
-    DesktopKitAssuranceAl0,
-    DesktopKitAssuranceAl1,
-    DesktopKitAssuranceAl2,
-    DesktopKitAssuranceAl3,
-    DesktopKitAssuranceAl4,
+    DesktopKitAssuranceUnknown,
     DesktopKitBannerWithDetail,
     DesktopKitBrandSubtitle,
     DesktopKitCopyFullText,
@@ -211,6 +207,7 @@ pub enum MessageKey {
     DesktopKitHeaderCountActive,
     DesktopKitHeaderCountDetected,
     DesktopKitHeaderCountOpen,
+    DesktopKitHiddenCharsFlagged,
     DesktopKitModeSegmentLabel,
     DesktopKitNavCollapse,
     DesktopKitNavExpand,
@@ -1745,11 +1742,7 @@ impl MessageKey {
             Self::DesktopHomeWaitingHeader => "desktop.home.waiting_header",
             Self::HomeWaitingNone => "desktop.home.waiting_none",
             Self::DesktopHomeWaitingOffline => "desktop.home.waiting_offline",
-            Self::DesktopKitAssuranceAl0 => "desktop.kit.assurance_al0",
-            Self::DesktopKitAssuranceAl1 => "desktop.kit.assurance_al1",
-            Self::DesktopKitAssuranceAl2 => "desktop.kit.assurance_al2",
-            Self::DesktopKitAssuranceAl3 => "desktop.kit.assurance_al3",
-            Self::DesktopKitAssuranceAl4 => "desktop.kit.assurance_al4",
+            Self::DesktopKitAssuranceUnknown => "desktop.kit.assurance_unknown",
             Self::DesktopKitBannerWithDetail => "desktop.kit.banner_with_detail",
             Self::DesktopKitBrandSubtitle => "desktop.kit.brand_subtitle",
             Self::DesktopKitCopyFullText => "desktop.kit.copy_full_text",
@@ -1757,6 +1750,7 @@ impl MessageKey {
             Self::DesktopKitHeaderCountActive => "desktop.kit.header_count_active",
             Self::DesktopKitHeaderCountDetected => "desktop.kit.header_count_detected",
             Self::DesktopKitHeaderCountOpen => "desktop.kit.header_count_open",
+            Self::DesktopKitHiddenCharsFlagged => "desktop.kit.hidden_chars_flagged",
             Self::DesktopKitModeSegmentLabel => "desktop.kit.mode_segment_label",
             Self::DesktopKitNavCollapse => "desktop.kit.nav_collapse",
             Self::DesktopKitNavExpand => "desktop.kit.nav_expand",
@@ -2255,11 +2249,7 @@ impl MessageKey {
             Self::DesktopHomeWaitingOffline => {
                 "Waiting approvals cannot be checked while the service is offline."
             }
-            Self::DesktopKitAssuranceAl0 => "Observed",
-            Self::DesktopKitAssuranceAl1 => "App hook",
-            Self::DesktopKitAssuranceAl2 => "Tool proxy",
-            Self::DesktopKitAssuranceAl3 => "Sandboxed",
-            Self::DesktopKitAssuranceAl4 => "Enforced",
+            Self::DesktopKitAssuranceUnknown => "Unknown",
             Self::DesktopKitBannerWithDetail => {
                 ".input {$summary :string}\n.input {$detail :string}\n{{{$summary} ({$detail})}}"
             }
@@ -2271,6 +2261,9 @@ impl MessageKey {
             Self::DesktopKitHeaderCountActive => ".input {$count :number}\n{{{$count} active}}",
             Self::DesktopKitHeaderCountDetected => ".input {$count :number}\n{{{$count} detected}}",
             Self::DesktopKitHeaderCountOpen => ".input {$count :number}\n{{{$count} open}}",
+            Self::DesktopKitHiddenCharsFlagged => {
+                "Hidden characters were found and replaced by spaces"
+            }
             Self::DesktopKitModeSegmentLabel => {
                 ".input {$rule :string}\n{{Enforcement mode for {$rule}}}"
             }
@@ -2976,8 +2969,13 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.mode_control.scope_with_requests" => {
             Some("{$modeLabel} on {$boundaryDevicesText} and {$requestAgentsText}.")
         }
-        "kit.quoted.bidi_badge" => Some("Bidi stripped"),
         "kit.quoted.bidi_flagged" => Some("Contains hidden or directional control characters"),
+        "kit.quoted.flag_badge" => Some(
+            ".input {$count :number}\n.match $count\none {{{$count} hidden character shown}}\n* {{{$count} hidden characters shown}}",
+        ),
+        "kit.quoted.hidden_char" => Some("Hidden character {$code}"),
+        "kit.quoted.show_full" => Some("Show full ({$count} characters)"),
+        "kit.quoted.show_less" => Some("Show less"),
         "kit.quoted.untrusted" => Some("Untrusted agent input"),
         "kit.view_state.empty" => Some("Nothing recorded yet"),
         "kit.view_state.error" => Some("Connection failed"),
@@ -3087,11 +3085,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "desktop.home.waiting_offline" => {
             Some("Waiting approvals cannot be checked while the service is offline.")
         }
-        "desktop.kit.assurance_al0" => Some("Observed"),
-        "desktop.kit.assurance_al1" => Some("App hook"),
-        "desktop.kit.assurance_al2" => Some("Tool proxy"),
-        "desktop.kit.assurance_al3" => Some("Sandboxed"),
-        "desktop.kit.assurance_al4" => Some("Enforced"),
+        "desktop.kit.assurance_unknown" => Some("Unknown"),
         "desktop.kit.banner_with_detail" => {
             Some(".input {$summary :string}\n.input {$detail :string}\n{{{$summary} ({$detail})}}")
         }
@@ -3105,6 +3099,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some(".input {$count :number}\n{{{$count} detected}}")
         }
         "desktop.kit.header_count_open" => Some(".input {$count :number}\n{{{$count} open}}"),
+        "desktop.kit.hidden_chars_flagged" => {
+            Some("Hidden characters were found and replaced by spaces")
+        }
         "desktop.kit.mode_segment_label" => {
             Some(".input {$rule :string}\n{{Enforcement mode for {$rule}}}")
         }
@@ -3651,7 +3648,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.mode_control.scope_with_requests" => {
                 Some("وضع {$modeLabel}: {$boundaryDevicesText} و{$requestAgentsText}.")
             }
-            "kit.quoted.bidi_badge" => Some("تمت إزالة محارف التحكم"),
             "kit.quoted.bidi_flagged" => Some("يحتوي على محارف تحكم مخفية أو ثنائية الاتجاه"),
             "kit.quoted.untrusted" => Some("مدخل وكيل غير موثوق"),
             "kit.view_state.empty" => Some("لا توجد سجلات بعد"),
@@ -3742,7 +3738,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.mode_control.scope_with_requests" => {
                 Some("{$modeLabel} auf {$boundaryDevicesText} und {$requestAgentsText}.")
             }
-            "kit.quoted.bidi_badge" => Some("Steuerzeichen entfernt"),
             "mode.ask.label" => Some("Nachfragen"),
             "mode.block.label" => Some("Blockieren"),
             "mode.off.label" => Some("Aus"),
@@ -3800,7 +3795,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.drawer.close" => Some("Cerrar"),
             "kit.drawer.close_named" => Some("Cerrar {$title}"),
             "kit.locale.label" => Some("Idioma"),
-            "kit.quoted.bidi_badge" => Some("Bidi eliminado"),
             "mode.ask.label" => Some("Consultar"),
             "mode.block.label" => Some("Bloquear"),
             "mode.off.label" => Some("Desactivado"),
@@ -3858,7 +3852,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.drawer.close" => Some("Fermer"),
             "kit.drawer.close_named" => Some("Fermer {$title}"),
             "kit.locale.label" => Some("Langue"),
-            "kit.quoted.bidi_badge" => Some("Bidi retiré"),
             "mode.ask.label" => Some("Demander"),
             "mode.block.label" => Some("Bloquer"),
             "mode.off.label" => Some("Désactivé"),
@@ -3916,7 +3909,6 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "kit.drawer.close" => Some("閉じる"),
             "kit.drawer.close_named" => Some("{$title}を閉じる"),
             "kit.locale.label" => Some("言語"),
-            "kit.quoted.bidi_badge" => Some("制御文字除去済み"),
             "mode.ask.label" => Some("確認"),
             "mode.block.label" => Some("ブロック"),
             "mode.off.label" => Some("オフ"),

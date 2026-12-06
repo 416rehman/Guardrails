@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 """Manifest, packaging, container, Helm, Terraform, and QA security tests for W5-2."""
 
+import fnmatch
 import json
 import pathlib
 import plistlib
@@ -53,6 +54,159 @@ def rendered_boot_file(rendered: str) -> dict:
     block = rendered.split("server.toml: |\n", 1)[1].split("\n---", 1)[0]
     lines = [line[4:] if line.startswith("    ") else line.strip() for line in block.splitlines()]
     return tomllib.loads("\n".join(lines))
+
+
+def skip_rust_non_code(src: str, pos: int) -> int | None:
+    """Return end index if pos starts a comment, string, raw string, or char literal."""
+    n = len(src)
+    ch = src[pos]
+    nxt = src[pos + 1] if pos + 1 < n else ""
+    if ch == "/" and nxt == "/":
+        end = src.find("\n", pos + 2)
+        return n if end == -1 else end
+    if ch == "/" and nxt == "*":
+        depth = 1
+        k = pos + 2
+        while k < n and depth > 0:
+            if src[k : k + 2] == "/*":
+                depth += 1
+                k += 2
+            elif src[k : k + 2] == "*/":
+                depth -= 1
+                k += 2
+            else:
+                k += 1
+        return k
+    if ch == '"':
+        k = pos + 1
+        while k < n:
+            if src[k] == "\\":
+                k += 2
+            elif src[k] == '"':
+                return k + 1
+            else:
+                k += 1
+        return n
+    if ch == "'" and pos + 1 < n:
+        if src[pos + 1] == "\\":
+            end = src.find("'", pos + 2, min(n, pos + 16))
+            if end != -1 and "\n" not in src[pos:end]:
+                return end + 1
+        elif pos + 2 < n and src[pos + 2] == "'" and src[pos + 1] != "\n":
+            return pos + 3
+    if ch in ("r", "b", "c") and (pos == 0 or not (src[pos - 1].isalnum() or src[pos - 1] == "_")):
+        raw_pos = pos + 1 if ch in ("b", "c") and nxt == "r" else pos
+        if src[raw_pos] == "r":
+            k = raw_pos + 1
+            while k < n and src[k] == "#":
+                k += 1
+            if k < n and src[k] == '"':
+                closing = '"' + ("#" * (k - raw_pos - 1))
+                end = src.find(closing, k + 1)
+                return n if end == -1 else end + len(closing)
+    return None
+
+
+def skip_cfg_test_item(src: str, start: int) -> int:
+    """Advance past a #[cfg(test)] attribute and its annotated item."""
+    n = len(src)
+    j = start + len("#[cfg(test)]")
+    while j < n and src[j] not in "{;":
+        if src[j : j + 2] == "#[":
+            attr_depth = 1
+            j += 2
+            while j < n and attr_depth > 0:
+                skipped = skip_rust_non_code(src, j)
+                if skipped is not None:
+                    j = skipped
+                    continue
+                if src[j] == "[":
+                    attr_depth += 1
+                elif src[j] == "]":
+                    attr_depth -= 1
+                j += 1
+            continue
+        skipped = skip_rust_non_code(src, j)
+        j = skipped if skipped is not None else j + 1
+    if j >= n:
+        return n
+    if src[j] == ";":
+        return j + 1
+    depth = 1
+    k = j + 1
+    while k < n and depth > 0:
+        skipped = skip_rust_non_code(src, k)
+        if skipped is not None:
+            k = skipped
+            continue
+        if src[k] == "{":
+            depth += 1
+        elif src[k] == "}":
+            depth -= 1
+        k += 1
+    return k
+
+
+def strip_rust_comments_and_cfg_tests(src: str) -> str:
+    """Return Rust source with comments and #[cfg(test)] items removed."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        if src.startswith("#[cfg(test)]", i):
+            i = skip_cfg_test_item(src, i)
+            continue
+        if src[i : i + 2] in ("//", "/*"):
+            i = skip_rust_non_code(src, i) or n
+            continue
+        skipped = skip_rust_non_code(src, i)
+        if skipped is not None:
+            out.append(src[i:skipped])
+            i = skipped
+            continue
+        out.append(src[i])
+        i += 1
+    return "".join(out)
+
+
+def parse_dockerignore_rules(text: str) -> list[tuple[bool, str]]:
+    rules: list[tuple[bool, str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        pat = (line[1:] if negated else line).strip().strip("/")
+        if pat:
+            rules.append((negated, pat))
+    return rules
+
+
+def dockerignore_includes(rules: list[tuple[bool, str]], rel_path: str) -> bool:
+    included = True
+    parts = rel_path.split("/")
+    prefixes = ["/".join(parts[: idx + 1]) for idx in range(len(parts))]
+    for negated, pat in rules:
+        if pat == "*":
+            matched = True
+        elif pat.startswith("**/"):
+            sub = pat[3:]
+            matched = any(
+                prefix == sub
+                or prefix.endswith("/" + sub)
+                or fnmatch.fnmatchcase(prefix, pat)
+                or fnmatch.fnmatchcase(prefix.rsplit("/", 1)[-1], sub)
+                for prefix in prefixes
+            )
+        else:
+            matched = (
+                rel_path == pat
+                or rel_path.startswith(pat + "/")
+                or fnmatch.fnmatchcase(rel_path, pat)
+            )
+        if matched:
+            included = negated
+    return included
 
 
 class DeployManifestTests(unittest.TestCase):
@@ -824,6 +978,42 @@ class DeployManifestTests(unittest.TestCase):
 
         win_ps1 = (ROOT / "deploy/qa/vm/win-guest-e2e.ps1").read_text("utf-8")
         self.assertIn("$1$1", win_ps1)
+
+    def test_embedded_rust_inputs_are_in_docker_build_context(self) -> None:
+        rules = parse_dockerignore_rules((ROOT / ".dockerignore").read_text("utf-8"))
+        include_re = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*,?\s*\)')
+        missing_files: list[str] = []
+        excluded_files: list[str] = []
+        checked = 0
+
+        for top in ("crates", "programs"):
+            base = ROOT / top
+            for rs_file in sorted(base.rglob("*.rs")):
+                if (
+                    rs_file.name == "tests.rs"
+                    or rs_file.name.endswith(("_tests.rs", "_test.rs"))
+                    or "tests" in rs_file.relative_to(base).parts[1:]
+                ):
+                    continue
+                stripped = strip_rust_comments_and_cfg_tests(rs_file.read_text("utf-8"))
+                for match in include_re.finditer(stripped):
+                    checked += 1
+                    target = (rs_file.parent / match.group(1)).resolve()
+                    rel_src = rs_file.relative_to(ROOT).as_posix()
+                    try:
+                        rel_target = target.relative_to(ROOT).as_posix()
+                    except ValueError:
+                        missing_files.append(f"{rel_src} -> {match.group(1)} (outside repo)")
+                        continue
+                    if not target.is_file():
+                        missing_files.append(f"{rel_src} -> {rel_target}")
+                        continue
+                    if not dockerignore_includes(rules, rel_target):
+                        excluded_files.append(f"{rel_src} -> {rel_target}")
+
+        self.assertGreater(checked, 0)
+        self.assertEqual(missing_files, [], f"missing embedded targets: {missing_files}")
+        self.assertEqual(excluded_files, [], f"embedded targets excluded by .dockerignore: {excluded_files}")
 
 
 if __name__ == "__main__":

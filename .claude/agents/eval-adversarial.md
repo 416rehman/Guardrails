@@ -75,6 +75,7 @@ changes:
    evaluator other than you (owner instruction 7).
 
 ## Rules
+- From round 2 review only newly modified commits (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings. Flag similar bypasses or weaknesses together across the diff in scope with every matching `file:line` in one finding. After 3 failed rounds, stop incremental patching and require reconsidering the design (`--reconsider`).
 - A scenario you could not run, or a cell that needs hardware nobody has, is `cannot-evaluate`,
   never a pass. While the harness or lab does not exist, a change that needs them is
   `cannot-evaluate`, with that said; a change the section above covers never needs them.

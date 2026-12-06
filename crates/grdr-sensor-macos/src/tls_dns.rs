@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,10 @@ const TLS_HANDSHAKE_CLIENT_HELLO: u8 = 0x01;
 const TLS_EXT_SERVER_NAME: u16 = 0x0000;
 const TLS_SNI_HOST_NAME: u8 = 0x00;
 const MAX_TLS_RECORD_BYTES: usize = 16_384;
+/// A ClientHello may span several records (large key shares); bound the reassembly.
+const MAX_CLIENT_HELLO_BYTES: usize = 65_536;
+const TLS_RECORD_HEADER_LEN: usize = 5;
+const TLS_HANDSHAKE_HEADER_LEN: usize = 4;
 const MAX_HOSTNAME_LEN: usize = 253;
 
 const DNS_HEADER_LEN: usize = 12;
@@ -22,7 +26,6 @@ const DNS_MAX_POINTER_JUMPS: usize = 16;
 const DNS_MAX_LABELS: usize = 127;
 const DNS_MAX_QUESTION_RECORDS: u16 = 64;
 const DNS_MAX_ANSWER_RECORDS: usize = 64;
-const DEFAULT_DNS_CACHE_CAPACITY: usize = 4_096;
 
 struct ByteCursor<'a> {
     slice: &'a [u8],
@@ -48,18 +51,6 @@ pub struct DnsParsedPacket {
     pub answer_ips: Vec<IpAddr>,
     pub cnames: Vec<String>,
     pub min_ttl_secs: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CachedDomainEntry {
-    domain: String,
-    expires_epoch_s: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct DnsDomainIpCache {
-    capacity: usize,
-    entries: BTreeMap<IpAddr, CachedDomainEntry>,
 }
 
 impl<'a> ByteCursor<'a> {
@@ -97,126 +88,96 @@ impl<'a> ByteCursor<'a> {
     }
 }
 
-impl Default for DnsDomainIpCache {
-    fn default() -> Self {
-        Self::new(DEFAULT_DNS_CACHE_CAPACITY)
-    }
-}
-
-impl DnsDomainIpCache {
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            capacity: capacity.max(16),
-            entries: BTreeMap::new(),
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn record_response(&mut self, parsed: &DnsParsedPacket, now_epoch_s: u64) {
-        if !parsed.is_response || parsed.query_name.is_empty() {
-            return;
-        }
-        let ttl = u64::from(parsed.min_ttl_secs.clamp(1, 86_400));
-        let expires_epoch_s = now_epoch_s.saturating_add(ttl);
-        for &ip in &parsed.answer_ips {
-            if !self.entries.contains_key(&ip) && self.entries.len() >= self.capacity {
-                self.evict_one(now_epoch_s);
-            }
-            self.entries.insert(
-                ip,
-                CachedDomainEntry {
-                    domain: parsed.query_name.clone(),
-                    expires_epoch_s,
-                },
-            );
-        }
-    }
-
-    pub fn lookup_ip(&mut self, ip: IpAddr, now_epoch_s: u64) -> Option<&str> {
-        let expired = self
-            .entries
-            .get(&ip)
-            .is_some_and(|e| e.expires_epoch_s <= now_epoch_s);
-        if expired {
-            self.entries.remove(&ip);
-            return None;
-        }
-        self.entries.get(&ip).map(|e| e.domain.as_str())
-    }
-
-    fn evict_one(&mut self, now_epoch_s: u64) {
-        let expired_key = self
-            .entries
-            .iter()
-            .find(|(_, v)| v.expires_epoch_s <= now_epoch_s)
-            .map(|(k, _)| *k);
-        if let Some(k) = expired_key {
-            self.entries.remove(&k);
-            return;
-        }
-        if let Some(oldest_key) = self
-            .entries
-            .iter()
-            .min_by_key(|(_, v)| v.expires_epoch_s)
-            .map(|(k, _)| *k)
-        {
-            self.entries.remove(&oldest_key);
-        }
-    }
-}
-
 pub fn peek_tls_client_hello_sni(raw: &[u8]) -> TlsSniPeekResult {
-    if raw.len() < 5 {
-        return TlsSniPeekResult::NeedMoreBytes;
-    }
-    let mut rec = ByteCursor::new(raw);
-    let Some(content_type) = rec.read_u8() else {
-        return TlsSniPeekResult::NeedMoreBytes;
+    let handshake = match reassemble_client_hello(raw) {
+        Ok(handshake) => handshake,
+        Err(status) => return status,
     };
-    let Some(legacy_ver) = rec.read_u16_be() else {
-        return TlsSniPeekResult::NeedMoreBytes;
-    };
-    let Some(record_len_u16) = rec.read_u16_be() else {
-        return TlsSniPeekResult::NeedMoreBytes;
-    };
-    if content_type != TLS_CONTENT_HANDSHAKE || !(0x0300..=0x0304).contains(&legacy_ver) {
-        return TlsSniPeekResult::NotTls;
-    }
-    let record_len = usize::from(record_len_u16);
-    if record_len == 0 || record_len > MAX_TLS_RECORD_BYTES {
+    let Some(hello_body) = handshake.get(TLS_HANDSHAKE_HEADER_LEN..) else {
         return TlsSniPeekResult::Malformed;
-    }
-    if rec.remaining() < record_len {
-        return TlsSniPeekResult::NeedMoreBytes;
-    }
-    let Some(record_body) = rec.take(record_len) else {
-        return TlsSniPeekResult::NeedMoreBytes;
     };
+    parse_client_hello_body(hello_body)
+}
 
-    let mut hs = ByteCursor::new(record_body);
+/// Joins the handshake fragments of consecutive TLS records until the whole
+/// ClientHello message (header included) is present, borrowing when one record holds it.
+fn reassemble_client_hello(raw: &[u8]) -> Result<Cow<'_, [u8]>, TlsSniPeekResult> {
+    let mut rec = ByteCursor::new(raw);
+    let mut joined: Option<Vec<u8>> = None;
+    let mut first_body: &[u8] = &[];
+    loop {
+        if rec.remaining() < TLS_RECORD_HEADER_LEN {
+            return Err(TlsSniPeekResult::NeedMoreBytes);
+        }
+        let content_type = rec.read_u8().ok_or(TlsSniPeekResult::NeedMoreBytes)?;
+        let legacy_ver = rec.read_u16_be().ok_or(TlsSniPeekResult::NeedMoreBytes)?;
+        let record_len = usize::from(rec.read_u16_be().ok_or(TlsSniPeekResult::NeedMoreBytes)?);
+        let is_first = first_body.is_empty();
+        if content_type != TLS_CONTENT_HANDSHAKE || !(0x0300..=0x0304).contains(&legacy_ver) {
+            return Err(if is_first {
+                TlsSniPeekResult::NotTls
+            } else {
+                TlsSniPeekResult::Malformed
+            });
+        }
+        if record_len == 0 || record_len > MAX_TLS_RECORD_BYTES {
+            return Err(TlsSniPeekResult::Malformed);
+        }
+        let body = rec
+            .take(record_len)
+            .ok_or(TlsSniPeekResult::NeedMoreBytes)?;
+        let handshake: &[u8] = if is_first {
+            first_body = body;
+            body
+        } else {
+            let buf = joined.get_or_insert_with(|| first_body.to_vec());
+            if buf.len().saturating_add(body.len()) > MAX_CLIENT_HELLO_BYTES {
+                return Err(TlsSniPeekResult::Malformed);
+            }
+            buf.extend_from_slice(body);
+            buf.as_slice()
+        };
+        let Some(message_len) = client_hello_message_len(handshake)? else {
+            continue;
+        };
+        if handshake.len() < message_len {
+            continue;
+        }
+        return Ok(match joined {
+            Some(mut buf) => {
+                buf.truncate(message_len);
+                Cow::Owned(buf)
+            }
+            None => Cow::Borrowed(
+                first_body
+                    .get(..message_len)
+                    .ok_or(TlsSniPeekResult::Malformed)?,
+            ),
+        });
+    }
+}
+
+/// Total ClientHello message length once its 4-byte handshake header is present.
+fn client_hello_message_len(handshake: &[u8]) -> Result<Option<usize>, TlsSniPeekResult> {
+    let mut hs = ByteCursor::new(handshake);
     let Some(hs_type) = hs.read_u8() else {
-        return TlsSniPeekResult::Malformed;
+        return Ok(None);
     };
     if hs_type != TLS_HANDSHAKE_CLIENT_HELLO {
-        return TlsSniPeekResult::NotTls;
+        return Err(TlsSniPeekResult::NotTls);
     }
-    let Some(hello_len_u32) = hs.read_u24_be() else {
-        return TlsSniPeekResult::Malformed;
+    let Some(hello_len) = hs.read_u24_be() else {
+        return Ok(None);
     };
-    let Ok(hello_len) = usize::try_from(hello_len_u32) else {
-        return TlsSniPeekResult::Malformed;
-    };
-    let Some(hello_body) = hs.take(hello_len) else {
-        return TlsSniPeekResult::NeedMoreBytes;
-    };
+    let total = usize::try_from(hello_len)
+        .ok()
+        .and_then(|len| len.checked_add(TLS_HANDSHAKE_HEADER_LEN))
+        .filter(|&total| total <= MAX_CLIENT_HELLO_BYTES)
+        .ok_or(TlsSniPeekResult::Malformed)?;
+    Ok(Some(total))
+}
 
+fn parse_client_hello_body(hello_body: &[u8]) -> TlsSniPeekResult {
     let mut ch = ByteCursor::new(hello_body);
     if ch.read_u16_be().is_none() || ch.take(32).is_none() {
         return TlsSniPeekResult::Malformed;
@@ -542,8 +503,55 @@ mod tests {
         );
     }
 
+    fn split_into_two_records(single: &[u8], first_fragment: usize) -> Vec<u8> {
+        let handshake = &single[5..];
+        let (a, b) = handshake.split_at(first_fragment);
+        let mut out = Vec::new();
+        for frag in [a, b] {
+            out.push(TLS_CONTENT_HANDSHAKE);
+            out.extend_from_slice(&[0x03, 0x01]);
+            out.extend_from_slice(&u16::try_from(frag.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(frag);
+        }
+        out
+    }
+
     #[test]
-    fn parses_dns_response_with_compression_and_updates_domain_cache() {
+    fn reassembles_client_hello_split_across_two_records() {
+        let single = build_test_client_hello(Some("api.anthropic.com"));
+        for cut in [2, 40, single.len() - 5 - 3] {
+            let split = split_into_two_records(&single, cut);
+            assert_eq!(
+                peek_tls_client_hello_sni(&split),
+                TlsSniPeekResult::Found {
+                    sni: "api.anthropic.com".into()
+                },
+                "cut at {cut}"
+            );
+            assert_eq!(
+                peek_tls_client_hello_sni(&split[..split.len() - 1]),
+                TlsSniPeekResult::NeedMoreBytes
+            );
+        }
+
+        let mut wrong_type = split_into_two_records(&single, 40);
+        let second_header = 5 + 40;
+        wrong_type[second_header] = 0x17;
+        assert_eq!(
+            peek_tls_client_hello_sni(&wrong_type),
+            TlsSniPeekResult::Malformed
+        );
+    }
+
+    #[test]
+    fn rejects_client_hello_claiming_more_than_the_reassembly_bound() {
+        let mut rec = vec![TLS_CONTENT_HANDSHAKE, 0x03, 0x01, 0x00, 0x04];
+        rec.extend_from_slice(&[TLS_HANDSHAKE_CLIENT_HELLO, 0x10, 0x00, 0x00]);
+        assert_eq!(peek_tls_client_hello_sni(&rec), TlsSniPeekResult::Malformed);
+    }
+
+    #[test]
+    fn parses_dns_response_with_compression() {
         let pkt: Vec<u8> = vec![
             0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x03, b'a',
             b'p', b'i', 0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm',
@@ -562,17 +570,6 @@ mod tests {
                 IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)),
                 IpAddr::V6("2001:db8::1".parse().unwrap()),
             ]
-        );
-
-        let mut cache = DnsDomainIpCache::new(16);
-        cache.record_response(&parsed, 1_000);
-        assert_eq!(
-            cache.lookup_ip(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)), 1_010),
-            Some("api.example.com")
-        );
-        assert_eq!(
-            cache.lookup_ip(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)), 1_061),
-            None
         );
     }
 

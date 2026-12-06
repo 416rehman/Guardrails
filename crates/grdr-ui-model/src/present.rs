@@ -4,6 +4,7 @@
 //! Words for rules, action classes and degraded reasons, so no surface prints a raw id or code
 //! as if it were a name.
 
+use grdr_messages::present_enum;
 use grdr_model::{ActionClass, ApprovalGrade, GrantScope, Verdict};
 use grdr_strings::{Locale, MessageKey, english_by_id, format_for_locale, sanitize_untrusted_text};
 use jiff::{Timestamp, tz::TimeZone};
@@ -74,6 +75,13 @@ pub fn mode_label(locale: Locale, mode: ModeLevel) -> String {
         ModeLevel::Block => MessageKey::ApproveModeBlock,
     };
     say(locale, key, &[])
+}
+
+/// The label `presentation.toml` declares for an assurance level id such as `AL0`, or `None`
+/// when the id is not a declared level.
+#[must_use]
+pub fn assurance_label(locale: Locale, level: &str) -> Option<String> {
+    present_enum("AssuranceLevel", level, locale).map(|presented| presented.label)
 }
 
 /// The preset the rules' modes amount to, or `None` when the unlocked rules do not all hold the
@@ -317,6 +325,28 @@ mod tests {
             locked,
             effective_note: String::new(),
         }
+    }
+
+    #[test]
+    fn an_assurance_label_is_the_one_presentation_toml_declares() {
+        assert_eq!(
+            assurance_label(Locale::EnUs, "AL0").as_deref(),
+            Some("AL0 Inventoried")
+        );
+        assert_eq!(
+            assurance_label(Locale::EnUs, "AL1").as_deref(),
+            Some("AL1 Observed")
+        );
+        assert_eq!(
+            assurance_label(Locale::EnUs, "AL4").as_deref(),
+            Some("AL4 Enforced")
+        );
+    }
+
+    #[test]
+    fn an_undeclared_assurance_level_has_no_label() {
+        assert_eq!(assurance_label(Locale::EnUs, "AL9"), None);
+        assert_eq!(assurance_label(Locale::EnUs, ""), None);
     }
 
     #[test]

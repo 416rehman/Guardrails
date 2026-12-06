@@ -202,6 +202,13 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
+path = "deploy/packaging/deb/scripts/postrm.sh"
+owner = "#484"
+reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
+values = ["Guardrails"]
+count = 1
+
+[[allow]]
 path = "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist"
 owner = "#484"
 reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
@@ -402,7 +409,7 @@ path = "platform/macos/EndpointSecurityExtension/Info.plist"
 owner = "#484"
 reason = "macOS bundle names and identifiers not yet rendered from the brand file"
 values = ["Guardrails ADR", "com.guardrailshq.grdr.esext"]
-count = 3
+count = 4
 
 [[allow]]
 path = "platform/macos/NetworkExtension/Info.plist"
@@ -416,7 +423,7 @@ path = "platform/macos/Package.swift"
 owner = "#484"
 reason = "macOS bundle names and identifiers not yet rendered from the brand file"
 values = ["Guardrails"]
-count = 1
+count = 2
 
 [[allow]]
 path = "programs/grdr-acp/src/conductor_caps.rs"

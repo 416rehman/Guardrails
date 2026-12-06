@@ -62,7 +62,7 @@ Your prompt names the issue `<n>`, its branch `issue/<n>` and your round, at mos
   documented change (the surface list is empty, with the commands you used to build it), which the
   pull request states in a line `Docs: unchanged because <reason>`.
 - Each finding names the statement (`file:line`), the code that contradicts it, and the fix.
-- On round 3 report every remaining finding at once.
+- From round 2 check only newly modified files since the last reviewed commit (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings. Flag similar docs/contract mismatches together in one finding listing every matching `file:line`. After round 3 fails, stop incremental patching and require reconsidering the approach (`--reconsider`).
 - A stale statement on a page this change did not touch is not a finding against it: search open
   issues, comment on a match or file it with `gh issue create` and its evidence, and name its
   number in your verdict.

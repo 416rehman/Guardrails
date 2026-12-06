@@ -9,6 +9,7 @@ import { AI_TRAILER_RE, evaluateCommitMessages } from "./commit-commands.mjs";
 import { evaluateUiFilesForScope } from "./design-check.mjs";
 import { evaluateEngineeringScope } from "./docs-check.mjs";
 import { scopeStagedToMerge } from "./merge-scope.mjs";
+import { evaluateReviewReconsiderGate } from "./review-check.mjs";
 import { findCommittedScreenshots, formatCommittedScreenshotsError } from "./screenshot-ban.mjs";
 import { evaluateSecurityAuditFiles } from "./security-audit-check.mjs";
 import { gitOptionalBuffer, gitOptionalLine, parseRequiredNameStatusZ, printableText, resolveRepoRoot } from "./security-audit-git.mjs";
@@ -62,8 +63,8 @@ function folderClaudeFindings(scope, nonDeleted) {
 
 function evaluateCommitScopeGate(scope, env = process.env) {
   if (!scope.ok) return [`git-commit-gate: ${scope.error}`];
-  if (scope.files.length === 0) return [];
-  const findings = [];
+  const findings = [...evaluateReviewReconsiderGate(scope.rootDir)];
+  if (scope.files.length === 0) return findings;
   const nonDeleted = scope.files.filter((f) => !scope.deleted.has(f));
   const shots = findCommittedScreenshots(nonDeleted);
   if (shots.length > 0) findings.push(formatCommittedScreenshotsError(shots));

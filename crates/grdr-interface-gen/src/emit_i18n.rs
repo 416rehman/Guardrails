@@ -45,6 +45,12 @@ pub fn render_i18n_generated_ts(bundle: &InterfaceBundle) -> String {
         ts_str(&bundle.vocabulary.brand_short_name)
     );
 
+    let _ = writeln!(
+        out,
+        "export const INTERFACE_LIMITS = {{ quotedMaxChars: {} }} as const;\n",
+        bundle.limits.quoted_max_chars
+    );
+
     out.push_str("export const VOCABULARY_TERMS = {\n");
     for term in &bundle.vocabulary.terms {
         let _ = writeln!(
