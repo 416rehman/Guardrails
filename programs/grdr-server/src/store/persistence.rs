@@ -60,12 +60,27 @@ struct StoreAdapters {
     jobs: Arc<dyn JobPort + Send + Sync>,
 }
 
+/// Frees the event-store lease when dropped.
+pub(crate) struct StoreWriterRelease(super::AppState);
+
 impl super::AppState {
     /// Frees the event-store lease as the server stops; its successor then writes at once.
     pub(crate) fn release_store_writer(&self) {
         if let Some(storage) = &self.storage {
             storage.release_store_writer();
         }
+    }
+
+    /// Frees the event-store lease however the server returns from here, refused or stopped,
+    /// so the next process writes at once instead of waiting for the lease to lapse.
+    pub(crate) fn release_store_writer_on_return(&self) -> StoreWriterRelease {
+        StoreWriterRelease(self.clone())
+    }
+}
+
+impl Drop for StoreWriterRelease {
+    fn drop(&mut self) {
+        self.0.release_store_writer();
     }
 }
 
@@ -178,6 +193,38 @@ impl EmbeddedStorage {
     pub(crate) fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
         let ctx = TenantCtx::Single(self.org_ctx.clone());
         self.relational.list_kv(&ctx, namespace)
+    }
+
+    pub(crate) fn operator_kv_get(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        self.relational.get_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_put_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
+        self.relational
+            .put_operator_kv_if_unchanged(namespace, key, expected, value)
+    }
+
+    pub(crate) fn operator_kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        self.relational.delete_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_list(
+        &self,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        self.relational.list_operator_kv(namespace)
     }
 
     pub(crate) fn jobs(&self) -> &(dyn JobPort + Send + Sync) {

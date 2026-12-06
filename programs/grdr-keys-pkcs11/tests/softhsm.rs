@@ -13,13 +13,17 @@ use std::sync::Arc;
 
 use grdr_keys::pkcs11_wire::{HelperReply, HelperRequest, WireBytes, WireFailure};
 use grdr_keys::{KeyMode, KeyRing, OrgKeyState};
-use grdr_ports::{KeyBackendKind, KeyFailure, KeyPort, OrgId, SingleCtx};
+use grdr_ports::{KeyBackendKind, KeyFailure, KeyPort, OrgId, RootBinding, SingleCtx};
 use grdr_ports_testkit::assert_key_port_contract;
 use grdr_schema::limits::load_embedded_limits;
 
 use support::{TestClock, Token};
 
 const NEEDS_SOFTHSM: &str = "needs SoftHSM2: set GRDR_TEST_PKCS11_MODULE";
+const BINDING: RootBinding<'static> = RootBinding {
+    organisation: "org-hsm",
+    kek_version: 1,
+};
 
 #[test]
 #[ignore = "needs SoftHSM2: set GRDR_TEST_PKCS11_MODULE"]
@@ -112,18 +116,18 @@ fn rotation_survives_a_restart_and_old_versions_still_open() {
     let token = Token::init(NEEDS_SOFTHSM);
     let helper = token.start();
     let port = helper.port();
-    let before = port.root_wrap(b"aad", b"v1 secret").unwrap();
+    let before = port.root_wrap(&BINDING, b"v1 secret").unwrap();
     assert!(before.ciphertext.starts_with("v1."));
     assert_eq!(port.rotate_root().unwrap(), 2);
     drop(helper);
 
     let restarted = token.start();
     let port = restarted.port();
-    let after = port.root_wrap(b"aad", b"v2 secret").unwrap();
+    let after = port.root_wrap(&BINDING, b"v2 secret").unwrap();
     assert!(after.ciphertext.starts_with("v2."));
     assert_eq!(after.key_ref, before.key_ref);
     assert_eq!(
-        port.root_unwrap(b"aad", &before).unwrap().expose(),
+        port.root_unwrap(&BINDING, &before).unwrap().expose(),
         b"v1 secret"
     );
 }
@@ -137,14 +141,14 @@ fn replicas_on_one_token_follow_each_others_rotations() {
     let (a, b) = (first.port(), second.port());
     assert_eq!(a.key_ref(), b.key_ref());
     assert_eq!(a.rotate_root().unwrap(), 2);
-    let wrapped = b.root_wrap(b"aad", b"after rotation").unwrap();
+    let wrapped = b.root_wrap(&BINDING, b"after rotation").unwrap();
     assert!(
         wrapped.ciphertext.starts_with("v2."),
         "{}",
         wrapped.ciphertext
     );
     assert_eq!(
-        a.root_unwrap(b"aad", &wrapped).unwrap().expose(),
+        a.root_unwrap(&BINDING, &wrapped).unwrap().expose(),
         b"after rotation"
     );
     assert_eq!(b.rotate_root().unwrap(), 3);

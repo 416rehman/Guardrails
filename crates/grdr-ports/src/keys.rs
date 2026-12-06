@@ -16,12 +16,16 @@ pub const CODE_KEYS_DENIED: &str = "GRDR-KEYS-0002";
 pub const CODE_KEYS_INTEGRITY: &str = "GRDR-KEYS-0003";
 pub const CODE_KEYS_CONFIG: &str = "GRDR-KEYS-0004";
 
+const ROOT_BINDING_DOMAIN: &[u8] = b"grdr.keys.kek.v1";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyBackendKind {
     Local,
     OpenbaoTransit,
     Pkcs11,
+    AwsKms,
+    GcpKms,
 }
 
 /// Why a root operation failed; drives the organisation's key state, not only the message.
@@ -52,6 +56,16 @@ pub struct WrappedRootSecret {
     pub ciphertext: String,
 }
 
+/// What a root-wrapped secret is bound to: the organisation and the KEK version it protects.
+/// A back end binds the secret to [`RootBinding::aad`]; one whose key owner reads an audit
+/// log of the context (AWS KMS encryption context in CloudTrail) also sends the fields as
+/// readable values, so a key policy can pin the organisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootBinding<'a> {
+    pub organisation: &'a str,
+    pub kek_version: u32,
+}
+
 /// Plaintext key material that is wiped on drop and never printed. Deliberately not
 /// `PartialEq`: compare secrets with a constant-time comparison where one is needed.
 pub struct SecretBytes(Vec<u8>);
@@ -62,15 +76,39 @@ pub trait KeyPort: Send + Sync {
     /// Stable identity of the root key, recorded beside each wrapped secret.
     fn key_ref(&self) -> &str;
 
-    /// Wraps `secret` under the current root key version, bound to `aad`.
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError>;
+    /// Wraps `secret` under the current root key version, bound to `binding`.
+    fn root_wrap(
+        &self,
+        binding: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError>;
 
-    /// Unwraps a secret wrapped by any retained root key version, checking `aad`.
-    fn root_unwrap(&self, aad: &[u8], wrapped: &WrappedRootSecret)
-    -> Result<SecretBytes, KeyError>;
+    /// Unwraps a secret wrapped by any retained root key version, checking `binding`.
+    fn root_unwrap(
+        &self,
+        binding: &RootBinding<'_>,
+        wrapped: &WrappedRootSecret,
+    ) -> Result<SecretBytes, KeyError>;
 
-    /// Starts a new root key version; returns it. Earlier versions keep unwrapping.
+    /// Makes a new root key version current and returns it once wraps use it. Earlier
+    /// versions keep unwrapping.
     fn rotate_root(&self) -> Result<u32, KeyError>;
+}
+
+impl RootBinding<'_> {
+    /// Length-prefixed domain, organisation and big-endian version, so no two bindings
+    /// encode to the same bytes.
+    pub fn aad(&self) -> Vec<u8> {
+        let version = self.kek_version.to_be_bytes();
+        let parts: [&[u8]; 3] = [ROOT_BINDING_DOMAIN, self.organisation.as_bytes(), &version];
+        let mut out = Vec::new();
+        for part in parts {
+            let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(part);
+        }
+        out
+    }
 }
 
 impl KeyBackendKind {
@@ -79,6 +117,8 @@ impl KeyBackendKind {
             Self::Local => "local",
             Self::OpenbaoTransit => "openbao_transit",
             Self::Pkcs11 => "pkcs11",
+            Self::AwsKms => "aws_kms",
+            Self::GcpKms => "gcp_kms",
         }
     }
 }

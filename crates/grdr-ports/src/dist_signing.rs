@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! `[signing]` fields of `dist.toml`: release workflow identity and expected DSSE payload types.
+//! `[signing]` fields of `dist.toml`: release workflow identity, SLSA builder and expected DSSE payload types.
 
 use grdr_model::CodedError;
 
@@ -13,6 +13,8 @@ pub(crate) struct SigningFields {
     repository: Option<String>,
     workflow_path: Option<String>,
     source_ref: Option<String>,
+    slsa_builder_id: Option<String>,
+    slsa_build_type: Option<String>,
     dsse_payload_type: Option<String>,
     pack_manifest_payload_type: Option<String>,
     binary_manifest_payload_type: Option<String>,
@@ -28,6 +30,8 @@ impl SigningFields {
                 | "workflow_repository"
                 | "workflow_path"
                 | "source_ref"
+                | "slsa_builder_id"
+                | "slsa_build_type"
                 | "dsse_payload_type"
                 | "pack_manifest_payload_type"
                 | "binary_manifest_payload_type"
@@ -42,6 +46,8 @@ impl SigningFields {
             "workflow_repository" => self.repository = Some(value),
             "workflow_path" => self.workflow_path = Some(value),
             "source_ref" => self.source_ref = Some(value),
+            "slsa_builder_id" => self.slsa_builder_id = Some(value),
+            "slsa_build_type" => self.slsa_build_type = Some(value),
             "dsse_payload_type" => self.dsse_payload_type = Some(value),
             "pack_manifest_payload_type" => self.pack_manifest_payload_type = Some(value),
             "binary_manifest_payload_type" => self.binary_manifest_payload_type = Some(value),
@@ -69,6 +75,8 @@ impl SigningFields {
             repository: need(self.repository, "workflow_repository")?,
             workflow_path: need(self.workflow_path, "workflow_path")?,
             source_ref: need(self.source_ref, "source_ref")?,
+            slsa_builder_id: need(self.slsa_builder_id, "slsa_builder_id")?,
+            slsa_build_type: need(self.slsa_build_type, "slsa_build_type")?,
             dsse_payload_type: need(self.dsse_payload_type, "dsse_payload_type")?,
             pack_manifest_payload_type: need(
                 self.pack_manifest_payload_type,

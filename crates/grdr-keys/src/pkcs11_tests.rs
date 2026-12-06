@@ -15,13 +15,17 @@ use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use grdr_ports::KeyFailure;
+use grdr_ports::{KeyFailure, RootBinding};
 
 use super::*;
 use crate::pkcs11_wire::{WireError, read_frame, write_frame};
 
 const MAX: usize = 65_536;
 const KEY_REF: &str = "pkcs11:token=t;object=grdr-root;id=%00%00%00%01";
+const BINDING: RootBinding<'static> = RootBinding {
+    organisation: "org-a",
+    kek_version: 1,
+};
 
 type Handler = Box<dyn FnOnce(UnixStream) + Send>;
 
@@ -183,7 +187,7 @@ fn failures_keep_their_class_and_take_the_servers_wording() {
     ] {
         let stub = Stub::new(vec![described(), failed(failure)]);
         let helper = Pkcs11Helper::connect(stub.endpoint(1_000)).unwrap();
-        let err = helper.root_wrap(b"aad", b"secret").unwrap_err();
+        let err = helper.root_wrap(&BINDING, b"secret").unwrap_err();
         assert_eq!(err.failure, class);
         assert_eq!(err.error, helper_failure(failure).error);
     }
@@ -205,7 +209,7 @@ fn a_foreign_record_is_refused_before_any_call() {
             ciphertext: "v1.abc".into(),
         },
     ] {
-        let err = helper.root_unwrap(b"aad", &wrapped).unwrap_err();
+        let err = helper.root_unwrap(&BINDING, &wrapped).unwrap_err();
         assert_eq!(err.failure, KeyFailure::Invalid);
     }
     drop(helper);

@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use grdr_ports::{KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
+use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
 
 use crate::foreign_key_error;
 use crate::pkcs11_wire::{
@@ -77,10 +77,14 @@ impl KeyPort for Pkcs11Helper {
         &self.key_ref
     }
 
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+    fn root_wrap(
+        &self,
+        binding: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
         let request = HelperRequest::Wrap {
             key_ref: self.key_ref.clone(),
-            aad: WireBytes::copy_of(aad),
+            aad: WireBytes::copy_of(&binding.aad()),
             secret: WireBytes::copy_of(secret),
         };
         match self.call(&request)? {
@@ -95,7 +99,7 @@ impl KeyPort for Pkcs11Helper {
 
     fn root_unwrap(
         &self,
-        aad: &[u8],
+        binding: &RootBinding<'_>,
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::Pkcs11 || wrapped.key_ref != self.key_ref {
@@ -103,7 +107,7 @@ impl KeyPort for Pkcs11Helper {
         }
         let request = HelperRequest::Unwrap {
             key_ref: self.key_ref.clone(),
-            aad: WireBytes::copy_of(aad),
+            aad: WireBytes::copy_of(&binding.aad()),
             ciphertext: wrapped.ciphertext.clone(),
         };
         match self.call(&request)? {

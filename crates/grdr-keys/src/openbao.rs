@@ -8,9 +8,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
 
-use grdr_ports::{KeyBackendKind, KeyError, KeyFailure, KeyPort, SecretBytes, WrappedRootSecret};
+use grdr_ports::{
+    KeyBackendKind, KeyError, KeyFailure, KeyPort, RootBinding, SecretBytes, WrappedRootSecret,
+};
 
-use crate::cipher::AesKey;
+use crate::cloud::prove_binding;
 use crate::foreign_key_error;
 
 /// Transit key types that authenticate `associated_data`; any other type would silently drop
@@ -19,8 +21,6 @@ const AEAD_KEY_TYPES: &[&str] = &["aes256-gcm96", "chacha20-poly1305"];
 /// Key settings that must be off so the root key cannot leave OpenBao or be deleted by a
 /// token that can only encrypt and decrypt.
 const MUST_BE_FALSE: &[&str] = &["exportable", "allow_plaintext_backup", "deletion_allowed"];
-const PROBE_AAD: &[u8] = b"grdr.keys.openbao.probe.v1\0a";
-const PROBE_OTHER_AAD: &[u8] = b"grdr.keys.openbao.probe.v1\0b";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitMethod {
@@ -94,17 +94,7 @@ impl<T: TransitTransport> OpenBaoTransit<T> {
                 return Err(unsafe_key(&format!("does not have {flag} turned off")));
             }
         }
-        let probe = AesKey::generate()
-            .map_err(|_| KeyError::unavailable("No entropy for a probe.", "Retry."))?;
-        let wrapped = self.root_wrap(PROBE_AAD, probe.expose())?;
-        if self.root_unwrap(PROBE_AAD, &wrapped)?.expose() != probe.expose() {
-            return Err(unsafe_key("did not return the probe it encrypted"));
-        }
-        match self.root_unwrap(PROBE_OTHER_AAD, &wrapped) {
-            Err(e) if e.failure == KeyFailure::Integrity => Ok(()),
-            Err(e) => Err(e),
-            Ok(_) => Err(unsafe_key("ignores associated data")),
-        }
+        prove_binding(self, unsafe_key)
     }
 
     fn post(&self, op: &str, body: &Value) -> Result<Value, KeyError> {
@@ -125,10 +115,14 @@ impl<T: TransitTransport> KeyPort for OpenBaoTransit<T> {
         &self.key_ref
     }
 
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+    fn root_wrap(
+        &self,
+        binding: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
         let body = json!({
             "plaintext": B64.encode(secret),
-            "associated_data": B64.encode(aad),
+            "associated_data": B64.encode(binding.aad()),
         });
         let data = self.post("encrypt", &body)?;
         let ciphertext = str_field(&data, "ciphertext")?;
@@ -141,7 +135,7 @@ impl<T: TransitTransport> KeyPort for OpenBaoTransit<T> {
 
     fn root_unwrap(
         &self,
-        aad: &[u8],
+        binding: &RootBinding<'_>,
         wrapped: &WrappedRootSecret,
     ) -> Result<SecretBytes, KeyError> {
         if wrapped.backend != KeyBackendKind::OpenbaoTransit || wrapped.key_ref != self.key_ref {
@@ -149,7 +143,7 @@ impl<T: TransitTransport> KeyPort for OpenBaoTransit<T> {
         }
         let body = json!({
             "ciphertext": wrapped.ciphertext,
-            "associated_data": B64.encode(aad),
+            "associated_data": B64.encode(binding.aad()),
         });
         let data = self.post("decrypt", &body)?;
         let plaintext = str_field(&data, "plaintext")?;
