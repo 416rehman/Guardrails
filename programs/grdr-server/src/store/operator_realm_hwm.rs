@@ -13,7 +13,7 @@ use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
 use super::ledger::{MAX_CAS_ATTEMPTS, kv_io_error};
 
-const KEY_HWM: &str = "hwm";
+pub(super) const KEY_HWM: &str = "hwm";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct HighWaterMark {

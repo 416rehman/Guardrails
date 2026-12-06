@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_ports::operator_namespaces::OPERATOR_AUDIT_ARCHIVE;
+use grdr_ports::operator_namespaces::{OPERATOR_AUDIT_ARCHIVE, OPERATOR_AUDIT_HWM};
 
 use super::super::archive::VerifiedArchive;
+use super::super::hwm::{HighWaterMark, KEY_HWM};
 use super::*;
 
 fn verified_history(
@@ -56,6 +57,39 @@ fn append_n(kv: &DurableKv, key: &SigningKeypair, policy: &LedgerPolicy, n: usiz
     for i in 0..n {
         append(kv, key, policy, &spec(&format!("event {i}"))).unwrap();
     }
+}
+
+/// Stores a ledger of `n` entries recorded one second apart from the Unix epoch, archived the way
+/// appends archive them, so retention tests never depend on the host clock's resolution.
+fn store_dated_ledger(kv: &DurableKv, key: &SigningKeypair, policy: &LedgerPolicy, n: i64) {
+    let mut ledger = OperatorAuditLedger::default();
+    for second in 0..n {
+        let prev = ledger.head_digest().to_owned();
+        ledger.push(&spec(&format!("event {second}")));
+        let entry = &mut ledger.entries[0];
+        entry.recorded_at = Timestamp::UNIX_EPOCH
+            .checked_add(SignedDuration::from_secs(second))
+            .unwrap();
+        entry.chain_digest = entry.expected_digest(&prev);
+        if let Some(segment) = ledger.take_segment(policy) {
+            assert_eq!(
+                archive::store_segment(kv, &segment).unwrap(),
+                SegmentWrite::Stored
+            );
+        }
+    }
+    ledger.seal(key);
+    kv.put(OPERATOR_AUDIT, KEY_LEDGER, Expect::Absent, &ledger)
+        .unwrap();
+    raise_hwm(kv, ledger.entry_count()).unwrap();
+}
+
+fn archive_segments(kv: &DurableKv) -> Vec<(String, ArchiveSegment)> {
+    kv.list::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "")
+        .unwrap()
+        .into_iter()
+        .map(|(key, stored)| (key, stored.value))
+        .collect()
 }
 
 fn archive_keys(kv: &DurableKv) -> Vec<String> {
@@ -314,7 +348,7 @@ fn a_forged_or_backdated_oldest_segment_is_refused_and_prunes_nothing() {
 }
 
 #[test]
-fn a_committed_segment_is_never_replaced_and_a_leftover_one_is() {
+fn a_committed_segment_is_never_replaced_and_only_a_leftover_from_the_checkpoint_is() {
     let key = SigningKeypair::from_seed([10_u8; 32]);
     let pk = key.public_key_b64();
     let kv = DurableKv::new_operator(None).unwrap();
@@ -339,19 +373,98 @@ fn a_committed_segment_is_never_replaced_and_a_leftover_one_is() {
         .value;
     assert_eq!(kept, committed, "committed evidence is untouched");
 
-    let row = verified(&kv, &pk).unwrap();
-    let leftover = ArchiveSegment {
-        first_seq: row.rotated_count().saturating_add(1),
-        prev_digest: "left by a failed write".into(),
-        entries: Vec::new(),
+    let mut unfinished = verified(&kv, &pk).unwrap();
+    let leftover = loop {
+        unfinished.push(&spec("never committed"));
+        if let Some(segment) = unfinished.take_segment(&policy) {
+            break segment;
+        }
     };
-    archive::store_segment(&kv, &leftover).unwrap();
+    assert_eq!(
+        archive::store_segment(&kv, &leftover).unwrap(),
+        SegmentWrite::Stored
+    );
+    assert!(
+        verified_history(&kv, &pk).is_ok(),
+        "a leftover is not tampering"
+    );
     append_n(&kv, &key, &policy, 6);
     let history = verified_history(&kv, &pk).unwrap();
     assert_eq!(
         history.iter().map(|e| e.seq).collect::<Vec<_>>(),
         (1..=12).rev().collect::<Vec<_>>(),
         "the leftover segment was replaced by the real one"
+    );
+
+    let row = verified(&kv, &pk).unwrap();
+    let mut foreign = leftover;
+    foreign.first_seq = row.rotated_count().saturating_add(1);
+    foreign.prev_digest = "left by something else".into();
+    kv.put(
+        OPERATOR_AUDIT_ARCHIVE,
+        &format!("{:020}", foreign.first_seq),
+        Expect::Any,
+        &foreign,
+    )
+    .unwrap();
+    assert_eq!(
+        verified_history(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        archive::store_segment(&kv, &foreign).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED,
+        "a segment that does not start at the checkpoint is never replaced"
+    );
+}
+
+#[test]
+fn a_ledger_row_and_high_water_mark_restored_behind_the_archive_fail_and_replace_nothing() {
+    let key = SigningKeypair::from_seed([14_u8; 32]);
+    let pk = key.public_key_b64();
+    let kv = DurableKv::new_operator(None).unwrap();
+    let policy = policy(4, 2);
+    while archive_keys(&kv).is_empty() {
+        append(&kv, &key, &policy, &spec("before the backup")).unwrap();
+    }
+    let older_row = load_ledger(&kv).unwrap().unwrap().value;
+    let older_hwm = load_hwm(&kv).unwrap().unwrap().value;
+    while archive_keys(&kv).len() < 4 {
+        append(&kv, &key, &policy, &spec("after the backup")).unwrap();
+    }
+    let archived = archive_segments(&kv);
+
+    let row = load_ledger(&kv).unwrap().unwrap();
+    kv.put(
+        OPERATOR_AUDIT,
+        KEY_LEDGER,
+        Expect::Version(row.version),
+        &older_row,
+    )
+    .unwrap();
+    let hwm = load_hwm(&kv).unwrap().unwrap();
+    kv.put(
+        OPERATOR_AUDIT_HWM,
+        KEY_HWM,
+        Expect::Version(hwm.version),
+        &HighWaterMark {
+            entry_count: older_hwm.entry_count,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        verified_history(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED,
+        "the newer archived segments are reported"
+    );
+    let refused = append(&kv, &key, &policy, &spec("after the restore")).unwrap_err();
+    assert_eq!(refused.error.code, CODE_OPERATOR_AUDIT_TAMPERED);
+    assert!(refused.committed.is_none());
+    assert_eq!(
+        archive_segments(&kv),
+        archived,
+        "no archived segment was replaced"
     );
 }
 
@@ -360,7 +473,7 @@ fn retention_is_measured_from_the_ledger_and_moves_one_segment_per_append() {
     let key = SigningKeypair::from_seed([11_u8; 32]);
     let pk = key.public_key_b64();
     let kv = DurableKv::new_operator(None).unwrap();
-    append_n(&kv, &key, &policy(4, 2), 12);
+    store_dated_ledger(&kv, &key, &policy(4, 2), 12);
     let stored = verify_stored(&kv, &VerifiedArchive::default(), &pk).unwrap();
     let oldest = stored.archive.first().expect("archived segment");
     let retention = SignedDuration::from_hours(1);
@@ -412,9 +525,10 @@ fn only_archived_entries_older_than_retention_are_pruned() {
     let key = SigningKeypair::from_seed([6_u8; 32]);
     let pk = key.public_key_b64();
     let kv = DurableKv::new_operator(None).unwrap();
+    store_dated_ledger(&kv, &key, &policy(4, 2), 20);
     let mut aged = policy(4, 2);
     aged.retention = Some(SignedDuration::from_nanos(1));
-    append_n(&kv, &key, &aged, 20);
+    append_n(&kv, &key, &aged, 4);
 
     let row = verified(&kv, &pk).unwrap();
     assert!(
@@ -426,14 +540,10 @@ fn only_archived_entries_older_than_retention_are_pruned() {
     let oldest = history.iter().last().expect("retained entries").seq;
     assert_eq!(oldest, row.pruned_count().saturating_add(1));
     assert_eq!(history.first().map(|e| e.seq), Some(row.entry_count()));
-    let archived: Vec<ArchiveSegment> = kv
-        .list::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE, "")
-        .unwrap()
-        .into_iter()
-        .map(|(_, v)| v.value)
-        .collect();
     assert!(
-        archived.iter().all(|s| s.last_seq() > row.pruned_count()),
+        archive_segments(&kv)
+            .iter()
+            .all(|(_, s)| s.last_seq() > row.pruned_count()),
         "pruned segments are deleted"
     );
 }

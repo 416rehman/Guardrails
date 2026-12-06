@@ -19,6 +19,8 @@ mod ledger;
 #[path = "operator_realm_seed.rs"]
 pub(crate) mod seed;
 
+use std::sync::Arc;
+
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
@@ -37,7 +39,7 @@ use super::surfaces_types::OperatorGovernanceState;
 pub(crate) use history::AuditHistory;
 pub(crate) use ledger::{OperatorAuditRecord, OperatorAuditSpec};
 
-const KEY_OPERATOR_STATE: &str = "state";
+pub(super) const KEY_OPERATOR_STATE: &str = "state";
 const MAX_CAS_ATTEMPTS: usize = 4;
 
 #[derive(Debug, Clone, Copy)]
@@ -111,7 +113,7 @@ impl OperatorRealmStore {
     /// Applies one governance change, audited write-ahead, under compare-and-swap. `If-Match`
     /// is checked against the stored governance version.
     pub(super) async fn mutate_with_audit<F, R>(
-        &self,
+        self: &Arc<Self>,
         kv: &DurableKv,
         precondition: Option<OperatorPrecondition<'_>>,
         mut mutate: F,
@@ -128,7 +130,9 @@ impl OperatorRealmStore {
             }
             let mut candidate = loaded.value;
             let (outcome, spec) = mutate(&mut candidate)?;
-            let intent = self.append(kv, &spec)?;
+            let intent = self
+                .off_runtime(kv, move |store, kv| store.append(kv, &spec))
+                .await??;
             match kv.put(
                 OPERATOR_GOVERNANCE,
                 KEY_OPERATOR_STATE,
@@ -143,7 +147,7 @@ impl OperatorRealmStore {
                     });
                 }
                 Err(err) => {
-                    self.append_abort(kv, &intent);
+                    self.abort_off_runtime(kv, &intent).await;
                     match err {
                         KvError::Mismatch { .. }
                             if attempt.saturating_add(1) < MAX_CAS_ATTEMPTS => {}
@@ -162,12 +166,14 @@ impl OperatorRealmStore {
     }
 
     pub(crate) async fn record_audit(
-        &self,
+        self: &Arc<Self>,
         kv: &DurableKv,
         spec: &OperatorAuditSpec,
     ) -> Result<OperatorAuditRecord, CodedError> {
         let _gate = self.gate.lock().await;
-        self.append(kv, spec)
+        let spec = spec.clone();
+        self.off_runtime(kv, move |store, kv| store.append(kv, &spec))
+            .await?
     }
 
     /// Records an entry from a blocking context, such as a background check on a worker thread.
@@ -184,9 +190,45 @@ impl OperatorRealmStore {
         self.append_abort(kv, intent);
     }
 
-    pub(crate) async fn record_abort(&self, kv: &DurableKv, intent: &OperatorAuditRecord) {
+    pub(crate) async fn record_abort(
+        self: &Arc<Self>,
+        kv: &DurableKv,
+        intent: &OperatorAuditRecord,
+    ) {
         let _gate = self.gate.lock().await;
-        self.append_abort(kv, intent);
+        self.abort_off_runtime(kv, intent).await;
+    }
+
+    async fn abort_off_runtime(self: &Arc<Self>, kv: &DurableKv, intent: &OperatorAuditRecord) {
+        let intent = intent.clone();
+        let id = intent.id.clone();
+        if let Err(err) = self
+            .off_runtime(kv, move |store, kv| store.append_abort(kv, &intent))
+            .await
+        {
+            tracing::error!(intent = %id, code = %err.code, "operator audit abort entry could not be written");
+        }
+    }
+
+    /// Runs ledger work on a blocking thread. Every append verifies the retained archive: one
+    /// listing of it, plus decoding and hashing the segments whose stored bytes changed since the
+    /// last check, all bounded by `audit_days`. That must not hold an async worker.
+    async fn off_runtime<T: Send + 'static>(
+        self: &Arc<Self>,
+        kv: &DurableKv,
+        work: impl FnOnce(&Self, &DurableKv) -> T + Send + 'static,
+    ) -> Result<T, CodedError> {
+        let store = Arc::clone(self);
+        let kv = kv.clone();
+        tokio::task::spawn_blocking(move || work(&store, &kv))
+            .await
+            .map_err(|err| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Operator audit write did not finish: {err}"),
+                    "Retry the operator request.",
+                )
+            })
     }
 
     /// Appends one entry. When the ledger took the entry but the append still failed, an abort

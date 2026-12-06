@@ -8,6 +8,7 @@ mod diff_classify;
 pub mod lifecycle;
 mod lock_apply;
 pub mod lock_ops;
+pub(crate) mod lock_sweep;
 pub mod operations;
 pub mod operator;
 mod pack_edit;

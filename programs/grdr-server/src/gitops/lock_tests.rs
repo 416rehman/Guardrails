@@ -741,3 +741,183 @@ async fn an_operation_whose_apply_fails_after_both_proofs_is_audited_expired() {
         .expect("the newest entry for the operation");
     assert_eq!(outcome.kind, "policy.gitops.operation.expired");
 }
+
+async fn request_edit_anyway(op_app: &Router, label: &str) -> (String, String) {
+    let (st, requested) = send_req(
+        op_app,
+        "POST",
+        "/v1/gitops-binding:edit-anyway",
+        "op-alice",
+        Some(&idem(label)),
+        Some(json!({
+            "reason": "emergency break-glass",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "watch"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{requested}");
+    let op_id = requested["operation"]["id"].as_str().unwrap().to_owned();
+    let hash = requested["operation"]["diffHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (op_id, hash)
+}
+
+#[tokio::test]
+async fn the_sweep_settles_an_operation_left_applying_that_nobody_loads_again() {
+    use super::store::{GitopsStore, NS_OPERATIONS};
+    use super::types::{GitopsOperation, GitopsOperationState};
+    use crate::store::kv::Expect;
+
+    let (state, _app, op_app) = bound_apps().await;
+    let (stuck_id, _) = request_edit_anyway(&op_app, "swept").await;
+    let (open_id, _) = request_edit_anyway(&op_app, "open").await;
+    let stored = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &stuck_id)
+        .unwrap()
+        .unwrap();
+    let mut stuck = stored.value;
+    stuck.state = GitopsOperationState::Applying;
+    stuck.created_unix = 0;
+    state
+        .operator_kv
+        .put(
+            NS_OPERATIONS,
+            &stuck_id,
+            Expect::Version(stored.version),
+            &stuck,
+        )
+        .unwrap();
+
+    let settled = GitopsStore::new(&state)
+        .settle_stuck_operations(&state)
+        .await
+        .unwrap();
+    assert_eq!(settled, 1);
+    let state_of = |id: &str| {
+        state
+            .operator_kv
+            .get::<GitopsOperation>(NS_OPERATIONS, id)
+            .unwrap()
+            .unwrap()
+            .value
+            .state
+    };
+    assert_eq!(state_of(&stuck_id), GitopsOperationState::OutcomeUnrecorded);
+    assert_eq!(
+        state_of(&open_id),
+        GitopsOperationState::AwaitingAttestations,
+        "an operation still inside its window is left alone"
+    );
+    assert!(
+        state
+            .operator_audit_entries()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "policy.gitops.operation.settled_stale"
+                && e.target == stuck_id
+                && e.actor == "server")
+    );
+}
+
+#[tokio::test]
+async fn an_edit_whose_binding_update_fails_after_the_packs_changed_is_audited_applied() {
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+
+    use super::store::{BINDING_KEY, GitopsStore, NS_BINDING, NS_OPERATIONS};
+    use super::types::{AttestRequest, GitopsOperation, GitopsOperationState};
+
+    let (state, _app, op_app) = bound_apps().await;
+    let before = compute_effective_hash(&state.inner.read().await.packs).unwrap();
+    let (op_id, hash) = request_edit_anyway(&op_app, "binding-gone").await;
+    let (st_alice, _) = prove(&op_app, "op-alice", "op-alice", &op_id, &hash).await;
+    assert_eq!(st_alice, StatusCode::OK);
+    let (st, issued) = send_req(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{op_id}:challenge"),
+        "op-bob",
+        Some(&idem("challenge")),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{issued}");
+    let nonce = issued["challenge"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob = operator_key("op-bob");
+    let proof = bob.sign_bytes(
+        ATTEST_DOMAIN,
+        format!("{op_id}|{hash}|{nonce}|op-bob").as_bytes(),
+    );
+    let auth = AuthContext {
+        principal_id: "op-bob".into(),
+        tenant_id: "operator-realm".into(),
+        plane: AuthPlane::Operator,
+        scopes: vec!["operator:write".into()],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+
+    // Holding a read of the tenant state lets the apply read the packs and the binding, then
+    // stops it where it waits to write the packs.
+    let held = state.inner.read().await;
+    let attest = {
+        let (state, op_id) = (state.clone(), op_id.clone());
+        let public_key = bob.public_key_b64();
+        tokio::spawn(async move {
+            GitopsStore::new(&state)
+                .attest(
+                    &state,
+                    &auth,
+                    Some(&public_key),
+                    &op_id,
+                    AttestRequest {
+                        diff_hash: hash,
+                        challenge: nonce,
+                        proof,
+                    },
+                    None,
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while state.inner.try_read().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the apply waits to write the packs");
+    state.operator_kv.delete(NS_BINDING, BINDING_KEY).unwrap();
+    drop(held);
+
+    assert!(
+        attest.await.unwrap().is_err(),
+        "the caller sees the failure"
+    );
+    assert_ne!(
+        compute_effective_hash(&state.inner.read().await.packs).unwrap(),
+        before,
+        "the policy packs did change"
+    );
+    let stored = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(stored.state, GitopsOperationState::Applied);
+    let history = state.operator_audit_entries().unwrap();
+    let outcome = history
+        .iter()
+        .find(|e| e.target == op_id && e.kind.starts_with("policy.gitops.operation."))
+        .expect("the newest entry for the operation");
+    assert_eq!(outcome.kind, "policy.gitops.operation.applied");
+}

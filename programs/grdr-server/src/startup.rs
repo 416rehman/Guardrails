@@ -273,6 +273,7 @@ pub(crate) async fn start_runtime_services(
     tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
         state.clone(),
     ));
+    tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(state.clone()));
     start_ingest_workers(state)
 }
 

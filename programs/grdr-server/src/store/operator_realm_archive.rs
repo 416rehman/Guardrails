@@ -50,7 +50,9 @@ pub(crate) struct VerifiedSegment {
 /// Checks that the archive chains from the ledger's floor to its checkpoint without a gap and
 /// returns its segments, oldest first. Every segment is read on every call, so a deleted, altered
 /// or reordered segment anywhere in the archive fails; only segments whose stored bytes changed
-/// since they were last verified are decoded and hashed again.
+/// since they were last verified are decoded and hashed again. A segment past the checkpoint
+/// fails too, unless it is the one leftover an unfinished append can leave (`store_segment`), so
+/// a ledger row rolled back behind archived evidence never verifies.
 ///
 /// Budget: one listing of the retained archive per call (the operator plane appends a handful of
 /// entries per change), and the retained entries held once in memory, shared with every history
@@ -90,11 +92,12 @@ fn load_segment(
 }
 
 /// Writes a segment before the ledger row that drops its entries. A segment a committed ledger
-/// already counts is evidence and is never replaced. A segment no committed ledger counts was left
-/// by a write whose ledger update failed or is still in flight on this writer; it is replaced
+/// already counts is evidence and is never replaced. The only other segment that can exist is one
+/// a write whose ledger update failed, or is still in flight on this writer, cut from the current
+/// row: it sits at `rotated_count + 1` and starts at the row's checkpoint. That one is replaced
 /// under compare-and-swap, which also makes a concurrent replacement of the same leftover lose.
-/// Only the store writer reaches this (`D-70`), so two writers with different segment sizes
-/// never race on one key.
+/// Anything else at the key fails as tampering. Only the store writer reaches this (`D-70`), so
+/// two writers with different segment sizes never race on one key.
 pub(crate) fn store_segment(
     kv: &DurableKv,
     segment: &ArchiveSegment,
@@ -108,10 +111,19 @@ pub(crate) fn store_segment(
     let Some((version, existing)) = load_segment(kv, segment.first_seq)? else {
         return Ok(SegmentWrite::Conflict);
     };
-    let committed =
-        load_ledger(kv)?.is_some_and(|stored| stored.value.rotated_count() >= existing.first_seq);
-    if committed {
+    let row = load_ledger(kv)?
+        .map(|stored| stored.value)
+        .unwrap_or_default();
+    if row.rotated_count() >= segment.first_seq {
         return Ok(SegmentWrite::Conflict);
+    }
+    if !is_leftover_of(&row, segment.first_seq, &existing) {
+        let err = tampered(&format!(
+            "operator audit archive segment {} was not cut from the ledger's checkpoint",
+            segment.first_seq
+        ));
+        tracing::error!(detail = %err.message, "operator audit archive failed verification");
+        return Err(err);
     }
     match kv.put(
         OPERATOR_AUDIT_ARCHIVE,
@@ -123,6 +135,13 @@ pub(crate) fn store_segment(
         Err(KvError::Mismatch { .. }) => Ok(SegmentWrite::Conflict),
         Err(err) => Err(kv_io_error(err)),
     }
+}
+
+/// Whether `segment`, stored at `first_seq`, is one an unfinished append cut from `row`.
+fn is_leftover_of(row: &OperatorAuditLedger, first_seq: u64, segment: &ArchiveSegment) -> bool {
+    first_seq == row.rotated_count().saturating_add(1)
+        && segment.first_seq == first_seq
+        && segment.prev_digest == row.checkpoint_digest()
 }
 
 impl VerifiedArchive {
@@ -137,6 +156,22 @@ impl VerifiedArchive {
             .into_iter()
             .filter_map(|record| Some((record.key.parse().ok()?, record)))
             .collect();
+        let next_key = ledger.rotated_count().saturating_add(1);
+        if let Some((&beyond, _)) = stored.last_key_value()
+            && beyond > next_key
+        {
+            return Err(tampered(&format!(
+                "operator audit archive segment {beyond} lies beyond the ledger's checkpoint"
+            )));
+        }
+        if let Some(leftover) = stored.get(&next_key) {
+            verify_segment(
+                leftover,
+                leftover.fingerprint(),
+                next_key,
+                ledger.checkpoint_digest(),
+            )?;
+        }
         let held = self
             .held
             .lock()

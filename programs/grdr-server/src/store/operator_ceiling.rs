@@ -24,8 +24,9 @@ pub struct OperatorCeiling {
 }
 
 /// The ceiling this replica enforces and the governance version it was read at. Until a read
-/// succeeds, and once reads have failed for `ceiling_stale_after_ms`, the most private ceiling
-/// applies: a replica never holds on to a wider ceiling it cannot confirm.
+/// succeeds, once reads have failed for `ceiling_stale_after_ms`, and after a read found the
+/// stored version below the held one, the most private ceiling applies: a replica never holds on
+/// to a wider ceiling it cannot confirm. `Stale` keeps the version the next read must reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum HeldCeiling {
     #[default]
@@ -54,6 +55,15 @@ impl HeldCeiling {
             Self::Unread => true,
             Self::Current { version: held, .. } => version > held,
             Self::Stale { version: held } => version >= held,
+        }
+    }
+
+    /// Whether a read of the shared store at `version` shows the store went back behind this
+    /// ceiling, as after `operator_kv` is restored from an older backup.
+    fn went_back(self, version: u64) -> bool {
+        match self {
+            Self::Unread => false,
+            Self::Current { version: held, .. } | Self::Stale { version: held } => version < held,
         }
     }
 
@@ -209,6 +219,19 @@ impl AppState {
                 "Retry.",
             )
         })??;
+        let held = self.inner.read().await.held_ceiling;
+        if held.went_back(version) {
+            tracing::warn!(
+                read = version,
+                "Operator governance version went back; enforcing the most private ceiling until the next read"
+            );
+            self.replace_held_ceiling(|held| {
+                held.went_back(version)
+                    .then_some(HeldCeiling::Stale { version })
+            })
+            .await;
+            return Ok(());
+        }
         self.refresh_operator_ceiling(version, &governance.current)
             .await;
         Ok(())
@@ -229,10 +252,12 @@ pub(crate) async fn run_operator_ceiling_sync(state: AppState) {
 
 /// Each read is bounded by `ceiling_stale_after_ms`, so a read that hangs (a pool checkout, a
 /// slow statement, a saturated blocking pool) counts as failed and never postpones the fallback.
+/// A read that timed out keeps running, holding a pool connection and a blocking thread, so no
+/// new read starts until it ends: a database brownout costs one connection, not one per tick.
 async fn keep_ceiling_current<F, R>(state: &AppState, read: F)
 where
     F: Fn() -> R,
-    R: Future<Output = Result<(), CodedError>>,
+    R: Future<Output = Result<(), CodedError>> + Send + 'static,
 {
     let limits = &state.limits.server.operator;
     let stale_after = std::time::Duration::from_millis(limits.ceiling_stale_after_ms);
@@ -241,14 +266,24 @@ where
     ));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_read = tokio::time::Instant::now();
+    let mut timed_out: Option<tokio::task::JoinHandle<Result<(), CodedError>>> = None;
     loop {
         interval.tick().await;
-        match tokio::time::timeout(stale_after, read()).await {
-            Ok(Ok(())) => last_read = tokio::time::Instant::now(),
-            Ok(Err(err)) => {
-                tracing::warn!(code = %err.code, message = %err.message, "Operator ceiling refresh failed");
+        if timed_out.as_ref().is_some_and(|task| !task.is_finished()) {
+            tracing::warn!("Operator ceiling refresh skipped: the previous read is still running");
+        } else {
+            let mut task = tokio::spawn(read());
+            match tokio::time::timeout(stale_after, &mut task).await {
+                Ok(Ok(Ok(()))) => last_read = tokio::time::Instant::now(),
+                Ok(Ok(Err(err))) => {
+                    tracing::warn!(code = %err.code, message = %err.message, "Operator ceiling refresh failed");
+                }
+                Ok(Err(err)) => tracing::warn!(error = %err, "Operator ceiling refresh stopped"),
+                Err(_) => {
+                    tracing::warn!("Operator ceiling refresh did not finish in time");
+                    timed_out = Some(task);
+                }
             }
-            Err(_) => tracing::warn!("Operator ceiling refresh did not finish in time"),
         }
         if last_read.elapsed() >= stale_after {
             state.mark_operator_ceiling_stale().await;
@@ -439,6 +474,84 @@ mod tests {
             "a hanging read does not postpone the fallback"
         );
         sync.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_hangs_is_not_started_again_until_it_ends() {
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        let limits = &a.limits.server.operator;
+        let stale_after = std::time::Duration::from_millis(limits.ceiling_stale_after_ms);
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&started);
+        let state = a.clone();
+        let sync = tokio::spawn(async move {
+            keep_ceiling_current(&state, move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::pending::<Result<(), CodedError>>()
+            })
+            .await;
+        });
+
+        tokio::time::sleep(stale_after.saturating_mul(4)).await;
+        assert_eq!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "ticks while a read hangs start no new read"
+        );
+        sync.abort();
+    }
+
+    #[tokio::test]
+    async fn a_store_restored_to_an_older_version_is_enforced_after_a_most_private_read() {
+        use crate::store::kv::Expect;
+        use grdr_ports::operator_namespaces::OPERATOR_GOVERNANCE;
+
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        let (_, backup) = a
+            .operator_realm
+            .snapshot_governance(&a.operator_kv)
+            .unwrap();
+        apply_works_council(&a).await;
+        let b = second_replica(&a).await;
+        b.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        b.sync_operator_ceiling().await.unwrap();
+        assert_eq!(
+            b.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous
+        );
+
+        a.operator_kv
+            .delete(
+                OPERATOR_GOVERNANCE,
+                super::super::operator_realm::KEY_OPERATOR_STATE,
+            )
+            .unwrap();
+        a.operator_kv
+            .put(
+                OPERATOR_GOVERNANCE,
+                super::super::operator_realm::KEY_OPERATOR_STATE,
+                Expect::Absent,
+                &backup,
+            )
+            .unwrap();
+        b.sync_operator_ceiling().await.unwrap();
+        assert!(
+            matches!(
+                b.inner.read().await.held_ceiling,
+                HeldCeiling::Stale { version: 1 }
+            ),
+            "a read below the held version is divergence, not a late read to ignore"
+        );
+        assert_eq!(
+            b.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous
+        );
+        b.sync_operator_ceiling().await.unwrap();
+        assert_eq!(
+            b.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Named,
+            "the next read enforces what the restored store holds"
+        );
     }
 
     #[test]

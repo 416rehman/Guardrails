@@ -345,13 +345,40 @@ pub(crate) fn load_ledger(
 }
 
 /// Verifies the stored ledger row against its signature and the high-water mark kept beside it,
-/// then the whole archive chain behind it.
+/// then the whole archive chain behind it. The row, the mark and the archive are read one after
+/// another, so a check that fails while another append moved the row is read again.
 pub(super) fn verify_stored(
     kv: &DurableKv,
     archive: &VerifiedArchive,
     public_key_b64: &str,
 ) -> Result<VerifiedLedger, CodedError> {
-    let stored = load_ledger(kv)?;
+    let mut attempt: usize = 0;
+    loop {
+        let stored = load_ledger(kv)?;
+        let read_version = stored.as_ref().map(|s| s.version);
+        let err = match verify_read(kv, archive, public_key_b64, stored) {
+            Ok(verified) => return Ok(verified),
+            Err(err) => err,
+        };
+        attempt = attempt.saturating_add(1);
+        let moved = err.code == CODE_OPERATOR_AUDIT_TAMPERED
+            && attempt < MAX_CAS_ATTEMPTS
+            && load_ledger(kv)?.map(|s| s.version) != read_version;
+        if !moved {
+            if err.code == CODE_OPERATOR_AUDIT_TAMPERED {
+                tracing::error!(detail = %err.message, "operator audit ledger failed verification");
+            }
+            return Err(err);
+        }
+    }
+}
+
+fn verify_read(
+    kv: &DurableKv,
+    archive: &VerifiedArchive,
+    public_key_b64: &str,
+    stored: Option<Versioned<OperatorAuditLedger>>,
+) -> Result<VerifiedLedger, CodedError> {
     let hwm = load_hwm(kv)?.map_or(0, |v| v.value.entry_count);
     let (version, row) = match stored {
         Some(stored) => (Some(stored.version), stored.value),
@@ -461,7 +488,6 @@ fn pruned_spec(first: u64, last: u64, retention: SignedDuration) -> OperatorAudi
 }
 
 pub(super) fn tampered(detail: &str) -> CodedError {
-    tracing::error!(detail, "operator audit ledger failed verification");
     CodedError::new(
         CODE_OPERATOR_AUDIT_TAMPERED,
         format!("The operator audit ledger failed verification: {detail}."),
