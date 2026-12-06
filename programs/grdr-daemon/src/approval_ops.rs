@@ -13,9 +13,8 @@ use grdr_wire::approval::{
 use grdr_wire::messages::{DecideRequestFrame, LocalRequestFrame, LocalResponseFrame, WireVerdict};
 use jiff::Timestamp;
 
-use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::{fresh_grant_time, minimum_grade};
-use crate::local_dispatch::{local_err, local_ok};
+use crate::local_dispatch::{local_err, local_err_for_message, local_ok};
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
@@ -188,8 +187,9 @@ pub(crate) fn prepare_challenge(
         } else {
             entry.statement.request_id == statement.request_id
         };
-        let same_pending =
-            entry.caller == *caller && entry.statement.purpose == statement.purpose && same_target;
+        let same_pending = entry.caller.same_account(caller)
+            && entry.statement.purpose == statement.purpose
+            && same_target;
         !same_pending
             && entry.expires_at_s > now.as_second()
             && entry.expires_at_mono > monotonic_now
@@ -197,14 +197,14 @@ pub(crate) fn prepare_challenge(
     while guard
         .pending_approvals
         .iter()
-        .filter(|entry| entry.caller == *caller)
+        .filter(|entry| entry.caller.same_account(caller))
         .count()
         >= MAX_PENDING_PER_CALLER
     {
         if let Some(pos) = guard
             .pending_approvals
             .iter()
-            .position(|entry| entry.caller == *caller)
+            .position(|entry| entry.caller.same_account(caller))
         {
             guard.pending_approvals.remove(pos);
         } else {
@@ -300,7 +300,7 @@ pub(crate) fn accept_queued_proof(
         .find(|entry| {
             entry.statement.request_id == request_id
                 && entry.statement.daemon_challenge == answer.daemon_challenge
-                && &entry.caller == caller
+                && entry.caller.same_account(caller)
         })
         .map(|entry| entry.statement.clone())
         .ok_or(INVALID_APPROVAL)?;
@@ -372,7 +372,7 @@ fn accept_proof(
         .iter()
         .position(|entry| {
             let statement = &entry.statement;
-            &entry.caller == caller
+            entry.caller.same_account(caller)
                 && statement.purpose == purpose
                 && note.daemon_challenge == statement.daemon_challenge
                 && note.receipt_id == statement.receipt_id
@@ -453,12 +453,7 @@ pub(crate) fn handle_prepare_approval(
 }
 
 fn approval_error(req: &LocalRequestFrame, err: &str) -> LocalResponseFrame {
-    let code = if err.starts_with("GRDR-DAEM-0004:") {
-        "GRDR-DAEM-0004"
-    } else {
-        "GRDR-DAEM-0002"
-    };
-    local_err(req, code, &scrub_p8_text(err))
+    local_err_for_message(req, "GRDR-DAEM-0002", err)
 }
 
 pub(crate) fn handle_kill_switch(
@@ -724,10 +719,12 @@ pub(crate) mod tests {
         let caller = CallerPrincipal {
             uid: Some(42),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let other = CallerPrincipal {
             uid: Some(43),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let now = Timestamp::now();
         let mut guard = state.inner.lock().expect("lock");
@@ -1100,6 +1097,7 @@ pub(crate) mod tests {
         let caller = CallerPrincipal {
             uid: Some(42),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
         let t0 = Timestamp::now();
         let limits = grdr_wire::limits::embedded_limits().expect("limits");

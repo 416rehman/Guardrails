@@ -4,12 +4,84 @@
 use grdr_model::{ApprovalState, Grant, LocalClickApproval, receipt_target_fingerprint};
 use grdr_store_local::StoredLocalApproval;
 use grdr_wire::approval::{ApprovalStatement, StepUpNote};
-use grdr_wire::approval_frames::{QueuedApprovalChallenge, QueuedApprovalProof};
+use grdr_wire::approval_frames::{
+    QueuedApprovalChallenge, QueuedApprovalProof, is_local_approval_id,
+};
+use grdr_wire::messages::{
+    AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame, LocalCommandKind, LocalRequestFrame,
+};
 use jiff::Timestamp;
+use prost::Message;
 
 use crate::approval_ops::{INVALID_APPROVAL, accept_queued_proof, prepare_challenge};
 use crate::approvals::grant_for_request;
 use crate::state::{CallerPrincipal, DaemonData};
+
+pub(crate) enum ParsedApprovalCommand {
+    List,
+    Lookup {
+        id: String,
+        prepare: bool,
+    },
+    Answer {
+        id: String,
+        decision: ApprovalAnswer,
+        proof: Option<QueuedApprovalProof>,
+    },
+}
+
+pub(crate) fn parse_command(
+    kind: LocalCommandKind,
+    frame: &LocalRequestFrame,
+) -> Result<ParsedApprovalCommand, String> {
+    if !frame.argument.is_empty() || frame.limit != 0 {
+        return Err("Approval commands take a request id and decision only.".to_owned());
+    }
+    if kind == LocalCommandKind::ListApprovals {
+        if !frame.payload.is_empty() {
+            return Err("Listing approvals takes no payload.".to_owned());
+        }
+        return Ok(ParsedApprovalCommand::List);
+    }
+    if matches!(
+        kind,
+        LocalCommandKind::GetApproval | LocalCommandKind::PrepareQueuedApproval
+    ) {
+        let id = GetApprovalFrame::decode(frame.payload.as_slice())
+            .map_err(|_| "Invalid approval lookup.")?
+            .request_id;
+        if !is_local_approval_id(&id) {
+            return Err("Approval request not found.".to_owned());
+        }
+        return Ok(ParsedApprovalCommand::Lookup {
+            id,
+            prepare: kind == LocalCommandKind::PrepareQueuedApproval,
+        });
+    }
+    let decision = AnswerApprovalFrame::decode(frame.payload.as_slice())
+        .map_err(|_| "Invalid approval answer.")?;
+    // Re-encoding exposes fields Prost silently discarded.
+    if decision.encode_to_vec() != frame.payload {
+        return Err("Approval answers take a request id and decision only.".to_owned());
+    }
+    let proof = if decision.proof.is_empty() {
+        None
+    } else if decision.proof.len() <= crate::approval_ops::MAX_APPROVAL_BYTES {
+        Some(serde_json::from_slice(&decision.proof).map_err(|_| "Invalid approval proof.")?)
+    } else {
+        return Err("Invalid approval proof.".to_owned());
+    };
+    let answer =
+        ApprovalAnswer::try_from(decision.answer).map_err(|_| "Invalid approval decision.")?;
+    if !is_local_approval_id(&decision.request_id) {
+        return Err("Approval request not found.".to_owned());
+    }
+    Ok(ParsedApprovalCommand::Answer {
+        id: decision.request_id,
+        decision: answer,
+        proof,
+    })
+}
 
 pub(crate) fn prepare(
     data: &mut DaemonData,

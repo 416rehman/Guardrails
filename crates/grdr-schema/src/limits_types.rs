@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
+pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_tls::ServerTlsLimits;
@@ -69,6 +71,8 @@ pub struct EndpointLimits {
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
+    pub local_identity: EndpointLocalIdentityLimits,
+    pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
 }
@@ -141,6 +145,12 @@ pub struct EndpointWindowsSensorLimits {
     pub amsi_fault_window_s: u64,
     pub driver_reply_deadline_ms: u32,
     pub driver_reply_deadline_max_ms: u32,
+    pub driver_clean_uptime_reset_s: u64,
+    pub driver_max_early_bugchecks: u32,
+    pub driver_tracked_pids_max: usize,
+    pub driver_floor_patterns_max: usize,
+    pub driver_floor_pattern_max_chars: usize,
+    pub driver_max_payload_bytes: u32,
     pub max_buffered_findings: usize,
     pub wfp_sublayer_weight: u16,
     pub wfp_weight_block_all: u64,
@@ -215,17 +225,6 @@ pub struct EndpointLatencyMs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointIpcLimits {
-    pub max_frame_bytes: usize,
-    pub connect_timeout_ms: u64,
-    pub read_timeout_ms: u64,
-    pub command_hold_max_ms: u64,
-    pub child_queue_max: u32,
-    pub child_hang_factor: u32,
-    pub child_credit_skip_max: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointEnrolmentLimits {
     pub record_max_bytes: u64,
     pub credential_file_max_bytes: u64,
@@ -270,6 +269,7 @@ pub struct EndpointUiLimits {
     pub desktop_receipt_fetch_limit: u64,
     pub desktop_cluster_cap: u64,
     pub desktop_chip_max_chars: u64,
+    pub console_quoted_max_chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +393,7 @@ pub struct ServerRestLimits {
     pub edit_anyway_ttl_secs: u64,
     pub step_up_challenge_secs: u64,
     pub console_launch_secs: u64,
+    pub shutdown_drain_ms: u64,
     pub console_session_secs: u64,
     pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
@@ -448,6 +449,8 @@ pub struct ServerRelationalLimits {
     pub schema_health_interval_ms: u64,
     pub migration_copy_chunk_bytes: usize,
     pub migration_bus_batch: usize,
+    pub writer_lease_ttl_ms: u64,
+    pub writer_lease_renew_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

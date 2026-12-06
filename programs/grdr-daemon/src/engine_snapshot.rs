@@ -21,10 +21,11 @@ use grdr_store_local::fs_hardening::{
 use grdr_wire::messages::EngineAuthoredRecord;
 use serde::{Deserialize, Serialize};
 
-use crate::dir_guard::{ensure_dir_secure, scrub_p8_json_bytes};
+use crate::dir_guard::{DirTrust, ensure_dir_secure};
 pub(crate) use crate::engine_findings::append_daemon_finding;
 use crate::intel_packs::sync_org_intel_packs;
-use crate::state::DaemonState;
+use crate::p8_scrub::scrub_p8_json_bytes;
+use crate::state::{DaemonData, DaemonState};
 use crate::supervisor::child_link::ChildLink;
 
 const ENGINE_STATE_SUBDIR: &str = "engine-state";
@@ -85,11 +86,12 @@ pub(crate) fn persist_encrypted_engine_snapshot(
     signing_key: &SigningKeypair,
     device_id: &str,
     epoch: u64,
+    dir_trust: DirTrust,
     plaintext_snapshot_json: &[u8],
 ) -> Result<(), String> {
     let eng_dir = engine_state_dir(state_dir);
-    ensure_dir_secure(data_dir, false)?;
-    ensure_dir_secure(&eng_dir, false)?;
+    ensure_dir_secure(data_dir, false, dir_trust)?;
+    ensure_dir_secure(&eng_dir, false, dir_trust)?;
 
     let prev_hwm = read_and_verify_hwm(data_dir, signing_key, device_id)?;
     let next_seq = prev_hwm.as_ref().map_or(1, |h| h.seq.saturating_add(1));
@@ -200,6 +202,7 @@ pub(crate) fn initialize_engine_child(
         signing_key,
         device_id,
         epoch,
+        dir_trust,
         pack_blobs,
         trusted_keys,
         engine_keys,
@@ -222,6 +225,7 @@ pub(crate) fn initialize_engine_child(
             guard.signing_key.clone(),
             guard.device_id.clone(),
             guard.epoch,
+            guard.dir_trust,
             pack_blobs,
             if in_recovery {
                 Vec::new()
@@ -248,7 +252,9 @@ pub(crate) fn initialize_engine_child(
         .map_err(|e| e.to_string())?;
 
     if in_recovery {
-        return child.send_bundle(bundle).map_err(|e| e.to_string());
+        child.send_bundle(bundle).map_err(|e| e.to_string())?;
+        child.bundle().record_confirmed();
+        return Ok(());
     }
 
     sync_org_intel_packs(child, state, &data_dir, &trusted_keys);
@@ -275,7 +281,10 @@ pub(crate) fn initialize_engine_child(
         &signing_key,
         &device_id,
         epoch,
-    )
+        dir_trust,
+    )?;
+    child.bundle().record_confirmed();
+    Ok(())
 }
 
 pub(crate) fn export_and_persist_child_snapshot(
@@ -285,14 +294,23 @@ pub(crate) fn export_and_persist_child_snapshot(
     signing_key: &SigningKeypair,
     device_id: &str,
     epoch: u64,
+    dir_trust: DirTrust,
 ) -> Result<(), String> {
     let (_, payload) = child
         .send_control_request(ENGINE_CMD_SNAPSHOT_EXPORT, Vec::new())
         .map_err(|e| e.to_string())?;
-    persist_encrypted_engine_snapshot(data_dir, state_dir, signing_key, device_id, epoch, &payload)
+    persist_encrypted_engine_snapshot(
+        data_dir,
+        state_dir,
+        signing_key,
+        device_id,
+        epoch,
+        dir_trust,
+        &payload,
+    )
 }
 
-pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> {
+pub(crate) fn sync_child_trust_keys(child: &ChildLink, state: &DaemonState) -> Result<(), String> {
     let engine_keys = {
         let guard = state
             .inner
@@ -305,36 +323,43 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
         enforce_signatures: true,
     })
     .map_err(|e| format!("encode trust_keys_sync: {e}"))?;
-    match crate::child_loop::live_link(&state.engine) {
-        Some(link) => link
-            .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-        None => Ok(()),
-    }
+    child
+        .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn sync_engine_trust_keys(
+    state: &DaemonState,
+    _order: &crate::engine_bundle::BundleOrder<'_>,
+) -> Result<(), String> {
+    let Some(link) = crate::child_loop::live_link(&state.engine) else {
+        return Ok(());
+    };
+    link.bundle().record_trust_keys_owed(false);
+    sync_child_trust_keys(&link, state).map_err(crate::engine_bundle::engine_update_pending)?;
+    link.bundle().record_trust_keys_synced();
+    Ok(())
 }
 
 pub(crate) fn persist_auxiliary_authored_record(
-    data_dir: &Path,
-    state_dir: &Path,
-    signing_key: &SigningKeypair,
-    device_id: &str,
-    epoch: u64,
+    guard: &DaemonData,
     allow_snapshot_writes: bool,
     rec: &EngineAuthoredRecord,
 ) -> Result<(), String> {
-    let eng_dir = engine_state_dir(state_dir);
+    let eng_dir = engine_state_dir(&guard.state_dir);
     match rec.record_type.as_str() {
         "engine_snapshot" => {
             if !allow_snapshot_writes {
                 return Ok(());
             }
             persist_encrypted_engine_snapshot(
-                data_dir,
-                state_dir,
-                signing_key,
-                device_id,
-                epoch,
+                &guard.data_dir,
+                &guard.state_dir,
+                &guard.signing_key,
+                &guard.device_id,
+                guard.epoch,
+                guard.dir_trust,
                 &rec.payload,
             )
         }
@@ -342,7 +367,7 @@ pub(crate) fn persist_auxiliary_authored_record(
             if !allow_snapshot_writes {
                 return Ok(());
             }
-            ensure_dir_secure(&eng_dir, false)?;
+            ensure_dir_secure(&eng_dir, false, guard.dir_trust)?;
             atomic_write_private_in_verified_dir(
                 &eng_dir.join(COMPILED_DOWN_FILE_NAME),
                 &rec.payload,
@@ -350,7 +375,7 @@ pub(crate) fn persist_auxiliary_authored_record(
         }
         "detection_finding" => {
             let scrubbed = scrub_p8_json_bytes(&rec.payload);
-            crate::engine_findings::append_finding_jsonl(&eng_dir, &scrubbed)
+            crate::engine_findings::append_finding_jsonl(&eng_dir, guard.dir_trust, &scrubbed)
         }
         _ => Ok(()),
     }

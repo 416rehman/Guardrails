@@ -183,6 +183,8 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
         receipts: vec![],
         pending_attempts: vec![],
         pending_receipts: vec![],
+        session_owners: Vec::new(),
+        receipt_owners: Vec::new(),
         last_checkin_server_s: None,
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
@@ -748,6 +750,8 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
+        session_owners: Vec::new(),
+        receipt_owners: Vec::new(),
         last_checkin_server_s: None,
     };
     std::fs::write(&snap_path, serde_json::to_vec(&legacy_v2).unwrap()).unwrap();
@@ -993,6 +997,7 @@ fn daemon_rejects_protected_cli_overrides_at_startup() {
 fn daemon_service_flag_requires_scm_before_initializing_state()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = test_root_dir(std::process::id().saturating_add(660_000));
+    let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     let output = Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
         .args(["--service", "--profile", "protected", "--data-dir"])
@@ -1001,9 +1006,12 @@ fn daemon_service_flag_requires_scm_before_initializing_state()
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.success() || !stderr.contains("StartServiceCtrlDispatcherW failed") {
+        let _ = std::fs::remove_dir_all(&root);
         return Err(format!("expected the dispatcher to reject a console launch: {stderr}").into());
     }
-    if data_dir.exists() {
+    let exists = data_dir.exists();
+    let _ = std::fs::remove_dir_all(&root);
+    if exists {
         return Err("console launch created service state".into());
     }
     Ok(())
@@ -1683,6 +1691,7 @@ fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {
         &PipeSecurityProfile::ProtectedService {
             service_sid: "S-1-5-18".to_string(),
             mandatory_label: PipeMandatoryLabel::Medium,
+            app_container_clients: grdr_os_service::pipe_dacl::AppContainerClients::Refused,
         },
         &[
             NamedPipeAccessRight::FileReadData,

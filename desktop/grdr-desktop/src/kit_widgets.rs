@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_strings::sanitize_untrusted_text;
-use grdr_ui_model::{Intent, ModeLevel};
+use grdr_strings::{MessageKey, has_hidden_chars, sanitize_untrusted_text};
+use grdr_ui_model::{Intent, ModeLevel, detect_locale, mode_label};
 use rune::{Cursor, El, Shadow, Tx, col, el, row, spacer, text};
 use rune_kit::{Divider, Progress, SegmentedControl, State};
 
 use crate::kit::{ChipSurface, DesktopApp};
-use crate::theme::{StudioTheme, space};
-
-const COPY_FULL_TEXT: &str = "Copy full text";
+use crate::theme::{StudioTheme, control, radius, space};
+use crate::words::{tr, tr_with};
 
 #[must_use]
 pub fn secondary_button(
@@ -25,9 +24,9 @@ pub fn secondary_button(
         .focusable(true)
         .cursor(Cursor::Pointer)
         .continuous_corners()
-        .h(34.0)
+        .h(control::button())
         .px(space::md())
-        .radius(8.0)
+        .radius(radius::md())
         .fill(t.c.recessed)
         .border(1.0, t.c.border_strong)
         .hover(t.c.hover)
@@ -48,9 +47,9 @@ pub fn locked_button(key: &str, label: &str, t: &StudioTheme) -> El {
         .label(label)
         .disabled(true)
         .continuous_corners()
-        .h(34.0)
+        .h(control::button())
         .px(space::md())
-        .radius(8.0)
+        .radius(radius::md())
         .fill(t.c.recessed)
         .border(1.0, t.c.border_subtle)
         .center()
@@ -59,6 +58,7 @@ pub fn locked_button(key: &str, label: &str, t: &StudioTheme) -> El {
 
 #[must_use]
 pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
+    let flagged = has_hidden_chars(raw);
     let safe = sanitize_untrusted_text(raw);
     let max_chars = grdr_wire::limits::embedded_limits().map_or(usize::MAX, |l| {
         usize::try_from(l.desktop_chip_max_chars).unwrap_or(usize::MAX)
@@ -78,7 +78,7 @@ pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
         .px(space::sm())
         .pt(space::xs())
         .pb(space::xs())
-        .radius(5.0)
+        .radius(radius::sm())
         .fill(fill)
         .border(1.0, border)
         .box_shadow(Shadow {
@@ -90,15 +90,27 @@ pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             inset: true,
         })
         .child(text(preview).font(t.mono).color(t.c.ink_primary));
-    if !truncated {
+    if !truncated && !flagged {
         return chip;
     }
+    let mut stack = col().gap(space::xs()).child(chip);
+    if flagged {
+        stack = stack.child(
+            text(tr(MessageKey::DesktopKitHiddenCharsFlagged))
+                .font(t.caption)
+                .color(t.c.ask),
+        );
+    }
+    if !truncated {
+        return stack;
+    }
     let full = safe;
-    col().gap(space::xs()).child(chip).child(
+    let copy_label = tr(MessageKey::DesktopKitCopyFullText);
+    stack.child(
         row()
             .key(format!("chip-copy-{}", full.len()))
             .role("button")
-            .label(COPY_FULL_TEXT)
+            .label(copy_label.clone())
             .focusable(true)
             .cursor(Cursor::Pointer)
             .focus_ring(2.0, 2.0, t.c.accent)
@@ -106,7 +118,7 @@ pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
                 tx.copy(full.clone());
                 s.dispatch(Intent::CopyText { text: full.clone() });
             })
-            .child(text(COPY_FULL_TEXT).font(t.caption).color(t.c.accent)),
+            .child(text(copy_label).font(t.caption).color(t.c.accent)),
     )
 }
 
@@ -122,7 +134,7 @@ pub fn quoted_box(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
         .px(space::sm())
         .pt(space::sm())
         .pb(space::sm())
-        .radius(6.0)
+        .radius(radius::md())
         .fill(fill)
         .border(1.0, border)
         .box_shadow(Shadow {
@@ -193,8 +205,20 @@ pub fn mode_segmented(
     t: &StudioTheme,
 ) -> El {
     let selected = Some(current as usize);
-    let mut control = SegmentedControl::new(&["Off", "Watch", "Ask", "Block"], selected)
-        .label(format!("Enforcement mode for {rule_id}"))
+    let locale = detect_locale();
+    let names = [
+        ModeLevel::Off,
+        ModeLevel::Watch,
+        ModeLevel::Ask,
+        ModeLevel::Block,
+    ]
+    .map(|mode| mode_label(locale, mode));
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut control = SegmentedControl::new(&name_refs, selected)
+        .label(tr_with(
+            MessageKey::DesktopKitModeSegmentLabel,
+            &[("rule", &rule_id)],
+        ))
         .fit()
         .on_pick(move |s: &mut DesktopApp, idx: usize, _: &mut Tx| {
             let next_mode = match idx {
@@ -227,7 +251,10 @@ pub fn setup_progress(done: usize, total: usize, t: &StudioTheme) -> El {
         (done as f32) / (total as f32)
     };
     Progress::new(Some(pct))
-        .label(format!("{done} of {total} setup steps complete"))
+        .label(tr_with(
+            MessageKey::DesktopKitSetupStepsDone,
+            &[("done", &done.to_string()), ("total", &total.to_string())],
+        ))
         .show_value()
         .build(&t.kit)
 }

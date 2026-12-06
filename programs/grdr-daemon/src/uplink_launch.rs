@@ -9,13 +9,17 @@ use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label, r
 use grdr_wire::peer_auth::Profile;
 
 use crate::child_loop::{UplinkArgSpec, build_uplink_args};
-use crate::dir_guard::ensure_dir_secure;
+use crate::dir_guard::{DirTrust, ensure_dir_secure};
+use crate::engine_bundle::ENGINE_UPDATE_PENDING;
 use crate::enrolment_record::{
     CODE_ENROLMENT, EnrolledLink, FleetLink, UplinkOverrides, check_overrides_allowed,
     resolve_fleet_link,
 };
-use crate::fleet_trust::reconcile_trusted_keys;
+use crate::fleet_trust::{
+    TrustReconcileOutcome, reconcile_trusted_keys, try_reconcile_trusted_keys_queued,
+};
 use crate::pinned_keys::pin_at_start;
+use crate::server_pins::{ServerPinState, with_published_pins};
 use crate::state::{DaemonState, FleetEnrollment, UplinkState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_transport::UplinkOrigin;
@@ -26,6 +30,7 @@ struct LaunchPaths {
     state_dir: PathBuf,
     data_dir: PathBuf,
     device_id: String,
+    dir_trust: DirTrust,
 }
 
 pub(crate) struct UplinkLauncher {
@@ -34,6 +39,12 @@ pub(crate) struct UplinkLauncher {
     isolated: bool,
     overrides: UplinkOverrides,
     applied: Option<FleetLink>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrustSyncMode {
+    Sync,
+    QueueAsync,
 }
 
 impl UplinkLauncher {
@@ -74,7 +85,12 @@ impl UplinkLauncher {
         cli_pins: &[TrustedKeyInfo],
     ) -> Result<(), String> {
         let paths = launch_paths(state).ok_or("daemon state lock poisoned")?;
-        let link = resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?;
+        let (link, pins) = with_published_pins(
+            &paths.state_dir,
+            resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?,
+            &self.overrides.spki_pins,
+        );
+        record_server_pins(state, pins);
         let has_cli_anchor = cli_pins
             .iter()
             .any(|key| key.allows(KeyPurpose::CheckinReply));
@@ -106,7 +122,7 @@ impl UplinkLauncher {
         } else {
             pin_at_start(state, cli_pins, needs_cli_anchor)?;
         }
-        self.apply(state, &paths, link, cli_pins);
+        self.apply(state, &paths, link, cli_pins, TrustSyncMode::Sync);
         Ok(())
     }
 
@@ -115,10 +131,14 @@ impl UplinkLauncher {
             return;
         };
         match resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides) {
-            Ok(link) if self.applied.as_ref() != Some(&link) => {
-                self.apply(state, &paths, link, &[])
+            Ok(link) => {
+                let (link, pins) =
+                    with_published_pins(&paths.state_dir, link, &self.overrides.spki_pins);
+                record_server_pins(state, pins);
+                if self.applied.as_ref() != Some(&link) {
+                    self.apply(state, &paths, link, &[], TrustSyncMode::QueueAsync);
+                }
             }
-            Ok(_) => {}
             Err(err) => publish_degraded(state, err),
         }
     }
@@ -129,15 +149,28 @@ impl UplinkLauncher {
         paths: &LaunchPaths,
         link: FleetLink,
         cli_pins: &[TrustedKeyInfo],
+        sync_mode: TrustSyncMode,
     ) {
-        retire_uplink(state);
         if let Some(recovery_reason) = state
             .inner
             .lock()
             .ok()
             .and_then(|guard| guard.lifecycle.recovery_reason_string())
         {
-            let _ = reconcile_trusted_keys(state, None, &[]);
+            match sync_mode {
+                TrustSyncMode::Sync => {
+                    let _ = reconcile_trusted_keys(state, None, &[]);
+                }
+                TrustSyncMode::QueueAsync => {
+                    if matches!(
+                        try_reconcile_trusted_keys_queued(state, None, &[]),
+                        Ok(TrustReconcileOutcome::Deferred)
+                    ) {
+                        return;
+                    }
+                }
+            }
+            retire_uplink(state);
             match &link {
                 FleetLink::NotEnrolled => {
                     publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
@@ -152,10 +185,32 @@ impl UplinkLauncher {
             FleetLink::Enrolled(fleet) => Some(fleet),
             FleetLink::NotEnrolled | FleetLink::Refused(_) => None,
         };
-        if let Err(err) = reconcile_trusted_keys(state, fleet, cli_pins) {
-            publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
-            return;
-        }
+        let reconcile_outcome = match sync_mode {
+            TrustSyncMode::Sync => match reconcile_trusted_keys(state, fleet, cli_pins) {
+                Ok(()) => TrustReconcileOutcome::Applied,
+                Err(err) if err.starts_with(ENGINE_UPDATE_PENDING) => {
+                    tracing::warn!(error = %err, "trusted keys saved; engine confirmation pending");
+                    TrustReconcileOutcome::Applied
+                }
+                Err(err) => {
+                    retire_uplink(state);
+                    publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                    return;
+                }
+            },
+            TrustSyncMode::QueueAsync => {
+                match try_reconcile_trusted_keys_queued(state, fleet, cli_pins) {
+                    Ok(TrustReconcileOutcome::Deferred) => return,
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        retire_uplink(state);
+                        publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                        return;
+                    }
+                }
+            }
+        };
+        retire_uplink(state);
         match &link {
             FleetLink::NotEnrolled => {
                 if let Err(err) = remove_stale_tls_anchors(&paths.state_dir) {
@@ -171,6 +226,9 @@ impl UplinkLauncher {
             FleetLink::Enrolled(fleet) => self.launch(state, paths, fleet),
         }
         self.applied = Some(link);
+        if reconcile_outcome == TrustReconcileOutcome::QueuedEngineSync {
+            state.resend_bundle_in_background();
+        }
     }
 
     fn launch(&self, state: &DaemonState, paths: &LaunchPaths, link: &EnrolledLink) {
@@ -183,6 +241,7 @@ impl UplinkLauncher {
         };
         let tls_ca_file = match stage_uplink_tls_anchors(
             &paths.state_dir,
+            paths.dir_trust,
             link.trust.server_tls_anchors.as_deref(),
         ) {
             Ok(path) => path,
@@ -230,6 +289,7 @@ impl UplinkLauncher {
 
 fn stage_uplink_tls_anchors(
     state_dir: &Path,
+    dir_trust: DirTrust,
     anchors_pem: Option<&str>,
 ) -> Result<Option<PathBuf>, String> {
     reject_traversal(state_dir)?;
@@ -238,7 +298,7 @@ fn stage_uplink_tls_anchors(
         remove_stale_tls_anchors(state_dir)?;
         return Ok(None);
     };
-    ensure_dir_secure(state_dir, false)?;
+    ensure_dir_secure(state_dir, false, dir_trust)?;
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, pem.as_bytes())?;
     Ok(Some(path))
 }
@@ -308,6 +368,7 @@ fn launch_paths(state: &DaemonState) -> Option<LaunchPaths> {
         state_dir: guard.state_dir.clone(),
         data_dir: guard.data_dir.clone(),
         device_id: guard.device_id.clone(),
+        dir_trust: guard.dir_trust,
     })
 }
 
@@ -325,6 +386,15 @@ fn publish_degraded(state: &DaemonState, reason: String) {
         FleetEnrollment::Enrolled,
         UplinkState::Degraded { reason },
     );
+}
+
+/// Keeps what the next check-in reports about the pins the uplink enforces, and any pins a
+/// verified reply published that are not written yet.
+fn record_server_pins(state: &DaemonState, pins: ServerPinState) {
+    if let Ok(mut guard) = state.inner.lock() {
+        let published = guard.server_pins.published.take();
+        guard.server_pins = ServerPinState { published, ..pins };
+    }
 }
 
 fn retire_uplink(state: &DaemonState) {
@@ -582,6 +652,103 @@ mod tests {
         daemon.write_record(&record_json(&standalone()));
         uplink.follow_record(&daemon.state);
         assert!(!ca_path.exists());
+    }
+
+    fn spki_pins_of(spec: &RestartSpec) -> Vec<String> {
+        spec.extra_args
+            .windows(2)
+            .filter(|w| w.first().is_some_and(|flag| flag == "--spki-pin"))
+            .filter_map(|w| w.get(1).cloned())
+            .collect()
+    }
+
+    fn state_dir(daemon: &TestDaemon) -> PathBuf {
+        daemon.state.inner.lock().expect("lock").state_dir.clone()
+    }
+
+    #[test]
+    fn published_server_pins_reach_the_uplink_and_the_next_check_in() {
+        let daemon = TestDaemon::new();
+        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        let mut uplink = launcher(Some("grdr-uplink-missing"));
+        uplink.start(&daemon.state, &[]).expect("start");
+        let next = "b".repeat(64);
+        let report = |daemon: &TestDaemon| {
+            crate::uplink::build_checkin_request(&daemon.state.inner.lock().expect("lock"))
+                .server_tls
+                .expect("report")
+        };
+        assert!(report(&daemon).pinning);
+        assert!(report(&daemon).accepted_pins.is_empty());
+        let basis = daemon
+            .state
+            .inner
+            .lock()
+            .expect("lock")
+            .server_pins
+            .basis
+            .clone()
+            .expect("the device pins");
+
+        crate::server_pins::store_published_pins(
+            &state_dir(&daemon),
+            DirTrust::UserOwned,
+            &basis,
+            &[PIN.to_owned()],
+        )
+        .expect("store pins");
+        uplink.follow_record(&daemon.state);
+        assert_eq!(
+            report(&daemon).accepted_pins,
+            [PIN.to_owned()],
+            "the report follows a reply even when the uplink keeps running"
+        );
+
+        crate::server_pins::store_published_pins(
+            &state_dir(&daemon),
+            DirTrust::UserOwned,
+            &basis,
+            &[PIN.to_owned(), next.clone()],
+        )
+        .expect("store pins");
+        uplink.follow_record(&daemon.state);
+        let spec = daemon.uplink_spec().expect("uplink restarted");
+        assert_eq!(spki_pins_of(&spec), vec![PIN.to_owned(), next.clone()]);
+        assert_eq!(
+            report(&daemon).accepted_pins,
+            vec![PIN.to_owned(), next],
+            "the next check-in confirms the new key"
+        );
+    }
+
+    #[test]
+    fn a_device_that_missed_the_switch_recovers_by_a_local_pin_or_re_enrolment() {
+        let daemon = TestDaemon::new();
+        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        let switched = "c".repeat(64);
+        let mut local = UplinkLauncher::new(
+            Some(PathBuf::from("grdr-uplink-missing")),
+            Profile::User,
+            false,
+            UplinkOverrides {
+                spki_pins: vec![switched.clone()],
+                ..UplinkOverrides::default()
+            },
+        )
+        .expect("user launcher");
+        local.start(&daemon.state, &[]).expect("start");
+        let spec = daemon.uplink_spec().expect("uplink spec");
+        assert_eq!(spki_pins_of(&spec), vec![PIN.to_owned(), switched.clone()]);
+
+        let reenrolled = FleetTrust {
+            spki_pins: vec![switched.clone()],
+            ..trusted()
+        };
+        daemon.write_record(&record_json(&enrolled(SERVER, reenrolled)));
+        let mut uplink = launcher(Some("grdr-uplink-missing"));
+        uplink.start(&daemon.state, &[]).expect("start");
+        let spec = daemon.uplink_spec().expect("uplink spec");
+        assert_eq!(spki_pins_of(&spec), vec![switched]);
     }
 
     #[test]

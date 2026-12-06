@@ -6,11 +6,13 @@ channel_default = "broad"
 phone_home = false
 
 [endpoints]
+# Only origins that serve today: docs use the GitHub Pages site until the brand's docs host resolves,
+# and an empty origin means the distribution runs no such service.
 release_origin = "https://github.com/416rehman/Guardrails/releases/download"
 tuf_metadata_origin = "https://416rehman.github.io/Guardrails/tuf"
 mirror_cdn_origin = "https://cdn.jsdelivr.net/gh/416rehman/Guardrails@tuf"
-docs_origin = "https://docs.guardrailshq.com"
-status_origin = "https://status.guardrailshq.com"
+docs_origin = "https://416rehman.github.io/Guardrails"
+status_origin = ""
 enrol_origin = ""
 telemetry_origin = ""
 
@@ -65,6 +67,8 @@ sigstore_oidc_issuer = "https://token.actions.githubusercontent.com"
 workflow_repository = "416rehman/Guardrails"
 workflow_path = ".github/workflows/release.yml"
 source_ref = "refs/heads/main"
+slsa_builder_id = "https://github.com/actions/runner/github-hosted"
+slsa_build_type = "https://actions.github.io/buildtypes/workflow/v1"
 dsse_payload_type = "application/vnd.guardrails.pack+json"
 pack_manifest_payload_type = "application/vnd.grdr.pack-manifest+json"
 binary_manifest_payload_type = "application/vnd.grdr.binary-manifest+json"

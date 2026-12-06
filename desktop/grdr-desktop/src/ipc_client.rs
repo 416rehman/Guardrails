@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::words::tr_with;
 use grdr_agents::{AgentCatalogue, discover_local_agents as discover_agents_fs};
 use grdr_model::AssuranceLevel;
 use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
@@ -247,7 +248,10 @@ pub fn launch_approval_prompt(
     {
         return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
     }
-    Ok(format!("Opened approval prompt for {request_id}"))
+    Ok(tr_with(
+        MessageKey::DesktopNoticeOpenedApproval,
+        &[("id", request_id)],
+    ))
 }
 
 /// The `grdr mode set` word for an approved target mode; a mode that is not one of the four is
@@ -290,8 +294,9 @@ pub fn launch_widening_confirmation(
     {
         return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
     }
-    Ok(format!(
-        "Requested OS confirmation to change {target_id} -> {target_value}"
+    Ok(tr_with(
+        MessageKey::DesktopNoticeRequestedConfirmation,
+        &[("target", target_id), ("value", target_value)],
     ))
 }
 
@@ -321,9 +326,12 @@ pub fn apply_rule_mode_remote(
         };
         return Err(EffectFailure::Raw(reason));
     }
-    Ok(format!(
-        "Applied {} mode cleanly to {rule_id}",
-        mode.as_str()
+    Ok(tr_with(
+        MessageKey::DesktopNoticeAppliedMode,
+        &[
+            ("mode", &grdr_ui_model::mode_label(detect_locale(), mode)),
+            ("rule", rule_id),
+        ],
     ))
 }
 
@@ -344,7 +352,10 @@ pub fn launch_web_console(profile: InstallProfile, route: &str) -> Result<String
     {
         return Err(EffectFailure::said(MessageKey::UiFailLaunch));
     }
-    Ok(format!("Opening local web console at /{safe_route}"))
+    Ok(tr_with(
+        MessageKey::DesktopNoticeOpeningConsole,
+        &[("route", safe_route)],
+    ))
 }
 
 /// Opens the OS approval for freezing, or for resuming, every agent action on this device.

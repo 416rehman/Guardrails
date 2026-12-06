@@ -2,25 +2,24 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::Arc;
 
-use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::load_or_create_keypair;
-use grdr_jobs::SqliteJobJournal;
 use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{CodedError, Device, summarize_sessions};
 use grdr_ports::{
-    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LeaseAcquireOutcome,
-    LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
+    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
+    TenantUserRecord,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_rel_postgres::PostgresRelationalStore;
+use grdr_server_config::dir_lock::DirLock;
 
 use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
@@ -29,25 +28,66 @@ use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
 mod lake_ops;
+#[path = "persistence_lease.rs"]
+mod lease;
 #[path = "persistence_open.rs"]
 mod open;
+
+use lease::WriterLease;
+pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
 
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
-const STORE_LEASE_NAME: &str = grdr_server_config::state_layout::EMBEDDED_STORE_LEASE;
-const STORE_HOLDER_NAME: &str = "grdr-server";
-const LEASE_TTL_MS: i64 = 60_000;
 
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
     pub(super) relational: ServerRelational,
-    bus: ServerBus,
-    jobs: SqliteJobJournal,
+    bus: Arc<ServerBus>,
+    jobs: Arc<dyn JobPort + Send + Sync>,
     lake: LakeStore<FilesystemBlobStore>,
-    bus_fence: Mutex<FencingToken>,
+    lease: Arc<WriterLease>,
+    /// Keeps a second process off the same data or state directory.
+    _dir_lock: DirLock,
+}
+
+/// The adapters one profile runs the store on.
+struct StoreAdapters {
+    relational: ServerRelational,
+    bus: ServerBus,
+    jobs: Arc<dyn JobPort + Send + Sync>,
+}
+
+/// Frees the event-store lease when dropped.
+pub(crate) struct StoreWriterRelease(super::AppState);
+
+impl super::AppState {
+    /// Frees the event-store lease as the server stops; its successor then writes at once.
+    pub(crate) fn release_store_writer(&self) {
+        if let Some(storage) = &self.storage {
+            storage.release_store_writer();
+        }
+    }
+
+    /// Frees the event-store lease however the server returns from here, refused or stopped,
+    /// so the next process writes at once instead of waiting for the lease to lapse.
+    pub(crate) fn release_store_writer_on_return(&self) -> StoreWriterRelease {
+        StoreWriterRelease(self.clone())
+    }
+}
+
+impl Drop for StoreWriterRelease {
+    fn drop(&mut self) {
+        self.0.release_store_writer();
+    }
+}
+
+impl Drop for EmbeddedStorage {
+    fn drop(&mut self) {
+        self.lease.release();
+    }
 }
 
 impl EmbeddedStorage {
@@ -59,16 +99,20 @@ impl EmbeddedStorage {
     }
 
     fn open_with_adapters(
+        dir_lock: DirLock,
         state_dir: &Path,
         blobs_dir: &Path,
-        relational: ServerRelational,
-        bus: ServerBus,
+        adapters: StoreAdapters,
+        lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
+        let StoreAdapters {
+            relational,
+            bus,
+            jobs,
+        } = adapters;
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
-        let jobs =
-            SqliteJobJournal::open(&state_dir.join(grdr_server_config::state_layout::JOBS_FILE))?;
         let lake_kek = load_or_create_keypair(
             &state_dir.join(grdr_server_config::state_layout::LAKE_KEK_FILE),
         )
@@ -87,32 +131,41 @@ impl EmbeddedStorage {
             lake_kek,
         )?;
 
-        let now_ms = Timestamp::now().as_millisecond();
-        let fence =
-            match jobs.acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS)? {
-                LeaseAcquireOutcome::Acquired(rec) => match rec.state {
-                    LeaseState::Held { fence, .. } => fence,
-                    _ => FencingToken::new(1),
-                },
-                LeaseAcquireOutcome::Contended { fence, .. } => fence,
-            };
-        let sub = bus.subscribe(
-            STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
-            0,
-            STORE_HOLDER_NAME,
-            fence,
-            now_ms.saturating_add(LEASE_TTL_MS),
-        )?;
-
+        let bus = Arc::new(bus);
+        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease)?;
         Ok(Self {
             org_ctx,
             relational,
             bus,
             jobs,
             lake,
-            bus_fence: Mutex::new(sub.fence),
+            lease,
+            _dir_lock: dir_lock,
         })
+    }
+
+    /// The fence to write with, or `GRDR-STORE-0005` while this process stands by.
+    pub(crate) fn claim_store_writer(&self) -> Result<FencingToken, CodedError> {
+        let state = self.lease.lock()?;
+        WriterLease::fence(&state)
+    }
+
+    /// Frees the event-store lease when the server stops, so its successor writes at once.
+    pub(crate) fn release_store_writer(&self) {
+        self.lease.release();
+    }
+
+    /// Keeps the writer state but with a fence the lake has already passed, and frees the
+    /// real lease so a reopened store can take it.
+    #[cfg(test)]
+    pub(in crate::store) fn force_stale_bus_fence_for_test(&self) {
+        self.lease.release();
+        self.lease.set_for_test(lease::StoreWriter::Holding {
+            fence: FencingToken::new(0),
+            valid_until: std::time::Instant::now()
+                .checked_add(std::time::Duration::from_secs(3_600))
+                .unwrap_or_else(std::time::Instant::now),
+        });
     }
 
     pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
@@ -127,11 +180,13 @@ impl EmbeddedStorage {
         expected: Option<&str>,
         value: &str,
     ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
         self.relational
             .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
     }
 
     pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_kv(&self.org_ctx, namespace, key)
     }
 
@@ -140,8 +195,40 @@ impl EmbeddedStorage {
         self.relational.list_kv(&ctx, namespace)
     }
 
-    pub(crate) fn jobs(&self) -> &SqliteJobJournal {
-        &self.jobs
+    pub(crate) fn operator_kv_get(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        self.relational.get_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_put_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
+        self.relational
+            .put_operator_kv_if_unchanged(namespace, key, expected, value)
+    }
+
+    pub(crate) fn operator_kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        self.relational.delete_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_list(
+        &self,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        self.relational.list_operator_kv(namespace)
+    }
+
+    pub(crate) fn jobs(&self) -> &(dyn JobPort + Send + Sync) {
+        self.jobs.as_ref()
     }
 
     pub(crate) fn schema_version(&self) -> Result<u32, CodedError> {
@@ -220,6 +307,7 @@ impl EmbeddedStorage {
     }
 
     pub(crate) fn persist_store_data(&self, data: &StoreData) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         for pack in data.packs.iter().filter(|pack| pack.signature.is_some()) {
             self.relational.upsert_pack(&self.org_ctx, pack)?;
         }
@@ -305,54 +393,35 @@ impl EmbeddedStorage {
     }
 
     pub(super) fn persist_inventory_device(&self, device: &Device) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.upsert_device(&self.org_ctx, device)
     }
 
     pub(crate) fn delete_inventory_device(&self, id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_device(&self.org_ctx, id)
     }
 
     pub(crate) fn delete_finding(&self, id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_finding(&self.org_ctx, id)
     }
 
     pub(crate) fn delete_session_summary(&self, id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
         self.relational.delete_session_summary(&self.org_ctx, id)
     }
 
     #[cfg(test)]
     pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        let fence = *self.bus_fence.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Embedded bus fence mutex poisoned.",
-                "Restart server.",
-            )
-        })?;
+        let fence = self.claim_store_writer()?;
         self.lake.flush(&self.org_ctx, fence, now_ms, now_ms)
     }
 
     #[cfg(test)]
     pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        let fence = *self.bus_fence.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Embedded bus fence mutex poisoned.",
-                "Restart server.",
-            )
-        })?;
+        let fence = self.claim_store_writer()?;
         self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)
-    }
-
-    #[cfg(test)]
-    pub(super) fn force_stale_bus_fence_for_test(&self) {
-        let now_ms = Timestamp::now().as_millisecond();
-        let _ = self
-            .jobs
-            .acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS);
-        if let Ok(mut fence) = self.bus_fence.lock() {
-            *fence = grdr_ports::FencingToken::new(0);
-        }
     }
 
     #[cfg(test)]
@@ -367,6 +436,7 @@ impl EmbeddedStorage {
         reason: &str,
         now_ms: i64,
     ) -> Result<ErasureReceipt, CodedError> {
+        self.claim_store_writer()?;
         self.lake
             .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
     }

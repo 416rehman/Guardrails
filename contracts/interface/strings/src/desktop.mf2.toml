@@ -258,3 +258,1313 @@ max = 96
 risk = "safety"
 msg = "Freeze unavailable: an agent session opened this console"
 
+# Desktop screens, kit composites and notices (D-69).
+
+["desktop.action.run_diagnostics"]
+rust_variant = "DesktopActionRunDiagnostics"
+desc = "Desktop action text: run diagnostics"
+max = 24
+risk = "normal"
+msg = "Run diagnostics"
+
+["desktop.action.open_web_console"]
+rust_variant = "DesktopActionOpenWebConsole"
+desc = "Desktop action text: open web console"
+max = 24
+risk = "normal"
+msg = "Open web console"
+
+["desktop.action.why"]
+rust_variant = "DesktopActionWhy"
+desc = "Desktop action text: why"
+max = 16
+risk = "normal"
+msg = "Why?"
+
+["desktop.action.close_why"]
+rust_variant = "DesktopActionCloseWhy"
+desc = "Desktop action text: close why"
+max = 24
+risk = "normal"
+msg = "Close Why"
+
+["desktop.action.review"]
+rust_variant = "DesktopActionReview"
+desc = "Desktop action text: review"
+max = 16
+risk = "normal"
+msg = "Review"
+
+["desktop.action.revoke"]
+rust_variant = "DesktopActionRevoke"
+desc = "Desktop action text: revoke"
+max = 16
+risk = "normal"
+msg = "Revoke"
+
+["desktop.action.suppress"]
+rust_variant = "DesktopActionSuppress"
+desc = "Desktop action text: suppress"
+max = 16
+risk = "normal"
+msg = "Suppress"
+
+["desktop.action.keep_protected"]
+rust_variant = "DesktopActionKeepProtected"
+desc = "Desktop action text: keep protected"
+max = 24
+risk = "normal"
+msg = "Keep Protected"
+
+["desktop.action.keep_stricter"]
+rust_variant = "DesktopActionKeepStricter"
+desc = "Desktop action text: keep stricter"
+max = 32
+risk = "normal"
+msg = "Keep stricter mode"
+
+["desktop.action.confirm_step_up"]
+rust_variant = "DesktopActionConfirmStepUp"
+desc = "Desktop action text: confirm step up"
+max = 24
+risk = "normal"
+msg = "Confirm step-up"
+
+["desktop.action.review_waiting"]
+rust_variant = "DesktopActionReviewWaiting"
+desc = "Desktop action text: review waiting"
+max = 32
+risk = "normal"
+msg = "Review waiting action"
+
+["desktop.action.inspect_rules"]
+rust_variant = "DesktopActionInspectRules"
+desc = "Desktop action text: inspect rules"
+max = 24
+risk = "normal"
+msg = "Inspect rules"
+
+["desktop.action.inspect_session_web"]
+rust_variant = "DesktopActionInspectSessionWeb"
+desc = "Desktop action text: inspect session web"
+max = 40
+risk = "normal"
+msg = "Inspect session in web console"
+
+["desktop.action.freeze"]
+rust_variant = "DesktopActionFreeze"
+desc = "Desktop action text: freeze"
+max = 32
+risk = "normal"
+msg = "Freeze agent actions"
+
+["desktop.action.confirm_in_dialog"]
+rust_variant = "DesktopActionConfirmInDialog"
+desc = "Desktop action text: confirm in dialog"
+max = 40
+risk = "normal"
+msg = "Confirm in the approval dialog"
+
+["desktop.action.resume"]
+rust_variant = "DesktopActionResume"
+desc = "Desktop action text: resume"
+max = 32
+risk = "normal"
+msg = "Resume agent actions"
+
+["desktop.kit.brand_subtitle"]
+rust_variant = "DesktopKitBrandSubtitle"
+desc = "Desktop kit text: brand subtitle"
+max = 24
+risk = "normal"
+msg = "Desktop console"
+
+["desktop.kit.nav_setup"]
+rust_variant = "DesktopKitNavSetup"
+desc = "Desktop kit text: nav setup"
+max = 16
+risk = "normal"
+msg = "Setup"
+
+["desktop.kit.nav_expand"]
+rust_variant = "DesktopKitNavExpand"
+desc = "Desktop kit text: nav expand"
+max = 32
+risk = "normal"
+msg = "Expand navigation"
+
+["desktop.kit.nav_collapse"]
+rust_variant = "DesktopKitNavCollapse"
+desc = "Desktop kit text: nav collapse"
+max = 32
+risk = "normal"
+msg = "Collapse navigation"
+
+["desktop.kit.theme_to_dark"]
+rust_variant = "DesktopKitThemeToDark"
+desc = "Desktop kit text: theme to dark"
+max = 24
+risk = "normal"
+msg = "Dark mode"
+
+["desktop.kit.theme_to_light"]
+rust_variant = "DesktopKitThemeToLight"
+desc = "Desktop kit text: theme to light"
+max = 24
+risk = "normal"
+msg = "Light mode"
+
+["desktop.kit.status_read_only"]
+rust_variant = "DesktopKitStatusReadOnly"
+desc = "Desktop kit text: status read only"
+max = 32
+risk = "normal"
+msg = "Read-only agent view"
+
+["desktop.kit.status_offline"]
+rust_variant = "DesktopKitStatusOffline"
+desc = "Desktop kit text: status offline"
+max = 24
+risk = "normal"
+msg = "Service offline"
+
+["desktop.kit.status_setup"]
+rust_variant = "DesktopKitStatusSetup"
+desc = "Desktop kit text: status setup"
+max = 32
+risk = "normal"
+msg = "Setup in progress"
+
+["desktop.kit.pending_count"]
+rust_variant = "DesktopKitPendingCount"
+desc = "Desktop kit text: pending count; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} pending}}
+'''
+
+["desktop.kit.assurance_al0"]
+rust_variant = "DesktopKitAssuranceAl0"
+desc = "Desktop kit text: assurance al0"
+max = 16
+risk = "normal"
+msg = "Observed"
+
+["desktop.kit.assurance_al1"]
+rust_variant = "DesktopKitAssuranceAl1"
+desc = "Desktop kit text: assurance al1"
+max = 16
+risk = "normal"
+msg = "App hook"
+
+["desktop.kit.assurance_al2"]
+rust_variant = "DesktopKitAssuranceAl2"
+desc = "Desktop kit text: assurance al2"
+max = 24
+risk = "normal"
+msg = "Tool proxy"
+
+["desktop.kit.assurance_al3"]
+rust_variant = "DesktopKitAssuranceAl3"
+desc = "Desktop kit text: assurance al3"
+max = 24
+risk = "normal"
+msg = "Sandboxed"
+
+["desktop.kit.assurance_al4"]
+rust_variant = "DesktopKitAssuranceAl4"
+desc = "Desktop kit text: assurance al4"
+max = 16
+risk = "normal"
+msg = "Enforced"
+
+["desktop.kit.hidden_chars_flagged"]
+rust_variant = "DesktopKitHiddenCharsFlagged"
+desc = "Desktop kit text under untrusted agent text that held hidden or direction-changing characters, which are shown as spaces"
+max = 56
+risk = "safety"
+msg = "Hidden characters were found and replaced by spaces"
+
+["desktop.kit.copy_full_text"]
+rust_variant = "DesktopKitCopyFullText"
+desc = "Desktop kit text: copy full text"
+max = 24
+risk = "normal"
+msg = "Copy full text"
+
+["desktop.kit.mode_segment_label"]
+rust_variant = "DesktopKitModeSegmentLabel"
+desc = "Desktop kit text: mode segment label; {rule} filled in at run time"
+max = 40
+risk = "normal"
+msg = '''
+.input {$rule :string}
+{{Enforcement mode for {$rule}}}
+'''
+
+["desktop.kit.setup_steps_done"]
+rust_variant = "DesktopKitSetupStepsDone"
+desc = "Desktop kit text: setup steps done; {done}, {total} filled in at run time"
+max = 64
+risk = "normal"
+msg = '''
+.input {$done :string}
+.input {$total :string}
+{{{$done} of {$total} setup steps complete}}
+'''
+
+["desktop.kit.on"]
+rust_variant = "DesktopKitOn"
+desc = "Desktop kit text: on"
+max = 16
+risk = "normal"
+msg = "on"
+
+["desktop.kit.device_with_os"]
+rust_variant = "DesktopKitDeviceWithOs"
+desc = "Desktop kit text: device with os; {device}, {os} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$device :string}
+.input {$os :string}
+{{{$device} ({$os})}}
+'''
+
+["desktop.kit.header_count_active"]
+rust_variant = "DesktopKitHeaderCountActive"
+desc = "Desktop kit text: header count active; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} active}}
+'''
+
+["desktop.kit.header_count_open"]
+rust_variant = "DesktopKitHeaderCountOpen"
+desc = "Desktop kit text: header count open; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} open}}
+'''
+
+["desktop.kit.header_count_detected"]
+rust_variant = "DesktopKitHeaderCountDetected"
+desc = "Desktop kit text: header count detected; {count} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} detected}}
+'''
+
+["desktop.kit.banner_with_detail"]
+rust_variant = "DesktopKitBannerWithDetail"
+desc = "Desktop kit text: banner with detail; {summary}, {detail} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$summary :string}
+.input {$detail :string}
+{{{$summary} ({$detail})}}
+'''
+
+["desktop.viz.not_verified"]
+rust_variant = "DesktopVizNotVerified"
+desc = "Desktop viz text: not verified"
+max = 24
+risk = "normal"
+msg = "Not verified"
+
+["desktop.viz.live_unavailable"]
+rust_variant = "DesktopVizLiveUnavailable"
+desc = "Desktop viz text: live unavailable"
+max = 32
+risk = "normal"
+msg = "Live status unavailable"
+
+["desktop.viz.assurance_level"]
+rust_variant = "DesktopVizAssuranceLevel"
+desc = "Desktop viz text: assurance level"
+max = 24
+risk = "normal"
+msg = "Assurance level"
+
+["desktop.viz.sandboxed_of"]
+rust_variant = "DesktopVizSandboxedOf"
+desc = "Desktop viz text: sandboxed of; {count}, {total} filled in at run time"
+max = 40
+risk = "normal"
+msg = '''
+.input {$count :number}
+.input {$total :string}
+{{{$count} of {$total} sandboxed}}
+'''
+
+["desktop.viz.agents_found"]
+rust_variant = "DesktopVizAgentsFound"
+desc = "Desktop viz text: agents found; {total} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$total :string}
+{{{$total} agents found}}
+'''
+
+["desktop.viz.no_actions"]
+rust_variant = "DesktopVizNoActions"
+desc = "Desktop viz text: no actions"
+max = 32
+risk = "normal"
+msg = "No actions to chart yet"
+
+["desktop.viz.velocity_title"]
+rust_variant = "DesktopVizVelocityTitle"
+desc = "Desktop viz text: velocity title; {total} filled in at run time"
+max = 48
+risk = "normal"
+msg = '''
+.input {$total :string}
+{{7-day decision velocity ({$total})}}
+'''
+
+["desktop.viz.velocity_average"]
+rust_variant = "DesktopVizVelocityAverage"
+desc = "Desktop viz text: velocity average; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{avg {$count}/day}}
+'''
+
+["desktop.viz.legend_allowed"]
+rust_variant = "DesktopVizLegendAllowed"
+desc = "Desktop viz text: legend allowed; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{Allowed {$count}}}
+'''
+
+["desktop.viz.legend_ask"]
+rust_variant = "DesktopVizLegendAsk"
+desc = "Desktop viz text: legend ask; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{Ask {$count}}}
+'''
+
+["desktop.viz.legend_blocked"]
+rust_variant = "DesktopVizLegendBlocked"
+desc = "Desktop viz text: legend blocked; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{Blocked {$count}}}
+'''
+
+["desktop.viz.counts_unavailable"]
+rust_variant = "DesktopVizCountsUnavailable"
+desc = "Desktop viz text: counts unavailable"
+max = 32
+risk = "normal"
+msg = "Counts unavailable"
+
+["desktop.viz.counts_reason"]
+rust_variant = "DesktopVizCountsReason"
+desc = "Desktop viz text: counts reason"
+max = 80
+risk = "normal"
+msg = "Not counted while the service is offline or its sensors are reduced"
+
+["desktop.activity.title_blurb"]
+rust_variant = "DesktopActivityTitleBlurb"
+desc = "Desktop activity text: title blurb"
+max = 80
+risk = "normal"
+msg = "Recent agent sessions on this device and local enforcement receipts."
+
+["desktop.activity.recorded_sessions"]
+rust_variant = "DesktopActivityRecordedSessions"
+desc = "Desktop activity text: recorded sessions"
+max = 32
+risk = "normal"
+msg = "Recorded sessions"
+
+["desktop.activity.no_sessions"]
+rust_variant = "DesktopActivityNoSessions"
+desc = "Desktop activity text: no sessions"
+max = 48
+risk = "normal"
+msg = "No agent sessions are recorded yet."
+
+["desktop.activity.why_explanation"]
+rust_variant = "DesktopActivityWhyExplanation"
+desc = "Desktop activity text: why explanation"
+max = 24
+risk = "normal"
+msg = "Why explanation"
+
+["desktop.activity.signed_receipt"]
+rust_variant = "DesktopActivitySignedReceipt"
+desc = "Desktop activity text: signed receipt"
+max = 24
+risk = "normal"
+msg = "Signed receipt"
+
+["desktop.activity.agent_told"]
+rust_variant = "DesktopActivityAgentTold"
+desc = "Desktop activity text: agent told"
+max = 32
+risk = "normal"
+msg = "What the agent was told"
+
+["desktop.activity.component_pack"]
+rust_variant = "DesktopActivityComponentPack"
+desc = "Desktop activity text: component pack; {component}, {pack} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$component :string}
+.input {$pack :string}
+{{{$component} · Pack {$pack}}}
+'''
+
+["desktop.activity.latest_blocked"]
+rust_variant = "DesktopActivityLatestBlocked"
+desc = "Desktop activity text: latest blocked"
+max = 32
+risk = "normal"
+msg = "Latest blocked action"
+
+["desktop.activity.session_active"]
+rust_variant = "DesktopActivitySessionActive"
+desc = "Desktop activity text: session active; {agent} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$agent :string}
+{{{$agent} session active}}
+'''
+
+["desktop.activity.session_details"]
+rust_variant = "DesktopActivitySessionDetails"
+desc = "Desktop activity text: session details"
+max = 24
+risk = "normal"
+msg = "Session details"
+
+["desktop.activity.held_blocked"]
+rust_variant = "DesktopActivityHeldBlocked"
+desc = "Desktop activity text: held blocked"
+max = 32
+risk = "normal"
+msg = "Held and blocked actions"
+
+["desktop.activity.no_held"]
+rust_variant = "DesktopActivityNoHeld"
+desc = "Desktop activity text: no held"
+max = 48
+risk = "normal"
+msg = "No held or blocked actions to review."
+
+["desktop.activity.hit_one"]
+rust_variant = "DesktopActivityHitOne"
+desc = "Desktop activity text: hit one"
+max = 16
+risk = "normal"
+msg = "1 hit"
+
+["desktop.activity.hit_many"]
+rust_variant = "DesktopActivityHitMany"
+desc = "Desktop activity text: hit many; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} hits}}
+'''
+
+["desktop.activity.triaged"]
+rust_variant = "DesktopActivityTriaged"
+desc = "Desktop activity text: triaged"
+max = 16
+risk = "normal"
+msg = "Triaged"
+
+["desktop.activity.blocked_count"]
+rust_variant = "DesktopActivityBlockedCount"
+desc = "Desktop activity text: blocked count; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} blocked}}
+'''
+
+["desktop.activity.asked_count"]
+rust_variant = "DesktopActivityAskedCount"
+desc = "Desktop activity text: asked count; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} asked}}
+'''
+
+["desktop.first_run.title"]
+rust_variant = "DesktopFirstRunTitle"
+desc = "Desktop first run text: title"
+max = 24
+risk = "normal"
+msg = "First run setup"
+
+["desktop.first_run.intro"]
+rust_variant = "DesktopFirstRunIntro"
+desc = "Desktop first run text: intro"
+max = 128
+risk = "normal"
+msg = "Read-only agent scan complete. Choose Protected so your agents cannot remove hooks or local rules."
+
+["desktop.first_run.progress"]
+rust_variant = "DesktopFirstRunProgress"
+desc = "Desktop first run text: progress"
+max = 24
+risk = "normal"
+msg = "Setup progress"
+
+["desktop.first_run.steps_header"]
+rust_variant = "DesktopFirstRunStepsHeader"
+desc = "Desktop first run text: steps header"
+max = 24
+risk = "normal"
+msg = "Onboarding steps"
+
+["desktop.first_run.step_done"]
+rust_variant = "DesktopFirstRunStepDone"
+desc = "Desktop first run text: step done"
+max = 16
+risk = "normal"
+msg = "Done"
+
+["desktop.first_run.step_pending"]
+rust_variant = "DesktopFirstRunStepPending"
+desc = "Desktop first run text: step pending"
+max = 16
+risk = "normal"
+msg = "Pending"
+
+["desktop.home.offline_headline"]
+rust_variant = "DesktopHomeOfflineHeadline"
+desc = "Desktop home text: offline headline"
+max = 40
+risk = "normal"
+msg = "Protection service offline"
+
+["desktop.home.connecting_headline"]
+rust_variant = "DesktopHomeConnectingHeadline"
+desc = "Desktop home text: connecting headline"
+max = 48
+risk = "normal"
+msg = "Connecting to the protection service"
+
+["desktop.home.no_agents_headline"]
+rust_variant = "DesktopHomeNoAgentsHeadline"
+desc = "Desktop home text: no agents headline"
+max = 40
+risk = "normal"
+msg = "No coding agents detected yet"
+
+["desktop.home.all_protected_headline"]
+rust_variant = "DesktopHomeAllProtectedHeadline"
+desc = "Desktop home text: all protected headline"
+max = 40
+risk = "normal"
+msg = "All coding agents protected"
+
+["desktop.home.note_offline"]
+rust_variant = "DesktopHomeNoteOffline"
+desc = "Desktop home text: note offline"
+max = 24
+risk = "normal"
+msg = "Service offline"
+
+["desktop.home.note_native_prompt"]
+rust_variant = "DesktopHomeNoteNativePrompt"
+desc = "Desktop home text: note native prompt"
+max = 24
+risk = "normal"
+msg = "Native OS prompt"
+
+["desktop.home.note_compiled_locally"]
+rust_variant = "DesktopHomeNoteCompiledLocally"
+desc = "Desktop home text: note compiled locally"
+max = 24
+risk = "normal"
+msg = "Compiled locally"
+
+["desktop.home.note_local_discovery"]
+rust_variant = "DesktopHomeNoteLocalDiscovery"
+desc = "Desktop home text: note local discovery"
+max = 24
+risk = "normal"
+msg = "Local discovery"
+
+["desktop.home.metric_agents"]
+rust_variant = "DesktopHomeMetricAgents"
+desc = "Desktop home text: metric agents"
+max = 24
+risk = "normal"
+msg = "Agents on device"
+
+["desktop.home.metric_waiting"]
+rust_variant = "DesktopHomeMetricWaiting"
+desc = "Desktop home text: metric waiting"
+max = 32
+risk = "normal"
+msg = "Waiting approvals"
+
+["desktop.home.metric_rules"]
+rust_variant = "DesktopHomeMetricRules"
+desc = "Desktop home text: metric rules"
+max = 24
+risk = "normal"
+msg = "Policy rules"
+
+["desktop.home.metric_actions"]
+rust_variant = "DesktopHomeMetricActions"
+desc = "Desktop home text: metric actions"
+max = 24
+risk = "normal"
+msg = "Recorded actions"
+
+["desktop.home.waiting_header"]
+rust_variant = "DesktopHomeWaitingHeader"
+desc = "Desktop home text: waiting header"
+max = 24
+risk = "normal"
+msg = "Waiting on you"
+
+["desktop.home.waiting_offline"]
+rust_variant = "DesktopHomeWaitingOffline"
+desc = "Desktop home text: waiting offline"
+max = 80
+risk = "normal"
+msg = "Waiting approvals cannot be checked while the service is offline."
+
+["desktop.home.agents_header"]
+rust_variant = "DesktopHomeAgentsHeader"
+desc = "Desktop home text: agents header"
+max = 32
+risk = "normal"
+msg = "Agents on this device"
+
+["desktop.home.agents_none"]
+rust_variant = "DesktopHomeAgentsNone"
+desc = "Desktop home text: agents none"
+max = 64
+risk = "normal"
+msg = "No coding agents detected on this endpoint yet."
+
+["desktop.home.checks_header"]
+rust_variant = "DesktopHomeChecksHeader"
+desc = "Desktop home text: checks header"
+max = 24
+risk = "normal"
+msg = "Status checks"
+
+["desktop.privacy.row_regime"]
+rust_variant = "DesktopPrivacyRowRegime"
+desc = "Desktop privacy text: row regime"
+max = 24
+risk = "normal"
+msg = "Privacy regime"
+
+["desktop.privacy.row_capture"]
+rust_variant = "DesktopPrivacyRowCapture"
+desc = "Desktop privacy text: row capture"
+max = 24
+risk = "normal"
+msg = "Capture level"
+
+["desktop.privacy.row_retention"]
+rust_variant = "DesktopPrivacyRowRetention"
+desc = "Desktop privacy text: row retention"
+max = 24
+risk = "normal"
+msg = "Local retention"
+
+["desktop.privacy.row_holds"]
+rust_variant = "DesktopPrivacyRowHolds"
+desc = "Desktop privacy text: row holds"
+max = 32
+risk = "normal"
+msg = "Active legal holds"
+
+["desktop.privacy.row_reads"]
+rust_variant = "DesktopPrivacyRowReads"
+desc = "Desktop privacy text: row reads"
+max = 40
+risk = "normal"
+msg = "Remote reads of your data"
+
+["desktop.privacy.row_egress"]
+rust_variant = "DesktopPrivacyRowEgress"
+desc = "Desktop privacy text: row egress"
+max = 24
+risk = "normal"
+msg = "Telemetry egress"
+
+["desktop.privacy.row_readers"]
+rust_variant = "DesktopPrivacyRowReaders"
+desc = "Desktop privacy text: row readers"
+max = 32
+risk = "normal"
+msg = "Organisation readers"
+
+["desktop.privacy.retention_days"]
+rust_variant = "DesktopPrivacyRetentionDays"
+desc = "Desktop privacy text: retention days; {days} filled in at run time"
+max = 40
+risk = "normal"
+msg = '''
+.input {$days :string}
+{{{$days} days on this endpoint}}
+'''
+
+["desktop.privacy.holds_active"]
+rust_variant = "DesktopPrivacyHoldsActive"
+desc = "Desktop privacy text: holds active; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} active}}
+'''
+
+["desktop.privacy.reads_quarter"]
+rust_variant = "DesktopPrivacyReadsQuarter"
+desc = "Desktop privacy text: reads quarter; {count} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} this quarter}}
+'''
+
+["desktop.privacy.readers_none"]
+rust_variant = "DesktopPrivacyReadersNone"
+desc = "Desktop privacy text: readers none"
+max = 32
+risk = "normal"
+msg = "None (standalone mode)"
+
+["desktop.privacy.local_agents"]
+rust_variant = "DesktopPrivacyLocalAgents"
+desc = "Desktop privacy text: local agents"
+max = 32
+risk = "normal"
+msg = "Local coding agents"
+
+["desktop.privacy.agents_more"]
+rust_variant = "DesktopPrivacyAgentsMore"
+desc = "Desktop privacy text: agents more; {names}, {extra} filled in at run time"
+max = 40
+risk = "normal"
+msg = '''
+.input {$names :string}
+.input {$extra :string}
+{{{$names} (+{$extra} more)}}
+'''
+
+["desktop.privacy.stage_agent"]
+rust_variant = "DesktopPrivacyStageAgent"
+desc = "Desktop privacy text: stage agent"
+max = 24
+risk = "normal"
+msg = "1. Agent actions"
+
+["desktop.privacy.stage_policy"]
+rust_variant = "DesktopPrivacyStagePolicy"
+desc = "Desktop privacy text: stage policy"
+max = 24
+risk = "normal"
+msg = "2. Policy check"
+
+["desktop.privacy.stage_policy_note"]
+rust_variant = "DesktopPrivacyStagePolicyNote"
+desc = "Desktop privacy text: stage policy note"
+max = 32
+risk = "normal"
+msg = "Evaluated locally"
+
+["desktop.privacy.stage_receipts"]
+rust_variant = "DesktopPrivacyStageReceipts"
+desc = "Desktop privacy text: stage receipts"
+max = 32
+risk = "normal"
+msg = "3. Local receipts"
+
+["desktop.privacy.stage_receipts_note"]
+rust_variant = "DesktopPrivacyStageReceiptsNote"
+desc = "Desktop privacy text: stage receipts note"
+max = 32
+risk = "normal"
+msg = "Signed log on disk"
+
+["desktop.privacy.stage_egress"]
+rust_variant = "DesktopPrivacyStageEgress"
+desc = "Desktop privacy text: stage egress"
+max = 32
+risk = "normal"
+msg = "4. External egress"
+
+["desktop.privacy.egress_offline"]
+rust_variant = "DesktopPrivacyEgressOffline"
+desc = "Desktop privacy text: egress offline"
+max = 48
+risk = "normal"
+msg = "Local only while the service is offline"
+
+["desktop.privacy.egress_org"]
+rust_variant = "DesktopPrivacyEgressOrg"
+desc = "Desktop privacy text: egress org"
+max = 32
+risk = "normal"
+msg = "Org audit summaries only"
+
+["desktop.privacy.egress_standalone"]
+rust_variant = "DesktopPrivacyEgressStandalone"
+desc = "Desktop privacy text: egress standalone"
+max = 32
+risk = "normal"
+msg = "Local-only (standalone)"
+
+["desktop.privacy.guarantees_header"]
+rust_variant = "DesktopPrivacyGuaranteesHeader"
+desc = "Desktop privacy text: guarantees header"
+max = 32
+risk = "normal"
+msg = "Privacy guarantees"
+
+["desktop.privacy.guarantees_note"]
+rust_variant = "DesktopPrivacyGuaranteesNote"
+desc = "Desktop privacy text: guarantees note"
+max = 32
+risk = "normal"
+msg = "Cannot be disabled"
+
+["desktop.privacy.local_only"]
+rust_variant = "DesktopPrivacyLocalOnly"
+desc = "Desktop privacy text: local only"
+max = 24
+risk = "normal"
+msg = "Local only"
+
+["desktop.privacy.stays_local"]
+rust_variant = "DesktopPrivacyStaysLocal"
+desc = "Desktop privacy text: stays local; {brand} filled in at run time"
+max = 80
+risk = "normal"
+msg = '''
+.input {$brand :string}
+{{{$brand} prompts stay local unless you explicitly join an organisation.}}
+'''
+
+["desktop.privacy.pipeline_header"]
+rust_variant = "DesktopPrivacyPipelineHeader"
+desc = "Desktop privacy text: pipeline header"
+max = 32
+risk = "normal"
+msg = "Data handling pipeline"
+
+["desktop.privacy.pipeline_note"]
+rust_variant = "DesktopPrivacyPipelineNote"
+desc = "Desktop privacy text: pipeline note"
+max = 40
+risk = "normal"
+msg = "Zero remote content route"
+
+["desktop.privacy.disclosure_header"]
+rust_variant = "DesktopPrivacyDisclosureHeader"
+desc = "Desktop privacy text: disclosure header"
+max = 32
+risk = "normal"
+msg = "Quarterly disclosure"
+
+["desktop.privacy.disclosure_org"]
+rust_variant = "DesktopPrivacyDisclosureOrg"
+desc = "Desktop privacy text: disclosure org"
+max = 48
+risk = "normal"
+msg = "Dual-approver legal holds and unmasks"
+
+["desktop.privacy.disclosure_standalone"]
+rust_variant = "DesktopPrivacyDisclosureStandalone"
+desc = "Desktop privacy text: disclosure standalone"
+max = 40
+risk = "normal"
+msg = "Standalone local transparency"
+
+["desktop.rules.preset_label"]
+rust_variant = "DesktopRulesPresetLabel"
+desc = "Desktop rules text: preset label"
+max = 24
+risk = "normal"
+msg = "Policy preset"
+
+["desktop.rules.unreachable"]
+rust_variant = "DesktopRulesUnreachable"
+desc = "Desktop rules text: unreachable"
+max = 64
+risk = "normal"
+msg = "No rules are shown while the service is unreachable."
+
+["desktop.rules.not_reported_reason"]
+rust_variant = "DesktopRulesNotReportedReason"
+desc = "Desktop rules text: not reported reason"
+max = 80
+risk = "normal"
+msg = "The service has not reported its rules, so none can be shown or changed."
+
+["desktop.rules.floor_locked"]
+rust_variant = "DesktopRulesFloorLocked"
+desc = "Desktop rules text: floor locked"
+max = 24
+risk = "normal"
+msg = "Floor locked"
+
+["desktop.rules.count_one"]
+rust_variant = "DesktopRulesCountOne"
+desc = "Desktop rules text: count one"
+max = 16
+risk = "normal"
+msg = "1 rule"
+
+["desktop.rules.count_many"]
+rust_variant = "DesktopRulesCountMany"
+desc = "Desktop rules text: count many; {count} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} rules}}
+'''
+
+["desktop.rules.intro"]
+rust_variant = "DesktopRulesIntro"
+desc = "Desktop rules text: intro"
+max = 128
+risk = "normal"
+msg = "Tightening a rule applies locally right away. Relaxing a rule opens a native confirmation prompt."
+
+["desktop.settings.title_blurb"]
+rust_variant = "DesktopSettingsTitleBlurb"
+desc = "Desktop settings text: title blurb"
+max = 128
+risk = "normal"
+msg = "Choose the protection profile and accessibility contrast, manage grants, and run diagnostics."
+
+["desktop.settings.theme_label"]
+rust_variant = "DesktopSettingsThemeLabel"
+desc = "Desktop settings text: theme label"
+max = 24
+risk = "normal"
+msg = "Appearance theme"
+
+["desktop.settings.theme_light"]
+rust_variant = "DesktopSettingsThemeLight"
+desc = "Desktop settings text: theme light"
+max = 16
+risk = "normal"
+msg = "Light"
+
+["desktop.settings.theme_dark"]
+rust_variant = "DesktopSettingsThemeDark"
+desc = "Desktop settings text: theme dark"
+max = 16
+risk = "normal"
+msg = "Dark"
+
+["desktop.settings.contrast_label"]
+rust_variant = "DesktopSettingsContrastLabel"
+desc = "Desktop settings text: contrast label"
+max = 24
+risk = "normal"
+msg = "Contrast mode"
+
+["desktop.settings.contrast_standard"]
+rust_variant = "DesktopSettingsContrastStandard"
+desc = "Desktop settings text: contrast standard"
+max = 16
+risk = "normal"
+msg = "Standard"
+
+["desktop.settings.contrast_high"]
+rust_variant = "DesktopSettingsContrastHigh"
+desc = "Desktop settings text: contrast high"
+max = 24
+risk = "normal"
+msg = "High contrast"
+
+["desktop.settings.motion_label"]
+rust_variant = "DesktopSettingsMotionLabel"
+desc = "Desktop settings text: motion label"
+max = 24
+risk = "normal"
+msg = "Motion mode"
+
+["desktop.settings.motion_standard"]
+rust_variant = "DesktopSettingsMotionStandard"
+desc = "Desktop settings text: motion standard"
+max = 16
+risk = "normal"
+msg = "Standard"
+
+["desktop.settings.motion_reduced"]
+rust_variant = "DesktopSettingsMotionReduced"
+desc = "Desktop settings text: motion reduced"
+max = 16
+risk = "normal"
+msg = "Reduced"
+
+["desktop.settings.preferences"]
+rust_variant = "DesktopSettingsPreferences"
+desc = "Desktop settings text: preferences"
+max = 24
+risk = "normal"
+msg = "Preferences"
+
+["desktop.settings.sync"]
+rust_variant = "DesktopSettingsSync"
+desc = "Desktop settings text: sync; {label} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$label :string}
+{{Sync: {$label}}}
+'''
+
+["desktop.settings.row_appearance"]
+rust_variant = "DesktopSettingsRowAppearance"
+desc = "Desktop settings text: row appearance"
+max = 24
+risk = "normal"
+msg = "Appearance"
+
+["desktop.settings.row_contrast"]
+rust_variant = "DesktopSettingsRowContrast"
+desc = "Desktop settings text: row contrast"
+max = 16
+risk = "normal"
+msg = "Contrast"
+
+["desktop.settings.row_motion"]
+rust_variant = "DesktopSettingsRowMotion"
+desc = "Desktop settings text: row motion"
+max = 16
+risk = "normal"
+msg = "Motion"
+
+["desktop.settings.grants_header"]
+rust_variant = "DesktopSettingsGrantsHeader"
+desc = "Desktop settings text: grants header"
+max = 32
+risk = "normal"
+msg = "Active temporary grants"
+
+["desktop.settings.grants_none"]
+rust_variant = "DesktopSettingsGrantsNone"
+desc = "Desktop settings text: grants none"
+max = 48
+risk = "normal"
+msg = "No temporary approval grants active."
+
+["desktop.why.title"]
+rust_variant = "DesktopWhyTitle"
+desc = "Desktop why text: title"
+max = 32
+risk = "normal"
+msg = "Why this happened"
+
+["desktop.why.receipt"]
+rust_variant = "DesktopWhyReceipt"
+desc = "Desktop why text: receipt; {reference} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$reference :string}
+{{Receipt {$reference}}}
+'''
+
+["desktop.why.pack"]
+rust_variant = "DesktopWhyPack"
+desc = "Desktop why text: pack; {pack} filled in at run time"
+max = 24
+risk = "normal"
+msg = '''
+.input {$pack :string}
+{{Pack {$pack}}}
+'''
+
+["desktop.why.signed_record"]
+rust_variant = "DesktopWhySignedRecord"
+desc = "Desktop why text: signed record"
+max = 32
+risk = "normal"
+msg = "Signed local record"
+
+["desktop.why.cluster_one"]
+rust_variant = "DesktopWhyClusterOne"
+desc = "Desktop why text: cluster one; {title}, {rule} filled in at run time"
+max = 64
+risk = "normal"
+msg = '''
+.input {$title :string}
+.input {$rule :string}
+{{Rule {$title} matched 1 local event ({$rule}).}}
+'''
+
+["desktop.why.cluster_many"]
+rust_variant = "DesktopWhyClusterMany"
+desc = "Desktop why text: cluster many; {title}, {count}, {rule} filled in at run time"
+max = 64
+risk = "normal"
+msg = '''
+.input {$title :string}
+.input {$count :number}
+.input {$rule :string}
+{{Rule {$title} matched {$count} local events ({$rule}).}}
+'''
+
+["desktop.why.cluster_told"]
+rust_variant = "DesktopWhyClusterTold"
+desc = "Desktop why text: cluster told; {brand}, {target}, {rule}, {reference} filled in at run time"
+max = 160
+risk = "normal"
+msg = '''
+.input {$brand :string}
+.input {$target :string}
+.input {$rule :string}
+.input {$reference :string}
+{{{$brand} held {$target} [rule {$rule}; ref {$reference}].
+Reason: Local policy enforcement.
+Next: Review policy or approve in {$brand}.}}
+'''
+
+["desktop.why.unknown_rule"]
+rust_variant = "DesktopWhyUnknownRule"
+desc = "Desktop why text: unknown rule"
+max = 16
+risk = "normal"
+msg = "unknown"
+
+["desktop.why.no_receipt"]
+rust_variant = "DesktopWhyNoReceipt"
+desc = "Desktop why text: no receipt"
+max = 48
+risk = "normal"
+msg = "No local receipt matches this reference."
+
+["desktop.why.no_receipt_told"]
+rust_variant = "DesktopWhyNoReceiptTold"
+desc = "Desktop why text: no receipt told; {reference} filled in at run time"
+max = 64
+risk = "normal"
+msg = '''
+.input {$reference :string}
+{{No local receipt stored for reference {$reference}.}}
+'''
+
+["desktop.notice.applied_mode"]
+rust_variant = "DesktopNoticeAppliedMode"
+desc = "Desktop notice text: applied mode; {mode}, {rule} filled in at run time"
+max = 64
+risk = "normal"
+msg = '''
+.input {$mode :string}
+.input {$rule :string}
+{{Applied {$mode} mode cleanly to {$rule}}}
+'''
+
+["desktop.notice.opened_approval"]
+rust_variant = "DesktopNoticeOpenedApproval"
+desc = "Desktop notice text: opened approval; {id} filled in at run time"
+max = 48
+risk = "normal"
+msg = '''
+.input {$id :string}
+{{Opened approval prompt for {$id}}}
+'''
+
+["desktop.notice.requested_confirmation"]
+rust_variant = "DesktopNoticeRequestedConfirmation"
+desc = "Desktop notice text: requested confirmation; {target}, {value} filled in at run time"
+max = 64
+risk = "normal"
+msg = '''
+.input {$target :string}
+.input {$value :string}
+{{Requested OS confirmation to change {$target} -> {$value}}}
+'''
+
+["desktop.notice.revoked_grant"]
+rust_variant = "DesktopNoticeRevokedGrant"
+desc = "Desktop notice text: revoked grant; {id} filled in at run time"
+max = 32
+risk = "normal"
+msg = '''
+.input {$id :string}
+{{Revoked grant {$id}}}
+'''
+
+["desktop.notice.opening_console"]
+rust_variant = "DesktopNoticeOpeningConsole"
+desc = "Desktop notice text: opening console; {route} filled in at run time"
+max = 48
+risk = "normal"
+msg = '''
+.input {$route :string}
+{{Opening local web console at /{$route}}}
+'''
+
+["desktop.notice.confirmation_widen"]
+rust_variant = "DesktopNoticeConfirmationWiden"
+desc = "Desktop notice text: confirmation widen; {rule}, {mode} filled in at run time"
+max = 64
+risk = "normal"
+msg = '''
+.input {$rule :string}
+.input {$mode :string}
+{{Confirmation required to widen {$rule} -> {$mode}}}
+'''
+
+["desktop.notice.copied_reference"]
+rust_variant = "DesktopNoticeCopiedReference"
+desc = "Desktop notice text: copied reference; {count} filled in at run time"
+max = 48
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{Copied reference ({$count} chars)}}
+'''
+
+["desktop.notice.inspecting_why"]
+rust_variant = "DesktopNoticeInspectingWhy"
+desc = "Desktop notice text: inspecting why; {reference} filled in at run time"
+max = 40
+risk = "normal"
+msg = '''
+.input {$reference :string}
+{{Inspecting Why Card for {$reference}}}
+'''

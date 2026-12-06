@@ -17,9 +17,9 @@ use grdr_wire::messages::{
 use jiff::Timestamp;
 use prost::Message as _;
 
-use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::{consume_grant, minimum_grade, valid_grant_issuer};
-use crate::local_dispatch::{local_err, local_ok};
+use crate::local_dispatch::{local_err, local_err_for_message, local_ok};
+use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
 const MAX_RULE_ID_LEN: usize = 128;
@@ -150,7 +150,7 @@ fn find_active_config_change_grant(
             && guard
                 .local_grant_owners
                 .get(&grant.grant_id)
-                .is_none_or(|owner| caller == Some(owner))
+                .is_none_or(|owner| caller.is_some_and(|caller| caller.may_use_grants_of(owner)))
             && valid_grant_issuer(guard, grant)
         {
             return Some(grant.grant_id.clone());
@@ -198,12 +198,7 @@ pub(crate) fn handle_set_rule_mode(
         Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     };
     if let Err(err) = state.set_rule_mode(rule_id, next_mode, Some(caller)) {
-        let code = if err.contains("GRDR-DAEM-0004") {
-            "GRDR-DAEM-0004"
-        } else {
-            "GRDR-DAEM-0002"
-        };
-        return local_err(req, code, &scrub_p8_text(&err));
+        return local_err_for_message(req, "GRDR-DAEM-0002", &err);
     }
     match state.rule_mode(rule_id) {
         Some(effective) if effective == next_mode => local_ok(
@@ -257,7 +252,7 @@ pub(crate) fn handle_local_reload(
         Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     }
     if let Err(err) = state.recompile_floor(None) {
-        return local_err(req, "GRDR-DAEM-0006", &scrub_p8_text(&err));
+        return local_err_for_message(req, "GRDR-DAEM-0006", &err);
     }
     if state
         .inner
@@ -314,7 +309,7 @@ pub(crate) fn handle_local_reload(
                     &ev.checkin_response_cert_b64,
                 )
             {
-                return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err));
+                return local_err_for_message(req, "GRDR-DAEM-0002", &err);
             }
         }
         Ok(_) => {
@@ -373,6 +368,7 @@ mod tests {
         let principal = CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         };
 
         // Narrow unlocked rule -> succeeds and persists across Status + DaemonState restart.
@@ -748,6 +744,7 @@ mod tests {
         CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
+            containment: crate::types::Containment::Standard,
         }
     }
 

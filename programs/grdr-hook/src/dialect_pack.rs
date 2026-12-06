@@ -27,6 +27,29 @@ pub struct DialectSpec {
     pub default_event: &'static str,
 }
 
+/// One fact a hook payload carries; every key the table declares for it fills the same slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldSlot {
+    ToolInput,
+    Event,
+    FallbackEvent,
+    Tool,
+    Session,
+    Command,
+    FilePath,
+    Url,
+    Cwd,
+    Prompt,
+}
+
+/// The keys that name one fact at the payload root and inside the tool's input object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldKeysSpec {
+    pub slot: FieldSlot,
+    pub root: &'static [&'static str],
+    pub tool_input: &'static [&'static str],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionClassificationSpec {
     pub mcp_prefixes: &'static [&'static str],
@@ -50,6 +73,7 @@ pub struct ActionClassificationSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DialectRegistry {
     pub classification: &'static ActionClassificationSpec,
+    pub fields: &'static [FieldKeysSpec],
     pub dialects: &'static [DialectSpec],
 }
 
@@ -57,6 +81,7 @@ include!(concat!(env!("OUT_DIR"), "/hook_dialects.rs"));
 
 static EMBEDDED_REGISTRY: DialectRegistry = DialectRegistry {
     classification: &CLASSIFICATION,
+    fields: FIELD_KEYS,
     dialects: DIALECTS,
 };
 
@@ -81,6 +106,34 @@ impl DialectRegistry {
             return None;
         }
         self.dialects.iter().find(|d| d.answers_to(needle))
+    }
+
+    /// The fact `key` names at the payload root, or inside the tool's input object. Every
+    /// dialect's session keys name the session at the root.
+    #[must_use]
+    pub fn field_slot(&self, in_tool_input: bool, key: &str) -> Option<FieldSlot> {
+        let declared = self.fields.iter().find(|spec| {
+            let keys = if in_tool_input {
+                spec.tool_input
+            } else {
+                spec.root
+            };
+            keys.contains(&key)
+        });
+        declared.map(|spec| spec.slot).or_else(|| {
+            (!in_tool_input && self.dialects.iter().any(|d| d.session_keys.contains(&key)))
+                .then_some(FieldSlot::Session)
+        })
+    }
+
+    /// Whether `key` is a session key only some dialects use, which hints at the dialect.
+    #[must_use]
+    pub fn is_dialect_session_key(&self, key: &str) -> bool {
+        let generic = self
+            .fields
+            .iter()
+            .any(|spec| spec.slot == FieldSlot::Session && spec.root.contains(&key));
+        !generic && self.dialects.iter().any(|d| d.session_keys.contains(&key))
     }
 
     #[must_use]

@@ -323,9 +323,27 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             1,
             4_194_304,
         ),
+        (
+            "server.relational.writer_lease_ttl_ms",
+            s.relational.writer_lease_ttl_ms,
+            1_000,
+            300_000,
+        ),
+        (
+            "server.relational.writer_lease_renew_ms",
+            s.relational.writer_lease_renew_ms,
+            100,
+            100_000,
+        ),
     ] {
         ensure_range(k, v, min, max)?;
     }
+    // Renewing at most every third of the expiry leaves two attempts before the lease lapses.
+    ensure_le(
+        "server.relational.writer_lease_renew_ms",
+        s.relational.writer_lease_renew_ms.saturating_mul(3),
+        s.relational.writer_lease_ttl_ms,
+    )?;
     ensure_le(
         "server.preflight.restore_drill_warn_days",
         u64::from(s.preflight.restore_drill_warn_days),
@@ -349,6 +367,46 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         1,
         4_194_304,
     )?;
+    ensure_range(
+        "server.operator.bootstrap_ttl_s",
+        s.operator.bootstrap_ttl_s,
+        60,
+        604_800,
+    )?;
+    ensure_range(
+        "server.operator.bootstrap_holder_lease_s",
+        s.operator.bootstrap_holder_lease_s,
+        15,
+        3_600,
+    )?;
+    for (k, v, min, max) in [
+        (
+            "server.operator.max_config_revisions",
+            u64::try_from(s.operator.max_config_revisions).unwrap_or(u64::MAX),
+            3,
+            4_096,
+        ),
+        (
+            "server.operator.max_backup_drills",
+            u64::try_from(s.operator.max_backup_drills).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.operator.max_operator_note_chars",
+            u64::try_from(s.operator.max_operator_note_chars).unwrap_or(u64::MAX),
+            32,
+            16_384,
+        ),
+        (
+            "server.operator.max_audit_entries",
+            u64::try_from(s.operator.max_audit_entries).unwrap_or(u64::MAX),
+            1,
+            100_000,
+        ),
+    ] {
+        ensure_range(k, v, min, max)?;
+    }
     Ok(())
 }
 

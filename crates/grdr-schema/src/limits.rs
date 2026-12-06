@@ -44,11 +44,10 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, en, p, ls, ms, ws, sb) = (
+    let (m, d, l, en, p, ls, ms, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
-        "endpoint.ipc",
         "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.linux_sensor",
@@ -92,15 +91,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             proxy_added_p99: req_u32(sections, l, "proxy_added_p99")?,
             proxy_first_byte_p99: req_u32(sections, l, "proxy_first_byte_p99")?,
         },
-        ipc: EndpointIpcLimits {
-            max_frame_bytes: req_usize(sections, i, "max_frame_bytes")?,
-            connect_timeout_ms: req_u64(sections, i, "connect_timeout_ms")?,
-            read_timeout_ms: req_u64(sections, i, "read_timeout_ms")?,
-            command_hold_max_ms: req_u64(sections, i, "command_hold_max_ms")?,
-            child_queue_max: req_u32(sections, i, "child_queue_max")?,
-            child_hang_factor: req_u32(sections, i, "child_hang_factor")?,
-            child_credit_skip_max: req_u32(sections, i, "child_credit_skip_max")?,
-        },
+        ipc: crate::limits_ipc::parse_ipc(sections)?,
         enrolment: EndpointEnrolmentLimits {
             record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
             credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
@@ -156,6 +147,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             )?,
             desktop_cluster_cap: req_u64(sections, "endpoint.ui", "desktop_cluster_cap")?,
             desktop_chip_max_chars: req_u64(sections, "endpoint.ui", "desktop_chip_max_chars")?,
+            console_quoted_max_chars: req_u64(sections, "endpoint.ui", "console_quoted_max_chars")?,
         },
         linux_sensor: EndpointLinuxSensorLimits {
             catalogue_file_max_bytes: req_u64(sections, ls, "catalogue_file_max_bytes")?,
@@ -220,6 +212,16 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             amsi_fault_window_s: req_u64(sections, ws, "amsi_fault_window_s")?,
             driver_reply_deadline_ms: req_u32(sections, ws, "driver_reply_deadline_ms")?,
             driver_reply_deadline_max_ms: req_u32(sections, ws, "driver_reply_deadline_max_ms")?,
+            driver_clean_uptime_reset_s: req_u64(sections, ws, "driver_clean_uptime_reset_s")?,
+            driver_max_early_bugchecks: req_u32(sections, ws, "driver_max_early_bugchecks")?,
+            driver_tracked_pids_max: req_usize(sections, ws, "driver_tracked_pids_max")?,
+            driver_floor_patterns_max: req_usize(sections, ws, "driver_floor_patterns_max")?,
+            driver_floor_pattern_max_chars: req_usize(
+                sections,
+                ws,
+                "driver_floor_pattern_max_chars",
+            )?,
+            driver_max_payload_bytes: req_u32(sections, ws, "driver_max_payload_bytes")?,
             max_buffered_findings: req_usize(sections, ws, "max_buffered_findings")?,
             wfp_sublayer_weight: req_u16(sections, ws, "wfp_sublayer_weight")?,
             wfp_weight_block_all: req_u64(sections, ws, "wfp_weight_block_all")?,
@@ -255,6 +257,8 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             bridge_accept_poll_ms: req_u32(sections, sb, "bridge_accept_poll_ms")?,
             bridge_connections_max: req_u32(sections, sb, "bridge_connections_max")?,
         },
+        local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
+        hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
     })
 }
@@ -395,6 +399,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             schema_health_interval_ms: req_u64(sections, r, "schema_health_interval_ms")?,
             migration_copy_chunk_bytes: req_usize(sections, r, "migration_copy_chunk_bytes")?,
             migration_bus_batch: req_usize(sections, r, "migration_bus_batch")?,
+            writer_lease_ttl_ms: req_u64(sections, r, "writer_lease_ttl_ms")?,
+            writer_lease_renew_ms: req_u64(sections, r, "writer_lease_renew_ms")?,
         },
         tenancy: ServerTenancyLimits {
             confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,
@@ -450,6 +456,12 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
             boot_file_max_bytes: req_u64(sections, o, "boot_file_max_bytes")?,
+            bootstrap_ttl_s: req_u64(sections, o, "bootstrap_ttl_s")?,
+            bootstrap_holder_lease_s: req_u64(sections, o, "bootstrap_holder_lease_s")?,
+            max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
+            max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
+            max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
@@ -525,6 +537,15 @@ mod tests {
         assert_eq!(cfg.endpoint.linux_sensor.trampoline_cap, 36);
         assert_eq!(cfg.endpoint.windows_sensor.etw_agent_keys_max, 4096);
         assert_eq!(cfg.endpoint.windows_sensor.driver_reply_deadline_ms, 50);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_clean_uptime_reset_s, 600);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_max_early_bugchecks, 2);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_tracked_pids_max, 256);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_floor_patterns_max, 32);
+        assert_eq!(
+            cfg.endpoint.windows_sensor.driver_floor_pattern_max_chars,
+            64
+        );
+        assert_eq!(cfg.endpoint.windows_sensor.driver_max_payload_bytes, 65_536);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
     }
@@ -552,6 +573,43 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "server.operator.boot_file_max_bytes"
+            ));
+        }
+        let mut rev_cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 2, 4_097] {
+            rev_cfg.server.operator.max_config_revisions = bad;
+            assert!(matches!(
+                validate_limits(&rev_cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.max_config_revisions"
+            ));
+        }
+    }
+
+    #[test]
+    fn bootstrap_ttl_s_must_stay_within_bounds() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        assert_eq!(cfg.server.operator.bootstrap_ttl_s, 86_400);
+        for bad in [0, 59, 604_801, u64::MAX] {
+            cfg.server.operator.bootstrap_ttl_s = bad;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.bootstrap_ttl_s"
+            ));
+        }
+    }
+
+    #[test]
+    fn bootstrap_holder_lease_s_must_stay_within_bounds() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        assert_eq!(cfg.server.operator.bootstrap_holder_lease_s, 90);
+        for bad in [0, 14, 3_601, u64::MAX] {
+            cfg.server.operator.bootstrap_holder_lease_s = bad;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.bootstrap_holder_lease_s"
             ));
         }
     }
@@ -782,6 +840,30 @@ mod tests {
                 "max_drill_marker_bytes = 65536",
                 "max_drill_marker_bytes = 4194305",
             ),
+            (
+                "driver_clean_uptime_reset_s = 600",
+                "driver_clean_uptime_reset_s = 0",
+            ),
+            (
+                "driver_max_early_bugchecks = 2",
+                "driver_max_early_bugchecks = 0",
+            ),
+            (
+                "driver_tracked_pids_max = 256",
+                "driver_tracked_pids_max = 0",
+            ),
+            (
+                "driver_floor_patterns_max = 32",
+                "driver_floor_patterns_max = 0",
+            ),
+            (
+                "driver_floor_pattern_max_chars = 64",
+                "driver_floor_pattern_max_chars = 0",
+            ),
+            (
+                "driver_max_payload_bytes = 65536",
+                "driver_max_payload_bytes = 0",
+            ),
         ] {
             let bad = EMBEDDED_LIMITS_TOML.replace(needle, bad_val);
             assert!(
@@ -808,6 +890,12 @@ mod tests {
             "max_s3_response_bytes = 65536\n",
             "max_cert_pem_bytes = 2097152\n",
             "max_drill_marker_bytes = 65536\n",
+            "driver_clean_uptime_reset_s = 600\n",
+            "driver_max_early_bugchecks = 2\n",
+            "driver_tracked_pids_max = 256\n",
+            "driver_floor_patterns_max = 32\n",
+            "driver_floor_pattern_max_chars = 64\n",
+            "driver_max_payload_bytes = 65536\n",
         ] {
             let missing = EMBEDDED_LIMITS_TOML.replace(preflight_line, "");
             assert!(

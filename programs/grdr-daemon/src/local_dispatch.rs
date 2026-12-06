@@ -20,7 +20,8 @@ use prost::Message;
 use crate::approval_ops::{
     handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
 };
-use crate::dir_guard::{scrub_p8_text, session_recorder_key};
+use crate::dir_guard::session_recorder_key;
+use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{
     AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin, now_wall,
@@ -226,9 +227,11 @@ fn dispatch_with_access(
     let kind = LocalCommandKind::try_from(req.kind).unwrap_or(LocalCommandKind::Unspecified);
     let privileged_caller = access == LocalAccess::Privileged;
     let accessible = match kind {
-        LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool => true,
-        LocalCommandKind::ListReceipts
-        | LocalCommandKind::PrepareApproval
+        LocalCommandKind::Ping
+        | LocalCommandKind::Status
+        | LocalCommandKind::QuerySpool
+        | LocalCommandKind::ListReceipts => true,
+        LocalCommandKind::PrepareApproval
         | LocalCommandKind::ListApprovals
         | LocalCommandKind::GetApproval
         | LocalCommandKind::AnswerApproval
@@ -421,10 +424,9 @@ fn handle_list_receipts(
         .iter()
         .rev()
         .filter(|r| {
-            let owner_ok = guard
-                .receipt_owners
-                .iter()
-                .any(|owner| owner.receipt_id == r.receipt_id && &owner.principal == caller);
+            let owner_ok = guard.receipt_owners.iter().any(|owner| {
+                owner.receipt_id == r.receipt_id && owner.principal.same_account(caller)
+            });
             owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
         })
         .take(limit)
@@ -509,6 +511,22 @@ pub(crate) fn local_err(req: &LocalRequestFrame, code: &str, msg: &str) -> Local
         payload: Vec::new(),
         health: None,
     }
+}
+
+fn leading_daemon_code(err: &str) -> Option<&str> {
+    let (prefix, _) = err.trim_start().split_once(':')?;
+    let code = prefix.trim();
+    let suffix = code.strip_prefix("GRDR-DAEM-")?;
+    (suffix.len() == 4 && suffix.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+}
+
+pub(crate) fn local_err_for_message(
+    req: &LocalRequestFrame,
+    default_code: &str,
+    err: &str,
+) -> LocalResponseFrame {
+    let code = leading_daemon_code(err).unwrap_or(default_code);
+    local_err(req, code, &scrub_p8_text(err))
 }
 
 #[cfg(test)]
@@ -1166,6 +1184,7 @@ mod tests {
             peer_started_at_ticks: Some(10),
             has_pidfd: true,
             local_peertoken_verified: false,
+            logon_session: None,
         });
         let policy = ServerIdentityPolicy {
             profile: Profile::User,
@@ -1451,6 +1470,7 @@ mod tests {
             hw_dir.join("state"),
             InstallProfile::User,
             grdr_crypto::KeyFileScope::User,
+            crate::dir_guard::DirTrust::UserOwned,
             Some(Box::new(StubDeviceKeyStore {
                 fail_with: None,
                 tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
@@ -1468,6 +1488,7 @@ mod tests {
                 hw_dir.join("state"),
                 InstallProfile::Protected,
                 grdr_crypto::KeyFileScope::Protected,
+                crate::dir_guard::DirTrust::PrivilegedOwned,
                 None,
             );
             assert!(
@@ -1517,6 +1538,7 @@ mod tests {
             sw_dir.join("state"),
             InstallProfile::User,
             grdr_crypto::KeyFileScope::User,
+            crate::dir_guard::DirTrust::UserOwned,
             Some(Box::new(StubDeviceKeyStore {
                 fail_with: Some(
                     grdr_identity::device_keystore::DeviceKeyError::Unavailable {
@@ -1569,5 +1591,32 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&hw_dir);
         let _ = std::fs::remove_dir_all(&sw_dir);
+    }
+
+    #[test]
+    fn local_err_for_message_preserves_daemon_codes_and_falls_back() {
+        let req = LocalRequestFrame {
+            request_id: "err-map".into(),
+            ..LocalRequestFrame::default()
+        };
+        let pending = local_err_for_message(
+            &req,
+            "GRDR-DAEM-0004",
+            "GRDR-DAEM-0017: change saved, not yet confirmed by the engine: GRDR-DAEM-0013: busy",
+        );
+        assert_eq!(pending.error_code, "GRDR-DAEM-0017");
+
+        let policy = local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-DAEM-0004: unknown rule");
+        assert_eq!(policy.error_code, "GRDR-DAEM-0004");
+
+        let floor = local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-DAEM-0006: floor failed");
+        assert_eq!(floor.error_code, "GRDR-DAEM-0006");
+
+        let fallback = local_err_for_message(&req, "GRDR-DAEM-0004", "Approval request not found.");
+        assert_eq!(fallback.error_code, "GRDR-DAEM-0004");
+
+        let non_daemon =
+            local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-WIRE-0006: untrusted key");
+        assert_eq!(non_daemon.error_code, "GRDR-DAEM-0002");
     }
 }

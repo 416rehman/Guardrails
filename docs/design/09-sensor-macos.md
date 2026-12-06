@@ -203,8 +203,8 @@ No certificate payload is generated: the opt-in interception CA of D-16 is per p
 
 ### 10. Build and notarisation (24 owns signing)
 
-- `grdr-sensor-macos` builds as a Rust static library (`crate-type = ["staticlib"]`, both Apple targets joined with `lipo`) with a C ABI, `grdr_macos_*`: fixed-layout events in, verdicts and actions out, no Apple types across the boundary. It links `grdr-fastpath` for the in-extension tables.
-- The Swift shell (`platform/macos/`, an Xcode project built with `xcodebuild`) owns `es_new_client` and the descendants client, the NE provider classes (which must be Objective-C-compatible classes named in `Info.plist`), `OSSystemExtensionRequest`, and XPC. It contains no policy. ES handlers are C blocks that copy the message into a fixed-layout record and call the library (brief 13 section 10).
+- `grdr-sensor-macos` builds as a Rust static library (`crate-type = ["staticlib"]`, both Apple targets joined with `lipo`) exporting the `grdr_macos_*` ABI: fixed-layout events in, verdicts and actions out, no Apple types across the boundary. It links `grdr-fastpath` for the in-extension tables.
+- The Swift shell (`platform/macos/`, built with Swift 6 / `xcodebuild`) binds directly to `grdr_macos_*` through the Clang module `GrdrSensorMacOSBridge` (`platform/macos/Bridge/module.modulemap`), whose header `contracts/abi/grdr_sensor_macos.h` is generated from the crate's exported functions and `#[repr(C)]` layouts and drift-tested by `crates/grdr-sensor-macos/tests/abi.rs`; no hand-written C header remains (D-72). It owns `es_new_client` and the descendants client, the NE provider classes (which must be Objective-C-compatible classes named in `Info.plist`), `OSSystemExtensionRequest`, and XPC. It contains no policy. ES handlers copy the message into a fixed-layout record and call the library (brief 13 section 10).
 - The `endpoint-sec` crate (0.6.2, MIT or Apache-2.0, one maintainer, open issues #166 and #169 for macOS 26 and 27) sits behind our trait; we add `-sys` bindings for macOS 27 APIs ourselves (brief 13 section 10 and verification).
 - The Swift shell and extensions are outside `default-members` (ARCH-011), so a stranger's build needs no Xcode.
 - Entitlements: the container app carries the system-extension install entitlement; the NE extension the content-filter, DNS-proxy and app-proxy provider system-extension values; the ES extension and `grdr-run` the ES client entitlement once granted (brief 13 section 3 and "Needs an Apple developer organisation account").
@@ -241,7 +241,7 @@ No certificate payload is generated: the opt-in interception CA of D-16 is per p
 | Hook socket, `grdr.decide.v1alpha1` | Shim, broker | 07 |
 | Fixed-layout ES and NE records over XPC (`#[repr(C)]` layouts shared with `grdr-fastpath`, layout version `grdr.sensor.macos.v1alpha1`, size-capped) | Daemon | This document |
 | Table and label push from the daemon to the extensions, acknowledged (section 2) | Both extensions | This document |
-| C ABI of the static library (`grdr_macos_*`): event in, verdict out | Our Swift shell only; unpublished (layer 3) | This document; experimental |
+| C ABI of the static library (`grdr_macos_*`, header generated from the Rust crate into `contracts/abi/grdr_sensor_macos.h`; no hand-written `.h`, D-72): event in, verdict out | Our Swift shell only; unpublished (layer 3) | This document; experimental |
 | Subtree membership stream from the supervisor and the watchdog contract (section 4) | Daemon | This document |
 | `health.sensor`, `health.coverage`, `assurance.record`, `response.action` | Core, console | 04, 07 |
 | Profile generator output (`.mobileconfig`) | MDM | This document; 24 packages it |

@@ -8,6 +8,7 @@ mod leases;
 mod receipts;
 mod row_codec;
 mod schema;
+mod transfer;
 
 pub use journal::SqliteJobJournal;
 

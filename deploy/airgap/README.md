@@ -16,9 +16,9 @@ Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSO
 
 1. Create the project or deployment root offline: `grdr server keys init --ceremony --kind project|deployment --out-dir ...`
 2. Build full or delta bundles (optionally split for FAT32 media) against the ceremony root, signed in two environments:
-   1. Stage the manifest: `grdr airgap build --packs-dir packs --out grdr-airgap-1.0.0.tar --created-at 2026-11-01T00:00:00Z` writes `grdr-airgap-1.0.0.tar.manifest.json` and no bundle.
-   2. Each custodian signs it with its own key, in its own environment: `grdr airgap sign-manifest --manifest grdr-airgap-1.0.0.tar.manifest.json --expected-manifest-sha256 <the manifest sha256 the staging run printed> --key release-signer.key --out release-signer.sig.json`, then the same with `rebuilder.key`.
-   3. Assemble: `grdr airgap build --packs-dir packs --out grdr-airgap-1.0.0.tar --created-at 2026-11-01T00:00:00Z --project-root 1.root.json --expected-root-fingerprint <fp> --ops-key release-ops.key --manifest-signature release-signer.sig.json --manifest-signature rebuilder.sig.json`. Use the same `--created-at` and inputs, or the signatures no longer match.
+   1. Stage: `grdr airgap build --packs-dir packs --out grdr-airgap-1.0.0.tar --created-at 2026-11-01T00:00:00Z` writes `grdr-airgap-1.0.0.tar.manifest.json` and `grdr-airgap-1.0.0.tar.targets.json` and no bundle.
+   2. Each custodian signs both in its own environment, the manifest with its `binaries` key and the targets with its `targets` key: `grdr airgap sign-manifest --manifest grdr-airgap-1.0.0.tar.manifest.json --expected-manifest-sha256 <the manifest sha256 the staging run printed> --key release-signer-binaries.key --out release-signer.manifest.sig.json` and `grdr airgap sign-targets --targets grdr-airgap-1.0.0.tar.targets.json --manifest grdr-airgap-1.0.0.tar.manifest.json --expected-manifest-sha256 <sha256> --key release-signer-targets.key --out release-signer.targets.sig.json`, then the same with the rebuilder's keys.
+   3. Assemble: `grdr airgap build --packs-dir packs --out grdr-airgap-1.0.0.tar --created-at 2026-11-01T00:00:00Z --project-root 1.root.json --expected-root-fingerprint <fp> --tuf-key release-signer-snapshot.key --tuf-key release-signer-timestamp.key --manifest-signature release-signer.manifest.sig.json --manifest-signature rebuilder.manifest.sig.json --targets-signature release-signer.targets.sig.json --targets-signature rebuilder.targets.sig.json`. Use the same `--created-at` and inputs, or the signatures no longer match.
 3. Verify the bundle offline against the ceremony root (or an already-initialized `--state-dir`): `grdr airgap verify --bundle ... --root 1.root.json --expected-fingerprint <ceremony_fp> --state-dir <dir> --accept-terms <manifest_sha256>` (`--print-root` inspects unverified metadata only).
 4. Import into site server storage and audit log: `grdr server airgap import ...`; on a standalone host stage from removable media with `grdr update import ...`
 5. Verify standalone release artefacts offline against the pinned `trusted_root.json`: `grdr verify-artefact ...`
@@ -40,6 +40,29 @@ section `signing`). Add `--tuf-root`, `--expected-root-fingerprint` and the TUF 
 that the file is a signed target of the project. It never reads the expected workflow from the files
 you hand it. A different publisher needs `--expected-issuer`, `--expected-repository` and
 `--expected-workflow` on the command line.
+
+The same command verifies the SLSA v1 provenance bundle the release publishes. It accepts a signed
+statement only when it is a cosign signature of the file or SLSA v1 provenance whose builder id,
+build type, repository, workflow and ref are the ones pinned in `dist.toml` (`slsa_builder_id`,
+`slsa_build_type`); `--expected-builder-id` and `--expected-build-type` override the first two for a
+different publisher. With `--json`, a refusal also carries `code` and `reason` (for example
+`"reason": "signer-identity"`), so a script need not parse the message.
+
+When it refuses a file, the code says why:
+
+| Code | Meaning |
+|---|---|
+| `GRDR-AIRGAP-0008` | The file is not the one the bundle signs (altered or swapped file, or altered bundle). |
+| `GRDR-AIRGAP-0009` | The file was signed, but not by the pinned release workflow, repository, ref or issuer. |
+| `GRDR-AIRGAP-0010` | The signing certificate does not chain to a Fulcio authority in the trusted root, or its SCT is invalid. |
+| `GRDR-AIRGAP-0011` | The signing certificate, or every authority that could have issued it, was not valid at the signing time, or the log recorded it outside that time. |
+| `GRDR-AIRGAP-0012` | The transparency-log proof is missing or invalid (inclusion proof, checkpoint or promise). |
+| `GRDR-AIRGAP-0013` | The bundle has no trusted signing time (RFC 3161 timestamp or log time). |
+| `GRDR-AIRGAP-0014` | The bundle is malformed or of a kind this build cannot verify. |
+| `GRDR-AIRGAP-0015` | The `trusted_root.json` is not pinned, cannot be parsed, or names no Fulcio authority or unusable log keys. |
+| `GRDR-AIRGAP-0016` | The bundle signs a statement that is neither a cosign signature nor SLSA v1 provenance of the pinned builder, build type, repository, workflow and ref. |
+
+A file the command cannot read is reported as `GRDR-AIRGAP-0001`.
 
 ## Importing a bundle
 
@@ -90,10 +113,12 @@ yet.
 
 ## Creating a root with two custodians
 
-No machine holds more than its own key. Each custodian runs `contribute` and `sign` on its own
-machine; `draft` and `combine` read only public files.
+No machine holds more than its own keys. The project root has ten keys: root, targets and binaries
+each 2 of 2, one key in the release signer's environment and one in the rebuilder's, and one
+release-signer key each for content, rollout, snapshot and timestamp. Each key is made and kept in
+its own key directory in its custodian's environment; `draft` and `combine` read only public files.
 
-1. `grdr server keys init --ceremony --phase contribute --kind project --role release-signer --environment <where> --key-dir <private dir> --out contribution.json` on each custodian machine.
-2. `grdr server keys init --ceremony --phase draft --kind project --contribution a.json --contribution b.json --contribution ops.json --out root.draft.json`
-3. `grdr server keys init --ceremony --phase sign --role release-signer --key-dir <private dir> --draft root.draft.json --out signature.json` on each custodian machine.
-4. `grdr server keys init --ceremony --phase combine --draft root.draft.json --signature a.json --signature b.json --out-dir out` writes `1.root.json` and the transcript, and prints the fingerprint to publish.
+1. For each key, in its environment: `grdr server keys init --ceremony --phase contribute --kind project --ceremony-id <id> --role <custodian>-<role> --environment <where> --key-dir <private dir for that key> --out <custodian>-<role>.json`. The roles are `release-signer-{root,targets,binaries,content,rollout,snapshot,timestamp}` and `rebuilder-{root,targets,binaries}`.
+2. `grdr server keys init --ceremony --phase draft --kind project --ceremony-id <id> --contribution <each of the ten> --out root.draft.json`
+3. In each environment, with its root key: `grdr server keys init --ceremony --phase sign --ceremony-id <id> --role <custodian>-root --environment <where> --key-dir <its private dir> --draft root.draft.json --out <custodian>-root.sig.json`. The sign phase rebuilds the draft from the public contributions and its own terms, and refuses a draft that differs, a key that is not a root key, or a role from another environment. Pass `--expires-days` if the draft used one.
+4. `grdr server keys init --ceremony --phase combine --draft root.draft.json --signature release-signer-root.sig.json --signature rebuilder-root.sig.json --out-dir out` writes `1.root.json` and the transcript, and prints the fingerprint to publish.
