@@ -462,16 +462,7 @@ fn exact_reads_are_refused_above_the_interactive_scan_budget() {
 
     // Session reads estimate rows within that one session, so they still work when the fleet
     // exceeds the interactive budget, while an oversized session itself is refused before scan.
-    assert!(
-        get_session_summary(
-            &ctx,
-            &GetSessionSummaryRequest {
-                id: "ses_0".into(),
-                ..Default::default()
-            }
-        )
-        .is_ok()
-    );
+    assert!(get_session_summary(&ctx, &GetSessionSummaryRequest { id: "ses_0".into() }).is_ok());
     assert!(
         list_session_events(
             &ctx,
@@ -500,14 +491,8 @@ fn exact_reads_are_refused_above_the_interactive_scan_budget() {
     }
     let big_src = MemSource::new(oversized);
     let big_ctx = org_ctx(&big_src, &lim);
-    let err = get_session_summary(
-        &big_ctx,
-        &GetSessionSummaryRequest {
-            id: "ses_0".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap_err();
+    let err = get_session_summary(&big_ctx, &GetSessionSummaryRequest { id: "ses_0".into() })
+        .unwrap_err();
     assert_eq!(err.coded.code, CODE_ACTIVITY_TOO_LARGE);
     let err = list_session_events(
         &big_ctx,
