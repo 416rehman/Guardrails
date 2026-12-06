@@ -28,7 +28,7 @@ Options: `--daemon-endpoint`, `--local-endpoint`, `--protected`, `--timeout-ms`,
 - Rejects tools whose descriptions contain hidden or manipulative text, and tools that shadow another tool's name.
 - Asks the daemon for a decision on every call. If the daemon cannot be reached within `--timeout-ms` it falls back to the signed floor file, and otherwise refuses.
 - Blocks requests to private network addresses (so a tool cannot be tricked into calling internal services) and filters server-sent events.
-- Starts stdio servers with secrets stripped from their environment (the sanitised-environment mode of [`grdr-sandbox-engine`](../../crates/grdr-sandbox-engine/)).
+- Starts stdio servers with secrets stripped from their environment and under OS containment from [`grdr-sandbox-engine`](../../crates/grdr-sandbox-engine/): on Linux no privilege gain, no capabilities and the system-call profile its command line selects (`packs/lists/sandbox-worker-profiles.yaml`), on macOS a Seatbelt profile that keeps credential stores and agent control files out of reach, on Windows a job object the server joins before it runs and that ends it with the broker.
 
 For a simpler wrapper without the HTTP mode, `grdr mcp-proxy` in [`grdr`](../grdr/) wraps a stdio server.
 

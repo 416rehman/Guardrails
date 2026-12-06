@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Antigravity (Gemini) PreToolUse hook enforcing deterministic branch/PR hygiene (docs-check.mjs),
 // Guardrails Studio UI rules (design-check.mjs), structure rules (structure-check.mjs),
-// 3-round reconsider rules (review-check.mjs), and banning committed screenshots.
+// 3-round reconsider rules (review-check.mjs), unbounded wait loops (wait-loop-check.mjs), and banning committed screenshots.
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import { evaluateReviewCommand, evaluateReviewEditPayload } from "../../.claude/
 import { checkCommandPlanScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
 import { printableText } from "../../.claude/hooks/security-audit-git.mjs";
 import { evaluateStructurePayload } from "../../.claude/hooks/structure-check.mjs";
+import { evaluateWaitLoop } from "../../.claude/hooks/wait-loop-check.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -81,6 +82,7 @@ export function handleHookPayload(rawText) {
     ...evaluateDesignToolPayload(payload, cwd, { commandPlan }),
     ...checkCommandPlanScreenshots(commandPlan),
     ...evaluateStructurePayload(payload, cwd),
+    ...evaluateWaitLoop(command),
     ...evaluateReviewCommand(command, cwd, { commandPlan }),
   ];
   if (found.length > 0) {

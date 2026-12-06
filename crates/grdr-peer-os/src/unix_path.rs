@@ -53,8 +53,13 @@ fn inspect_unix_chain(
     }
 
     let total = components.len();
+    // Linux opens each folder as `O_PATH`: identity only, so no read access to the folder is
+    // needed and a Landlock ruleset does not refuse the walk.
+    #[cfg(target_os = "linux")]
+    let dir_flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
     let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: static `"/"` C-string opened read-only with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC.
+    // SAFETY: static `"/"` C-string opened with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC.
     let root_fd_raw = unsafe { libc::open(c"/".as_ptr(), dir_flags) };
     if root_fd_raw < 0 {
         return Err(PeerError::PathUnsafe(format!(
