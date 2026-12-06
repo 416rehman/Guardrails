@@ -58,6 +58,10 @@ pub struct ServerOperatorLimits {
     pub rto_events_hours: u32,
     pub rollback_circuit_breaker_pct: u32,
     pub boot_file_max_bytes: u64,
+    pub max_config_revisions: usize,
+    pub max_backup_drills: usize,
+    pub max_operator_note_chars: usize,
+    pub max_audit_entries: usize,
     pub support_grant_default_hours: u32,
     pub support_grant_max_hours: u32,
     pub break_glass_hours: u32,
@@ -65,9 +69,8 @@ pub struct ServerOperatorLimits {
     pub support_grant_records: u32,
     pub support_pending_hours: u32,
     pub support_pending_per_requester: u32,
-    pub operator_audit_retention_days: u32,
     pub support_record_retention_days: u32,
-    pub operator_audit_prune_batch: u32,
+    pub support_record_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

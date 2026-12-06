@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Where support grants live: the operator realm's rows, one record per grant keyed
+//! Where support grants live: the operator realm's `operator_kv` rows, one record per grant keyed
 //! `<organisation>/<grant>`, and one settings record per organisation. Every change is a
 //! conditional write on the record's version, so replicas never lose a decision and nothing
 //! changes in memory before the store has it.
@@ -9,6 +9,7 @@
 //! Cost: a lookup by grant id lists the namespace, which holds at most
 //! `support_grant_records` grants plus the open ones (bounded per requester).
 
+use grdr_ports::operator_namespaces::{SUPPORT_GRANTS as GRANTS, SUPPORT_SETTINGS as SETTINGS};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -16,9 +17,6 @@ use crate::connect_error::ApiError;
 
 use super::kv::{DurableKv, Expect, KvError, Versioned};
 use super::support_access::{SupportGrantRecord, conflict, not_found};
-
-const GRANTS: &str = "support_grants";
-const SETTINGS: &str = "support_settings";
 
 /// An organisation's support access settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +43,7 @@ fn grant_key(org_id: &str, grant_id: &str) -> String {
     format!("{org_id}/{grant_id}")
 }
 
-fn raced() -> ApiError {
+pub(crate) fn raced() -> ApiError {
     conflict(
         "This support grant changed while you were acting on it.",
         "Reload the support access list and try again.",
@@ -106,19 +104,20 @@ pub(crate) fn insert_grant(
     })
 }
 
-/// Writes `next` over the stored grant only if nobody changed it since it was read.
+/// Writes `next` over the stored grant only if nobody changed it since it was read; a grant
+/// changed since is `None`, so the caller reads it again or reports the race.
 pub(crate) fn replace_grant(
     kv: &DurableKv,
     stored: &StoredGrant,
     next: &SupportGrantRecord,
-) -> Result<StoredGrant, ApiError> {
+) -> Result<Option<StoredGrant>, ApiError> {
     match kv.put(GRANTS, &stored.key, Expect::Version(stored.version), next) {
-        Ok(version) => Ok(StoredGrant {
+        Ok(version) => Ok(Some(StoredGrant {
             key: stored.key.clone(),
             version,
             record: next.clone(),
-        }),
-        Err(KvError::Mismatch { .. }) => Err(raced()),
+        })),
+        Err(KvError::Mismatch { .. }) => Ok(None),
         Err(other) => Err(other.into()),
     }
 }

@@ -29,7 +29,7 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections_ops::{AUDIT_DEFAULT_ORDER, AUDIT_FILTERS, AUDIT_SORT};
 use crate::auth::AuthContext;
-use crate::bff::{OperatorBrowser, PasskeyProof};
+use crate::bff::{ConsoleBrowser, OperatorBrowser, PasskeyProof};
 use crate::connect_error::ApiError;
 use crate::device_auth::require_tenant_console;
 use crate::rpc::{CollectionPageSpec, PageParams, page_collection_ctx, run_rpc_ctx};
@@ -41,12 +41,12 @@ use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
 const SUPPORT_SVC: &str = "/grdr.api.tenancy.v1alpha1.SupportAccessService/";
 const OPERATOR_SVC: &str = "/grdr.operator.v1alpha1.OperatorService/";
 
-/// How the caller of an operator request proved who they are: a browser session is a person and
-/// may carry a passkey proof; a bearer token is a service account and may carry an approval-key
-/// signature.
+/// How the caller proved who they are: a browser session is a person and may carry a passkey
+/// proof; a bearer token is a service account and may carry an approval-key signature.
 fn caller_of(request: &Request<Body>) -> Caller {
     let extensions = request.extensions();
-    let browser = extensions.get::<OperatorBrowser>().is_some();
+    let browser = extensions.get::<OperatorBrowser>().is_some()
+        || extensions.get::<ConsoleBrowser>().is_some();
     let passkey = extensions.get::<PasskeyProof>().map(|proof| proof.age_s);
     let signed = extensions
         .get::<AuthContext>()
@@ -101,23 +101,28 @@ pub async fn list_support_access(
 async fn decide(
     state: &AppState,
     auth: &AuthContext,
+    caller: Caller,
     grant_id: &str,
     decision: OwnerDecision,
 ) -> Result<SupportGrant, ApiError> {
     require_tenant_console(auth)?;
-    state.decide_support_access(auth, grant_id, decision).await
+    state
+        .decide_support_access(auth, caller, grant_id, decision)
+        .await
 }
 
 pub async fn approve_support_access(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
         state,
         request,
         |state, auth, req: ApproveSupportAccessRequest| async move {
-            let grant = decide(&state, &auth, &req.grant_id, OwnerDecision::Approve).await?;
+            let grant =
+                decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Approve).await?;
             Ok((ApproveSupportAccessResponse { grant: Some(grant) }, None))
         },
     )
@@ -128,12 +133,13 @@ pub async fn deny_support_access(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/DenySupportAccess",
         state,
         request,
         |state, auth, req: DenySupportAccessRequest| async move {
-            let grant = decide(&state, &auth, &req.grant_id, OwnerDecision::Deny).await?;
+            let grant = decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Deny).await?;
             Ok((DenySupportAccessResponse { grant: Some(grant) }, None))
         },
     )
@@ -144,12 +150,13 @@ pub async fn revoke_support_access(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/RevokeSupportAccess",
         state,
         request,
         |state, auth, req: RevokeSupportAccessRequest| async move {
-            let grant = decide(&state, &auth, &req.grant_id, OwnerDecision::Revoke).await?;
+            let grant = decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Revoke).await?;
             Ok((RevokeSupportAccessResponse { grant: Some(grant) }, None))
         },
     )
@@ -160,6 +167,7 @@ pub async fn update_support_access_settings(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
+    let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/UpdateSupportAccessSettings",
         state,
@@ -167,7 +175,7 @@ pub async fn update_support_access_settings(
         |state, auth, req: UpdateSupportAccessSettingsRequest| async move {
             require_tenant_console(&auth)?;
             let break_glass_allowed = state
-                .update_support_access_settings(&auth, req.break_glass_allowed)
+                .update_support_access_settings(&auth, caller, req.break_glass_allowed)
                 .await?;
             Ok((
                 UpdateSupportAccessSettingsResponse {

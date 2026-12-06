@@ -20,9 +20,9 @@ fn device_denial(kind: &str) -> bool {
     kind.starts_with("device.") && kind.ends_with("_denied")
 }
 
-/// Support access records stay out of the count cap, so no burst of other records can push the
-/// record of operator access out of the organisation's log; they go by age instead
-/// (`AppState::append_support_audit`).
+/// Support access records stay out of the shared count cap, so no burst of other records can push
+/// the record of operator access out of the organisation's log; they have their own age and count
+/// bounds instead (`AppState::append_support_audit`).
 pub(crate) fn is_support_record(kind: &str) -> bool {
     kind.starts_with("support.")
 }
@@ -36,6 +36,19 @@ pub(crate) fn cap_audit(audit: &mut Vec<AuditEntry>) {
         }
         others = others.saturating_add(1);
         others <= MAX_RETAINED_EVENTS
+    });
+}
+
+/// Drops support records older than `cutoff` and all but the newest `max` of the rest. `audit`
+/// is newest first.
+fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp, max: usize) {
+    let mut kept = 0usize;
+    audit.retain(|entry| {
+        if !is_support_record(&entry.kind) {
+            return true;
+        }
+        kept = kept.saturating_add(1);
+        entry.timestamp >= cutoff && kept <= max
     });
 }
 
@@ -85,20 +98,21 @@ impl EmbeddedStorage {
         &self,
         entries: &[AuditEntry],
     ) -> Result<Vec<AuditEntry>, CodedError> {
-        self.merge_audit_keeping(entries, |_| true)
+        self.merge_audit_trimmed(entries, |_| {})
     }
 
-    /// Merges `entries` and drops every stored record `keep` rejects, in one conditional write.
-    pub(super) fn merge_audit_keeping(
+    /// Merges `entries`, then lets `trim` drop records from the merged log, in one conditional
+    /// write.
+    pub(super) fn merge_audit_trimmed(
         &self,
         entries: &[AuditEntry],
-        keep: impl Fn(&AuditEntry) -> bool,
+        trim: impl Fn(&mut Vec<AuditEntry>),
     ) -> Result<Vec<AuditEntry>, CodedError> {
         loop {
             let previous = self.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?;
             let mut audit = decode_audit(previous.as_deref())?;
-            audit.retain(&keep);
             add_entries(&mut audit, entries);
+            trim(&mut audit);
             let encoded = serde_json::to_string(&audit).map_err(|_| audit_error())?;
             if previous.as_deref() == Some(encoded.as_str()) {
                 return Ok(audit);
@@ -152,28 +166,28 @@ impl AppState {
         Ok(())
     }
 
-    /// Writes one support access record to the organisation's log, dropping support records older
-    /// than the retention window in the same write. The audit feed then routes it to the
-    /// organisation's sinks.
+    /// Writes one support access record to the organisation's log, in the same write dropping
+    /// support records older than the retention window and all but the newest
+    /// `support_record_max`. The audit feed then routes it to the organisation's sinks.
     pub(crate) async fn append_support_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
-        let days = self.limits.server.operator.support_record_retention_days;
+        let limits = &self.limits.server.operator;
         let cutoff = entry
             .timestamp
             .checked_sub(jiff::SignedDuration::from_hours(
-                i64::from(days).saturating_mul(24),
+                i64::from(limits.support_record_retention_days).saturating_mul(24),
             ))
             .map_err(|_| audit_error())?;
-        let keep = |e: &AuditEntry| !is_support_record(&e.kind) || e.timestamp >= cutoff;
+        let max = usize::try_from(limits.support_record_max).unwrap_or(usize::MAX);
+        let trim = |audit: &mut Vec<AuditEntry>| trim_support_records(audit, cutoff, max);
         let entries = [entry];
         let mut data = self.inner.write().await;
         if let Some(storage) = &self.storage {
-            let merged = storage.merge_audit_keeping(&entries, keep)?;
-            data.audit.retain(keep);
+            let merged = storage.merge_audit_trimmed(&entries, trim)?;
             add_entries(&mut data.audit, &merged);
         } else {
-            data.audit.retain(keep);
             add_entries(&mut data.audit, &entries);
         }
+        trim(&mut data.audit);
         self.bump_revision(CollectionKind::AuditEvents);
         self.observe_live_feed(&data);
         Ok(())

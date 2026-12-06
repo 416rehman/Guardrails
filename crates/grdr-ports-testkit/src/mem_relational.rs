@@ -7,9 +7,9 @@ use std::sync::{Mutex, MutexGuard};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::{
-    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord, OrgId,
-    PolicyRepo, ProfileKind, RelationalStorePort, SessionSummaryRepo, SingleCtx, TenantCtx,
-    TenantUserRecord, UserRepo,
+    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord,
+    OperatorKvRepo, OrgId, PolicyRepo, ProfileKind, RelationalStorePort, SessionSummaryRepo,
+    SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
 };
 
 #[derive(Debug, Default)]
@@ -20,6 +20,7 @@ struct MemRelInner {
     packs: BTreeMap<(String, String), PolicyPack>,
     users: BTreeMap<(String, String), TenantUserRecord>,
     kv: BTreeMap<(String, String, String), String>,
+    op_kv: BTreeMap<(String, String), String>,
 }
 
 #[derive(Debug, Default)]
@@ -319,6 +320,56 @@ impl KvSnapshotRepo for MemoryRelationalStore {
             namespace.into(),
             key.into(),
         ));
+        Ok(())
+    }
+}
+
+impl OperatorKvRepo for MemoryRelationalStore {
+    fn put_operator_kv(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.op_kv
+            .insert((namespace.into(), key.into()), value_json.into());
+        Ok(())
+    }
+
+    fn put_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        let slot = (namespace.to_owned(), key.to_owned());
+        if g.op_kv.get(&slot).map(String::as_str) != expected {
+            return Ok(false);
+        }
+        g.op_kv.insert(slot, value_json.into());
+        Ok(true)
+    }
+
+    fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
+        let g = lock_rel(&self.inner)?;
+        Ok(g.op_kv.get(&(namespace.into(), key.into())).cloned())
+    }
+
+    fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
+        let g = lock_rel(&self.inner)?;
+        Ok(g.op_kv
+            .iter()
+            .filter(|((ns, _), _)| ns == namespace)
+            .map(|((_, k), v)| (k.clone(), v.clone()))
+            .collect())
+    }
+
+    fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.op_kv.remove(&(namespace.into(), key.into()));
         Ok(())
     }
 }

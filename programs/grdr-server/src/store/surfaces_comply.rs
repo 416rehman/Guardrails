@@ -406,14 +406,14 @@ impl AppState {
             }
         }
         let guard = self.inner.read().await;
-        let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
+        let comp = guard.effective_compliance().ok_or_else(|| {
             CodedError::new(
                 CODE_INVALID_INPUT,
                 "Missing compliance state.",
                 "Initialize workspace.",
             )
         })?;
-        ops::build_server_ropa_doc(&guard, comp, tenant_id, controller, dpo, now)
+        ops::build_server_ropa_doc(&guard, &comp, tenant_id, controller, dpo, now)
     }
 
     #[allow(dead_code)]
@@ -431,14 +431,14 @@ impl AppState {
             }
         }
         let guard = self.inner.read().await;
-        let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
+        let comp = guard.effective_compliance().ok_or_else(|| {
             CodedError::new(
                 CODE_INVALID_INPUT,
                 "Missing compliance state.",
                 "Initialize workspace.",
             )
         })?;
-        ops::build_server_privacy_docs(&guard, comp, tenant_id, locale, now)
+        ops::build_server_privacy_docs(&guard, &comp, tenant_id, locale, now)
     }
 
     #[allow(dead_code)]

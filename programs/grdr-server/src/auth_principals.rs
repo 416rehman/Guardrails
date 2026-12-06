@@ -78,7 +78,8 @@ pub(crate) fn resolve_console_principal(
 }
 
 /// The shared `--operator-token` names no staff member, so it only bridges the time before the
-/// first operator account exists: once the bootstrap passkey is enrolled it is refused.
+/// first operator account exists: it is refused once the bootstrap passkey is enrolled or any
+/// operator has signed in to the Operator Plane, through OIDC, SAML or a passkey.
 pub(crate) fn shared_operator_token_retired(security: &ServerSecurityConfig, token: &str) -> bool {
     security
         .operator_token
@@ -103,7 +104,7 @@ pub(crate) fn resolve_operator_principal(
             principal_id: OPERATOR_ADMIN_ID.into(),
             tenant_id: crate::bff::OPERATOR_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:*".into(), "keys:read".into()],
+            scopes: vec!["operator:*".into()],
             confirmation: hdr_confirm,
         });
     }
@@ -113,7 +114,12 @@ pub(crate) fn resolve_operator_principal(
             principal_id: id.principal_id.clone(),
             tenant_id: id.tenant_id.clone(),
             plane: AuthPlane::Operator,
-            scopes: id.scopes.clone(),
+            scopes: id
+                .scopes
+                .iter()
+                .filter(|scope| scope.starts_with("operator:"))
+                .cloned()
+                .collect(),
             confirmation: parse_confirm_assertion(headers, id.assurance),
         })
 }
@@ -191,7 +197,12 @@ pub(crate) async fn with_step_up_proof(
         if_match,
         body_sha256: &body_sha256,
     };
-    if crate::step_up::proves_step_up(&auth_state.app.kv, &ctx, public_key, &parts.headers, scope) {
+    let step_up_kv = if ctx.plane == AuthPlane::Operator {
+        &auth_state.app.operator_kv
+    } else {
+        &auth_state.app.kv
+    };
+    if crate::step_up::proves_step_up(step_up_kv, &ctx, public_key, &parts.headers, scope) {
         ctx.confirmation = ConfirmAssertion::StepUpVerified;
     }
     Ok((

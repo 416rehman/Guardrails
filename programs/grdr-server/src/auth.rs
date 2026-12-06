@@ -178,12 +178,16 @@ impl AuthContext {
         if required.is_empty() {
             return true;
         }
+        if required.starts_with("operator:") && self.plane != AuthPlane::Operator {
+            return false;
+        }
         let service_prefix = required
             .split_once(':')
             .map(|(ns, _)| format!("{ns}:*"))
             .unwrap_or_default();
         self.scopes.iter().any(|s| {
-            s == "*" || s == required || (!service_prefix.is_empty() && s == &service_prefix)
+            let allow_star = s == "*" && !required.starts_with("operator:");
+            allow_star || s == required || (!service_prefix.is_empty() && s == &service_prefix)
         })
     }
 }
@@ -308,7 +312,9 @@ pub async fn require_console_auth(
                 ) {
                     return crate::bff::Error::Forbidden.into_response();
                 }
-                request.extensions_mut().insert(ctx);
+                let extensions = request.extensions_mut();
+                extensions.insert(ctx);
+                extensions.insert(crate::bff::ConsoleBrowser);
                 return crate::bff::private_response(next.run(request).await);
             }
             Ok(None) => {}
@@ -409,7 +415,7 @@ pub async fn require_dedicated_operator_auth(
         let req_id = extract_request_id(request.headers());
         return unauthorized_response(
             &req_id,
-            "The shared operator token stopped working when the first operator account was enrolled (design/21 section 17).",
+            "The shared operator token stops working once an operator account is enrolled or signs in (design/21 section 17).",
             "Sign in to the Operator Plane with your own account, or use your own token from the principals file.",
         );
     }

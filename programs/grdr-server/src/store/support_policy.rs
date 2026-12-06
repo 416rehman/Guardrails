@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Support access decisions in Cedar. The base policy
+//! Support access decisions in Cedar. The operator base policy
 //! (`contracts/cedar/operator_support_base_v1alpha1.cedar`) holds design/21 section 7
-//! invariants 5 and 6 and the section 17 forbids; every support RPC is checked against it, on the
-//! browser route and the bearer route alike, with the grant's own organisation as the resource.
+//! invariants 5 and 6 and the section 17 forbids; every operator support RPC is checked against
+//! it, on the browser route and the bearer route alike, with the grant's own organisation as the
+//! resource. The console base policy (`console_support_base_v1alpha1.cedar`) decides who in the
+//! organisation approves.
 
 use std::sync::LazyLock;
 
@@ -14,7 +16,10 @@ use cedar_policy::{
 };
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
-use grdr_schema::cedar::{CedarPlane, OPERATOR_SUPPORT_BASE_V1ALPHA1, validate_policy_source};
+use grdr_schema::cedar::{
+    CONSOLE_SUPPORT_BASE_V1ALPHA1, CedarPlane, OPERATOR_SUPPORT_BASE_V1ALPHA1,
+    validate_policy_source,
+};
 use jiff::Timestamp;
 use serde_json::json;
 
@@ -26,6 +31,9 @@ use super::support_access::{SupportGrantRecord, denied};
 
 static POLICY: LazyLock<Option<PolicySet>> = LazyLock::new(|| {
     validate_policy_source(CedarPlane::Operator, OPERATOR_SUPPORT_BASE_V1ALPHA1).ok()
+});
+static CONSOLE_POLICY: LazyLock<Option<PolicySet>> = LazyLock::new(|| {
+    validate_policy_source(CedarPlane::Console, CONSOLE_SUPPORT_BASE_V1ALPHA1).ok()
 });
 
 /// A support RPC, as a Cedar action.
@@ -49,7 +57,7 @@ pub(crate) enum SecondFactor {
     None,
 }
 
-/// Who is calling: a person in an Operator Plane browser session, or a configured token.
+/// Who is calling: a person in a browser session, or a configured token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallerKind {
     Person,
@@ -99,6 +107,13 @@ impl Caller {
         match self.kind {
             CallerKind::Person => "Grdr::Operator::OperatorUser",
             CallerKind::Service => "Grdr::Operator::OperatorServiceAccount",
+        }
+    }
+
+    fn console_principal_type(self) -> &'static str {
+        match self.kind {
+            CallerKind::Person => "Grdr::Console::User",
+            CallerKind::Service => "Grdr::Console::ServiceAccount",
         }
     }
 
@@ -160,6 +175,50 @@ pub(crate) fn authorize(
     }
 }
 
+/// The organisation roles a console account holds. Until role bindings (D-55) land, the owner
+/// is the account that holds every console permission.
+fn console_roles(auth: &AuthContext) -> Vec<&'static str> {
+    if auth.scopes.iter().any(|scope| scope == "*") {
+        vec!["owner"]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Decides whether the caller may approve support access to, or allow operator break-glass for,
+/// their own organisation.
+pub(crate) fn authorize_owner_approval(auth: &AuthContext, caller: Caller) -> Result<(), ApiError> {
+    let policy = CONSOLE_POLICY.as_ref().ok_or_else(unavailable)?;
+    let context = Context::from_json_value(
+        json!({
+            "roles": console_roles(auth),
+            "token_scopes": auth.scopes,
+            "person_proof_age_s": caller.factor().1,
+            "lineage": [],
+        }),
+        None,
+    )
+    .map_err(|_| unavailable())?;
+    let request = Request::new(
+        uid(caller.console_principal_type(), &auth.principal_id)?,
+        uid("Grdr::Console::Action", "support.approve")?,
+        uid("Grdr::Console::Organisation", &auth.tenant_id)?,
+        context,
+        None,
+    )
+    .map_err(|_| unavailable())?;
+    match Authorizer::new()
+        .is_authorized(&request, policy, &Entities::empty())
+        .decision()
+    {
+        Decision::Allow => Ok(()),
+        Decision::Deny => Err(denied(
+            "Only an organisation owner, signed in to the Console and confirmed with a passkey in the last five minutes, approves operator support access.",
+            "Ask an owner to sign in to the Console, confirm with their passkey and approve it.",
+        )),
+    }
+}
+
 fn uid(ty: &str, id: &str) -> Result<EntityUid, ApiError> {
     let ty = ty.parse::<EntityTypeName>().map_err(|_| unavailable())?;
     Ok(EntityUid::from_type_name_and_id(ty, EntityId::new(id)))
@@ -169,7 +228,7 @@ fn unavailable() -> ApiError {
     ApiError::from_coded(CodedError::new(
         CODE_STORE_IO,
         "The support access policy could not be evaluated.",
-        "Restore contracts/cedar/operator_support_base_v1alpha1.cedar and restart the server.",
+        "Restore the support base policies in contracts/cedar and restart the server.",
     ))
 }
 
@@ -289,6 +348,34 @@ mod tests {
             ..PERSON
         };
         assert!(approve(&bob, unproved).is_err());
+    }
+
+    #[test]
+    fn only_an_owner_person_with_a_fresh_passkey_approves_for_the_organisation() {
+        let console = |id: &str, scopes: &[&str]| AuthContext {
+            principal_id: id.into(),
+            tenant_id: "org-default".into(),
+            plane: AuthPlane::Console,
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            confirmation: ConfirmAssertion::StepUpVerified,
+        };
+        let owner = console("acc_owner", &["*"]);
+        assert!(authorize_owner_approval(&owner, PERSON).is_ok());
+        assert!(
+            authorize_owner_approval(&console("acc_admin", &["support:approve"]), PERSON).is_err(),
+            "the approve scope alone is not the owner role"
+        );
+        let service = Caller {
+            kind: CallerKind::Service,
+            factor: SecondFactor::ApprovalKey,
+        };
+        assert!(
+            authorize_owner_approval(&owner, service).is_err(),
+            "a bearer token never approves, signed or not"
+        );
+        for factor in [SecondFactor::Passkey { age_s: 301 }, SecondFactor::None] {
+            assert!(authorize_owner_approval(&owner, Caller { factor, ..PERSON }).is_err());
+        }
     }
 
     #[test]

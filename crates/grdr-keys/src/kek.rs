@@ -10,11 +10,10 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use grdr_ports::{KeyError, OrgId, WrappedRootSecret};
+use grdr_ports::{KeyError, OrgId, RootBinding, WrappedRootSecret};
 
 use crate::cipher::{AesKey, bound_aad};
 
-const KEK_AAD_DOMAIN: &[u8] = b"grdr.keys.kek.v1";
 const SECRET_AAD_DOMAIN: &[u8] = b"grdr.keys.secret.v1";
 
 /// Which root holds an organisation's KEK (key modes 1 and 2).
@@ -60,12 +59,11 @@ pub fn data_key_purpose(class: &str, day: Date) -> Result<String, KeyError> {
     Ok(format!("data-key/{class}/{day}"))
 }
 
-pub(crate) fn kek_aad(org: &OrgId, version: u32) -> Vec<u8> {
-    bound_aad(&[
-        KEK_AAD_DOMAIN,
-        org.as_str().as_bytes(),
-        &version.to_be_bytes(),
-    ])
+pub(crate) fn kek_binding(org: &OrgId, version: u32) -> RootBinding<'_> {
+    RootBinding {
+        organisation: org.as_str(),
+        kek_version: version,
+    }
 }
 
 pub(crate) fn generate_kek() -> Result<AesKey, KeyError> {

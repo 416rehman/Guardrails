@@ -1,0 +1,71 @@
+# Project root ceremony request (docs/design/22 sections 6.1 and 6.2, 24 section 10).
+# A change to this file landing on main starts .github/workflows/root-ceremony.yml, which runs each
+# custodian key's rounds inside that key's GitHub Actions environment. Each key is kept as its own
+# secret of that environment; the workflow opens a pull request with the signed root and transcript.
+schema = "grdr.ceremony.v1alpha1"
+ceremony_id = "project-root-1"
+kind = "project"
+# Project root lifetime: 2 years, re-signed at each annual rotation (22 section 6.1).
+expires_days = 730
+# Where the combined root goes is dist.toml `trust.initial_root_path`; its transcript goes here.
+transcript_path = "deploy/release/tuf/1.root.transcript.json"
+# The only workflows that may run in a custodian environment (22 section 6.1).
+workflows = [".github/workflows/root-ceremony.yml"]
+# The environment whose ceremony app opens the pull request that commits the root.
+proposer_environment = "release-signer"
+
+# Root, targets and binaries are each 2 of 2: one key in the release-signer environment and one in
+# the rebuilder environment. Every other role has its own release-signer key. `secret` names the
+# environment secret that keeps the key; the ceremony refuses to overwrite one that exists, and a
+# dry run keeps its throwaway key under the same name with GRDR_TUF_DRYRUN_ in place of GRDR_TUF_.
+[[custodians]]
+role = "release-signer-root"
+environment = "release-signer"
+secret = "GRDR_TUF_ROOT_KEY"
+
+[[custodians]]
+role = "release-signer-targets"
+environment = "release-signer"
+secret = "GRDR_TUF_TARGETS_KEY"
+
+# Signs only binaries with verified SLSA provenance (24 section 10).
+[[custodians]]
+role = "release-signer-binaries"
+environment = "release-signer"
+secret = "GRDR_TUF_BINARIES_KEY"
+
+[[custodians]]
+role = "release-signer-content"
+environment = "release-signer"
+secret = "GRDR_TUF_CONTENT_KEY"
+
+[[custodians]]
+role = "release-signer-rollout"
+environment = "release-signer"
+secret = "GRDR_TUF_ROLLOUT_KEY"
+
+[[custodians]]
+role = "release-signer-snapshot"
+environment = "release-signer"
+secret = "GRDR_TUF_SNAPSHOT_KEY"
+
+[[custodians]]
+role = "release-signer-timestamp"
+environment = "release-signer"
+secret = "GRDR_TUF_TIMESTAMP_KEY"
+
+[[custodians]]
+role = "rebuilder-root"
+environment = "rebuilder"
+secret = "GRDR_TUF_ROOT_KEY"
+
+[[custodians]]
+role = "rebuilder-targets"
+environment = "rebuilder"
+secret = "GRDR_TUF_TARGETS_KEY"
+
+# Signs only binaries it reproduced bit for bit from the tagged source.
+[[custodians]]
+role = "rebuilder-binaries"
+environment = "rebuilder"
+secret = "GRDR_TUF_BINARIES_KEY"

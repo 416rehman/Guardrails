@@ -2,18 +2,16 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Break-glass through the Operator Plane browser route with a real passkey proof, and the end
-//! of the shared operator token once the first operator account is enrolled.
+//! of the shared operator token once any named operator account exists.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
-use grdr_crypto::sha256_hex;
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
+use super::browser_test_support::{BrowserPerson, browser, send};
 use super::tests::security_audit_e2e::SoftPasskey;
 use super::{Account, Bff, CSRF_HEADER, FETCH_SITE, OPERATOR_TENANT};
 use crate::auth::{
@@ -32,13 +30,18 @@ struct Operator {
     router: Router,
 }
 
-struct Person {
-    cookie: String,
-    csrf: String,
-    passkey: SoftPasskey,
+fn principal(id: &str, scopes: &[&str]) -> PrincipalIdentity {
+    PrincipalIdentity {
+        principal_id: id.into(),
+        tenant_id: OPERATOR_TENANT.into(),
+        plane: AuthPlane::Operator,
+        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        assurance: ConfirmAssertion::None,
+    }
 }
 
-fn operator(bootstrap: bool) -> (Operator, String) {
+/// An Operator Plane with the shared token, a browser realm and, when `named`, staff tokens.
+fn operator_with(bootstrap: bool, named: bool) -> (Operator, String) {
     let app = AppState::init(StorageBackend::Memory, false).unwrap();
     let mut bff = Bff::new(
         app.clone(),
@@ -53,16 +56,8 @@ fn operator(bootstrap: bool) -> (Operator, String) {
         .map(|t| t.to_string())
         .unwrap_or_default();
     let bff = Arc::new(bff);
-    let principal = |id: &str, scopes: &[&str]| PrincipalIdentity {
-        principal_id: id.into(),
-        tenant_id: OPERATOR_TENANT.into(),
-        plane: AuthPlane::Operator,
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
-        assurance: ConfirmAssertion::None,
-    };
-    let security = ServerSecurityConfig {
-        operator_token: Some(SHARED.into()),
-        principal_tokens: BTreeMap::from([
+    let principal_tokens = if named {
+        BTreeMap::from([
             (
                 "alice-token".into(),
                 principal("opr_alice", &["operator:support"]),
@@ -71,7 +66,13 @@ fn operator(bootstrap: bool) -> (Operator, String) {
                 "oncall-token".into(),
                 principal("opr_dave", &["operator:break_glass"]),
             ),
-        ]),
+        ])
+    } else {
+        BTreeMap::new()
+    };
+    let security = ServerSecurityConfig {
+        operator_token: Some(SHARED.into()),
+        principal_tokens,
         bff: Some(bff.clone()),
         ..Default::default()
     };
@@ -79,39 +80,8 @@ fn operator(bootstrap: bool) -> (Operator, String) {
     (Operator { app, bff, router }, token)
 }
 
-fn browser(method: Method, path: &str, cookie: &str) -> axum::http::request::Builder {
-    let mut builder = Request::builder()
-        .method(method.clone())
-        .uri(path)
-        .header(header::HOST, HOST)
-        .header(header::COOKIE, cookie)
-        .header(FETCH_SITE, "same-origin");
-    if method == Method::POST {
-        builder = builder
-            .header(header::ORIGIN, format!("https://{HOST}"))
-            .header(header::CONTENT_TYPE, "application/json");
-    }
-    builder
-}
-
-async fn send(
-    router: &Router,
-    request: axum::http::request::Builder,
-    body: String,
-) -> (StatusCode, Value, axum::http::HeaderMap) {
-    let response = router
-        .clone()
-        .oneshot(request.body(Body::from(body)).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        headers,
-    )
+fn operator(bootstrap: bool) -> (Operator, String) {
+    operator_with(bootstrap, true)
 }
 
 async fn bearer(op: &Operator, method: &str, token: &str, body: Value) -> (StatusCode, Value) {
@@ -126,54 +96,17 @@ async fn bearer(op: &Operator, method: &str, token: &str, body: Value) -> (Statu
     (status, body)
 }
 
-async fn sign_in(op: &Operator, id: &str, scopes: &[&str]) -> Person {
+async fn sign_in(op: &Operator, id: &str, scopes: &[&str]) -> BrowserPerson {
     let account = Account {
         id: id.into(),
         tenant: OPERATOR_TENANT.into(),
         scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
     };
-    let set_cookie = op.bff.issue(account).unwrap();
-    let cookie = set_cookie
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let (status, session, _) = send(
-        &op.router,
-        browser(Method::GET, "/bff/session", &cookie),
-        String::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{session}");
-    let csrf = session["csrf_token"].as_str().unwrap().to_owned();
-    let passkey = SoftPasskey::generate();
-    let (status, start, _) = send(
-        &op.router,
-        browser(Method::POST, "/auth/webauthn/register/start", &cookie).header(CSRF_HEADER, &csrf),
-        json!({"label": "laptop"}).to_string(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{start}");
-    let challenge = start["options"]["publicKey"]["challenge"].as_str().unwrap();
-    let credential = passkey.registration_json(challenge, HOST, &format!("https://{HOST}"));
-    let (status, _, _) = send(
-        &op.router,
-        browser(Method::POST, "/auth/webauthn/register/finish", &cookie).header(CSRF_HEADER, &csrf),
-        json!({"id": start["id"], "credential": credential}).to_string(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    Person {
-        cookie,
-        csrf,
-        passkey,
-    }
+    BrowserPerson::sign_in(&op.router, &op.bff, HOST, account).await
 }
 
 /// Enrols the first operator passkey with the bootstrap token and returns that signed-in person.
-async fn enrol_bootstrap(op: &Operator, token: &str) -> Person {
+async fn enrol_bootstrap(op: &Operator, token: &str) -> BrowserPerson {
     let start = Request::builder()
         .method(Method::POST)
         .uri("/auth/operator/bootstrap/start")
@@ -201,7 +134,7 @@ async fn enrol_bootstrap(op: &Operator, token: &str) -> Person {
     );
     let (status, _, headers) = send(
         &op.router,
-        browser(Method::POST, "/auth/operator/bootstrap/finish", &flow),
+        browser(HOST, Method::POST, "/auth/operator/bootstrap/finish", &flow),
         json!({"id": challenge["id"], "credential": credential}).to_string(),
     )
     .await;
@@ -215,72 +148,30 @@ async fn enrol_bootstrap(op: &Operator, token: &str) -> Person {
         .to_owned();
     let (status, session, _) = send(
         &op.router,
-        browser(Method::GET, "/bff/session", &cookie),
+        browser(HOST, Method::GET, "/bff/session", &cookie),
         String::new(),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{session}");
     let csrf = session["csrf_token"].as_str().unwrap().to_owned();
-    Person {
+    BrowserPerson {
         cookie,
         csrf,
-        passkey,
+        passkey: std::sync::Mutex::new(passkey),
+        host: HOST.to_owned(),
     }
-}
-
-/// Proves the passkey for exactly this request and returns the one-use proof.
-async fn prove(op: &Operator, person: &mut Person, path: &str, body: &str) -> String {
-    let action = json!({
-        "method": "POST",
-        "path": path,
-        "if_match": "",
-        "content_type": "application/json",
-        "body_sha256": sha256_hex(body.as_bytes()),
-    });
-    let (status, start, _) = send(
-        &op.router,
-        browser(Method::POST, "/auth/webauthn/step-up/start", &person.cookie)
-            .header(CSRF_HEADER, &person.csrf),
-        action.to_string(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{start}");
-    let challenge = start["options"]["publicKey"]["challenge"].as_str().unwrap();
-    let assertion = person
-        .passkey
-        .assertion_json(challenge, HOST, &format!("https://{HOST}"));
-    let (status, finish, _) = send(
-        &op.router,
-        browser(
-            Method::POST,
-            "/auth/webauthn/step-up/finish",
-            &person.cookie,
-        )
-        .header(CSRF_HEADER, &person.csrf),
-        json!({"id": start["id"], "credential": assertion}).to_string(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{finish}");
-    finish["proof"].as_str().unwrap().to_owned()
 }
 
 async fn approve(
     op: &Operator,
-    person: &mut Person,
+    person: &BrowserPerson,
     grant: &str,
     with_proof: bool,
 ) -> (StatusCode, Value) {
     let path = format!("{SERVICE}ApproveBreakGlass");
-    let body = json!({"grantId": grant}).to_string();
-    let mut request = browser(Method::POST, &path, &person.cookie)
-        .header(CSRF_HEADER, &person.csrf)
-        .header("x-grdr-confirm", "confirmed");
-    if with_proof {
-        let proof = prove(op, person, &path, &body).await;
-        request = request.header("x-grdr-passkey-proof", proof);
-    }
-    let (status, body, _) = send(&op.router, request, body).await;
-    (status, body)
+    person
+        .post(&op.router, &path, &json!({"grantId": grant}), with_proof)
+        .await
 }
 
 async fn break_glass_request(op: &Operator) -> String {
@@ -298,11 +189,11 @@ async fn break_glass_request(op: &Operator) -> String {
 #[tokio::test]
 async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
     let (op, token) = operator(true);
-    let mut boot = enrol_bootstrap(&op, &token).await;
+    let boot = enrol_bootstrap(&op, &token).await;
     let grant = break_glass_request(&op).await;
-    let mut bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
+    let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
 
-    let (status, _) = approve(&op, &mut bob, &grant, false).await;
+    let (status, _) = approve(&op, &bob, &grant, false).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "no passkey proof");
     let (status, _) = bearer(
         &op,
@@ -313,14 +204,14 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    let (status, _) = approve(&op, &mut boot, &grant, true).await;
+    let (status, _) = approve(&op, &boot, &grant, true).await;
     assert_eq!(
         status,
         StatusCode::FORBIDDEN,
         "the bootstrap account never approves"
     );
 
-    let (status, opened) = approve(&op, &mut bob, &grant, true).await;
+    let (status, opened) = approve(&op, &bob, &grant, true).await;
     assert_eq!(status, StatusCode::OK, "{opened}");
     assert_eq!(opened["grant"]["state"], "active");
     assert_eq!(opened["grant"]["approvedBy"], "opr_bob");
@@ -341,6 +232,10 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
         .unwrap();
     assert_eq!(opened.actor, "opr_bob");
     assert!(opened.summary.contains("opr_alice"));
+    assert!(
+        !opened.summary.contains("INC-7"),
+        "the organisation's copy carries no ticket text"
+    );
     let findings = op.app.inner.read().await.findings.clone();
     assert!(
         findings
@@ -372,9 +267,43 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
 }
 
 #[tokio::test]
+async fn break_glass_does_not_open_when_its_notice_cannot_be_stored() {
+    let (op, _) = operator(false);
+    let grant = break_glass_request(&op).await;
+    let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
+    op.app
+        .fail_persist
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, _) = approve(&op, &bob, &grant, true).await;
+    op.app
+        .fail_persist
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(!status.is_success(), "{status}");
+    let (status, _) = bearer(
+        &op,
+        "GetOrganisationOverview",
+        "alice-token",
+        json!({"grantId": grant}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the grant stayed closed");
+    let log = op.app.audit_snapshot(&*op.app.inner.read().await).unwrap();
+    assert!(!log.iter().any(|e| e.kind == "support.break_glass.opened"));
+    let findings = op.app.inner.read().await.findings.clone();
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.target == grant && f.title.contains("opened"))
+    );
+
+    let (status, opened) = approve(&op, &bob, &grant, true).await;
+    assert_eq!(status, StatusCode::OK, "a retry opens it: {opened}");
+}
+
+#[tokio::test]
 async fn the_requester_cannot_approve_their_own_break_glass_in_the_browser() {
     let (op, _) = operator(false);
-    let mut alice = sign_in(
+    let alice = sign_in(
         &op,
         "opr_alice",
         &["operator:break_glass", "operator:support"],
@@ -383,7 +312,7 @@ async fn the_requester_cannot_approve_their_own_break_glass_in_the_browser() {
     let path = format!("{SERVICE}RequestSupportAccess");
     let (status, body, _) = send(
         &op.router,
-        browser(Method::POST, &path, &alice.cookie)
+        browser(HOST, Method::POST, &path, &alice.cookie)
             .header(CSRF_HEADER, &alice.csrf)
             .header("x-grdr-confirm", "confirmed"),
         json!({"orgId": DEFAULT_TENANT, "kind": "break_glass", "ticketRef": "INC-8", "reason": "Owner locked out"}).to_string(),
@@ -391,13 +320,13 @@ async fn the_requester_cannot_approve_their_own_break_glass_in_the_browser() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let grant = body["grant"]["grantId"].as_str().unwrap().to_owned();
-    let (status, _) = approve(&op, &mut alice, &grant, true).await;
+    let (status, _) = approve(&op, &alice, &grant, true).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
 async fn the_shared_operator_token_stops_working_once_the_first_account_is_enrolled() {
-    let (op, token) = operator(true);
+    let (op, token) = operator_with(true, false);
     assert_eq!(
         bearer(&op, "GetOperatorState", SHARED, json!({})).await.0,
         StatusCode::OK
@@ -406,10 +335,21 @@ async fn the_shared_operator_token_stops_working_once_the_first_account_is_enrol
 
     let (status, body) = bearer(&op, "GetOperatorState", SHARED, json!({})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+#[tokio::test]
+async fn the_shared_operator_token_stops_working_once_an_operator_signs_in_without_bootstrap() {
+    let (op, _) = operator_with(false, false);
     assert_eq!(
-        bearer(&op, "ListSupportGrants", "alice-token", json!({}))
-            .await
-            .0,
+        bearer(&op, "GetOperatorState", SHARED, json!({})).await.0,
         StatusCode::OK
     );
+    let account = Account {
+        id: "opr_erin".into(),
+        tenant: OPERATOR_TENANT.into(),
+        scopes: vec!["operator:read".into()],
+    };
+    op.bff.issue(account).unwrap();
+    let (status, body) = bearer(&op, "GetOperatorState", SHARED, json!({})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }

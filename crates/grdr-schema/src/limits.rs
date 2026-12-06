@@ -265,6 +265,8 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             bridge_accept_poll_ms: req_u32(sections, sb, "bridge_accept_poll_ms")?,
             bridge_connections_max: req_u32(sections, sb, "bridge_connections_max")?,
         },
+        local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
+        hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
     })
 }
@@ -405,6 +407,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             schema_health_interval_ms: req_u64(sections, r, "schema_health_interval_ms")?,
             migration_copy_chunk_bytes: req_usize(sections, r, "migration_copy_chunk_bytes")?,
             migration_bus_batch: req_usize(sections, r, "migration_bus_batch")?,
+            writer_lease_ttl_ms: req_u64(sections, r, "writer_lease_ttl_ms")?,
+            writer_lease_renew_ms: req_u64(sections, r, "writer_lease_renew_ms")?,
         },
         tenancy: ServerTenancyLimits {
             confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,
@@ -460,6 +464,10 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
             boot_file_max_bytes: req_u64(sections, o, "boot_file_max_bytes")?,
+            max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
+            max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
+            max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
             support_grant_default_hours: req_u32(sections, o, "support_grant_default_hours")?,
             support_grant_max_hours: req_u32(sections, o, "support_grant_max_hours")?,
             break_glass_hours: req_u32(sections, o, "break_glass_hours")?,
@@ -467,9 +475,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             support_grant_records: req_u32(sections, o, "support_grant_records")?,
             support_pending_hours: req_u32(sections, o, "support_pending_hours")?,
             support_pending_per_requester: req_u32(sections, o, "support_pending_per_requester")?,
-            operator_audit_retention_days: req_u32(sections, o, "operator_audit_retention_days")?,
             support_record_retention_days: req_u32(sections, o, "support_record_retention_days")?,
-            operator_audit_prune_batch: req_u32(sections, o, "operator_audit_prune_batch")?,
+            support_record_max: req_u32(sections, o, "support_record_max")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
@@ -581,6 +588,15 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "server.operator.boot_file_max_bytes"
+            ));
+        }
+        let mut rev_cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 2, 4_097] {
+            rev_cfg.server.operator.max_config_revisions = bad;
+            assert!(matches!(
+                validate_limits(&rev_cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.max_config_revisions"
             ));
         }
     }

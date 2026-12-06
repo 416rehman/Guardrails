@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, getApiToken, type SupportAccess, type SupportGrant, type SupportGrantState } from "@grdr/api";
+import { api, type SupportAccess, type SupportGrant, type SupportGrantState } from "@grdr/api";
 import { formatTimestamp } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
@@ -47,10 +47,6 @@ const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral
 
 function kindLabel(grant: SupportGrant): string {
   return grant.kind === "break_glass" ? "Emergency access" : "Support access";
-}
-
-function usesPasskey(): boolean {
-  return !getApiToken();
 }
 
 export function useSupportAccess() {
@@ -152,7 +148,7 @@ export function SupportAccessSection() {
 
   const act = useMutation({
     mutationFn: ({ grant, action }: { grant: SupportGrant; action: Action }) => {
-      if (action === "approve") return api.approveSupportAccess(grant.grant_id, usesPasskey());
+      if (action === "approve") return api.approveSupportAccess(grant.grant_id);
       if (action === "deny") return api.denySupportAccess(grant.grant_id);
       return api.revokeSupportAccess(grant.grant_id);
     },
@@ -162,7 +158,7 @@ export function SupportAccessSection() {
   });
 
   const breakGlass = useMutation({
-    mutationFn: (allowed: boolean) => api.updateSupportAccessSettings(allowed, usesPasskey()),
+    mutationFn: (allowed: boolean) => api.updateSupportAccessSettings(allowed),
     onMutate: () => setError(undefined),
     onError: (err) => setError(err instanceof Error ? err.message : "The change was not saved."),
     onSettled: refresh,

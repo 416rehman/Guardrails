@@ -21,6 +21,9 @@ pub const OPERATOR_V1ALPHA1: &str =
 /// The operator support access base policy (design/21 section 7 invariants 5 and 6).
 pub const OPERATOR_SUPPORT_BASE_V1ALPHA1: &str =
     include_str!("../../../contracts/cedar/operator_support_base_v1alpha1.cedar");
+/// The organisation's support access base policy: only the owner approves (design/21 section 8).
+pub const CONSOLE_SUPPORT_BASE_V1ALPHA1: &str =
+    include_str!("../../../contracts/cedar/console_support_base_v1alpha1.cedar");
 
 pub const CANONICAL_ACTIONS: &[&str] = &[
     "exec",
@@ -160,6 +163,12 @@ mod tests {
     fn the_operator_support_base_policy_validates_against_its_schema() {
         validate_policy_source(CedarPlane::Operator, OPERATOR_SUPPORT_BASE_V1ALPHA1)
             .expect("operator support base policy must validate");
+    }
+
+    #[test]
+    fn the_console_support_base_policy_validates_against_its_schema() {
+        validate_policy_source(CedarPlane::Console, CONSOLE_SUPPORT_BASE_V1ALPHA1)
+            .expect("console support base policy must validate");
     }
 
     #[test]

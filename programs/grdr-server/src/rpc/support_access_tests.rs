@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::Arc;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use grdr_ports::operator_namespaces::OPERATOR_AUDIT;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -11,20 +14,26 @@ use tower::ServiceExt as _;
 use crate::auth::{
     AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, ServerSecurityConfig,
 };
+use crate::bff::browser_test_support::BrowserPerson;
+use crate::bff::{Account, Bff};
 use crate::principals::is_valid_plane_scope;
 use crate::routes;
 use crate::store::support_access::{Approval, GrantKind, GrantLifecycle, SupportGrantRecord};
 use crate::store::support_access_store::{find_grant, insert_grant, replace_grant};
 use crate::store::{AppState, StorageBackend};
 
-const OPERATOR: &str = "/grdr.operator.v1alpha1.OperatorService/";
-const CONSOLE: &str = "/grdr.api.tenancy.v1alpha1.SupportAccessService/";
+pub(super) const OPERATOR: &str = "/grdr.operator.v1alpha1.OperatorService/";
+pub(super) const CONSOLE: &str = "/grdr.api.tenancy.v1alpha1.SupportAccessService/";
 const SHARED_OPERATOR_TOKEN: &str = "shared-operator-token";
+const CONSOLE_HOST: &str = "console.example.test";
 
-struct Planes {
-    state: AppState,
-    console: Router,
-    operator: Router,
+pub(super) struct Planes {
+    pub(super) state: AppState,
+    pub(super) console: Router,
+    pub(super) operator: Router,
+    console_bff: Arc<Bff>,
+    /// The organisation owner, signed in to the Console with a passkey.
+    pub(super) owner: BrowserPerson,
 }
 
 fn principal(
@@ -43,8 +52,12 @@ fn principal(
     }
 }
 
-fn planes() -> Planes {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+pub(super) async fn planes() -> Planes {
+    planes_on(StorageBackend::Memory).await
+}
+
+pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
+    let state = AppState::init(backend, false).unwrap();
     let realm = crate::bff::OPERATOR_TENANT;
     let mut security = ServerSecurityConfig {
         api_token: Some("console-admin-token".into()),
@@ -129,14 +142,56 @@ fn planes() -> Planes {
     ] {
         security.principal_tokens.insert(token.into(), identity);
     }
+    let operator =
+        routes::build_operator_router_with_security(state.clone(), None, security.clone());
+    let console_bff = Arc::new(
+        Bff::new(
+            state.clone(),
+            AuthPlane::Console,
+            format!("https://{CONSOLE_HOST}").parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    security.bff = Some(console_bff.clone());
+    let console = routes::build_console_router_with_security(state.clone(), None, security);
+    let owner = console_person(&console, &console_bff, "acc_owner", &["*"]).await;
     Planes {
-        console: routes::build_console_router_with_security(state.clone(), None, security.clone()),
-        operator: routes::build_operator_router_with_security(state.clone(), None, security),
+        console,
+        operator,
+        console_bff,
+        owner,
         state,
     }
 }
 
-async fn call(app: &Router, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+async fn console_person(router: &Router, bff: &Bff, id: &str, scopes: &[&str]) -> BrowserPerson {
+    let account = Account {
+        id: id.into(),
+        tenant: DEFAULT_TENANT.into(),
+        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    BrowserPerson::sign_in(router, bff, CONSOLE_HOST, account).await
+}
+
+/// An owner decision from the owner's Console session, confirmed with a fresh passkey.
+pub(super) async fn owner_decides(planes: &Planes, verb: &str, grant: &str) -> (StatusCode, Value) {
+    planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}{verb}SupportAccess"),
+            &json!({"grantId": grant}),
+            true,
+        )
+        .await
+}
+
+pub(super) async fn call(
+    app: &Router,
+    path: &str,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     let response = app
         .clone()
         .oneshot(
@@ -159,7 +214,12 @@ async fn call(app: &Router, path: &str, token: &str, body: Value) -> (StatusCode
     )
 }
 
-async fn request(planes: &Planes, token: &str, kind: &str, hours: u32) -> (StatusCode, Value) {
+pub(super) async fn request(
+    planes: &Planes,
+    token: &str,
+    kind: &str,
+    hours: u32,
+) -> (StatusCode, Value) {
     call(
         &planes.operator,
         &format!("{OPERATOR}RequestSupportAccess"),
@@ -169,14 +229,14 @@ async fn request(planes: &Planes, token: &str, kind: &str, hours: u32) -> (Statu
     .await
 }
 
-async fn grant_id(planes: &Planes, token: &str, kind: &str) -> String {
+pub(super) async fn grant_id(planes: &Planes, token: &str, kind: &str) -> String {
     let (status, body) = request(planes, token, kind, 0).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["grant"]["state"], "pending");
     body["grant"]["grantId"].as_str().unwrap().to_owned()
 }
 
-async fn read_overview(planes: &Planes, token: &str, grant: &str) -> StatusCode {
+pub(super) async fn read_overview(planes: &Planes, token: &str, grant: &str) -> StatusCode {
     call(
         &planes.operator,
         &format!("{OPERATOR}GetOrganisationOverview"),
@@ -187,7 +247,7 @@ async fn read_overview(planes: &Planes, token: &str, grant: &str) -> StatusCode 
     .0
 }
 
-async fn read_audit(planes: &Planes, token: &str, grant: &str) -> StatusCode {
+pub(super) async fn read_audit(planes: &Planes, token: &str, grant: &str) -> StatusCode {
     call(
         &planes.operator,
         &format!("{OPERATOR}ListOrganisationAuditEvents"),
@@ -208,7 +268,7 @@ async fn owner(planes: &Planes, verb: &str, token: &str, grant: &str) -> (Status
     .await
 }
 
-async fn organisation_log(planes: &Planes) -> Vec<Value> {
+pub(super) async fn organisation_log(planes: &Planes) -> Vec<Value> {
     let (status, body) = call(
         &planes.console,
         "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
@@ -220,7 +280,7 @@ async fn organisation_log(planes: &Planes) -> Vec<Value> {
     body["entries"].as_array().cloned().unwrap_or_default()
 }
 
-async fn operator_log(planes: &Planes, token: &str) -> (StatusCode, Value) {
+pub(super) async fn operator_log(planes: &Planes, token: &str) -> (StatusCode, Value) {
     call(
         &planes.operator,
         &format!("{OPERATOR}ListSupportGrants"),
@@ -230,9 +290,9 @@ async fn operator_log(planes: &Planes, token: &str) -> (StatusCode, Value) {
     .await
 }
 
-async fn approved(planes: &Planes) -> String {
+pub(super) async fn approved(planes: &Planes) -> String {
     let grant = grant_id(planes, "alice-token", "support").await;
-    let (status, body) = owner(planes, "Approve", "owner-token", &grant).await;
+    let (status, body) = owner_decides(planes, "Approve", &grant).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     grant
 }
@@ -249,12 +309,14 @@ fn age(state: &AppState, grant: &str) {
         GrantLifecycle::Pending { until } => *until = past,
         other => panic!("cannot age {other:?}"),
     }
-    replace_grant(&state.operator_kv, &stored, &next).unwrap();
+    replace_grant(&state.operator_kv, &stored, &next)
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
 async fn organisation_methods_are_not_served_on_the_operator_listener_even_with_a_grant() {
-    let planes = planes();
+    let planes = planes().await;
     approved(&planes).await;
     for path in [
         "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
@@ -272,7 +334,7 @@ async fn organisation_methods_are_not_served_on_the_operator_listener_even_with_
 
 #[tokio::test]
 async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked() {
-    let planes = planes();
+    let planes = planes().await;
     let grant = grant_id(&planes, "alice-token", "support").await;
     assert_eq!(
         read_overview(&planes, "alice-token", &grant).await,
@@ -293,7 +355,39 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
     );
     let (status, _) = owner(&planes, "Approve", "agent-token", &grant).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "agent sessions never decide");
-    let (status, body) = owner(&planes, "Approve", "owner-token", &grant).await;
+    let (status, _) = owner(&planes, "Approve", "owner-token", &grant).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a bearer token never approves, even with an approval-key signature"
+    );
+    let admin = console_person(
+        &planes.console,
+        &planes.console_bff,
+        "acc_approver",
+        &["support:approve", "support:read"],
+    )
+    .await;
+    let (status, _) = admin
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}ApproveSupportAccess"),
+            &json!({"grantId": grant}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only the owner approves");
+    let (status, _) = planes
+        .owner
+        .post(
+            &planes.console,
+            &format!("{CONSOLE}ApproveSupportAccess"),
+            &json!({"grantId": grant}),
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the owner proves a passkey");
+    let (status, body) = owner_decides(&planes, "Approve", &grant).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["grant"]["state"], "active");
     assert_eq!(body["grant"]["approvedBy"], "acc_owner");
@@ -403,12 +497,19 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
             .iter()
             .all(|e| e["actor"] != crate::auth::OPERATOR_ADMIN_ID)
     );
-    assert_eq!(planes.state.verify_operator_audit().unwrap(), 5);
+    let chain: Vec<_> = planes
+        .state
+        .operator_audit_entries()
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.kind.starts_with("support."))
+        .collect();
+    assert_eq!(chain.len(), 5, "one chain holds every support record");
 }
 
 #[tokio::test]
 async fn reads_and_other_records_cannot_push_the_approval_out_of_either_log() {
-    let planes = planes();
+    let planes = planes().await;
     let grant = approved(&planes).await;
     for _ in 0..600 {
         assert_eq!(
@@ -452,7 +553,7 @@ async fn reads_and_other_records_cannot_push_the_approval_out_of_either_log() {
 
 #[tokio::test]
 async fn an_expired_grant_gives_no_access() {
-    let planes = planes();
+    let planes = planes().await;
     let grant = approved(&planes).await;
     age(&planes.state, &grant);
     assert_eq!(
@@ -478,7 +579,7 @@ async fn an_expired_grant_gives_no_access() {
 
 #[tokio::test]
 async fn open_requests_lapse_and_are_capped_per_operator() {
-    let planes = planes();
+    let planes = planes().await;
     let first = grant_id(&planes, "alice-token", "support").await;
     for _ in 1..5 {
         grant_id(&planes, "alice-token", "support").await;
@@ -490,7 +591,7 @@ async fn open_requests_lapse_and_are_capped_per_operator() {
         "a sixth open request"
     );
     age(&planes.state, &first);
-    let (status, _) = owner(&planes, "Approve", "owner-token", &first).await;
+    let (status, _) = owner_decides(&planes, "Approve", &first).await;
     assert_eq!(
         status,
         StatusCode::PRECONDITION_FAILED,
@@ -515,10 +616,10 @@ async fn open_requests_lapse_and_are_capped_per_operator() {
 
 #[tokio::test]
 async fn break_glass_is_never_opened_with_a_bearer_token() {
-    let planes = planes();
+    let planes = planes().await;
     let grant = grant_id(&planes, "alice-token", "break_glass").await;
     let approve = format!("{OPERATOR}ApproveBreakGlass");
-    let (status, _) = owner(&planes, "Approve", "owner-token", &grant).await;
+    let (status, _) = owner_decides(&planes, "Approve", &grant).await;
     assert_eq!(
         status,
         StatusCode::PRECONDITION_FAILED,
@@ -557,7 +658,7 @@ async fn break_glass_is_never_opened_with_a_bearer_token() {
 
 #[tokio::test]
 async fn turning_break_glass_off_ends_open_requests_and_blocks_new_ones() {
-    let planes = planes();
+    let planes = planes().await;
     let grant = grant_id(&planes, "alice-token", "break_glass").await;
     let settings = format!("{CONSOLE}UpdateSupportAccessSettings");
     let (status, _) = call(
@@ -596,7 +697,7 @@ async fn turning_break_glass_off_ends_open_requests_and_blocks_new_ones() {
 
 #[tokio::test]
 async fn requests_are_attributed_to_a_named_operator_and_bounded() {
-    let planes = planes();
+    let planes = planes().await;
     let (status, _) = request(&planes, SHARED_OPERATOR_TOKEN, "support", 0).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = operator_log(&planes, SHARED_OPERATOR_TOKEN).await;
@@ -642,7 +743,7 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ended["grant"]["state"], "withdrawn");
     assert_eq!(
-        owner(&planes, "Approve", "owner-token", &grant).await.0,
+        owner_decides(&planes, "Approve", &grant).await.0,
         StatusCode::PRECONDITION_FAILED
     );
 
@@ -662,13 +763,13 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
 
 #[tokio::test]
 async fn a_change_whose_record_cannot_be_written_does_not_happen() {
-    let planes = planes();
+    let planes = planes().await;
     let grant = grant_id(&planes, "alice-token", "support").await;
     planes
         .state
         .operator_kv
-        .fail_writes_in(Some("operator_audit"));
-    let (status, _) = owner(&planes, "Approve", "owner-token", &grant).await;
+        .fail_writes_in(Some(OPERATOR_AUDIT));
+    let (status, _) = owner_decides(&planes, "Approve", &grant).await;
     assert!(!status.is_success(), "{status}");
     planes.state.operator_kv.fail_writes_in(None);
     let stored = find_grant(&planes.state.operator_kv, &grant).unwrap();
@@ -690,7 +791,7 @@ async fn a_change_whose_record_cannot_be_written_does_not_happen() {
 
 #[tokio::test]
 async fn a_grant_for_another_organisation_reaches_nothing_here() {
-    let planes = planes();
+    let planes = planes().await;
     let now = Timestamp::now();
     let foreign = SupportGrantRecord {
         id: "sgr_foreign".into(),

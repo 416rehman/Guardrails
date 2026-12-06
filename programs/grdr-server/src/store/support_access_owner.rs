@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! The organisation's side of support access (design/21 sections 8 and 12): its people see
-//! every grant, approve, decline or revoke it, and decide whether break-glass is allowed. Only
-//! people decide; agent sessions are refused.
+//! every grant, decline or revoke it; the owner approves it and decides whether break-glass is
+//! allowed (`console_support_base_v1alpha1.cedar`). Only people decide; agent sessions are
+//! refused.
 
 use grdr_proto::api::support_access::{ListSupportAccessResponse, SupportGrant};
 use jiff::Timestamp;
@@ -20,22 +21,13 @@ use super::support_access_ops::{Change, LIVE_SCOPE, LIVE_TOPIC};
 use super::support_access_store::{
     SupportSettings, all_grants, find_grant, organisation_grants, put_settings, settings,
 };
+use super::support_policy::{Caller, authorize_owner_approval};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerDecision {
     Approve,
     Deny,
     Revoke,
-}
-
-fn require_step_up(auth: &AuthContext, action: &str) -> Result<(), ApiError> {
-    if auth.confirmation.is_step_up() {
-        return Ok(());
-    }
-    Err(denied(
-        format!("{action} needs a fresh step-up."),
-        "Confirm with your passkey in the browser, or sign the request with your approval key.",
-    ))
 }
 
 /// Organisation changes are made by people: agent sessions never decide on operator access
@@ -88,12 +80,13 @@ impl AppState {
     pub(crate) async fn decide_support_access(
         &self,
         auth: &AuthContext,
+        caller: Caller,
         grant_id: &str,
         decision: OwnerDecision,
     ) -> Result<SupportGrant, ApiError> {
         require_person(auth)?;
         if decision == OwnerDecision::Approve {
-            require_step_up(auth, "Approving support access")?;
+            authorize_owner_approval(auth, caller)?;
         }
         let now = Timestamp::now();
         let stored = find_grant(&self.operator_kv, grant_id)?;
@@ -139,6 +132,7 @@ impl AppState {
                 next,
                 kind,
                 actor: &auth.principal_id,
+                notice: None,
             })
             .await?;
         Ok(next.to_proto(now))
@@ -148,11 +142,12 @@ impl AppState {
     pub(crate) async fn update_support_access_settings(
         &self,
         auth: &AuthContext,
+        caller: Caller,
         break_glass_allowed: bool,
     ) -> Result<bool, ApiError> {
         require_person(auth)?;
         if break_glass_allowed {
-            require_step_up(auth, "Allowing operator break-glass")?;
+            authorize_owner_approval(auth, caller)?;
         }
         let now = Timestamp::now();
         let org = auth.tenant_id.clone();
@@ -218,6 +213,7 @@ impl AppState {
                     next,
                     kind: format!("support.break_glass.{verb}"),
                     actor: &auth.principal_id,
+                    notice: None,
                 })
                 .await?;
             }

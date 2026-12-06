@@ -55,3 +55,4 @@ ApproveSupportAccess
 DenySupportAccess
 RevokeSupportAccess
 UpdateSupportAccessSettings
+ApproveServerCertificateSwitch

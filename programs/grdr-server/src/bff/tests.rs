@@ -90,7 +90,7 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
         .issue(Account {
             id: "opr_floor".into(),
             tenant: OPERATOR_TENANT.into(),
-            scopes: vec!["operator:*".into(), "keys:read".into()],
+            scopes: vec!["operator:*".into()],
         })
         .unwrap();
     let console_routes = routes::build_console_router_with_security(
@@ -1391,7 +1391,7 @@ pub(super) mod security_audit_e2e {
             scopes: vec!["operator:read".into(), "operator:write".into()],
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
-        let challenge = issue_challenge(&app.kv, 60, &cli_auth).unwrap();
+        let challenge = issue_challenge(&app.operator_kv, 60, &cli_auth).unwrap();
         let mut principals = BTreeMap::new();
         principals.insert(
             "cli-op-token".into(),

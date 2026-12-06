@@ -14,7 +14,8 @@ use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID, SID_AND_ATTRIBUTES,
     TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenGroups, TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
+    TokenGroups, TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId,
+    TokenUser,
 };
 use windows_sys::Win32::System::Threading::OpenProcessToken;
 
@@ -161,19 +162,28 @@ pub(crate) fn read_token_impersonation_level(tok: HANDLE) -> Result<i32, PeerErr
     Ok(level)
 }
 
+pub(crate) fn read_token_is_app_container(tok: HANDLE) -> Result<bool, PeerError> {
+    Ok(read_token_u32(tok, TokenIsAppContainer, "TokenIsAppContainer")? != 0)
+}
+
+/// The Terminal Services session the token belongs to: the interactive login it runs in.
+pub(crate) fn read_token_session_id(tok: HANDLE) -> Result<u32, PeerError> {
+    read_token_u32(tok, TokenSessionId, "TokenSessionId")
+}
+
 #[allow(
     unsafe_code,
-    reason = "Queries TokenIsAppContainer onto stack u32 storage"
+    reason = "Queries a DWORD token class onto stack u32 storage"
 )]
-pub(crate) fn read_token_is_app_container(tok: HANDLE) -> Result<bool, PeerError> {
+fn read_token_u32(tok: HANDLE, class: i32, label: &str) -> Result<u32, PeerError> {
     let mut val: u32 = 0;
     let mut ret_len: u32 = 0;
     let sz = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(4);
-    // SAFETY: `val` is 4-byte aligned stack storage sized for `TokenIsAppContainer`.
+    // SAFETY: `val` is 4-byte aligned stack storage sized for a DWORD token class.
     let ok = unsafe {
         GetTokenInformation(
             tok,
-            TokenIsAppContainer,
+            class,
             (&raw mut val).cast::<c_void>(),
             sz,
             &mut ret_len,
@@ -181,11 +191,11 @@ pub(crate) fn read_token_is_app_container(tok: HANDLE) -> Result<bool, PeerError
     };
     if ok == 0 {
         return Err(PeerError::Unverifiable(format!(
-            "GetTokenInformation(TokenIsAppContainer) failed: {}",
+            "GetTokenInformation({label}) failed: {}",
             std::io::Error::last_os_error()
         )));
     }
-    Ok(val != 0)
+    Ok(val)
 }
 
 #[allow(

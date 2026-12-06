@@ -104,14 +104,9 @@ export const supportApi = {
     return recArr(res.grants).map(normGrant);
   },
 
-  approveSupportAccess: async (grantId: string, passkey: boolean): Promise<SupportGrant> => {
-    const path = CONNECT_PATHS.approveSupportAccess;
-    const body = { grantId };
-    const res = passkey
-      ? await connectPasskeyPost<RawRecord>(path, body)
-      : await connectConfirmedPost<RawRecord>(path, body, "step-up");
-    return grantOf(res);
-  },
+  /** Only an owner signed in to the Console approves, confirming with their passkey. */
+  approveSupportAccess: async (grantId: string): Promise<SupportGrant> =>
+    grantOf(await connectPasskeyPost<RawRecord>(CONNECT_PATHS.approveSupportAccess, { grantId })),
 
   denySupportAccess: async (grantId: string): Promise<SupportGrant> =>
     grantOf(await connectConfirmedPost<RawRecord>(CONNECT_PATHS.denySupportAccess, { grantId })),
@@ -119,13 +114,13 @@ export const supportApi = {
   revokeSupportAccess: async (grantId: string): Promise<SupportGrant> =>
     grantOf(await connectConfirmedPost<RawRecord>(CONNECT_PATHS.revokeSupportAccess, { grantId })),
 
-  updateSupportAccessSettings: async (breakGlassAllowed: boolean, passkey: boolean): Promise<boolean> => {
+  /** Allowing break-glass again is an owner approval, confirmed with a passkey; turning it off is not. */
+  updateSupportAccessSettings: async (breakGlassAllowed: boolean): Promise<boolean> => {
     const path = CONNECT_PATHS.updateSupportAccessSettings;
     const body = { breakGlassAllowed };
-    const res =
-      breakGlassAllowed && passkey
-        ? await connectPasskeyPost<RawRecord>(path, body)
-        : await connectConfirmedPost<RawRecord>(path, body, breakGlassAllowed ? "step-up" : "confirmed");
+    const res = breakGlassAllowed
+      ? await connectPasskeyPost<RawRecord>(path, body)
+      : await connectConfirmedPost<RawRecord>(path, body, "confirmed");
     return Boolean(res.breakGlassAllowed ?? res.break_glass_allowed);
   },
 
