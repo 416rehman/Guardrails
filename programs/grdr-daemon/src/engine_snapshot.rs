@@ -168,7 +168,7 @@ pub(crate) fn load_encrypted_engine_snapshot(
 
     let raw = read_verified_private_text(&snap_path, MAX_SNAPSHOT_FILE_BYTES)?;
     let (epoch, seq, token) = parse_snapshot_wire_line(&raw)?;
-    match hwm_opt {
+    let restorable = match hwm_opt {
         Some(hwm) => {
             if epoch < hwm.epoch || (epoch == hwm.epoch && seq < hwm.seq) {
                 return Err(format!(
@@ -184,17 +184,19 @@ pub(crate) fn load_encrypted_engine_snapshot(
                     "GRDR-DAEM-0001: engine.snapshot hash mismatch against signed HWM".to_owned(),
                 );
             }
+            true
         }
-        // The first save writes the snapshot before its mark; a crash between the two leaves
-        // sequence 1 alone, which is accepted only if its seal opens below.
-        None if seq == 1 => {}
+        // A crash between the first save and its mark leaves sequence 1 alone, and so does a first
+        // snapshot put back after its later marks were deleted. Neither is restored: the engine
+        // rebuilds its state, as when both files are gone. Its seal must still open below.
+        None if seq == 1 => false,
         None => {
             return Err(
                 "GRDR-DAEM-0001: engine.snapshot present without its signed HWM (rollback refused)"
                     .to_owned(),
             );
         }
-    }
+    };
 
     let aad = format!("{device_id}\0{epoch}\0{seq}");
     let aead_key = signing_key.derive_aead_key(SNAPSHOT_AEAD_DOMAIN);
@@ -202,7 +204,7 @@ pub(crate) fn load_encrypted_engine_snapshot(
         .map_err(|err| format!("GRDR-DAEM-0001: decrypt engine.snapshot failed: {err}"))?;
     let decoded: serde_json::Value = serde_json::from_slice(&plain)
         .map_err(|err| format!("GRDR-DAEM-0001: decode engine.snapshot JSON failed: {err}"))?;
-    Ok(Some(decoded))
+    Ok(restorable.then_some(decoded))
 }
 
 pub(crate) fn initialize_engine_child(

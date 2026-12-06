@@ -8,8 +8,9 @@ use grdr_store_local::{
 use super::*;
 use crate::snapshot_custody::open_daemon_snapshot_store;
 use crate::snapshot_custody::tests::{
-    Dirs, assert_planted_trust_absent, assert_planted_trust_loaded, assert_recovery,
-    planted_trust_snapshot, seal_planted_trust,
+    Dirs, assert_planted_permissions_absent, assert_planted_trust_absent,
+    assert_planted_trust_loaded, assert_recovery, has_planted_revocation, planted_trust_snapshot,
+    seal_planted_trust,
 };
 use crate::state::DaemonState;
 use crate::types::DaemonLifecycle;
@@ -28,7 +29,7 @@ fn assert_healthy_fresh(state: &DaemonState) {
     );
     assert_eq!(guard.device_id, derive_device_id(&guard.signing_key));
     drop(guard);
-    assert_planted_trust_absent(state);
+    assert_planted_permissions_absent(state);
 }
 
 #[test]
@@ -40,7 +41,13 @@ fn reset_after_refused_state_starts_healthy_without_the_old_trust() {
     assert_recovery(&dirs.start(), CODE_STORE_MISSING_SEAL);
 
     let backup_dir = request(&dirs);
-    assert_healthy_fresh(&dirs.start());
+    let reset = dirs.start();
+    assert_healthy_fresh(&reset);
+    assert!(
+        !has_planted_revocation(&reset),
+        "kept a revocation from unsealed state"
+    );
+    drop(reset);
     assert_eq!(
         std::fs::read(backup_dir.join(SNAPSHOT_FILE_NAME)).unwrap(),
         plaintext
@@ -48,6 +55,35 @@ fn reset_after_refused_state_starts_healthy_without_the_old_trust() {
     assert!(backup_dir.join(SNAPSHOT_HWM_FILE).is_file());
     assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
     assert_healthy_fresh(&dirs.start());
+}
+
+#[test]
+fn reset_of_verified_state_keeps_its_revocations_and_last_check_in() {
+    const LAST_CHECKIN_S: i64 = 1_700_000_000;
+    let dirs = Dirs::create();
+    let signing_key = dirs.start().inner.lock().unwrap().signing_key.clone();
+    open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &signing_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap()
+    .save_snapshot(&PersistedDaemonSnapshot {
+        last_checkin_server_s: Some(LAST_CHECKIN_S),
+        ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
+    })
+    .unwrap();
+
+    request(&dirs);
+    let reset = dirs.start();
+    assert_healthy_fresh(&reset);
+    assert!(has_planted_revocation(&reset), "revocation dropped");
+    assert_eq!(
+        reset.inner.lock().unwrap().last_checkin_server_s,
+        Some(LAST_CHECKIN_S)
+    );
 }
 
 #[test]
@@ -280,7 +316,9 @@ fn a_retried_reset_seals_above_the_snapshot_it_already_moved() {
 }
 
 fn saved_reset_id(dirs: &Dirs, signing_key: &SigningKeypair) -> Option<String> {
-    last_reset_id(&dirs.data, signing_key, KeyFileScope::User).unwrap()
+    saved_state(&dirs.data, signing_key, KeyFileScope::User)
+        .unwrap()
+        .and_then(|saved| saved.last_state_reset_id)
 }
 
 /// Seals the planted trust again as state saved after the reset `last_reset_id` ran.

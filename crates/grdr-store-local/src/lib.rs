@@ -631,6 +631,10 @@ mod tests {
             serde_json::to_vec(&base_snapshot(2, "dev-unsealed")).unwrap(),
         )
         .unwrap();
+        assert_eq!(
+            persisted_snapshot_state(&snap_path, &hwm_path).unwrap(),
+            PersistedSnapshotState::Unsealed
+        );
         let missing_seal_err = store.load_snapshot().unwrap_err();
         assert_eq!(missing_seal_err.code(), CODE_STORE_MISSING_SEAL);
         assert!(matches!(missing_seal_err, StoreError::MissingSeal(_)));
@@ -668,6 +672,10 @@ mod tests {
         // 5. Missing HWM for sealed snapshot is refused as rollback with GRDR-LSTORE-0019.
         fs::write(snap_dir.join(SNAPSHOT_FILE), &sealed_gen2_bytes).unwrap();
         fs::remove_file(&hwm_path).unwrap();
+        assert_eq!(
+            persisted_snapshot_state(&snap_path, &hwm_path).unwrap(),
+            PersistedSnapshotState::Unmarked
+        );
         let missing_hwm_err = store.load_snapshot().unwrap_err();
         assert_eq!(missing_hwm_err.code(), CODE_STORE_ROLLBACK);
         assert!(matches!(missing_hwm_err, StoreError::Rollback(_)));

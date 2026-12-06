@@ -148,6 +148,13 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
 
 /// Fails if any part of [`planted_trust_snapshot`] reached the running state.
 pub(crate) fn assert_planted_trust_absent(state: &DaemonState) {
+    assert_planted_permissions_absent(state);
+    assert!(!has_planted_revocation(state), "planted revocation loaded");
+}
+
+/// Fails if anything [`planted_trust_snapshot`] allows or blocks, other than its revocation,
+/// reached the running state.
+pub(crate) fn assert_planted_permissions_absent(state: &DaemonState) {
     let guard = state.inner.lock().unwrap();
     assert_ne!(guard.device_id, PLANTED_DEVICE_ID);
     assert!(guard.packs.iter().all(|p| p.id != PLANTED_PACK_ID));
@@ -157,14 +164,17 @@ pub(crate) fn assert_planted_trust_absent(state: &DaemonState) {
         guard.operator_pinned_keys.is_empty(),
         "planted operator pin loaded"
     );
-    assert!(
-        !guard
-            .revoked_grant_ids
-            .iter()
-            .any(|id| id == PLANTED_REVOKED_ID),
-        "planted revocation loaded"
-    );
     assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+}
+
+pub(crate) fn has_planted_revocation(state: &DaemonState) -> bool {
+    state
+        .inner
+        .lock()
+        .unwrap()
+        .revoked_grant_ids
+        .iter()
+        .any(|id| id == PLANTED_REVOKED_ID)
 }
 
 pub(crate) fn assert_planted_trust_loaded(state: &DaemonState) {
@@ -454,4 +464,69 @@ fn a_file_that_cannot_be_checked_beside_evidence_is_still_saved_state() {
     )
     .unwrap_err();
     assert!(matches!(err, SnapshotOpenError::SavedState(_)), "{err}");
+}
+
+/// Seals the empty snapshot a first start writes, without starting the daemon, and returns its
+/// bytes and the device key.
+fn seal_first_snapshot(dirs: &Dirs) -> (Vec<u8>, SigningKeypair) {
+    crate::dir_guard::ensure_dir_secure(&dirs.data, false, crate::dir_guard::DirTrust::UserOwned)
+        .unwrap();
+    let signing_key = grdr_crypto::load_or_create_keypair_with_scope(
+        &dirs.data.join(DAEMON_SIGNING_KEY_FILE),
+        KeyFileScope::User,
+    )
+    .unwrap();
+    open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        &signing_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap();
+    (std::fs::read(dirs.snapshot_path()).unwrap(), signing_key)
+}
+
+#[test]
+fn first_snapshot_put_back_without_its_mark_on_a_device_that_ran_is_refused() {
+    let dirs = Dirs::create();
+    let (first_snapshot, _) = seal_first_snapshot(&dirs);
+    seal_planted_trust(&dirs);
+    assert_planted_trust_loaded(&dirs.start());
+
+    std::fs::write(dirs.snapshot_path(), &first_snapshot).unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    let refused = dirs.start();
+    assert_recovery(&refused, CODE_STORE_ROLLBACK);
+    assert_planted_trust_absent(&refused);
+    drop(refused);
+    assert!(!dirs.hwm_path().exists(), "recovery rewrote the mark");
+    assert_eq!(std::fs::read(dirs.snapshot_path()).unwrap(), first_snapshot);
+}
+
+#[test]
+fn first_start_interrupted_before_its_mark_is_healthy_on_retry() {
+    let dirs = Dirs::create();
+    seal_first_snapshot(&dirs);
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+
+    let retried = dirs.start();
+    assert!(!retried.inner.lock().unwrap().lifecycle.is_recovery());
+    assert!(dirs.hwm_path().is_file(), "the mark is brought up to date");
+}
+
+#[test]
+fn plaintext_beside_a_mark_with_no_sealing_key_reports_the_missing_seal() {
+    let dirs = Dirs::create();
+    let signing_key = seal_planted_trust(&dirs);
+    std::fs::write(
+        dirs.snapshot_path(),
+        serde_json::to_vec(&planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)).unwrap(),
+    )
+    .unwrap();
+    dirs.remove_sealing_key(&signing_key);
+
+    let refused = dirs.start();
+    assert_recovery(&refused, CODE_STORE_MISSING_SEAL);
+    assert_planted_trust_absent(&refused);
 }

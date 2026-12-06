@@ -79,21 +79,31 @@ pub(crate) fn open_daemon_snapshot_store(
                 });
             }
         };
-    // Refusing plaintext needs no key, so an unreadable key store cannot hide why it was refused.
-    if persisted == PersistedSnapshotState::Unsealed {
-        return Err(SavedState(StoreError::MissingSeal(
-            "snapshot lacks the required cryptographic seal".to_owned(),
-        )));
-    }
-    if persisted == PersistedSnapshotState::Missing {
+    let lost = match persisted {
+        // Refusing plaintext needs no key, so an unreadable key store cannot hide why it was refused.
+        PersistedSnapshotState::Unsealed => {
+            return Err(SavedState(StoreError::MissingSeal(
+                "snapshot lacks the required cryptographic seal".to_owned(),
+            )));
+        }
+        PersistedSnapshotState::Sealed => None,
+        PersistedSnapshotState::Missing => Some("sealed snapshot and its high-water mark are"),
+        // Only a first save interrupted before its mark leaves a snapshot without one, and a
+        // first start writes no evidence file before that mark.
+        PersistedSnapshotState::Unmarked => Some("high-water mark of the sealed snapshot is"),
+    };
+    if let Some(lost) = lost {
         match prior_run_evidence(data_dir, state_dir) {
             Ok(None) => {}
             Ok(Some(evidence)) => {
                 return Err(SavedState(StoreError::Rollback(format!(
-                    "sealed snapshot and its high-water mark are missing on a device that has run before ({evidence} remains)"
+                    "{lost} missing on a device that has run before ({evidence} remains)"
                 ))));
             }
-            Err(err) => return Err(FirstStart(err)),
+            Err(err) if persisted == PersistedSnapshotState::Missing => {
+                return Err(FirstStart(err));
+            }
+            Err(err) => return Err(SavedState(err)),
         }
     }
     let first_start = persisted == PersistedSnapshotState::Missing && !read_only;
@@ -106,7 +116,7 @@ pub(crate) fn open_daemon_snapshot_store(
     };
     let sealing_key =
         resolve_sealing_key(data_dir, signing_key, key_scope, first_start).map_err(classify)?;
-    if persisted == PersistedSnapshotState::Sealed && sealing_key.is_none() {
+    if persisted != PersistedSnapshotState::Missing && sealing_key.is_none() {
         return Err(SavedState(StoreError::Key(
             "snapshot sealing key missing for existing sealed snapshot".to_owned(),
         )));
@@ -121,18 +131,24 @@ pub(crate) fn open_daemon_snapshot_store(
 }
 
 /// Seals an empty snapshot that records `reset_id` in a store whose saved state the caller has
-/// moved aside, raising the store epoch to at least `min_epoch`.
+/// moved aside, raising the store epoch to at least `min_epoch`. The revocations and last
+/// check-in time of `saved`, the moved state when its seal verified, are kept: both only narrow
+/// what the fresh state trusts, so a reset never revives a revoked grant or reopens replay of an
+/// older check-in.
 pub(crate) fn seal_fresh_daemon_state(
     store: &LocalStore,
     signing_key: &SigningKeypair,
     min_epoch: u64,
     reset_id: &str,
+    saved: Option<&PersistedDaemonSnapshot>,
 ) -> Result<(), StoreError> {
     store.raise_epoch_to(min_epoch)?;
-    store.save_snapshot(&first_start_snapshot(
-        signing_key,
-        Some(reset_id.to_owned()),
-    ))
+    let mut fresh = first_start_snapshot(signing_key, Some(reset_id.to_owned()));
+    if let Some(saved) = saved {
+        fresh.revoked_grant_ids.clone_from(&saved.revoked_grant_ids);
+        fresh.last_checkin_server_s = saved.last_checkin_server_s;
+    }
+    store.save_snapshot(&fresh)
 }
 
 /// Names the first file still on disk that the daemon writes only after its first sealed snapshot

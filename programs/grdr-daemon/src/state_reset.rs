@@ -12,7 +12,6 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{AeadKey, KeyFileScope, SigningKeypair, read_existing_keypair_with_scope};
-use grdr_store_local::StoreError;
 use grdr_store_local::checkpoint::{
     CheckpointError, MAX_CHECKPOINT_BYTES, load_and_verify_checkpoint_checked,
 };
@@ -21,6 +20,7 @@ use grdr_store_local::fs_hardening::{
     redact_path_label, sync_parent_dir,
 };
 use grdr_store_local::snapshot_seal::{max_hwm_bytes, max_snapshot_bytes};
+use grdr_store_local::{PersistedDaemonSnapshot, StoreError};
 use grdr_wire::limits::EmbeddedLimits;
 use serde::{Deserialize, Serialize};
 
@@ -150,11 +150,14 @@ fn apply_requested_state_reset(
         remove_request(&request_path)?;
         return Ok(None);
     }
-    // The sealed state names the last reset carried out, so a replayed request is refused even
-    // after its backup folder is deleted.
-    let last = last_reset_id(data_dir, signing_key, key_scope).map_err(|detail| {
+    let saved = saved_state(data_dir, signing_key, key_scope).map_err(|detail| {
         format!("could not read the last reset, kept the request for the next start: {detail}")
     })?;
+    // The sealed state names the last reset carried out, so a replayed request is refused even
+    // after its backup folder is deleted.
+    let last = saved
+        .as_ref()
+        .and_then(|saved| saved.last_state_reset_id.as_deref());
     if let Some(last) = last.filter(|last| is_replay(&request_id, last, unix_now_s(), &limits)) {
         remove_request(&request_path)?;
         // The same id means this reset finished and only its request was left behind.
@@ -172,6 +175,7 @@ fn apply_requested_state_reset(
         key_scope,
         &backup_dir,
         &request_id,
+        saved.as_ref(),
     )?;
     match remove_request(&request_path) {
         Ok(()) => {}
@@ -184,15 +188,15 @@ fn apply_requested_state_reset(
     Ok(Some(backup_dir))
 }
 
-/// The id of the last reset recorded in the sealed state. State the daemon cannot open (a
-/// sealing key it cannot read, a file that is not a plain file of normal size, or a seal or mark
-/// that does not verify) records none, so resetting it relies on the request age limit alone. A
-/// read that may succeed later is an error, so the request waits for the next start.
-fn last_reset_id(
+/// The sealed state the reset replaces. State the daemon cannot open (a sealing key it cannot
+/// read, a file that is not a plain file of normal size, or a seal or mark that does not verify)
+/// is none, so resetting it relies on the request age limit alone. A read that may succeed later
+/// is an error, so the request waits for the next start.
+fn saved_state(
     data_dir: &Path,
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
-) -> Result<Option<String>, String> {
+) -> Result<Option<PersistedDaemonSnapshot>, String> {
     let files = [
         (
             data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME),
@@ -218,7 +222,7 @@ fn last_reset_id(
     match open_store(data_dir, signing_key, Some(sealing_key), true)
         .and_then(|store| store.load_snapshot())
     {
-        Ok(snapshot) => Ok(snapshot.and_then(|snapshot| snapshot.last_state_reset_id)),
+        Ok(snapshot) => Ok(snapshot),
         Err(err @ StoreError::Io { .. }) => Err(err.to_string()),
         Err(_) => Ok(None),
     }
@@ -332,6 +336,7 @@ fn reset_daemon_state(
     key_scope: KeyFileScope,
     backup_dir: &Path,
     request_id: &str,
+    saved: Option<&PersistedDaemonSnapshot>,
 ) -> Result<bool, String> {
     // The next start advances the store epoch and must land above the last signed checkpoint.
     let checkpoint_path = state_dir.join(AUDIT_CHECKPOINT_FILE);
@@ -369,7 +374,7 @@ fn reset_daemon_state(
     if move_checkpoint {
         move_aside(&checkpoint_path, backup_dir)?;
     }
-    seal_fresh_daemon_state(&store, signing_key, min_epoch, request_id)
+    seal_fresh_daemon_state(&store, signing_key, min_epoch, request_id, saved)
         .map_err(|e| format!("seal fresh daemon state: {e}"))?;
     // The fresh state is sealed, so a marker that cannot be written must not fail the reset: the
     // marker only covers a crash before the request is removed.

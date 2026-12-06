@@ -85,15 +85,25 @@ fn older_engine_snapshot_replayed_after_hwm_deleted_is_refused() {
 }
 
 #[test]
-fn first_engine_snapshot_whose_hwm_write_was_interrupted_loads() {
+fn first_engine_snapshot_put_back_after_later_saves_is_not_restored() {
+    let dirs = Dirs::create();
+    let key = SigningKeypair::generate().unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"first"}"#);
+    let first_snapshot = std::fs::read(dirs.snapshot_path()).unwrap();
+    dirs.persist(&key, 1, br#"{"baseline":"second"}"#);
+
+    std::fs::write(dirs.snapshot_path(), &first_snapshot).unwrap();
+    std::fs::remove_file(dirs.hwm_path()).unwrap();
+    assert_eq!(dirs.load(&key).unwrap(), None);
+}
+
+#[test]
+fn first_engine_snapshot_whose_hwm_write_was_interrupted_is_rebuilt() {
     let dirs = Dirs::create();
     let key = SigningKeypair::generate().unwrap();
     dirs.persist(&key, 1, br#"{"baseline":"only"}"#);
     std::fs::remove_file(dirs.hwm_path()).unwrap();
-    assert_eq!(
-        dirs.load(&key).unwrap(),
-        Some(serde_json::json!({"baseline": "only"}))
-    );
+    assert_eq!(dirs.load(&key).unwrap(), None);
     dirs.persist(&key, 2, br#"{"baseline":"next"}"#);
     assert_eq!(
         dirs.load(&key).unwrap(),

@@ -42,10 +42,14 @@ pub struct SnapshotSealConfig {
 pub enum PersistedSnapshotState {
     /// Neither a snapshot nor a high-water mark exists.
     Missing,
-    /// A plaintext snapshot and no high-water mark; loading always refuses it.
+    /// A plaintext snapshot, with or without a high-water mark; loading always refuses it.
     Unsealed,
-    /// A high-water mark, a sealed envelope or an unparseable snapshot: opening needs the sealing key.
+    /// A high-water mark beside a snapshot that is not plaintext, or beside none: opening needs
+    /// the sealing key.
     Sealed,
+    /// A sealed envelope or unparseable snapshot with no high-water mark. Loading accepts it only
+    /// at generation 1, as a first save interrupted before its mark was written.
+    Unmarked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,21 +100,30 @@ pub fn persisted_snapshot_state(
     snapshot_path: &Path,
     hwm_path: &Path,
 ) -> Result<PersistedSnapshotState, StoreError> {
-    match std::fs::symlink_metadata(hwm_path) {
-        Ok(_) => return Ok(PersistedSnapshotState::Sealed),
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
+    let has_mark = match std::fs::symlink_metadata(hwm_path) {
+        Ok(_) => true,
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
         Err(err) => {
             return Err(StoreError::Io {
                 path: redact_path_label(hwm_path),
                 detail: err.to_string(),
             });
         }
-    }
+    };
+    let marked_or = |unmarked| {
+        Ok(if has_mark {
+            PersistedSnapshotState::Sealed
+        } else {
+            unmarked
+        })
+    };
     let raw = match read_bounded_nofollow(snapshot_path, max_snapshot_bytes()?) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Ok(PersistedSnapshotState::Missing);
+            return marked_or(PersistedSnapshotState::Missing);
         }
+        // Loading reports why a snapshot beside a mark cannot be read.
+        Err(_) if has_mark => return Ok(PersistedSnapshotState::Sealed),
         Err(err) => {
             return Err(StoreError::Io {
                 path: redact_path_label(snapshot_path),
@@ -118,14 +131,10 @@ pub fn persisted_snapshot_state(
             });
         }
     };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
-        return Ok(PersistedSnapshotState::Sealed);
-    };
-    Ok(if looks_like_sealed_envelope(&value) {
-        PersistedSnapshotState::Sealed
-    } else {
-        PersistedSnapshotState::Unsealed
-    })
+    match serde_json::from_slice::<serde_json::Value>(&raw) {
+        Ok(value) if !looks_like_sealed_envelope(&value) => Ok(PersistedSnapshotState::Unsealed),
+        _ => marked_or(PersistedSnapshotState::Unmarked),
+    }
 }
 
 pub(crate) fn load_and_verify_snapshot(
