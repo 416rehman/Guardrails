@@ -44,6 +44,12 @@ pub fn detect_state_dir(home_dir: &Path) -> PathBuf {
     )
 }
 
+/// The state directory a person's hook journals live in, from their home alone. A removal run
+/// by an administrator cannot read that person's environment, so it never consults it.
+pub fn state_dir_for_home(home_dir: &Path) -> PathBuf {
+    resolve_state_dir(home_dir, cfg!(windows), None, None)
+}
+
 pub(crate) fn resolve_state_dir(
     home_dir: &Path,
     is_windows: bool,

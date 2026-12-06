@@ -21,6 +21,10 @@ use crate::brand::MacOsLimitsSnapshot;
 
 const MAX_SEEN_TOOL_USE_IDS: usize = 4_096;
 const MAX_OVERSIZE_SKIP_CHUNKS: usize = 32;
+const READ_BUFFER_HINT_BYTES: usize = 8_192;
+/// A line over the line cap is skipped; one longer than this many line caps marks
+/// the transcript as hostile instead of being drained forever.
+const OVERSIZE_LINE_DRAIN_FACTOR: usize = 4;
 #[cfg(windows)]
 const WIN_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 #[cfg(windows)]
@@ -72,12 +76,22 @@ pub struct TranscriptRawDelta {
     pub skipped_oversize_lines: u32,
 }
 
+/// What one bounded read of the transcript produced.
+enum LineRead {
+    /// One or more whole lines, ending at a newline.
+    Lines(Vec<u8>),
+    /// The writer has not finished the current line yet.
+    Pending,
+    /// The current line is longer than the line cap; this many bytes were read.
+    OverLineCap(usize),
+}
+
 #[derive(Debug, Clone)]
 pub struct TranscriptTailer {
     path: PathBuf,
     byte_offset: u64,
     max_chunk_bytes: usize,
-    skip_cap_bytes: usize,
+    line_cap_bytes: usize,
     pre_hook_ids: BTreeSet<String>,
     fifo_order: VecDeque<String>,
 }
@@ -117,7 +131,7 @@ impl AsRawFd for TranscriptFdHandoff {
 
 impl TranscriptTailer {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        let (max_chunk_bytes, skip_cap_bytes) = match MacOsLimitsSnapshot::try_embedded() {
+        let (max_chunk_bytes, line_cap_bytes) = match MacOsLimitsSnapshot::try_embedded() {
             Ok(limits) => (
                 limits.transcript_chunk_max_bytes.max(1),
                 limits.transcript_skip_cap_bytes.max(1),
@@ -128,7 +142,7 @@ impl TranscriptTailer {
             path: path.into(),
             byte_offset: 0,
             max_chunk_bytes,
-            skip_cap_bytes,
+            line_cap_bytes,
             pre_hook_ids: BTreeSet::new(),
             fifo_order: VecDeque::new(),
         }
@@ -207,42 +221,67 @@ impl TranscriptTailer {
 
         let mut skipped_oversize_lines: u32 = 0;
         for _ in 0..MAX_OVERSIZE_SKIP_CHUNKS {
-            let take_limit = u64::try_from(cap.saturating_add(1)).unwrap_or(u64::MAX);
-            let mut buf = Vec::with_capacity(cap.min(8_192));
-            let n = (&mut reader)
-                .take(take_limit)
-                .read_to_end(&mut buf)
-                .map_err(|e| MacOsSensorError::Source(format!("transcript read failed: {e}")))?;
-            if n == 0 {
-                return Ok(None);
+            match self.read_complete_lines(&mut reader, cap)? {
+                LineRead::Lines(buf) => {
+                    return Ok(Some(TranscriptRawDelta {
+                        raw_bytes: buf,
+                        new_offset: self.byte_offset,
+                        truncated,
+                        skipped_oversize_lines,
+                    }));
+                }
+                LineRead::Pending => return Ok(None),
+                LineRead::OverLineCap(buffered) => {
+                    let drained = drain_oversize_line(
+                        &mut reader,
+                        &mut self.byte_offset,
+                        buffered,
+                        self.line_cap_bytes,
+                    )?;
+                    if !drained {
+                        return Ok(None);
+                    }
+                    skipped_oversize_lines = skipped_oversize_lines.saturating_add(1);
+                }
             }
-            if let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') {
-                let consumed = last_nl.saturating_add(1);
-                buf.truncate(consumed);
-                self.byte_offset = self
-                    .byte_offset
-                    .saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
-                return Ok(Some(TranscriptRawDelta {
-                    raw_bytes: buf,
-                    new_offset: self.byte_offset,
-                    truncated,
-                    skipped_oversize_lines,
-                }));
-            }
-            if n <= cap {
-                return Ok(None);
-            }
-            let drained =
-                drain_oversize_line(&mut reader, &mut self.byte_offset, n, self.skip_cap_bytes)?;
-            if !drained {
-                return Ok(None);
-            }
-            skipped_oversize_lines = skipped_oversize_lines.saturating_add(1);
         }
 
         Err(MacOsSensorError::Source(
             "transcript exceeded consecutive oversize line skip limit".into(),
         ))
+    }
+
+    /// Reads `cap`-byte chunks until the buffer ends in at least one whole line,
+    /// so a line longer than one chunk is still delivered whole up to the line cap.
+    fn read_complete_lines(
+        &mut self,
+        reader: &mut BufReader<File>,
+        cap: usize,
+    ) -> Result<LineRead, MacOsSensorError> {
+        let mut buf = Vec::with_capacity(cap.min(READ_BUFFER_HINT_BYTES));
+        loop {
+            let room = self.line_cap_bytes.saturating_sub(buf.len()).min(cap);
+            if room == 0 {
+                return Ok(LineRead::OverLineCap(buf.len()));
+            }
+            let searched_from = buf.len();
+            let n = (&mut *reader)
+                .take(u64::try_from(room).unwrap_or(u64::MAX))
+                .read_to_end(&mut buf)
+                .map_err(|e| MacOsSensorError::Source(format!("transcript read failed: {e}")))?;
+            let fresh = buf.get(searched_from..).unwrap_or_default();
+            if let Some(last_nl) = fresh.iter().rposition(|&b| b == b'\n') {
+                let consumed = searched_from.saturating_add(last_nl).saturating_add(1);
+                buf.truncate(consumed);
+                self.byte_offset = self
+                    .byte_offset
+                    .saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
+                return Ok(LineRead::Lines(buf));
+            }
+            if n < room {
+                return Ok(LineRead::Pending);
+            }
+        }
     }
 
     pub fn poll_reconciled_with<P: TranscriptDeltaParser + ?Sized>(
@@ -337,11 +376,11 @@ fn drain_oversize_line(
     reader: &mut BufReader<File>,
     byte_offset: &mut u64,
     initial_bytes: usize,
-    skip_cap_bytes: usize,
+    line_cap_bytes: usize,
 ) -> Result<bool, MacOsSensorError> {
     let mut skipped = initial_bytes;
     let mut scratch = [0u8; 4_096];
-    while skipped <= skip_cap_bytes {
+    while skipped <= line_cap_bytes.saturating_mul(OVERSIZE_LINE_DRAIN_FACTOR) {
         let n = reader
             .read(&mut scratch)
             .map_err(|e| MacOsSensorError::Source(format!("transcript drain failed: {e}")))?;
@@ -366,7 +405,7 @@ fn drain_oversize_line(
         skipped = skipped.saturating_add(n);
     }
     Err(MacOsSensorError::Source(format!(
-        "transcript single line exceeded {skip_cap_bytes} byte hard cap"
+        "transcript single line exceeded the {line_cap_bytes} byte line cap"
     )))
 }
 
@@ -462,12 +501,54 @@ mod tests {
         let mut big_tailer = TranscriptTailer::new(&oversize_path).with_chunk_cap(4_096);
         let after_big = big_tailer
             .poll_reconciled_with(&mut parser, 4_096)
-            .expect("skip bounded oversize");
+            .expect("stream oversize line");
         assert_eq!(after_big.len(), 1);
         assert!(matches!(
             after_big.first(),
             Some(TranscriptCanaryOutcome::CanaryMissed { entry, .. }) if entry.tool_use_id == "tu-after-big"
         ));
+
+        let jsonl_path = dir.join("large-tool-use.jsonl");
+        let large_command = format!("echo {}", "x".repeat(70_000));
+        {
+            let mut f = File::create(&jsonl_path).expect("create jsonl transcript");
+            writeln!(f, "tu-large|{large_command}").expect("write >64 KiB line");
+            writeln!(f, "tu-next|pwd").expect("write following line");
+            write!(f, "tu-partial|unfinished").expect("write partial line");
+        }
+        let mut jsonl_tailer = TranscriptTailer::new(&jsonl_path).with_chunk_cap(65_536);
+        let delta = jsonl_tailer
+            .read_raw_delta(65_536)
+            .expect("read large line")
+            .expect("large line delivered");
+        assert_eq!(delta.skipped_oversize_lines, 0);
+        let entries = parser
+            .parse_raw_delta("large-tool-use.jsonl", &delta.raw_bytes)
+            .expect("parse large line");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].tool_use_id, "tu-large");
+        assert_eq!(entries[0].target, large_command);
+        assert_eq!(entries[1].tool_use_id, "tu-next");
+        assert_eq!(
+            delta.new_offset,
+            u64::try_from(delta.raw_bytes.len()).unwrap()
+        );
+        assert!(jsonl_tailer.read_raw_delta(65_536).unwrap().is_none());
+
+        let hostile_path = dir.join("hostile.jsonl");
+        {
+            let mut f = File::create(&hostile_path).expect("create hostile transcript");
+            writeln!(f, "{}", "z".repeat(20_000)).expect("write line over the line cap");
+            writeln!(f, "tu-after-hostile|id").expect("write trailing line");
+        }
+        let mut hostile_tailer = TranscriptTailer::new(&hostile_path).with_chunk_cap(1_024);
+        hostile_tailer.line_cap_bytes = 8_192;
+        let skipped = hostile_tailer
+            .read_raw_delta(1_024)
+            .expect("skip line over cap")
+            .expect("trailing line delivered");
+        assert_eq!(skipped.skipped_oversize_lines, 1);
+        assert_eq!(skipped.raw_bytes, b"tu-after-hostile|id\n");
 
         #[cfg(unix)]
         {
