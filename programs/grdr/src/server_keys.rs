@@ -20,7 +20,9 @@ use grdr_schema::limits::{ServerKeysLimits, load_embedded_limits};
 use grdr_server_config::identity::{
     adopt_or_create_deployment_id, identity_dir, new_deployment_id, read_deployment_id,
 };
-use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE};
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE, ROOT_KEY_FILE,
+};
 use grdr_update::{
     DEPLOYMENT_ONLINE_ROLES, OnlineKeyContribution, SignatureAlgorithm, TufRole, tuf_role_name,
     validate_deployment_id,
@@ -30,7 +32,7 @@ use serde::Serialize;
 
 use crate::airgap::{AirgapCliError, CODE_ONLINE_KEYS};
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::read_bounded_regular;
+use crate::fs_safe::{StateDirLock, acquire_dir_lock_file, read_bounded_regular};
 
 /// The server storage profile, as `server.profile` names it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -100,7 +102,10 @@ impl From<ServerProfileArg> for ProfileKind {
 
 impl KeysBackendArgs {
     pub fn is_set(&self) -> bool {
-        self.data_dir.is_some() || self.object_store_dir.is_some()
+        self.data_dir.is_some()
+            || self.object_store_dir.is_some()
+            || self.keys_config.is_some()
+            || self.profile != ServerProfileArg::Embedded
     }
 
     /// The directory the server keeps its deployment id in for this profile.
@@ -177,23 +182,18 @@ impl KeyStore {
         )?)
     }
 
-    /// The deployment id the keys are bound to: the server's own, else `requested`, else a new
-    /// one, written where the server adopts it on its first start.
-    fn deployment_id(&self, requested: Option<&str>) -> Result<String, AirgapCliError> {
-        if let Some(id) = requested {
-            validate_deployment_id(id)?;
+    fn lock_deployment_keys(&self) -> Result<StateDirLock, AirgapCliError> {
+        acquire_dir_lock_file(&self.dir, DEPLOYMENT_KEYS_LOCK_FILE)
+            .map_err(|e| io_err(&self.dir, &e.to_string()))
+    }
+
+    fn candidate_deployment_id(&self, requested: Option<&str>) -> Result<String, AirgapCliError> {
+        match (self.stored_deployment_id()?, requested) {
+            (Some(stored), Some(id)) if stored != id => Err(other_deployment(&stored)),
+            (Some(stored), _) => Ok(stored),
+            (None, Some(id)) => Ok(id.to_owned()),
+            (None, None) => Ok(new_deployment_id()?),
         }
-        let candidate = match (self.stored_deployment_id()?, requested) {
-            (Some(stored), Some(id)) if stored != id => return Err(other_deployment(&stored)),
-            (Some(stored), _) => return Ok(stored),
-            (None, Some(id)) => id.to_owned(),
-            (None, None) => new_deployment_id()?,
-        };
-        let adopted = self.adopt_deployment_id(&candidate)?;
-        if adopted != candidate {
-            return Err(other_deployment(&adopted));
-        }
-        Ok(adopted)
     }
 
     /// Creates the online keys and returns their public halves for the ceremony. When this
@@ -203,25 +203,35 @@ impl KeyStore {
         ceremony_id: &str,
         requested: Option<&str>,
     ) -> Result<PlacedKeys, AirgapCliError> {
+        let _lock = self.lock_deployment_keys()?;
+        if let Some(id) = requested {
+            validate_deployment_id(id)?;
+        }
         let roles = online_roles()?;
         let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
         if let Some(set) = self.load()? {
             set.open(self.port.as_ref(), &names)?;
-            let pinned = match self.stored_deployment_id()? {
-                Some(id) => id,
-                None => self.adopt_deployment_id(&set.deployment_id)?,
-            };
-            self.check_pinned(&set, Some(&pinned))?;
-            if requested.is_some_and(|r| r != pinned) {
-                return Err(other_deployment(&pinned));
+            let stored = self.stored_deployment_id()?;
+            if let Some(pinned) = stored.as_deref() {
+                self.check_pinned(&set, Some(pinned))?;
+            }
+            if requested.is_some_and(|r| r != set.deployment_id) {
+                return Err(other_deployment(&set.deployment_id));
+            }
+            if stored.is_none() {
+                let adopted = self.adopt_deployment_id(&set.deployment_id)?;
+                self.check_pinned(&set, Some(&adopted))?;
             }
             return self.export(&set, &roles, ceremony_id);
         }
-        let deployment_id = self.deployment_id(requested)?;
-        let set =
-            OnlineKeySet::place(self.port.as_ref(), &deployment_id, &names, Timestamp::now())?;
-        let path = self.keys_file();
+        let candidate = self.candidate_deployment_id(requested)?;
+        let set = OnlineKeySet::place(self.port.as_ref(), &candidate, &names, Timestamp::now())?;
         let bytes = serde_json::to_vec_pretty(&set).map_err(|e| refused(e.to_string()))?;
+        let adopted = self.adopt_deployment_id(&candidate)?;
+        if adopted != candidate {
+            return Err(other_deployment(&adopted));
+        }
+        let path = self.keys_file();
         if !write_private_key_bytes_no_clobber(&path, &bytes, KeyFileScope::User)
             .map_err(|e| io_err(&path, &e.to_string()))?
         {
@@ -309,11 +319,24 @@ impl KeyStore {
         Ok((deployment_id, fleet))
     }
 
+    fn verify_loaded_set(&self, set: &OnlineKeySet, names: &[&str]) -> Result<(), AirgapCliError> {
+        let pinned = self.stored_deployment_id()?;
+        self.check_pinned(set, pinned.as_deref())?;
+        set.open(self.port.as_ref(), names)?;
+        Ok(())
+    }
+
     pub fn rotate_root(&self) -> Result<RotateRootOutcome, AirgapCliError> {
-        let current = self.load()?;
+        let _lock = self.lock_deployment_keys()?;
+        let roles = online_roles()?;
+        let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
+        if let Some(set) = self.load()? {
+            self.verify_loaded_set(&set, &names)?;
+        }
         let root_version = self.port.rotate_root()?;
-        let rewrapped = match current {
+        let rewrapped = match self.load()? {
             Some(set) => {
+                self.verify_loaded_set(&set, &names)?;
                 let next = set.rewrap(self.port.as_ref())?;
                 let bytes = serde_json::to_vec_pretty(&next).map_err(|e| refused(e.to_string()))?;
                 let path = self.keys_file();

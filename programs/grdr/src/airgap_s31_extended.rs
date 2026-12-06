@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::BuildSigning;
 use crate::airgap::airgap_import::{
-    ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
+    CommonImportOptions, ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
 };
 use crate::airgap::airgap_mirror::CeremonyKindCli;
 use crate::airgap::airgap_policy::{
@@ -64,26 +64,28 @@ pub fn s31_server_import_resumable_and_audit(
     let mut import_args = ServerAirgapImportArgs {
         bundle: tar_out,
         options: ImportOptions {
-            root: Some(authority.root_path),
-            expected_fingerprint: Some(summary.root_fingerprint),
-            state_dir,
-            blob_store_dir: blob_dir.clone(),
-            mirror_dir: None,
-            org_id: "site-airgap".into(),
-            registry_out: Some(reg_out),
-            installed_base_sha256: None,
-            print_root: false,
-            accept_terms: Some("wrong-digest".into()),
-            operator_id: "alice".into(),
-            yanks_file: None,
-            deployment_root: Some(ceremony_out.join("out/1.root.json")),
+            common: CommonImportOptions {
+                root: Some(authority.root_path),
+                expected_fingerprint: Some(summary.root_fingerprint),
+                state_dir,
+                blob_store_dir: blob_dir.clone(),
+                mirror_dir: None,
+                org_id: "site-airgap".into(),
+                registry_out: Some(reg_out),
+                installed_base_sha256: None,
+                print_root: false,
+                accept_terms: Some("wrong-digest".into()),
+                operator_id: "alice".into(),
+                yanks_file: None,
+                deployment_root: Some(ceremony_out.join("out/1.root.json")),
+                resume_session: Some("sess-1".into()),
+                pause_after_blobs: Some(2),
+                json: false,
+            },
             deployment_key_dir: Some(dep_keys.clone()),
             keys: Default::default(),
             deployment_keys: Vec::new(),
             valid_hours: None,
-            resume_session: Some("sess-1".into()),
-            pause_after_blobs: Some(2),
-            json: false,
         },
     };
     if run_server_airgap_import(&import_args).is_ok() {

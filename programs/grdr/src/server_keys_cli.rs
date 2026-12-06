@@ -106,7 +106,10 @@ impl<'a> FleetSource<'a> {
                 key_dir,
                 keys: key_files,
                 deployment_id: deployment_id.ok_or_else(|| {
-                    AirgapCliError::InvalidInput("pass --deployment-id or --data-dir".into())
+                    AirgapCliError::InvalidInput(
+                        "pass --deployment-id, or server storage flags (--data-dir, or --profile with --object-store-dir, and optional --keys-config)"
+                            .into(),
+                    )
                 })?,
             })),
             (None, false) => Ok(None),

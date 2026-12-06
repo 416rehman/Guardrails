@@ -78,7 +78,7 @@ struct KeyFileVersion {
 
 impl LocalRootKeys {
     pub fn open(source: LocalRootSource, max_versions: u32) -> Result<Self, KeyError> {
-        let max_file_bytes = max_file_bytes(max_versions);
+        let max_file_bytes = max_root_key_file_bytes(max_versions);
         let keys = match &source {
             LocalRootSource::File(path) => load_or_create(path, max_file_bytes)?,
             LocalRootSource::Credential(path) => {
@@ -119,12 +119,10 @@ impl LocalRootKeys {
     /// Picks up versions another process added. Returns `false` without reading when the
     /// file is unchanged since the last read.
     fn reload_if_changed(&self) -> Result<bool, KeyError> {
+        let mut seen = self.seen.lock().map_err(|_| poisoned())?;
         let stamp = file_stamp(self.path());
-        {
-            let seen = self.seen.lock().map_err(|_| poisoned())?;
-            if stamp.is_some() && *seen == stamp {
-                return Ok(false);
-            }
+        if stamp.is_some() && *seen == stamp {
+            return Ok(false);
         }
         let fresh = read_keys(self.path(), self.max_file_bytes)?.ok_or_else(|| {
             KeyError::invalid(
@@ -139,7 +137,7 @@ impl LocalRootKeys {
             ));
         }
         *self.keys.write().map_err(|_| poisoned())? = fresh;
-        *self.seen.lock().map_err(|_| poisoned())? = stamp;
+        *seen = file_stamp(self.path()).or(stamp);
         Ok(true)
     }
 
@@ -177,6 +175,7 @@ impl KeyPort for LocalRootKeys {
         binding: &RootBinding<'_>,
         secret: &[u8],
     ) -> Result<WrappedRootSecret, KeyError> {
+        let _ = self.reload_if_changed()?;
         let keys = self.keys.read().map_err(|_| poisoned())?;
         let (version, key) = keys.last_key_value().ok_or_else(empty_key_file)?;
         let token = key.seal(&wrap_aad(binding), secret).map_err(|_| {
@@ -249,7 +248,8 @@ impl KeyPort for LocalRootKeys {
 }
 
 /// Largest key file `max_versions` versions can produce; reads and writes share it.
-fn max_file_bytes(max_versions: u32) -> usize {
+#[must_use]
+pub fn max_root_key_file_bytes(max_versions: u32) -> usize {
     usize::try_from(max_versions)
         .unwrap_or(usize::MAX)
         .saturating_mul(VERSION_ENTRY_BYTES)
@@ -431,10 +431,34 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bound.key");
         let _ = std::fs::remove_file(&path);
-        assert!(write_keys(&path, &keys, true, max_file_bytes(10)).unwrap());
+        assert!(write_keys(&path, &keys, true, max_root_key_file_bytes(10)).unwrap());
         assert_eq!(
-            read_keys(&path, max_file_bytes(10)).unwrap().unwrap().len(),
+            read_keys(&path, max_root_key_file_bytes(10))
+                .unwrap()
+                .unwrap()
+                .len(),
             10
         );
+    }
+
+    #[test]
+    fn root_wrap_reloads_versions_rotated_by_another_handle() {
+        let dir = std::env::temp_dir().join(format!("grdr-keys-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("root.key");
+        let writer = LocalRootKeys::open(LocalRootSource::File(path.clone()), 16).unwrap();
+        let reader = LocalRootKeys::open(LocalRootSource::File(path), 16).unwrap();
+
+        let next_version = writer.rotate_root().unwrap();
+        assert_eq!(next_version, 2);
+        let binding = RootBinding {
+            organisation: "org-test",
+            kek_version: 1,
+        };
+        let wrapped = reader
+            .root_wrap(&binding, b"secret-kek-32-bytes-placeholder!")
+            .unwrap();
+        assert!(wrapped.ciphertext.starts_with("v2."), "{wrapped:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

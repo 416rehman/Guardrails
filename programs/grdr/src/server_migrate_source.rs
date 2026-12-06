@@ -103,7 +103,13 @@ pub(super) fn inspect_source(dir: &Path) -> Result<SourceInventory, CodedError> 
 fn fingerprint(dir: &Path, entries: &[(&LayoutEntry, PathBuf)]) -> Result<String, CodedError> {
     let identity = match entries.iter().find(|(e, _)| e.name == DEPLOYMENT_ID_FILE) {
         Some((_, path)) => {
-            fs::read(path).map_err(|e| invalid(format!("Failed reading the deployment ID: {e}")))?
+            let max_id_bytes = grdr_schema::limits::load_embedded_limits()
+                .map_err(|e| invalid(format!("Failed loading limits: {e}")))?
+                .server
+                .keys
+                .max_deployment_id_bytes;
+            fs_safe::read_bounded_regular(path, max_id_bytes)
+                .map_err(|e| invalid(format!("Failed reading the deployment ID: {e}")))?
         }
         None => fs::canonicalize(dir)
             .map_err(|e| invalid(format!("Failed resolving the source directory: {e}")))?

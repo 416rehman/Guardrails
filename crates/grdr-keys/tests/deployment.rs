@@ -197,12 +197,25 @@ fn rotating_the_root_rewraps_and_keeps_the_same_keys() {
 }
 
 #[test]
-fn bad_role_lists_are_refused() {
+fn bad_role_lists_and_deployment_ids_are_refused() {
     let port = local_port();
     for roles in [&[][..], &["fleet", "fleet"][..], &["fl eet"][..], &[""][..]] {
         let err = OnlineKeySet::place(&port, "dep-1", roles, now()).unwrap_err();
         assert_eq!(err.failure, KeyFailure::Invalid, "{roles:?}");
     }
-    let err = OnlineKeySet::place(&port, "dep 1", &ROLES, now()).unwrap_err();
+    let too_long = "d".repeat(257);
+    for bad_id in ["", "dep 1", "dep\"x", r"dep\x", "déploiement", &too_long] {
+        let err = OnlineKeySet::place(&port, bad_id, &ROLES, now()).unwrap_err();
+        assert_eq!(err.failure, KeyFailure::Invalid, "{bad_id:?}");
+    }
+}
+
+#[test]
+fn check_roles_and_open_refuse_duplicate_requested_roles() {
+    let port = local_port();
+    let two = OnlineKeySet::place(&port, "dep-1", &["fleet", "rogue"], now()).unwrap();
+    let err = two.check_roles(&["fleet", "fleet"]).unwrap_err();
+    assert_eq!(err.failure, KeyFailure::Invalid);
+    let err = two.open(&port, &["fleet", "fleet"]).unwrap_err();
     assert_eq!(err.failure, KeyFailure::Invalid);
 }

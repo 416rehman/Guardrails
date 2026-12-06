@@ -33,6 +33,7 @@ mod limits_validate_outbox;
 mod limits_validate_windows;
 pub mod registry;
 pub mod special_actions;
+pub mod tokens;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -48,6 +49,10 @@ pub use brand::{
     parse_brand_windows_toml, schema_base_uri,
 };
 pub use brand_dirs::{BrandDataDirs, brand_data_dirs, parse_brand_data_dirs_toml};
+pub use tokens::{
+    is_valid_deployment_id, is_valid_deployment_id_with_max, is_valid_rfc9421_token,
+    max_deployment_id_bytes,
+};
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 

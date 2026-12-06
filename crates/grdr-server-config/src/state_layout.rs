@@ -18,6 +18,8 @@ pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
 /// The online deployment keys, sealed under a KEK the Keys back end wraps.
 pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
+/// Locked while placing or rewrapping [`DEPLOYMENT_KEYS_FILE`].
+pub const DEPLOYMENT_KEYS_LOCK_FILE: &str = "deployment-keys.lock";
 /// The `local` Keys back end's root key file when no other is configured.
 pub const ROOT_KEY_FILE: &str = "root.key";
 /// Locked by the `local` Keys back end while it rotates [`ROOT_KEY_FILE`].
@@ -115,6 +117,11 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
         DEPLOYMENT_KEYS_FILE,
         EntryKind::KeyFile,
         state(ClusterHome::StateDir),
+    ),
+    entry(
+        DEPLOYMENT_KEYS_LOCK_FILE,
+        EntryKind::File,
+        Migration::Runtime,
     ),
     entry(
         ROOT_KEY_FILE,

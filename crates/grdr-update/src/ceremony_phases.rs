@@ -16,7 +16,10 @@ use crate::UpdateError;
 use crate::ceremony::{CeremonyParticipant, RootCeremonyBundle, build_transcript};
 use crate::ceremony_online::{
     OnlineKeyContribution, certify_online_keys, check_online_keys, online_participants,
+    verify_draft_online_keys,
 };
+
+const DRAFT_SIG_DOMAIN: &str = "grdr.tuf.draft.v1";
 use crate::project_root_layout::{check_project_root_separation, project_roles};
 use crate::tuf_types::{
     RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TUF_SIG_DOMAIN, TufRole,
@@ -47,15 +50,22 @@ pub struct RootDraft {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DraftSignature {
     pub ceremony_id: String,
     pub root_sha256: String,
+    pub draft_sha256: String,
     pub signature: TufSignature,
+    pub draft_signature: String,
 }
 
 impl RootDraft {
     pub fn root_sha256(&self) -> Result<String, UpdateError> {
         Ok(canonical_sha256(&canonical_json(&self.root)?))
+    }
+
+    pub fn draft_sha256(&self) -> Result<String, UpdateError> {
+        Ok(canonical_sha256(&canonical_json(self)?))
     }
 }
 
@@ -234,6 +244,9 @@ pub fn sign_draft(
             "`{role}` holds no root key of this draft"
         )));
     }
+    let raw_draft = canonical_json(draft)?;
+    let draft_sha256 = canonical_sha256(&raw_draft);
+    let draft_signature = keypair.sign_bytes(DRAFT_SIG_DOMAIN, &raw_draft);
     let mut signed = sign_metadata(draft.root.clone(), &[keypair])?;
     let signature = signed
         .signatures
@@ -242,7 +255,9 @@ pub fn sign_draft(
     Ok(DraftSignature {
         ceremony_id: draft.ceremony_id.clone(),
         root_sha256: draft.root_sha256()?,
+        draft_sha256,
         signature,
+        draft_signature,
     })
 }
 
@@ -257,15 +272,21 @@ pub fn combine_draft(
             expired_at: draft.root.expires.to_string(),
         });
     }
+    verify_draft_online_keys(draft)?;
     let root_role = draft.root.roles.get(&TufRole::Root).ok_or_else(|| {
         UpdateError::UnauthorizedRoot("draft root lacks TufRole::Root definition".into())
     })?;
     let raw_root = canonical_json(&draft.root)?;
     let root_sha256 = canonical_sha256(&raw_root);
+    let raw_draft = canonical_json(draft)?;
+    let draft_sha256 = canonical_sha256(&raw_draft);
     let mut collected: BTreeMap<String, TufSignature> = BTreeMap::new();
     let mut verified_keyids: BTreeSet<String> = BTreeSet::new();
     for entry in signatures {
-        if entry.ceremony_id != draft.ceremony_id || entry.root_sha256 != root_sha256 {
+        if entry.ceremony_id != draft.ceremony_id
+            || entry.root_sha256 != root_sha256
+            || entry.draft_sha256 != draft_sha256
+        {
             return Err(UpdateError::MixAndMatchDetected(
                 "draft signature belongs to a different ceremony or root draft".into(),
             ));
@@ -307,6 +328,17 @@ pub fn combine_draft(
         .map_err(|e| {
             UpdateError::InvalidSignature(format!(
                 "invalid root draft signature from key `{keyid}`: {e}"
+            ))
+        })?;
+        verify_bytes(
+            &key_info.public_key_b64,
+            DRAFT_SIG_DOMAIN,
+            &raw_draft,
+            &entry.draft_signature,
+        )
+        .map_err(|e| {
+            UpdateError::InvalidSignature(format!(
+                "invalid root draft envelope signature from key `{keyid}`: {e}"
             ))
         })?;
         verified_keyids.insert(entry.signature.keyid.clone());

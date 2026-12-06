@@ -6,13 +6,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 
-use grdr_crypto::SigningKeypair;
-use grdr_keys::OpenBaoTransit;
+use clap::Parser as _;
+use grdr_crypto::{KeyFileScope, SigningKeypair, read_verified_key_bytes, write_private_key_bytes};
 use grdr_keys::testkit::TransitServer;
+use grdr_keys::{OnlineKeySet, OpenBaoTransit};
 use grdr_model::TrustedKeyInfo;
-use grdr_ports::KeyPort;
+use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
 use grdr_server_config::identity::{adopt_or_create_deployment_id, new_deployment_id};
 use grdr_server_config::state_layout::{
     DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE, embedded_entry_for,
@@ -699,7 +700,7 @@ fn placing_and_rotating_leave_only_layout_entries() {
 #[test]
 fn airgap_import_vouches_with_the_server_held_fleet_key() {
     use crate::airgap::airgap_import::{
-        ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
+        CommonImportOptions, ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
     };
     use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
     use crate::airgap::airgap_verify_flow::tests::{request, setup_packs};
@@ -716,26 +717,28 @@ fn airgap_import_vouches_with_the_server_held_fleet_key() {
         run_server_airgap_import(&ServerAirgapImportArgs {
             bundle: tar.clone(),
             options: ImportOptions {
-                root: Some(authority.root_path.clone()),
-                expected_fingerprint: Some(authority.fingerprint.clone()),
-                state_dir: site.base.join(format!("state-{name}")),
-                blob_store_dir: site.base.join(format!("blobs-{name}")),
-                mirror_dir: None,
-                org_id: "site-org".into(),
-                registry_out: None,
-                installed_base_sha256: None,
-                print_root: false,
-                accept_terms: Some(summary.manifest_sha256.clone()),
-                operator_id: "op".into(),
-                yanks_file: None,
-                deployment_root: Some(root_file.clone()),
+                common: CommonImportOptions {
+                    root: Some(authority.root_path.clone()),
+                    expected_fingerprint: Some(authority.fingerprint.clone()),
+                    state_dir: site.base.join(format!("state-{name}")),
+                    blob_store_dir: site.base.join(format!("blobs-{name}")),
+                    mirror_dir: None,
+                    org_id: "site-org".into(),
+                    registry_out: None,
+                    installed_base_sha256: None,
+                    print_root: false,
+                    accept_terms: Some(summary.manifest_sha256.clone()),
+                    operator_id: "op".into(),
+                    yanks_file: None,
+                    deployment_root: Some(root_file.clone()),
+                    resume_session: None,
+                    pause_after_blobs: None,
+                    json: false,
+                },
                 keys: site.keys.clone(),
                 deployment_key_dir: None,
                 deployment_keys,
                 valid_hours: None,
-                resume_session: None,
-                pause_after_blobs: None,
-                json: false,
             },
         })
     };
@@ -750,4 +753,421 @@ fn airgap_import_vouches_with_the_server_held_fleet_key() {
         vec![site.base.join("keys-custodian-1/custodian-1.key")],
     );
     assert!(both.is_err());
+}
+
+struct FailingWrapPort;
+
+impl KeyPort for FailingWrapPort {
+    fn backend(&self) -> KeyBackendKind {
+        KeyBackendKind::Local
+    }
+
+    fn key_ref(&self) -> &str {
+        "local:failing-test"
+    }
+
+    fn root_wrap(
+        &self,
+        _binding: &RootBinding<'_>,
+        _secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
+        Err(KeyError::unavailable("kms down", "retry"))
+    }
+
+    fn root_unwrap(
+        &self,
+        _binding: &RootBinding<'_>,
+        _wrapped: &WrappedRootSecret,
+    ) -> Result<SecretBytes, KeyError> {
+        Err(KeyError::unavailable("kms down", "retry"))
+    }
+
+    fn rotate_root(&self) -> Result<u32, KeyError> {
+        Err(KeyError::unavailable("kms down", "retry"))
+    }
+}
+
+fn read_placed_set(site: &Site) -> OnlineKeySet {
+    let path = site.identity().join(DEPLOYMENT_KEYS_FILE);
+    let raw = read_verified_key_bytes(&path, 65_536, KeyFileScope::User)
+        .unwrap()
+        .unwrap();
+    serde_json::from_slice(&raw).unwrap()
+}
+
+fn write_placed_set(site: &Site, set: &OnlineKeySet) {
+    let path = site.identity().join(DEPLOYMENT_KEYS_FILE);
+    let raw = serde_json::to_vec_pretty(set).unwrap();
+    write_private_key_bytes(&path, &raw, KeyFileScope::User, true).unwrap();
+}
+
+#[test]
+fn rotate_root_rejects_foreign_or_corrupted_deployment_keys_before_rotating() {
+    let foreign = Site::embedded();
+    place(&foreign).unwrap();
+    let before_keys = std::fs::read(foreign.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap();
+    let before_root = std::fs::read(foreign.identity().join(ROOT_KEY_FILE)).unwrap();
+    std::fs::write(foreign.identity().join(DEPLOYMENT_ID_FILE), "dep-other").unwrap();
+    assert!(foreign.store().rotate_root().is_err());
+    assert_eq!(
+        std::fs::read(foreign.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap(),
+        before_keys
+    );
+    assert_eq!(
+        std::fs::read(foreign.identity().join(ROOT_KEY_FILE)).unwrap(),
+        before_root
+    );
+    std::fs::remove_file(foreign.identity().join(DEPLOYMENT_ID_FILE)).unwrap();
+    assert!(foreign.store().rotate_root().is_err());
+    assert_eq!(
+        std::fs::read(foreign.identity().join(ROOT_KEY_FILE)).unwrap(),
+        before_root
+    );
+
+    let missing_role = Site::embedded();
+    place(&missing_role).unwrap();
+    let mut broken = read_placed_set(&missing_role);
+    broken.keys.pop();
+    write_placed_set(&missing_role, &broken);
+    let root_before = std::fs::read(missing_role.identity().join(ROOT_KEY_FILE)).unwrap();
+    assert!(missing_role.store().rotate_root().is_err());
+    assert_eq!(
+        std::fs::read(missing_role.identity().join(ROOT_KEY_FILE)).unwrap(),
+        root_before
+    );
+
+    let tampered_seed = Site::embedded();
+    place(&tampered_seed).unwrap();
+    let mut tampered = read_placed_set(&tampered_seed);
+    let rogue = SigningKeypair::generate().unwrap();
+    tampered.keys[0].public_key_b64 = rogue.public_key_b64();
+    write_placed_set(&tampered_seed, &tampered);
+    let root_before = std::fs::read(tampered_seed.identity().join(ROOT_KEY_FILE)).unwrap();
+    assert!(tampered_seed.store().rotate_root().is_err());
+    assert_eq!(
+        std::fs::read(tampered_seed.identity().join(ROOT_KEY_FILE)).unwrap(),
+        root_before
+    );
+}
+
+#[test]
+fn place_defers_persisting_deployment_id_until_validation_and_backend_succeed() {
+    let conflicting = Site::embedded();
+    place(&conflicting).unwrap();
+    std::fs::remove_file(conflicting.identity().join(DEPLOYMENT_ID_FILE)).unwrap();
+    assert!(place_as(&conflicting, "dep-ceremony-2", Some("dep-other")).is_err());
+    assert!(!conflicting.identity().join(DEPLOYMENT_ID_FILE).exists());
+
+    let failing = Site::embedded();
+    let store = KeyStore::new(failing.identity(), Arc::new(FailingWrapPort)).unwrap();
+    let mut a = args(&failing, CeremonyPhase::Place);
+    a.deployment_id = Some(DEPLOYMENT.into());
+    a.out = Some(failing.base.join("out.json"));
+    assert!(run_place(&a, &store).is_err());
+    assert!(!failing.identity().join(DEPLOYMENT_ID_FILE).exists());
+    assert!(!failing.identity().join(DEPLOYMENT_KEYS_FILE).exists());
+}
+
+#[test]
+fn concurrent_place_runs_agree_on_one_key_set_and_layout() {
+    let site = Site::embedded();
+    let _ = site.store();
+    let barrier = Barrier::new(4);
+    let results: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4)
+            .map(|idx| {
+                let store = site.store();
+                let b = &barrier;
+                s.spawn(move || {
+                    b.wait();
+                    store.place(&format!("c-{idx}"), Some(DEPLOYMENT))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for res in &results {
+        let placed = res.as_ref().unwrap();
+        assert_eq!(placed.deployment_id, DEPLOYMENT);
+        assert_eq!(placed.keys.len(), 4);
+    }
+    let first_ids: Vec<_> = results[0]
+        .as_ref()
+        .unwrap()
+        .keys
+        .iter()
+        .map(|k| (&k.role, &k.key_id))
+        .collect();
+    for res in &results[1..] {
+        let ids: Vec<_> = res
+            .as_ref()
+            .unwrap()
+            .keys
+            .iter()
+            .map(|k| (&k.role, &k.key_id))
+            .collect();
+        assert_eq!(ids, first_ids);
+    }
+    assert!(site.store().open_signers().is_ok());
+}
+
+#[test]
+fn concurrent_rotate_root_never_overwrites_with_an_older_version() {
+    let site = Site::embedded();
+    place(&site).unwrap();
+    let barrier = Barrier::new(4);
+    let outcomes: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let store = site.store();
+                let b = &barrier;
+                s.spawn(move || {
+                    b.wait();
+                    store.rotate_root()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut versions: Vec<u32> = outcomes
+        .into_iter()
+        .map(|o| {
+            let outcome = o.unwrap();
+            assert!(outcome.deployment_keys_rewrapped);
+            outcome.root_version
+        })
+        .collect();
+    versions.sort_unstable();
+    assert_eq!(versions, vec![2, 3, 4, 5]);
+    let set = read_placed_set(&site);
+    assert!(
+        set.kek.ciphertext.starts_with("v5."),
+        "stale wrap left behind: {}",
+        set.kek.ciphertext
+    );
+    assert!(site.store().open_signers().is_ok());
+}
+
+#[test]
+fn concurrent_place_and_rotate_root_wrap_under_the_latest_root_version() {
+    for _ in 0..4 {
+        let site = Site::embedded();
+        let _ = site.store();
+        let barrier = Barrier::new(2);
+        let place_store = site.store();
+        let rotate_store = site.store();
+        let (placed, rotated) = std::thread::scope(|s| {
+            let p = s.spawn(|| {
+                barrier.wait();
+                place_store.place(CEREMONY, Some(DEPLOYMENT))
+            });
+            let r = s.spawn(|| {
+                barrier.wait();
+                rotate_store.rotate_root()
+            });
+            (p.join().unwrap(), r.join().unwrap())
+        });
+        assert!(placed.is_ok(), "{placed:?}");
+        let rotated = rotated.unwrap();
+        assert_eq!(rotated.root_version, 2);
+        let set = read_placed_set(&site);
+        assert!(
+            set.kek.ciphertext.starts_with("v2."),
+            "deployment keys were left wrapped under stale version: {}",
+            set.kek.ciphertext
+        );
+        assert!(site.store().open_signers().is_ok());
+    }
+}
+
+#[test]
+fn run_sign_refuses_online_keys_on_a_project_root() {
+    let site = Site::embedded();
+    let online = place(&site).unwrap();
+    let mut contribs = Vec::new();
+    let mut keys_dir = BTreeMap::new();
+    for k in grdr_update::PROJECT_ROOT_KEYS {
+        let env = match k.custodian {
+            grdr_update::ProjectCustodian::ReleaseSigner => "env-a",
+            grdr_update::ProjectCustodian::Rebuilder => "env-b",
+        };
+        let dir = site.base.join(format!("proj-{}", k.role));
+        let out = site.base.join(format!("proj-{}.contrib.json", k.role));
+        run_keys_ceremony(&KeysCeremonyArgs {
+            kind: Some(CeremonyKindCli::Project),
+            ceremony_id: "proj-c1".into(),
+            role: Some(k.role.into()),
+            environment: Some(env.into()),
+            key_dir: Some(dir.clone()),
+            out: Some(out.clone()),
+            ..args(&site, CeremonyPhase::Contribute)
+        })
+        .unwrap();
+        contribs.push(out);
+        keys_dir.insert(k.role, dir);
+    }
+    let draft = site.base.join("proj.draft.json");
+    run_keys_ceremony(&KeysCeremonyArgs {
+        kind: Some(CeremonyKindCli::Project),
+        ceremony_id: "proj-c1".into(),
+        contributions: contribs,
+        out: Some(draft.clone()),
+        ..args(&site, CeremonyPhase::Draft)
+    })
+    .unwrap();
+    let sig_out = site.base.join("proj-root.sig.json");
+    let err = run_keys_ceremony(&KeysCeremonyArgs {
+        kind: None,
+        ceremony_id: "proj-c1".into(),
+        role: Some("release-signer-root".into()),
+        environment: Some("env-a".into()),
+        key_dir: Some(keys_dir["release-signer-root"].clone()),
+        draft: Some(draft),
+        online_keys: Some(online),
+        out: Some(sig_out.clone()),
+        ..args(&site, CeremonyPhase::Sign)
+    })
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("--online-keys applies to a deployment root only"),
+        "{err}"
+    );
+    assert!(!sig_out.exists());
+}
+
+#[test]
+fn cli_keys_backend_args_conflicts_hints_and_update_import_omission() {
+    assert!(!KeysBackendArgs::default().is_set());
+    assert!(
+        KeysBackendArgs {
+            keys_config: Some(PathBuf::from("openbao.json")),
+            ..KeysBackendArgs::default()
+        }
+        .is_set()
+    );
+    assert!(
+        KeysBackendArgs {
+            profile: ServerProfileArg::Ha,
+            ..KeysBackendArgs::default()
+        }
+        .is_set()
+    );
+
+    assert!(
+        crate::Cli::try_parse_from([
+            "grdr",
+            "server",
+            "mirror",
+            "vouch",
+            "--deployment-root",
+            "1.root.json",
+            "--project-snapshot",
+            "snap.json",
+            "--project-root-version",
+            "1",
+            "--out",
+            "vouch.json",
+            "--keys-config",
+            "openbao.json",
+            "--deployment-key",
+            "k.key",
+        ])
+        .is_err()
+    );
+    assert!(
+        crate::Cli::try_parse_from([
+            "grdr",
+            "server",
+            "airgap",
+            "import",
+            "--bundle",
+            "b.tar",
+            "--state-dir",
+            "state",
+            "--blob-store-dir",
+            "blobs",
+            "--keys-config",
+            "openbao.json",
+            "--deployment-key-dir",
+            "keys",
+        ])
+        .is_err()
+    );
+    assert!(
+        crate::Cli::try_parse_from([
+            "grdr",
+            "server",
+            "airgap",
+            "import",
+            "--bundle",
+            "b.tar",
+            "--state-dir",
+            "state",
+            "--blob-store-dir",
+            "blobs",
+            "--keys-config",
+            "openbao.json",
+            "--deployment-key",
+            "k.key",
+        ])
+        .is_err()
+    );
+
+    for bad_flag in [
+        &["--data-dir", "srv"][..],
+        &["--object-store-dir", "obj"][..],
+        &["--keys-config", "openbao.json"][..],
+        &["--profile", "ha"][..],
+    ] {
+        let mut argv = vec![
+            "grdr",
+            "update",
+            "import",
+            "bundle.tar",
+            "--state-dir",
+            "state",
+            "--blob-store-dir",
+            "blobs",
+        ];
+        argv.extend_from_slice(bad_flag);
+        assert!(
+            crate::Cli::try_parse_from(&argv).is_err(),
+            "update import accepted {bad_flag:?}"
+        );
+    }
+
+    let site = Site::embedded();
+    let online = place(&site).unwrap();
+    let (dep_root, _, _) = ceremony(&site, &online);
+    let root_file = write_root(&site, &dep_root);
+    let (_, _, project_snap, _) = project();
+    let snap_file = site.base.join("snap.json");
+    write_json(&snap_file, &project_snap);
+    let mut keys_only = MirrorVouchArgs {
+        deployment_root: root_file,
+        keys: KeysBackendArgs {
+            keys_config: Some(site.base.join("keys.json")),
+            ..KeysBackendArgs::default()
+        },
+        deployment_key_dir: None,
+        deployment_keys: Vec::new(),
+        deployment_id: None,
+        project_root_version: 1,
+        project_snapshot: snap_file,
+        valid_hours: None,
+        out: site.base.join("vouch.json"),
+        json: false,
+    };
+    let err = run_mirror_vouch(&keys_only).unwrap_err();
+    assert!(err.to_string().contains("--data-dir"), "{err}");
+    keys_only.keys = KeysBackendArgs {
+        profile: ServerProfileArg::Ha,
+        ..KeysBackendArgs::default()
+    };
+    let err = run_mirror_vouch(&keys_only).unwrap_err();
+    assert!(
+        err.to_string().contains("--object-store-dir or --data-dir"),
+        "{err}"
+    );
 }

@@ -57,9 +57,9 @@ pub struct ServerAirgapImportArgs {
     pub options: ImportOptions,
 }
 
-/// Everything an import needs besides the source, shared by `server airgap import` and `update import`.
+/// Options shared by `server airgap import` and `update import`.
 #[derive(Debug, Clone, Args)]
-pub struct ImportOptions {
+pub struct CommonImportOptions {
     #[arg(long)]
     pub root: Option<PathBuf>,
     #[arg(long)]
@@ -87,17 +87,6 @@ pub struct ImportOptions {
     pub yanks_file: Option<PathBuf>,
     #[arg(long)]
     pub deployment_root: Option<PathBuf>,
-    /// Vouch for freshness with the fleet key the server holds in its Keys back end.
-    #[command(flatten)]
-    pub keys: KeysBackendArgs,
-    #[arg(long, conflicts_with_all = ["data_dir", "object_store_dir"])]
-    pub deployment_key_dir: Option<PathBuf>,
-    /// Separate per-custodian deployment key file(s) (required when deployment threshold >= 2).
-    #[arg(long = "deployment-key", conflicts_with_all = ["data_dir", "object_store_dir"])]
-    pub deployment_keys: Vec<PathBuf>,
-    /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
-    #[arg(long)]
-    pub valid_hours: Option<i64>,
     #[arg(long)]
     pub resume_session: Option<String>,
     /// Stage at most this many new blobs, then pause until a later `--resume-session` run.
@@ -105,6 +94,51 @@ pub struct ImportOptions {
     pub pause_after_blobs: Option<usize>,
     #[arg(long, default_value_t = false)]
     pub json: bool,
+}
+
+/// Everything `server airgap import` needs besides the bundle path, including server key-store
+/// flags for freshness vouching.
+#[derive(Debug, Clone, Args)]
+pub struct ImportOptions {
+    #[command(flatten)]
+    pub common: CommonImportOptions,
+    /// Vouch for freshness with the fleet key the server holds in its Keys back end.
+    #[command(flatten)]
+    pub keys: KeysBackendArgs,
+    #[arg(long, conflicts_with_all = ["data_dir", "object_store_dir", "keys_config"])]
+    pub deployment_key_dir: Option<PathBuf>,
+    /// Separate per-custodian deployment key file(s) (required when deployment threshold >= 2).
+    #[arg(long = "deployment-key", conflicts_with_all = ["data_dir", "object_store_dir", "keys_config"])]
+    pub deployment_keys: Vec<PathBuf>,
+    /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
+    #[arg(long)]
+    pub valid_hours: Option<i64>,
+}
+
+impl ImportOptions {
+    pub fn from_common(common: CommonImportOptions) -> Self {
+        Self {
+            common,
+            keys: KeysBackendArgs::default(),
+            deployment_key_dir: None,
+            deployment_keys: Vec::new(),
+            valid_hours: None,
+        }
+    }
+}
+
+impl std::ops::Deref for ImportOptions {
+    type Target = CommonImportOptions;
+
+    fn deref(&self) -> &CommonImportOptions {
+        &self.common
+    }
+}
+
+impl std::ops::DerefMut for ImportOptions {
+    fn deref_mut(&mut self) -> &mut CommonImportOptions {
+        &mut self.common
+    }
 }
 
 struct PreparedDeploymentVouch {
@@ -392,13 +426,14 @@ fn prepare_deployment_signer(
         (Some(path), Some(source)) => (path, source),
         (Some(_), None) => {
             return Err(AirgapCliError::InvalidInput(
-                "--deployment-root requires --data-dir or --deployment-key for freshness vouching"
+                "--deployment-root requires server storage flags (--data-dir, or --profile with --object-store-dir, and optional --keys-config) or --deployment-key for freshness vouching"
                     .into(),
             ));
         }
         (None, Some(_)) => {
             return Err(AirgapCliError::InvalidInput(
-                "--data-dir or --deployment-key requires --deployment-root".into(),
+                "freshness vouching keys (--data-dir, --object-store-dir, --profile, --keys-config, or --deployment-key) require --deployment-root"
+                    .into(),
             ));
         }
     };

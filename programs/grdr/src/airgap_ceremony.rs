@@ -60,13 +60,13 @@ pub struct MirrorVouchArgs {
     /// Sign with the fleet key the server holds in its Keys back end.
     #[command(flatten)]
     pub keys: KeysBackendArgs,
-    #[arg(long, conflicts_with_all = ["data_dir", "object_store_dir"])]
+    #[arg(long, conflicts_with_all = ["data_dir", "object_store_dir", "keys_config"])]
     pub deployment_key_dir: Option<PathBuf>,
     /// Separate per-custodian deployment key file(s) (required when threshold >= 2).
-    #[arg(long = "deployment-key", conflicts_with_all = ["data_dir", "object_store_dir"])]
+    #[arg(long = "deployment-key", conflicts_with_all = ["data_dir", "object_store_dir", "keys_config"])]
     pub deployment_keys: Vec<PathBuf>,
-    /// The deployment the statement is for; read from the server's state when --data-dir or
-    /// --object-store-dir names it.
+    /// The deployment the statement is for; read from the server's state when --data-dir,
+    /// --object-store-dir with --profile, or --keys-config names it.
     #[arg(long)]
     pub deployment_id: Option<String>,
     #[arg(long)]
@@ -216,7 +216,8 @@ pub fn run_mirror_vouch_with(
     )?
     .ok_or_else(|| {
         AirgapCliError::InvalidInput(
-            "pass --data-dir for the server's fleet key, or --deployment-key".into(),
+            "pass server storage flags (--data-dir, or --profile with --object-store-dir, and optional --keys-config) for the server's fleet key, or --deployment-key"
+                .into(),
         )
     })?;
     let (deployment_id, signers) = source.signers(&dep_root.signed)?;
@@ -360,7 +361,7 @@ fn run_sign(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> 
             "the draft is a different root kind than --kind".into(),
         ));
     }
-    let online = agreed_online_keys(args, &draft)?;
+    let online = agreed_online_keys(args, kind, &draft)?;
     let keys = online.as_ref().map_or(&[][..], |f| f.keys.as_slice());
     let expected = draft_from_terms(args, kind, &draft.contributions, keys, draft.created_at)?;
     let keypair =
@@ -390,11 +391,26 @@ fn online_outcome(
 }
 
 /// The online keys this custodian agrees to certify: the `place` output it was given, which
-/// must be what the draft names. A draft without online keys needs none.
+/// must be what the draft names. Project roots and offline deployment drafts accept none.
 fn agreed_online_keys(
     args: &KeysCeremonyArgs,
+    kind: CeremonyKindCli,
     draft: &RootDraft,
 ) -> Result<Option<OnlineKeysFile>, AirgapCliError> {
+    if kind == CeremonyKindCli::Project {
+        if args.online_keys.is_some() {
+            return Err(AirgapCliError::InvalidInput(
+                "--online-keys applies to a deployment root only".into(),
+            ));
+        }
+        if !draft.online_keys.is_empty() {
+            return Err(UpdateError::UnauthorizedRoot(
+                "project root draft cannot certify online keys".into(),
+            )
+            .into());
+        }
+        return Ok(None);
+    }
     match &args.online_keys {
         Some(path) => OnlineKeysFile::read(path).map(Some),
         None if draft.online_keys.is_empty() => Ok(None),

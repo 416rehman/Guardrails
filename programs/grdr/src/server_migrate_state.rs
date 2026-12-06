@@ -6,17 +6,25 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{
-    KeyFileScope, Sha256Hasher, Zeroizing, read_verified_key_bytes, sha256_hex,
+    KeyFileScope, MAX_KEY_FILE_BYTES, Sha256Hasher, Zeroizing, read_verified_key_bytes, sha256_hex,
     write_private_key_bytes_no_clobber,
 };
 use grdr_model::CodedError;
-use grdr_server_config::state_layout::{EntryKind, LayoutEntry};
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_KEYS_FILE, EntryKind, LayoutEntry, ROOT_KEY_FILE,
+};
 use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::fs_safe;
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly};
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_IO};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct KeyFileBounds {
+    pub(super) deployment_key_set_bytes: usize,
+    pub(super) root_key_bytes: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParityRecord {
@@ -40,10 +48,11 @@ pub(super) fn copy_entry(
     src: &Path,
     dst: Option<&Path>,
     chunk_bytes: usize,
+    bounds: &KeyFileBounds,
 ) -> Result<ParityRecord, CodedError> {
     match entry.kind {
         EntryKind::File => copy_file(src, dst, entry.name, chunk_bytes),
-        EntryKind::KeyFile => copy_key_file(src, dst, entry.name),
+        EntryKind::KeyFile => copy_key_file(src, dst, entry.name, bounds),
         EntryKind::Sqlite => copy_sqlite(src, dst, entry.name),
         EntryKind::Dir => copy_tree(src, dst, entry.name, chunk_bytes),
     }
@@ -73,16 +82,21 @@ fn copy_file(
 
 /// Copies key material through the key-file permission checks, so the cluster reads it back
 /// under the same owner-only rule the embedded server wrote it with.
-fn copy_key_file(src: &Path, dst: Option<&Path>, name: &str) -> Result<ParityRecord, CodedError> {
+fn copy_key_file(
+    src: &Path,
+    dst: Option<&Path>,
+    name: &str,
+    bounds: &KeyFileBounds,
+) -> Result<ParityRecord, CodedError> {
+    let max_bytes = match name {
+        DEPLOYMENT_KEYS_FILE => bounds.deployment_key_set_bytes,
+        ROOT_KEY_FILE => bounds.root_key_bytes,
+        _ => MAX_KEY_FILE_BYTES,
+    };
     let read = |path: &Path| -> Result<Zeroizing<Vec<u8>>, CodedError> {
-        let len = fs::metadata(path).map_err(|e| source_err(path, &e))?.len();
-        read_verified_key_bytes(
-            path,
-            usize::try_from(len).unwrap_or(usize::MAX),
-            KeyFileScope::User,
-        )
-        .map_err(|e| io_err(format!("Failed reading `{}`: {e}", path.display())))?
-        .ok_or_else(|| io_err(format!("`{}` disappeared during the copy.", path.display())))
+        read_verified_key_bytes(path, max_bytes, KeyFileScope::User)
+            .map_err(|e| io_err(format!("Failed reading `{}`: {e}", path.display())))?
+            .ok_or_else(|| io_err(format!("`{}` disappeared during the copy.", path.display())))
     };
     let bytes = read(src)?;
     let source_count = u64::try_from(bytes.len()).unwrap_or(u64::MAX);

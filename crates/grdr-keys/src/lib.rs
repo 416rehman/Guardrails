@@ -41,7 +41,7 @@ pub use gcp_kms::{GcpKeyInfo, GcpKms, GcpKmsApi};
 pub use gcp_rest::GcpRestKms;
 pub use kek::{KekVersionRecord, KekWrappedSecret, KeyMode, data_key_purpose};
 pub use keyring::KeyRing;
-pub use local::{LocalRootKeys, LocalRootSource};
+pub use local::{LocalRootKeys, LocalRootSource, max_root_key_file_bytes};
 pub use maintain::{Maintenance, MaintenanceReport};
 pub use openbao::{OpenBaoTransit, TransitMethod, TransitReply, TransitTransport};
 pub use openbao_http::{HttpTransit, OpenBaoEndpoint};

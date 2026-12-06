@@ -5,12 +5,15 @@
 //! timestamp roles). Each Ed25519 seed is sealed under a deployment KEK, and only that KEK
 //! reaches the root back end, so the Keys port is called once per load, never per signature.
 
+use std::collections::BTreeSet;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use grdr_crypto::SigningKeypair;
 use grdr_ports::{KeyError, KeyPort, RootBinding, WrappedRootSecret};
+use grdr_schema::{is_valid_deployment_id, is_valid_rfc9421_token};
 
 use crate::cipher::{AesKey, KEY_LEN, bound_aad};
 
@@ -52,7 +55,7 @@ impl OnlineKeySet {
         roles: &[&str],
         now: Timestamp,
     ) -> Result<Self, KeyError> {
-        check_label(deployment_id, "Deployment id")?;
+        check_deployment_id(deployment_id)?;
         if roles.is_empty() {
             return Err(KeyError::invalid(
                 "No online roles were named.",
@@ -63,7 +66,7 @@ impl OnlineKeySet {
         let wrapped = wrap_kek(port, deployment_id, &kek)?;
         let mut keys: Vec<OnlineKeyRecord> = Vec::with_capacity(roles.len());
         for role in roles {
-            check_label(role, "Role")?;
+            check_role(role)?;
             if keys.iter().any(|k| k.role == *role) {
                 return Err(KeyError::invalid(
                     format!("Role `{role}` is named twice."),
@@ -95,6 +98,7 @@ impl OnlineKeySet {
     /// Unwraps the KEK once through `port` and unseals every key, checking each against the
     /// public key recorded beside it. The set must hold exactly one key for each of `roles`.
     pub fn open(&self, port: &dyn KeyPort, roles: &[&str]) -> Result<OnlineSigners, KeyError> {
+        check_deployment_id(&self.deployment_id)?;
         self.check_roles(roles)?;
         let kek = self.unwrap_kek(port)?;
         let mut signers = Vec::with_capacity(self.keys.len());
@@ -130,6 +134,21 @@ impl OnlineKeySet {
     /// Refuses a set that does not hold exactly one key for each of `roles` and nothing else,
     /// such as a file with a record dropped or a role repeated.
     pub fn check_roles(&self, roles: &[&str]) -> Result<(), KeyError> {
+        if roles.is_empty() {
+            return Err(KeyError::invalid(
+                "No online roles were named.",
+                "Name the deployment roles to verify.",
+            ));
+        }
+        let mut requested = BTreeSet::new();
+        for role in roles {
+            if !requested.insert(*role) {
+                return Err(KeyError::invalid(
+                    format!("Role `{role}` is named twice."),
+                    "Name each online role once.",
+                ));
+            }
+        }
         let exactly_once =
             |role: &&str| self.keys.iter().filter(|k| k.role == *role).take(2).count() == 1;
         if self.keys.len() != roles.len() || !roles.iter().all(exactly_once) {
@@ -143,6 +162,7 @@ impl OnlineKeySet {
 
     /// Wraps the KEK again under the root back end's current version, after `rotate_root`.
     pub fn rewrap(&self, port: &dyn KeyPort) -> Result<Self, KeyError> {
+        check_deployment_id(&self.deployment_id)?;
         let kek = self.unwrap_kek(port)?;
         let kek_wrapped = wrap_kek(port, &self.deployment_id, &kek)?;
         Ok(Self {
@@ -214,11 +234,21 @@ fn seed_aad(deployment_id: &str, role: &str, key_id: &str) -> Vec<u8> {
     ])
 }
 
-fn check_label(value: &str, what: &str) -> Result<(), KeyError> {
-    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+fn check_deployment_id(value: &str) -> Result<(), KeyError> {
+    if !is_valid_deployment_id(value) {
         return Err(KeyError::invalid(
-            format!("{what} `{value}` is empty or has spaces or control characters."),
-            format!("Pass a plain {}.", what.to_lowercase()),
+            format!("Deployment id `{value}` is not usable."),
+            "Pass a bounded printable ASCII deployment id without spaces, quotes, or backslashes.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_role(value: &str) -> Result<(), KeyError> {
+    if !is_valid_rfc9421_token(value) {
+        return Err(KeyError::invalid(
+            format!("Role `{value}` is empty or has invalid characters."),
+            "Pass a plain ASCII role name without spaces, quotes, or backslashes.",
         ));
     }
     Ok(())

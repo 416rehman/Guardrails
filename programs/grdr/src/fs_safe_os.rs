@@ -362,28 +362,41 @@ fn open_verified_nofollow(
 }
 
 pub(super) fn create_safe_dir(dir: &Path, private_mode: bool) -> Result<(), FsSafeError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = fs::DirBuilder::new();
-        if private_mode {
-            builder.mode(0o700);
+    let created = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = fs::DirBuilder::new();
+            if private_mode {
+                builder.mode(0o700);
+            }
+            builder.create(dir)
         }
-        builder.create(dir).map_err(|e| io_err(dir, &e.to_string()))
-    }
-    #[cfg(windows)]
-    {
-        fs::create_dir(dir).map_err(|e| io_err(dir, &e.to_string()))?;
-        if private_mode {
-            grdr_peer_os::fs_open::restrict_windows_private_dir(dir)
-                .map_err(|e| io_err(dir, &e.to_string()))?;
+        #[cfg(windows)]
+        {
+            let res = fs::create_dir(dir);
+            if res.is_ok() && private_mode {
+                grdr_peer_os::fs_open::restrict_windows_private_dir(dir)
+                    .map_err(|e| io_err(dir, &e.to_string()))?;
+            }
+            res
         }
-        Ok(())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = private_mode;
-        fs::create_dir(dir).map_err(|e| io_err(dir, &e.to_string()))
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = private_mode;
+            fs::create_dir(dir)
+        }
+    };
+    match created {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = fs::symlink_metadata(dir).map_err(|e| io_err(dir, &e.to_string()))?;
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(FsSafeError::SymlinkForbidden(dir.display().to_string()));
+            }
+            Ok(())
+        }
+        Err(err) => Err(io_err(dir, &err.to_string())),
     }
 }
 

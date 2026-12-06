@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::UpdateError;
 use crate::ceremony::CeremonyParticipant;
 use crate::ceremony_phases::{CeremonyContribution, RootDraft};
-use crate::tuf_types::{RootKeyRole, SignatureAlgorithm, TufRole, decode_ed25519_pubkey};
+use crate::tuf_types::{
+    RootKeyRole, SignatureAlgorithm, TufRole, TufRootKind, decode_ed25519_pubkey,
+};
 
 /// The deployment roles whose keys live online in the Keys back end, one key each.
 pub const DEPLOYMENT_ONLINE_ROLES: [TufRole; 4] = [
@@ -114,6 +116,70 @@ pub(crate) fn certify_online_keys(draft: &mut RootDraft, online: Vec<OnlineKeyCo
         );
     }
     draft.online_keys = online;
+}
+
+/// Checks that `draft.online_keys` matches `draft.root` and the ceremony rules before
+/// writing the transcript.
+pub(crate) fn verify_draft_online_keys(draft: &RootDraft) -> Result<(), UpdateError> {
+    match draft.root.root_kind {
+        TufRootKind::Project => {
+            if !draft.online_keys.is_empty() {
+                return Err(UpdateError::UnauthorizedRoot(
+                    "project root draft cannot certify online keys".into(),
+                ));
+            }
+            Ok(())
+        }
+        TufRootKind::Deployment => {
+            if draft.online_keys.is_empty() {
+                return Ok(());
+            }
+            let expected =
+                check_online_keys(&draft.ceremony_id, &draft.contributions, &draft.online_keys)?;
+            if draft.online_keys != expected {
+                return Err(UpdateError::MixAndMatchDetected(
+                    "draft online keys do not match canonical role order".into(),
+                ));
+            }
+            let root_role = draft.root.roles.get(&TufRole::Root);
+            for key in &expected {
+                if root_role.is_some_and(|r| r.key_ids.iter().any(|id| id == &key.key_id)) {
+                    return Err(UpdateError::UnauthorizedRoot(format!(
+                        "online key `{}` cannot hold TufRole::Root",
+                        key.key_id
+                    )));
+                }
+                let Some(root_key) = draft.root.keys.get(&key.key_id) else {
+                    return Err(UpdateError::MixAndMatchDetected(format!(
+                        "online key `{}` missing from draft root keys",
+                        key.key_id
+                    )));
+                };
+                if root_key.key_id != key.key_id
+                    || decode_ed25519_pubkey(&root_key.public_key_b64)?
+                        != decode_ed25519_pubkey(&key.public_key_b64)?
+                {
+                    return Err(UpdateError::MixAndMatchDetected(format!(
+                        "online key `{}` diverges from draft root key",
+                        key.key_id
+                    )));
+                }
+                let Some(role) = draft.root.roles.get(&key.role) else {
+                    return Err(UpdateError::MixAndMatchDetected(format!(
+                        "online role `{}` missing from draft root roles",
+                        tuf_role_name(key.role)?
+                    )));
+                };
+                if role.threshold != 1 || role.key_ids != [key.key_id.clone()] {
+                    return Err(UpdateError::MixAndMatchDetected(format!(
+                        "draft root role `{}` diverges from certified online key",
+                        tuf_role_name(key.role)?
+                    )));
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Transcript entries for the online keys: certified by the root, never signing it.

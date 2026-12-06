@@ -511,6 +511,35 @@ fn placed_online_keys_open_after_migrating_to_ha() {
 }
 
 #[test]
+fn oversized_key_files_are_refused_during_migration() {
+    use grdr_crypto::{KeyFileScope, write_private_key_bytes};
+
+    let fx = Fixture::new("oversized-keys");
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .keys;
+    let too_big_set = vec![
+        b'x';
+        usize::try_from(limits.max_deployment_key_set_bytes)
+            .unwrap()
+            .saturating_add(1)
+    ];
+    write_private_key_bytes(
+        &fx.src.join("deployment-keys.json"),
+        &too_big_set,
+        KeyFileScope::User,
+        true,
+    )
+    .unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
+    assert!(
+        err.message.contains("exceeds max size") || err.message.contains("deployment-keys.json"),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn a_migrated_cluster_writes_past_every_fence_the_embedded_install_issued() {
     let fx = Fixture::new("fences");
     let targets = offline();

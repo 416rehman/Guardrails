@@ -8,8 +8,8 @@ use grdr_crypto::SigningKeypair;
 use grdr_update::{
     CeremonyContribution, DEPLOYMENT_ONLINE_ROLES, FreshnessVouchRequest, OnlineKeyContribution,
     RootDraft, SignatureAlgorithm, SnapshotMetadata, TufRole, TufRootKind, UpdateError,
-    combine_draft, contribute, draft_deployment_root, issue_freshness_vouch, sign_draft,
-    tuf_role_name,
+    combine_draft, contribute, draft_deployment_root, draft_project_root, issue_freshness_vouch,
+    sign_draft, tuf_role_name,
 };
 use jiff::Timestamp;
 
@@ -229,4 +229,109 @@ fn a_draft_must_state_its_online_keys_and_nothing_unknown() {
     object.remove("extra");
     object.remove("online_keys");
     assert!(serde_json::from_value::<RootDraft>(value).is_err());
+}
+
+#[test]
+fn tampering_draft_online_keys_between_sign_and_combine_is_refused() {
+    let f = fixture();
+    let d = draft(&f, &f.online_keys).unwrap();
+    let sig = sign_draft(&d, &d, "custodian-0", "site-0", &f.custodians[0]).unwrap();
+
+    let mut swapped_custody = d.clone();
+    swapped_custody.online_keys[0].custody = "openbao_transit".into();
+    assert!(matches!(
+        combine_draft(&swapped_custody, std::slice::from_ref(&sig), now()),
+        Err(UpdateError::MixAndMatchDetected(_))
+    ));
+
+    let mut rewritten_hash = sig.clone();
+    rewritten_hash.draft_sha256 = swapped_custody.draft_sha256().unwrap();
+    assert!(matches!(
+        combine_draft(&swapped_custody, &[rewritten_hash], now()),
+        Err(UpdateError::InvalidSignature(_))
+    ));
+
+    let mut swapped_dep = d.clone();
+    for key in &mut swapped_dep.online_keys {
+        key.deployment_id = "dep-other".into();
+    }
+    assert!(combine_draft(&swapped_dep, std::slice::from_ref(&sig), now()).is_err());
+
+    let mut swapped_key = d.clone();
+    let rogue = SigningKeypair::generate().unwrap();
+    swapped_key.online_keys[0].key_id = rogue.key_id().into();
+    swapped_key.online_keys[0].public_key_b64 = rogue.public_key_b64();
+    let rogue_sig = sign_draft(
+        &swapped_key,
+        &swapped_key,
+        "custodian-0",
+        "site-0",
+        &f.custodians[0],
+    )
+    .unwrap();
+    assert!(combine_draft(&swapped_key, &[rogue_sig], now()).is_err());
+}
+
+#[test]
+fn project_draft_with_online_keys_is_refused_in_combine() {
+    let f = fixture();
+    let mut pk_map = BTreeMap::new();
+    let mut contribs = Vec::new();
+    for k in grdr_update::PROJECT_ROOT_KEYS {
+        let kp = SigningKeypair::generate().unwrap();
+        let env = match k.custodian {
+            grdr_update::ProjectCustodian::ReleaseSigner => "env-a",
+            grdr_update::ProjectCustodian::Rebuilder => "env-b",
+        };
+        contribs.push(contribute(CEREMONY, TufRootKind::Project, k.role, env, &kp).unwrap());
+        pk_map.insert(k.role, kp);
+    }
+    let mut proj_draft = draft_project_root(CEREMONY, &contribs, later(365), now()).unwrap();
+    let s1 = sign_draft(
+        &proj_draft,
+        &proj_draft,
+        "release-signer-root",
+        "env-a",
+        &pk_map["release-signer-root"],
+    )
+    .unwrap();
+    let s2 = sign_draft(
+        &proj_draft,
+        &proj_draft,
+        "rebuilder-root",
+        "env-b",
+        &pk_map["rebuilder-root"],
+    )
+    .unwrap();
+    proj_draft.online_keys = f.online_keys;
+    assert!(combine_draft(&proj_draft, &[s1, s2], now()).is_err());
+}
+
+#[test]
+fn freshness_vouch_rejects_non_rfc9421_and_overlong_deployment_ids() {
+    let f = fixture();
+    let d = draft(&f, &f.online_keys).unwrap();
+    let snapshot = SnapshotMetadata {
+        version: 3,
+        expires: later(7),
+        meta: BTreeMap::new(),
+    };
+    let fleet = [&f.online[&TufRole::Fleet]];
+    let overlong = "d".repeat(257);
+    for bad in ["dep\"x", r"dep\x", "déploiement", "dep x", "", &overlong] {
+        assert!(
+            issue_freshness_vouch(&FreshnessVouchRequest {
+                deployment_root: &d.root,
+                fleet_signers: &fleet,
+                deployment_id: bad,
+                project_root_version: 1,
+                project_snapshot: &snapshot,
+                imported_at: now(),
+                issued_at: now(),
+                expires: later(7),
+            })
+            .is_err(),
+            "accepted `{bad:?}`"
+        );
+    }
 }

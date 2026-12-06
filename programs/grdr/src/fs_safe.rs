@@ -63,8 +63,19 @@ pub fn is_regular_file_nofollow(path: &Path) -> Result<bool, FsSafeError> {
 }
 
 pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
+    acquire_dir_lock_file(dir, ".grdr-state.lock")
+}
+
+pub fn acquire_dir_lock_file(dir: &Path, lock_name: &str) -> Result<StateDirLock, FsSafeError> {
+    let mut comps = Path::new(lock_name).components();
+    if !matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        return Err(FsSafeError::SymlinkForbidden(lock_name.to_owned()));
+    }
     ensure_safe_dir_all(dir, true)?;
-    let lock_path = dir.join(".grdr-state.lock");
+    let lock_path = dir.join(lock_name);
     reject_symlinks_on_existing_prefixes(&lock_path)?;
     let pre_meta = match fs::symlink_metadata(&lock_path) {
         Ok(meta) => {
