@@ -293,19 +293,23 @@ fn issue_key_with_reader(
     origin: &str,
     init: &InitOutput,
 ) -> Result<String, Box<dyn Error>> {
-    let reply: serde_json::Value = client
+    let response = client
         .post(format!("{origin}{CREATE_KEY_PATH}"))
         .bearer_auth(&init.console_token)
         .header("connect-protocol-version", "1")
+        .header("x-grdr-confirm", "confirmed")
         .json(&serde_json::json!({
             "label": "join e2e",
             "maxUses": 1,
             "ttlDays": 1,
             "readers": [KEY_READER],
         }))
-        .send()?
-        .error_for_status()?
-        .json()?;
+        .send()?;
+    let status = response.status();
+    let reply: serde_json::Value = response.json()?;
+    if !status.is_success() {
+        return Err(format!("issuing a deployment key returned {status}: {reply}").into());
+    }
     Ok(reply
         .get("plaintextToken")
         .and_then(|token| token.as_str())
