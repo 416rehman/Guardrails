@@ -10,7 +10,7 @@ use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::dir_guard::scrub_p8_text;
+use crate::p8_scrub::scrub_p8_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

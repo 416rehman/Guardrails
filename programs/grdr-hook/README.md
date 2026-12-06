@@ -20,7 +20,9 @@ Or give the action directly:
 cargo run -p grdr-hook -- --action file.write --target .claude/settings.json --agent claude-code
 ```
 
-Other options: `--event`, `--session-id`, `--socket` (the daemon endpoint), `--state-dir`, `--strict`, and `--native-messaging` for the browser extension.
+`--event` names the agent event the hook entry is installed for, such as `PreToolUse`; `grdr hook install` writes it into every entry. It fixes whether the check runs before or after the action: an entry installed for a pre-action event is always checked as pre-action, even if the payload names a post-action event, so it never takes the offline allow that post-action events get.
+
+Other options: `--session-id`, `--socket` (the daemon endpoint), `--state-dir`, `--strict`, and `--native-messaging` for the browser extension.
 
 ## What it does
 
@@ -28,13 +30,14 @@ Other options: `--event`, `--session-id`, `--socket` (the daemon endpoint), `--s
 - Asks the daemon for a decision over a local socket or named pipe, within a time limit.
 - If the daemon is slow or unreachable, decides from the signed floor file with [`grdr-fastpath`](../../crates/grdr-fastpath/).
 - Hands the request to any configured third-party providers and merges their answers.
-- Fails closed: input it cannot read is rejected with exit code 2.
+- Fails closed: input it cannot read is rejected with exit code 2. That includes a payload that says one thing twice (a repeated key, or two names for one field such as `command` and `cmd`, `tool_input` and `args`, or `session_id` and `sessionId`, refused as `GRDR-HOOK-0006`), a NUL character in any string, and nesting deeper than `endpoint.hook.json_max_depth`. The names of each field are listed under `fields` in [`hook-dialects.yaml`](../../packs/catalogue/hook-dialects.yaml). An MCP tool's own arguments are its business: if it passes, say, both `path` and `target`, the call is not refused and both values are checked.
+- While the daemon is unreachable, records each decision in `hook-offline-spool.jsonl` in its state directory (`endpoint.hook.offline_spool_cap_bytes`, oldest records dropped and counted past the cap). The daemon seals those records into its audit spool when it starts and every `endpoint.hook.offline_ingest_cadence_s` after. On a Protected install the hook keeps them in the user's own state directory, which the daemon does not read yet (#887).
 
 ## Limits
 
 It does not run Cedar policies itself. Without a daemon and a floor file it can only apply what the fast path knows.
 
-The build embeds `endpoint.latency_ms.watchdog_margin` from `contracts/limits.toml`. That margin gives the hook time to return a Verdict after re-hosted providers stop and gives the agent time to receive it before the shim's overall deadline.
+The build embeds `endpoint.latency_ms.watchdog_margin` and `[endpoint.hook]` from `contracts/limits.toml`. That margin gives the hook time to return a Verdict after re-hosted providers stop and gives the agent time to receive it before the shim's overall deadline.
 
 ## Related
 

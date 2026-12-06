@@ -2241,6 +2241,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     assert_eq!(anchors, serde_json::json!([]));
 
     drop(app);
+    drop(state);
     fs::write(dir.join("federation.json"), b"corrupt-ciphertext-tampered").expect("tamper");
     let reloaded = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("reload");
     let fail_err = match FederationState::try_new(

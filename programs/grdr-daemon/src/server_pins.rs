@@ -22,7 +22,7 @@ use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, canonic
 use grdr_store_local::fs_hardening::reject_traversal;
 use grdr_wire::limits::embedded_limits;
 
-use crate::dir_guard::ensure_dir_secure;
+use crate::dir_guard::{DirTrust, ensure_dir_secure};
 use crate::enrolment_record::{EnrolledLink, FleetLink, read_trusted_file};
 
 pub(crate) const SERVER_PINS_FILE: &str = "server-tls-pins.json";
@@ -114,6 +114,7 @@ pub(crate) fn with_published_pins(
 /// stored state changed. A reply that publishes no pins changes nothing.
 pub(crate) fn store_published_pins(
     state_dir: &Path,
+    dir_trust: DirTrust,
     basis: &PinBasis,
     pins: &[String],
 ) -> Result<bool, String> {
@@ -149,7 +150,7 @@ pub(crate) fn store_published_pins(
         return Ok(false);
     }
     reject_traversal(state_dir)?;
-    ensure_dir_secure(state_dir, false)?;
+    ensure_dir_secure(state_dir, false, dir_trust)?;
     let bytes = serde_json::to_vec(&updated).map_err(|e| format!("encode server pins: {e}"))?;
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &state_dir.join(SERVER_PINS_FILE),

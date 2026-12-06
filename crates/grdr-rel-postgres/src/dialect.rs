@@ -33,6 +33,12 @@ pub enum PostgresStatementId {
     GetKv,
     ListKv,
     DeleteKv,
+    PutOperatorKv,
+    PutOperatorKvIfAbsent,
+    PutOperatorKvIfUnchanged,
+    GetOperatorKv,
+    ListOperatorKv,
+    DeleteOperatorKv,
     DeleteSearchParent,
     InsertSearchRow,
     SearchEntities,
@@ -68,6 +74,12 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetKv,
         PostgresStatementId::ListKv,
         PostgresStatementId::DeleteKv,
+        PostgresStatementId::PutOperatorKv,
+        PostgresStatementId::PutOperatorKvIfAbsent,
+        PostgresStatementId::PutOperatorKvIfUnchanged,
+        PostgresStatementId::GetOperatorKv,
+        PostgresStatementId::ListOperatorKv,
+        PostgresStatementId::DeleteOperatorKv,
         PostgresStatementId::DeleteSearchParent,
         PostgresStatementId::InsertSearchRow,
         PostgresStatementId::SearchEntities,
@@ -224,6 +236,34 @@ impl PostgresSqlRegistry {
             PostgresStatementId::DeleteKv => {
                 "DELETE FROM tenant_kv WHERE organisation_id = $1 AND namespace = $2 AND entry_key = $3"
             }
+            PostgresStatementId::PutOperatorKv => {
+                "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+                 VALUES ($1, $2, $3::jsonb, NOW())
+                 ON CONFLICT (namespace, entry_key) DO UPDATE SET
+                   value_json = EXCLUDED.value_json,
+                   updated_at = EXCLUDED.updated_at"
+            }
+            PostgresStatementId::PutOperatorKvIfAbsent => {
+                "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+                 VALUES ($1, $2, $3::jsonb, NOW())
+                 ON CONFLICT (namespace, entry_key) DO NOTHING
+                 RETURNING 1"
+            }
+            PostgresStatementId::PutOperatorKvIfUnchanged => {
+                "UPDATE operator_kv SET value_json = $3::jsonb, updated_at = NOW()
+                 WHERE namespace = $1 AND entry_key = $2
+                   AND value_json = $4::jsonb
+                 RETURNING 1"
+            }
+            PostgresStatementId::GetOperatorKv => {
+                "SELECT value_json::text FROM operator_kv WHERE namespace = $1 AND entry_key = $2 LIMIT 1"
+            }
+            PostgresStatementId::ListOperatorKv => {
+                "SELECT entry_key, value_json::text FROM operator_kv WHERE namespace = $1 ORDER BY entry_key ASC"
+            }
+            PostgresStatementId::DeleteOperatorKv => {
+                "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2"
+            }
             PostgresStatementId::DeleteSearchParent => {
                 "DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $2"
             }
@@ -286,4 +326,16 @@ fn sanitize_rls_token(raw: &str) -> Result<String, CodedError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_kv_cas_sql_compares_canonical_jsonb() {
+        let sql = PostgresSqlRegistry::sql_for(PostgresStatementId::PutOperatorKvIfUnchanged);
+        assert!(sql.contains("AND value_json = $4::jsonb"));
+        assert!(!sql.contains("value_json::text = $4"));
+    }
 }

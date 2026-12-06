@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Low-level zero-`serde_json` RFC 8259 cursor and UTF-8 helpers for hook stdin payloads.
+//! Low-level zero-`serde_json` RFC 8259 cursor and UTF-8 helpers for hook stdin payloads; a
+//! NUL character, raw or escaped, is refused.
 
 use crate::json_scan::HookCodecError;
 
@@ -118,6 +119,10 @@ impl<'a> JsonScanner<'a> {
                 } else if (0xDC00..=0xDFFF).contains(&code) {
                     return Err(HookCodecError::MalformedJson {
                         detail: "unpaired UTF-16 low surrogate".to_string(),
+                    });
+                } else if code == 0 {
+                    return Err(HookCodecError::MalformedJson {
+                        detail: "NUL character inside JSON string".to_string(),
                     });
                 } else if let Some(ch) = char::from_u32(u32::from(code)) {
                     out.push(ch);

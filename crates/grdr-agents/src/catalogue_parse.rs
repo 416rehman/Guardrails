@@ -144,6 +144,27 @@ pub(crate) fn clean_str_list(
     Ok(out)
 }
 
+/// Hook event names, which the installer and MDM templates write into a command line unquoted.
+fn hook_event_list(
+    map: &BTreeMap<String, YamlValue>,
+    key: &str,
+) -> Result<Vec<String>, CodedError> {
+    let events = clean_str_list(map, key, "GRDR-AGENTS-0004")?;
+    if let Some(bad) = events.iter().find(|ev| !is_hook_event_token(ev)) {
+        return Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!("hook `{key}` entry `{bad}` must be letters, digits, `_`, `-` or `.`"),
+        ));
+    }
+    Ok(events)
+}
+
+fn is_hook_event_token(event: &str) -> bool {
+    event
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 fn validate_rel_list(
     paths: &[String],
     allow_ws: bool,
@@ -269,8 +290,8 @@ pub(crate) fn parse_agent_map(
             entry_style,
             matcher: opt_clean_str(hook_map, "matcher", "GRDR-AGENTS-0004")?,
             entry_name: opt_clean_str(hook_map, "entry_name", "GRDR-AGENTS-0004")?,
-            events: clean_str_list(hook_map, "events", "GRDR-AGENTS-0004")?,
-            all_events: clean_str_list(hook_map, "all_events", "GRDR-AGENTS-0004")?,
+            events: hook_event_list(hook_map, "events")?,
+            all_events: hook_event_list(hook_map, "all_events")?,
             payload_session_keys: clean_str_list(
                 hook_map,
                 "payload_session_keys",

@@ -168,12 +168,16 @@ impl AuthContext {
         if required.is_empty() {
             return true;
         }
+        if required.starts_with("operator:") && self.plane != AuthPlane::Operator {
+            return false;
+        }
         let service_prefix = required
             .split_once(':')
             .map(|(ns, _)| format!("{ns}:*"))
             .unwrap_or_default();
         self.scopes.iter().any(|s| {
-            s == "*" || s == required || (!service_prefix.is_empty() && s == &service_prefix)
+            let allow_star = s == "*" && !required.starts_with("operator:");
+            allow_star || s == required || (!service_prefix.is_empty() && s == &service_prefix)
         })
     }
 }

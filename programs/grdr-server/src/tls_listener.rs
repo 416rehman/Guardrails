@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::future::ready;
+use std::future::{Future, ready};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -133,6 +133,7 @@ impl Transport {
         tcp: TcpListener,
         router: Router,
         plane: &'static str,
+        stop: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
         match self {
             Self::LoopbackHttp => {
@@ -141,6 +142,7 @@ impl Transport {
                     tcp,
                     router.into_make_service_with_connect_info::<SocketAddr>(),
                 )
+                .with_graceful_shutdown(stop)
                 .await
             }
             Self::Https { identity } => {
@@ -157,7 +159,8 @@ impl Transport {
                     handshake_timeout: Duration::from_millis(limits.handshake_timeout_ms),
                 };
                 tokio::select! {
-                    result = axum::serve(listener, HttpsMakeService(router)) => result,
+                    result = axum::serve(listener, HttpsMakeService(router))
+                        .with_graceful_shutdown(stop) => result,
                     never = identity.reload(sender, plane) => match never {},
                 }
             }
