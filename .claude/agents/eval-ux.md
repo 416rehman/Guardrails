@@ -72,7 +72,7 @@ its branch `issue/<n>` and your round, at most 3.
 
 ## Rules
 - A screen you could not run is `cannot-evaluate`, never `pass`.
-- On round 3 report everything left at once.
+- From round 2 review only newly modified UI surfaces since the last reviewed commit (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings; flag similar UI/token defects together across the diff in scope into one grouped finding. After 3 failed rounds, stop incremental patching and require reconsidering the design (`--reconsider`).
 - Design changes also go to the persona council; you do not speak for personas.
 - A problem on a screen this change did not touch is not a finding against it: search open issues,
   comment on a match or file it with `gh issue create` and its evidence, and name its

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (613 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (630 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -29,6 +29,17 @@ Generated automatically from `contracts/codes/registry.toml` (613 registered cod
 | `GRDR-ACP-0004` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0005` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0006` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
+| `GRDR-ACTIVITY-0001` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0002` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0003` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0004` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0005` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0006` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0007` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0008` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0009` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0010` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0011` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
 | `GRDR-AGENTS-0001` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0002` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0003` | `grdr-agents` | `crates/grdr-agents/src/json_edit.rs` |
@@ -179,6 +190,7 @@ Generated automatically from `contracts/codes/registry.toml` (613 registered cod
 | `GRDR-DAEM-0014` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
+| `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/engine_bundle.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -542,6 +554,11 @@ Generated automatically from `contracts/codes/registry.toml` (613 registered cod
 | `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0004` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0005` | `grdr` | `programs/grdr/src/uninstall_plan.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0002` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0003` | `grdr-update` | `crates/grdr-update/src/lib.rs` |

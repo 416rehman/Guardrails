@@ -84,7 +84,17 @@ impl ActivitySource for MemSource {
         Ok(self
             .rows
             .iter()
-            .filter(|r| req.window.contains(r.observed_ms))
+            .filter(|r| {
+                req.window.contains(r.observed_ms)
+                    && req
+                        .device_id
+                        .as_deref()
+                        .is_none_or(|d| r.event.device_id == d)
+                    && req
+                        .session_id
+                        .as_deref()
+                        .is_none_or(|s| r.event.session_id == s)
+            })
             .count() as u64)
     }
     fn event(&self, id: &str) -> Result<Option<EventDetail>, ActivityError> {

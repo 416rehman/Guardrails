@@ -7,12 +7,15 @@ use std::time::{Duration, Instant};
 
 use grdr_core::session;
 use grdr_model::activity::{SnapshotRecords, SnapshotSource};
-use grdr_model::{IdentityMode, summarize_sessions};
+use grdr_model::error::CODE_NOT_FOUND;
+use grdr_model::{
+    ActionAttempt, CodedError, DecisionReceipt, IdentityMode, SessionDetailResponse,
+    SessionSummary, SignatureStatus, summarize_session_turns, summarize_sessions, verify_receipt,
+};
 use grdr_ports::SingleCtx;
 
-use super::AppState;
 use super::surfaces_exports::{OutboxMode, owns_unassigned, tenant_evidence};
-use super::users;
+use super::{AppState, StoreData, users};
 
 /// Activity reads in flight per organisation, bounded by `[activity] concurrent_reads_per_org`.
 #[derive(Debug, Default)]
@@ -37,13 +40,8 @@ pub(crate) struct TailPollGate {
 /// people.
 pub(crate) struct OrgActivity {
     pub source: SnapshotSource,
+    pub sessions: Vec<SessionSummary>,
     pub identity_mode: IdentityMode,
-}
-
-/// A poisoned lock still guards a valid map: every update leaves it consistent.
-fn recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
-    lock.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl ActivityReadGate {
@@ -98,6 +96,29 @@ impl TailPollGate {
 }
 
 impl AppState {
+    /// Summarised sessions built strictly from the records `tenant` owns.
+    pub(crate) async fn org_sessions(&self, tenant: &SingleCtx) -> Vec<SessionSummary> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let owned = tenant_evidence(&guard, tenant, local);
+        summarize_sessions_for(&owned, &guard)
+    }
+
+    /// Detail for one session, built strictly from the records `tenant` owns.
+    pub(crate) async fn org_session_detail(
+        &self,
+        tenant: &SingleCtx,
+        session_id: &str,
+    ) -> Result<SessionDetailResponse, CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let mut owned = tenant_evidence(&guard, tenant, local);
+        owned.privacy = guard.privacy.clone();
+        owned.operator_ceiling = guard.operator_ceiling.clone();
+        owned.user_directory = guard.user_directory.clone();
+        build_session_detail(self, &owned, session_id)
+    }
+
     /// Activity rows over the receipts, attempts and Findings this server holds for `tenant`,
     /// with people shown the way the organisation's privacy settings say. Only records the
     /// organisation owns are read, the same ownership every other tenant read uses (D-35). The
@@ -108,10 +129,7 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let mut owned = tenant_evidence(&guard, tenant, local);
-        let states = session::replay_session_states(&owned.attempts, &owned.receipts);
-        let mut sessions = summarize_sessions(&owned.attempts, &owned.receipts);
-        session::attach_session_labels(&mut sessions, &states);
-        users::mask_sessions(&mut sessions, &guard);
+        let sessions = summarize_sessions_for(&owned, &guard);
         users::mask_attempts(&mut owned.attempts, &guard);
         let org = tenant.organisation_id().as_str();
         let horizon = guard.retained.for_org(org, owns_unassigned(org, local));
@@ -127,9 +145,90 @@ impl AppState {
         });
         OrgActivity {
             source,
-            identity_mode: guard.privacy.identity_mode,
+            sessions,
+            identity_mode: guard.effective_privacy().identity_mode,
         }
     }
+}
+
+pub(super) fn summarize_sessions_for(
+    data: &StoreData,
+    mask_source: &StoreData,
+) -> Vec<SessionSummary> {
+    let states = session::replay_session_states(&data.attempts, &data.receipts);
+    let mut summaries = summarize_sessions(&data.attempts, &data.receipts);
+    session::attach_session_labels(&mut summaries, &states);
+    users::mask_sessions(&mut summaries, mask_source);
+    summaries
+}
+
+pub(super) fn build_session_detail(
+    state: &AppState,
+    data: &StoreData,
+    session_id: &str,
+) -> Result<SessionDetailResponse, CodedError> {
+    let summary = summarize_sessions_for(data, data)
+        .into_iter()
+        .find(|s| s.id == session_id)
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_NOT_FOUND,
+                format!("Session `{session_id}` was not found."),
+                "Return to Sessions to pick an active session.",
+            )
+        })?;
+
+    let mut attempts: Vec<ActionAttempt> = data
+        .attempts
+        .iter()
+        .filter(|a| a.session_id == session_id)
+        .cloned()
+        .collect();
+    users::mask_attempts(&mut attempts, data);
+
+    let enrolled_keys = state.receipt_device_keys()?;
+    let fleet_keys = state.trusted_keys();
+    let receipts: Vec<DecisionReceipt> = data
+        .receipts
+        .iter()
+        .filter(|r| r.session_id == session_id)
+        .cloned()
+        .map(|mut r| {
+            let status = match enrolled_keys.get(&r.device_id) {
+                Some(keys) if verify_receipt(&r, keys) == SignatureStatus::Verified => {
+                    SignatureStatus::Verified
+                }
+                _ => verify_receipt(&r, &fleet_keys),
+            };
+            r.signature_verified = match status {
+                SignatureStatus::Verified => Some(true),
+                SignatureStatus::Invalid => Some(false),
+                SignatureStatus::Unsigned => None,
+            };
+            r
+        })
+        .collect();
+
+    let turns = summarize_session_turns(&attempts, &receipts);
+    let user = summary.user_id.as_deref().and_then(|uid| {
+        users::build_user_profiles(data)
+            .into_iter()
+            .find(|u| u.id == uid)
+    });
+
+    Ok(SessionDetailResponse {
+        session: summary,
+        attempts,
+        receipts,
+        turns,
+        user,
+    })
+}
+
+/// A poisoned lock still guards a valid map: every update leaves it consistent.
+fn recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

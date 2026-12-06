@@ -46,11 +46,10 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, en, p, ls, ms, ws, sb) = (
+    let (m, d, l, en, p, ls, ms, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
-        "endpoint.ipc",
         "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.linux_sensor",
@@ -94,15 +93,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             proxy_added_p99: req_u32(sections, l, "proxy_added_p99")?,
             proxy_first_byte_p99: req_u32(sections, l, "proxy_first_byte_p99")?,
         },
-        ipc: EndpointIpcLimits {
-            max_frame_bytes: req_usize(sections, i, "max_frame_bytes")?,
-            connect_timeout_ms: req_u64(sections, i, "connect_timeout_ms")?,
-            read_timeout_ms: req_u64(sections, i, "read_timeout_ms")?,
-            command_hold_max_ms: req_u64(sections, i, "command_hold_max_ms")?,
-            child_queue_max: req_u32(sections, i, "child_queue_max")?,
-            child_hang_factor: req_u32(sections, i, "child_hang_factor")?,
-            child_credit_skip_max: req_u32(sections, i, "child_credit_skip_max")?,
-        },
+        ipc: crate::limits_ipc::parse_ipc(sections)?,
         enrolment: EndpointEnrolmentLimits {
             record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
             credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,

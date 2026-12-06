@@ -51,7 +51,7 @@ Your prompt names the issue `<n>`, its branch `issue/<n>` and your round, at mos
 - Write the expected result for each cell before you run it, as `grdr-evaluate` describes.
 - The verdict is `pass` only when every required cell passed. A `cannot-evaluate` cell is
   reported as not verified, never counted as passed.
-- On round 3 report every remaining finding at once.
+- From round 2 inspect only newly modified commits (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings; flag similar parity or stub gaps together across platforms in one grouped finding. After round 3 fails, stop incremental patching and require reconsidering the approach (`--reconsider`).
 - A parity gap in code this change did not touch is not a finding against it: search open issues,
   comment on a match or file it with `gh issue create` and its evidence, and name its
   number in your verdict.

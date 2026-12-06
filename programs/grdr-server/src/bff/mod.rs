@@ -24,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 pub(crate) use bootstrap::BOOTSTRAP_PRINCIPAL_ID;
+pub(crate) use bootstrap_delivery::Notice;
 use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -69,6 +70,7 @@ pub(super) enum BrowserPlane {
     Operator,
 }
 
+#[derive(Clone)]
 pub(crate) struct Bff {
     app: AppState,
     kv: DurableKv,
@@ -211,6 +213,10 @@ impl Bff {
         bootstrap::initialize(self)
     }
 
+    pub(crate) fn check_bootstrap_record(&self) -> Result<(), Error> {
+        bootstrap::check_readable(self)
+    }
+
     pub(crate) async fn auth(
         &self,
         request: &mut Request,
@@ -299,6 +305,23 @@ impl Bff {
 
     pub(crate) fn origin(&self) -> &Url {
         &self.origin
+    }
+
+    /// This realm on `address`, refused when its origin cannot take an IP host and a port.
+    pub(super) fn on_address(&self, address: std::net::SocketAddr) -> Result<Self, Error> {
+        let mut moved = self.clone();
+        moved
+            .origin
+            .set_ip_host(address.ip())
+            .map_err(|()| Error::Invalid)?;
+        moved
+            .origin
+            .set_port(Some(address.port()))
+            .map_err(|()| Error::Invalid)?;
+        moved.origin_text = moved.origin.origin().ascii_serialization();
+        let (_, authority) = moved.origin_text.split_once("://").ok_or(Error::Invalid)?;
+        moved.authority = authority.to_owned();
+        Ok(moved)
     }
 
     fn cookie_header(

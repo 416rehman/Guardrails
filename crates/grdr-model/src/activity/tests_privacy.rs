@@ -459,6 +459,76 @@ fn exact_reads_are_refused_above_the_interactive_scan_budget() {
     let sessions = session_match_counts(&ctx, &hour_lens()).unwrap_err();
     assert_eq!(sessions.coded.code, CODE_ACTIVITY_TOO_LARGE);
     assert_eq!(src.scans.get(), 0);
+
+    // Session reads estimate rows within that one session, so they still work when the fleet
+    // exceeds the interactive budget, while an oversized session itself is refused before scan.
+    assert!(
+        get_session_summary(
+            &ctx,
+            &GetSessionSummaryRequest {
+                id: "ses_0".into(),
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+    assert!(
+        list_session_events(
+            &ctx,
+            &ListSessionEventsRequest {
+                id: "ses_0".into(),
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+    assert!(
+        get_event(
+            &ctx,
+            &GetEventRequest {
+                id: "att_000000".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .is_ok()
+    );
+
+    let mut oversized = seeded(1_100, 0, 0, 0);
+    for (idx, r) in oversized.iter_mut().enumerate() {
+        r.event.session_id = if idx < 1_050 { "ses_0" } else { "ses_1" }.into();
+    }
+    let big_src = MemSource::new(oversized);
+    let big_ctx = org_ctx(&big_src, &lim);
+    let err = get_session_summary(
+        &big_ctx,
+        &GetSessionSummaryRequest {
+            id: "ses_0".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.coded.code, CODE_ACTIVITY_TOO_LARGE);
+    let err = list_session_events(
+        &big_ctx,
+        &ListSessionEventsRequest {
+            id: "ses_0".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.coded.code, CODE_ACTIVITY_TOO_LARGE);
+    let err = get_event(
+        &big_ctx,
+        &GetEventRequest {
+            id: "att_000000".into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err.coded.code, CODE_ACTIVITY_TOO_LARGE);
+    assert_eq!(big_src.scans.get(), 0);
 }
 
 #[test]

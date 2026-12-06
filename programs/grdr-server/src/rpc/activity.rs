@@ -27,7 +27,7 @@ use grdr_proto::common::{CollectionKind, Coverage};
 use crate::aip::collections::{SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT};
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
-use crate::rpc::activity_reads::{audit_access, read_activity};
+use crate::rpc::activity_reads::{audit_access, read_activity_with_sessions, tenant_ctx};
 use crate::rpc::{
     CollectionPageSpec, PageBinding, PageParams, page_collection_bound, revision_for_ctx, run_rpc,
     run_rpc_ctx,
@@ -43,14 +43,15 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
         state,
         request,
         |state, auth, req: ListSessionsRequest| async move {
-            let mut sessions = state.sessions().await;
-            let lens = match &req.lens {
+            let tenant = tenant_ctx(&auth)?;
+            let (sessions, lens) = match &req.lens {
                 Some(lens) => {
-                    let (counts, coverage) = session_matches(&state, &auth, lens).await?;
+                    let (mut sessions, counts, coverage) =
+                        session_matches(&state, &auth, lens).await?;
                     sessions.retain(|s| counts.contains_key(&s.id));
-                    Some((counts, coverage))
+                    (sessions, Some((counts, coverage)))
                 }
-                None => None,
+                None => (state.org_sessions(&tenant).await, None),
             };
             // A Lens with a relative window answers differently as time passes with no new
             // session, so the ETag follows the answer, and page tokens stay with their Lens.
@@ -124,9 +125,19 @@ async fn session_matches(
     state: &AppState,
     auth: &AuthContext,
     lens: &Lens,
-) -> Result<(BTreeMap<String, u64>, Coverage), ApiError> {
+) -> Result<
+    (
+        Vec<grdr_model::SessionSummary>,
+        BTreeMap<String, u64>,
+        Coverage,
+    ),
+    ApiError,
+> {
     let lens = lens.clone();
-    read_activity(state, auth, move |ctx| session_match_counts(ctx, &lens)).await
+    let (sessions, (counts, coverage)) =
+        read_activity_with_sessions(state, auth, move |ctx| session_match_counts(ctx, &lens))
+            .await?;
+    Ok((sessions, counts, coverage))
 }
 
 pub async fn get_session(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -135,13 +146,14 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
         state,
         request,
         |state, auth, req: GetSessionRequest| async move {
+            let tenant = tenant_ctx(&auth)?;
             let rev = revision_for_ctx(
                 &state,
                 &auth,
                 CollectionKind::Sessions,
                 &format!("session={}", req.id),
             );
-            let detail = state.session_detail(&req.id).await?;
+            let detail = state.org_session_detail(&tenant, &req.id).await?;
             audit_access(&state, &auth, GET_SESSION).await?;
             Ok((
                 GetSessionResponse {

@@ -11,9 +11,9 @@ use axum::response::Response;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_model::CodedError;
 use grdr_model::activity::{CODE_ACTIVITY_INVALID_FIELD, CODE_ACTIVITY_TOO_LARGE};
 use grdr_model::error::CODE_NOT_FOUND;
+use grdr_model::{CodedError, IdentityMode};
 use grdr_proto::api::activity::{
     CreateSavedViewRequest, CreateSavedViewResponse, DeleteSavedViewRequest,
     DeleteSavedViewResponse, ListSavedViewsRequest, ListSavedViewsResponse, SavedView,
@@ -196,12 +196,26 @@ pub async fn list_saved_views(State(state): State<AppState>, request: Request<Bo
         state,
         request,
         |state, auth, req: ListSavedViewsRequest| async move {
+            let pseudonymous = state.inner.read().await.effective_privacy().identity_mode
+                == IdentityMode::Pseudonymous;
             let views: Vec<SavedView> = tenant_views(&state, &auth.tenant_id)?
                 .into_iter()
                 .map(|v| v.value)
                 .filter(|v| visible_to(v, &auth))
                 .filter(|v| req.route_id.is_empty() || v.route_id == req.route_id)
+                .map(|mut v| {
+                    if pseudonymous && v.owner != auth.principal_id {
+                        v.owner.clear();
+                    }
+                    v
+                })
                 .collect();
+            let etag_binding = format!(
+                "{}|{}|{}",
+                req.route_id,
+                auth.principal_id,
+                if pseudonymous { "pseudo" } else { "named" }
+            );
             let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
@@ -221,7 +235,7 @@ pub async fn list_saved_views(State(state): State<AppState>, request: Request<Bo
                 },
                 PageBinding {
                     token: &req.route_id,
-                    etag: &req.route_id,
+                    etag: &etag_binding,
                 },
             )?;
             Ok((

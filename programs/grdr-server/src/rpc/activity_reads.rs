@@ -94,7 +94,7 @@ fn admit_read(state: &AppState, tenant: &SingleCtx) -> Result<ActivityReadPermit
 }
 
 /// The caller's organisation, which every Activity read is scoped to.
-fn tenant_ctx(auth: &AuthContext) -> Result<SingleCtx, ApiError> {
+pub(crate) fn tenant_ctx(auth: &AuthContext) -> Result<SingleCtx, ApiError> {
     OrgId::new(auth.tenant_id.as_str())
         .map(SingleCtx::new)
         .map_err(|_| {
@@ -180,27 +180,31 @@ where
 }
 
 /// Runs `read` over this server's records for the caller's organisation, under the
-/// organisation's concurrency limit, on a blocking worker.
-pub(crate) async fn read_activity<T: Send + 'static>(
+/// organisation's concurrency limit, on a blocking worker, and returns that organisation's
+/// summarised sessions from the same snapshot alongside the read result.
+pub(crate) async fn read_activity_with_sessions<T: Send + 'static>(
     state: &AppState,
     auth: &AuthContext,
     read: impl FnOnce(&ActivityContext<'_>) -> Result<T, ActivityError> + Send + 'static,
-) -> Result<T, ApiError> {
+) -> Result<(Vec<grdr_model::SessionSummary>, T), ApiError> {
     let tenant = tenant_ctx(auth)?;
     let permit = admit_read(state, &tenant)?;
     let org = state.org_activity(&tenant).await;
+    let sessions = org.sessions;
+    let source = org.source;
+    let identity_mode = org.identity_mode;
     let limits = Arc::clone(&state.limits);
     let now_ms = Timestamp::now().as_millisecond();
     // The permit is held by the scan, not the request, so a caller who hangs up cannot free
     // the slot while the scan still runs.
-    tokio::task::spawn_blocking(move || {
+    let value = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let ctx = ActivityContext {
-            source: &org.source,
+            source: &source,
             limits: &limits.activity,
             filter_limits: &limits.filter,
             privacy: ReadPrivacy {
-                identity_mode: org.identity_mode,
+                identity_mode,
                 audience: ReadAudience::Organisation,
             },
             now_ms,
@@ -215,7 +219,20 @@ pub(crate) async fn read_activity<T: Send + 'static>(
             "Retry the read.",
         ))
     })?
-    .map_err(activity_error)
+    .map_err(activity_error)?;
+    Ok((sessions, value))
+}
+
+/// Runs `read` over this server's records for the caller's organisation, under the
+/// organisation's concurrency limit, on a blocking worker.
+pub(crate) async fn read_activity<T: Send + 'static>(
+    state: &AppState,
+    auth: &AuthContext,
+    read: impl FnOnce(&ActivityContext<'_>) -> Result<T, ActivityError> + Send + 'static,
+) -> Result<T, ApiError> {
+    read_activity_with_sessions(state, auth, read)
+        .await
+        .map(|(_, value)| value)
 }
 
 macro_rules! activity_rpc {
@@ -253,7 +270,7 @@ pub async fn get_activity_schema(
         state,
         request,
         |state, _auth, _req: grdr_proto::api::activity::GetActivitySchemaRequest| async move {
-            let identity_mode = state.inner.read().await.privacy.identity_mode;
+            let identity_mode = state.inner.read().await.effective_privacy().identity_mode;
             let resp =
                 activity::activity_schema(state.limits.activity.retention_secs, identity_mode)
                     .map_err(activity_error)?;

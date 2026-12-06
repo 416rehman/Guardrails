@@ -28,6 +28,7 @@ const NO_SCOPE: &str = "no-scope-token";
 const READ_ONLY: &str = "read-only-token";
 const OPERATOR: &str = "operator-principal-token";
 const OTHER_ORG: &str = "other-org-token";
+const SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/";
 const WINDOW: &str = r#"{ "window": { "relativeWindow": { "seconds": 3600 } } }"#;
 
 fn principal(id: &str, plane: AuthPlane, scopes: &[&str]) -> PrincipalIdentity {
@@ -573,7 +574,22 @@ async fn an_organisation_reads_only_its_own_activity() {
             "AggregateEvents",
             json!({ "lens": window(), "group_by": ["session_id"] }),
         ),
+        (
+            "CompareEvents",
+            json!({
+                "selection": {
+                    "window": { "relativeWindow": { "seconds": 3600 } },
+                    "filter": "verdict = allow"
+                },
+                "baseline": window(),
+                "dimensions": ["session_id"],
+            }),
+        ),
         ("ListEventPatterns", json!({ "lens": window() })),
+        (
+            "SuggestValues",
+            json!({ "field": "session_id", "prefix": "ses_", "lens": window() }),
+        ),
         ("TailEvents", json!({ "lens": window() })),
     ];
     for (method, req) in &reads {
@@ -641,6 +657,189 @@ async fn an_organisation_reads_only_its_own_activity() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+
+    for (label, req) in [
+        ("ListSessions", json!({})),
+        ("ListSessions+lens", json!({ "lens": window() })),
+    ] {
+        let path = format!("{SESSIONS}ListSessions");
+        let (status, mine) = post_as(&app, ALICE, &path, &req).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {mine}");
+        let mine_text = mine.to_string();
+        assert!(
+            mine_text.contains("ses_0") && mine_text.contains("ses_1"),
+            "{label}: {mine}"
+        );
+        assert!(!mine_text.contains("ses_2"), "{label}: {mine}");
+
+        let (status, theirs) = post_as(&app, OTHER_ORG, &path, &req).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {theirs}");
+        let theirs_text = theirs.to_string();
+        assert!(theirs_text.contains("ses_2"), "{label}: {theirs}");
+        assert!(
+            !theirs_text.contains("ses_0") && !theirs_text.contains("ses_1"),
+            "{label}: {theirs}"
+        );
+    }
+
+    let get_session = format!("{SESSIONS}GetSession");
+    let carol_audits_before = state
+        .inner
+        .read()
+        .await
+        .audit
+        .iter()
+        .filter(|e| e.kind == "audit.access" && e.actor == "acc_carol")
+        .count();
+    let (status, body) = post_as(&app, OTHER_ORG, &get_session, &json!({ "id": "ses_0" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let carol_audits_after = state
+        .inner
+        .read()
+        .await
+        .audit
+        .iter()
+        .filter(|e| e.kind == "audit.access" && e.actor == "acc_carol")
+        .count();
+    assert_eq!(
+        carol_audits_after, carol_audits_before,
+        "a refused cross-organisation GetSession writes no audit.access entry"
+    );
+    let (status, body) = post_as(&app, ALICE, &get_session, &json!({ "id": "ses_0" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post_as(&app, ALICE, &get_session, &json!({ "id": "ses_2" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = post_as(&app, OTHER_ORG, &get_session, &json!({ "id": "ses_2" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn shared_session_id_does_not_mix_organisations_in_session_service() {
+    let (state, app) = app().await;
+    let now = Timestamp::now();
+    {
+        let mut data = state.inner.write().await;
+        data.privacy.identity_mode = IdentityMode::Pseudonymous;
+        data.respond
+            .device_orgs
+            .insert("dev_other".into(), "org_other".into());
+        data.user_directory.push(
+            serde_json::from_value(json!({
+                "id": "usr_other",
+                "display_name": "Carol Other",
+                "email": "carol@other.example",
+                "department": "Sec",
+                "idp_source": "okta",
+                "pseudonym_id": "prn_other"
+            }))
+            .unwrap(),
+        );
+        let attempt = ActionAttempt {
+            id: "att_other_ses0".into(),
+            session_id: "ses_0".into(),
+            device_id: "dev_other".into(),
+            device_name: "other-01".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/other".into(),
+            summary: "other org attempt".into(),
+            timestamp: now,
+            user_id: Some("usr_other".into()),
+            ..Default::default()
+        };
+        let receipt = DecisionReceipt {
+            receipt_id: "rcp_other_ses0".into(),
+            attempt_id: "att_other_ses0".into(),
+            session_id: "ses_0".into(),
+            device_id: "dev_other".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/other".into(),
+            verdict: Verdict::StepUp,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: None,
+            grant_id: None,
+            reason: String::new(),
+            next_step: String::new(),
+            receipt_digest: String::new(),
+            decided_at: now,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+        };
+        crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
+    }
+
+    for (label, req) in [
+        ("ListSessions", json!({})),
+        ("ListSessions+lens", json!({ "lens": window() })),
+    ] {
+        let path = format!("{SESSIONS}ListSessions");
+        let (status, mine) = post_as(&app, ALICE, &path, &req).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {mine}");
+        let ses0 = mine["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "ses_0")
+            .unwrap_or_else(|| panic!("{label}: missing ses_0 in {mine}"));
+        assert_eq!(ses0["deviceId"], "dev_1", "{label}: {ses0}");
+        assert_eq!(ses0["agentName"], "claude-code", "{label}: {ses0}");
+        assert_eq!(ses0["totalActions"].as_u64(), Some(8), "{label}: {ses0}");
+        assert_eq!(ses0["blockedCount"].as_u64(), Some(4), "{label}: {ses0}");
+        assert_eq!(
+            ses0.get("stepUpCount").and_then(Value::as_u64).unwrap_or(0),
+            0,
+            "{label}: {ses0}"
+        );
+        assert!(
+            !mine.to_string().contains("prn_other") && !mine.to_string().contains("dev_other"),
+            "{label}: {mine}"
+        );
+
+        let (status, theirs) = post_as(&app, OTHER_ORG, &path, &req).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {theirs}");
+        let list = theirs["sessions"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "{label}: {theirs}");
+        let ses0 = &list[0];
+        assert_eq!(ses0["id"], "ses_0", "{label}: {ses0}");
+        assert_eq!(ses0["deviceId"], "dev_other", "{label}: {ses0}");
+        assert_eq!(ses0["agentName"], "codex", "{label}: {ses0}");
+        assert_eq!(ses0["totalActions"].as_u64(), Some(1), "{label}: {ses0}");
+        assert_eq!(ses0["stepUpCount"].as_u64(), Some(1), "{label}: {ses0}");
+        assert_eq!(ses0["userDisplay"], "prn_other", "{label}: {ses0}");
+    }
+
+    let get_session = format!("{SESSIONS}GetSession");
+    let (status, mine) = post_as(&app, ALICE, &get_session, &json!({ "id": "ses_0" })).await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    assert_eq!(mine["session"]["totalActions"].as_u64(), Some(8), "{mine}");
+    assert_eq!(mine["receipts"].as_array().map(Vec::len), Some(8), "{mine}");
+    assert!(
+        !mine.to_string().contains("dev_other") && !mine.to_string().contains("prn_other"),
+        "{mine}"
+    );
+
+    let (status, theirs) = post_as(&app, OTHER_ORG, &get_session, &json!({ "id": "ses_0" })).await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    assert_eq!(
+        theirs["session"]["totalActions"].as_u64(),
+        Some(1),
+        "{theirs}"
+    );
+    assert_eq!(
+        theirs["receipts"].as_array().map(Vec::len),
+        Some(1),
+        "{theirs}"
+    );
+    assert!(
+        !theirs.to_string().contains("dev_1") && !theirs.to_string().contains("att_000"),
+        "{theirs}"
+    );
 }
 
 #[tokio::test]
@@ -700,9 +899,55 @@ async fn another_organisation_cannot_list_change_or_delete_a_shared_view() {
     assert_eq!(view_names(&app, BOB).await, vec!["Alice shared".to_owned()]);
 }
 
+#[tokio::test]
+async fn pseudonymous_organisations_clear_other_saved_view_owners() {
+    let (state, app) = app().await;
+    create_view(&app, ALICE, "Alice shared", "organisation").await;
+    create_view(&app, BOB, "Bob own", "private").await;
+
+    let (status, named_etag, named_body) = get_views_as(&app, BOB, None).await;
+    assert_eq!(status, StatusCode::OK, "{named_body}");
+    assert!(named_body.contains("acc_alice"), "{named_body}");
+    let named_etag = named_etag.unwrap();
+
+    state.inner.write().await.privacy.identity_mode = IdentityMode::Pseudonymous;
+
+    let (status, _, body) = get_views_as(&app, BOB, Some(&named_etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "privacy mode change ends cached list: {body}"
+    );
+    let parsed: Value = serde_json::from_str(&body).unwrap();
+    let views = parsed["views"].as_array().unwrap();
+    let alice_view = views.iter().find(|v| v["name"] == "Alice shared").unwrap();
+    assert_eq!(
+        alice_view
+            .get("owner")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        "",
+        "{alice_view}"
+    );
+    let bob_view = views.iter().find(|v| v["name"] == "Bob own").unwrap();
+    assert_eq!(bob_view["owner"], "acc_bob", "{bob_view}");
+    assert!(
+        !body.contains("acc_alice"),
+        "other saved view owners stay hidden: {body}"
+    );
+}
+
 async fn get_views(app: &Router, etag: Option<&str>) -> (StatusCode, Option<String>, String) {
+    get_views_as(app, ALICE, etag).await
+}
+
+async fn get_views_as(
+    app: &Router,
+    token: &str,
+    etag: Option<&str>,
+) -> (StatusCode, Option<String>, String) {
     let mut req = Request::get(format!("{VIEWS}ListSavedViews?encoding=json"))
-        .header(header::AUTHORIZATION, format!("Bearer {ALICE}"));
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
     if let Some(etag) = etag {
         req = req.header(header::IF_NONE_MATCH, etag);
     }

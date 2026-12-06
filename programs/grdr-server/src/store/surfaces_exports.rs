@@ -21,7 +21,6 @@ use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenc
 
 use self::outbox::OutboxWorker;
 use self::outbox::dispatch::OutboxDispatchPayload;
-use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
 use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
 
 use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
@@ -166,25 +165,6 @@ impl AppState {
         OutboxWorker::for_app_state(self)?
             .provision_secret(&org_id, key, value)
             .await
-    }
-
-    /// Starts the delivery worker, first bringing the destinations file's egress settings into
-    /// force, each change audited before it is saved.
-    pub async fn start_outbox_delivery(&self) -> Result<(), CodedError> {
-        if self.outbox_mode() == OutboxMode::Disabled {
-            tracing::warn!(
-                "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
-            );
-            return Ok(());
-        }
-        let worker = OutboxWorker::for_app_state(self)?;
-        if self.outbox_mode() != OutboxMode::Shared {
-            self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
-                .await?;
-        }
-        tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
-        worker.ensure_background_loop(self.clone());
-        Ok(())
     }
 
     /// Records the store as it is now, so only records written after startup reach destinations.

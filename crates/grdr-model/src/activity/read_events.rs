@@ -131,7 +131,7 @@ pub(super) fn session_rows(
     ctx: &ActivityContext<'_>,
     session_id: &str,
 ) -> Result<Vec<ActivityRow>, ActivityError> {
-    let mut rows = ctx.source.scan(&ScanRequest {
+    let req = ScanRequest {
         window: TimeWindow {
             start_ms: ctx.retention_floor_ms(),
             end_ms: i64::MAX,
@@ -139,7 +139,9 @@ pub(super) fn session_rows(
         device_id: None,
         session_id: Some(session_id.to_owned()),
         sample_rate: 1,
-    })?;
+    };
+    check_exact(ctx, ctx.source.estimate(&req)?)?;
+    let mut rows = ctx.source.scan(&req)?;
     rows.retain(|r| r.event.session_id == session_id);
     rows.sort_by(|a, b| key(a).cmp(&key(b)));
     Ok(rows)
