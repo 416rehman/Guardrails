@@ -79,6 +79,13 @@ verify_timeout_ms = 15000
 join_timeout_ms = 30000
 # How often the service checks in while a join waits for admission.
 join_checkin_interval_ms = 2000
+# How often `grdr join` asks the service how a join stands.
+join_poll_interval_ms = 500
+# How long `grdr join` waits for the service to start listening, as after an install.
+service_wait_ms = 60000
+# The shortest and longest enrolment key `grdr join` and the service accept.
+key_min_chars = 8
+key_max_chars = 1024
 
 [endpoint.prompts]
 median_per_dev_day = 3

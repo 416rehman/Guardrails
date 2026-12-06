@@ -41,6 +41,25 @@ pub(crate) fn validate_enrolment(e: &EndpointEnrolmentLimits) -> Result<(), Limi
             500,
             30_000,
         ),
+        (
+            "endpoint.enrolment.join_poll_interval_ms",
+            e.join_poll_interval_ms,
+            100,
+            5_000,
+        ),
+        (
+            "endpoint.enrolment.service_wait_ms",
+            e.service_wait_ms,
+            1_000,
+            600_000,
+        ),
+        ("endpoint.enrolment.key_min_chars", e.key_min_chars, 8, 256),
+        (
+            "endpoint.enrolment.key_max_chars",
+            e.key_max_chars,
+            64,
+            4_096,
+        ),
     ] {
         if !(min..=max).contains(&value) {
             return Err(LimitsError::InvalidBound {
@@ -48,6 +67,12 @@ pub(crate) fn validate_enrolment(e: &EndpointEnrolmentLimits) -> Result<(), Limi
                 reason: format!("must be in [{min}, {max}]"),
             });
         }
+    }
+    if e.key_min_chars > e.key_max_chars {
+        return Err(LimitsError::InvalidBound {
+            key: "endpoint.enrolment.key_min_chars".to_owned(),
+            reason: "must not exceed endpoint.enrolment.key_max_chars".to_owned(),
+        });
     }
     Ok(())
 }

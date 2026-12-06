@@ -69,6 +69,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "verify_timeout_ms",
             "join_timeout_ms",
             "join_checkin_interval_ms",
+            "join_poll_interval_ms",
+            "service_wait_ms",
+            "key_min_chars",
+            "key_max_chars",
         ],
     ),
     (

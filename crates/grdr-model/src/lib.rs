@@ -9,6 +9,7 @@ pub mod connect;
 pub mod domain;
 pub mod enrolment;
 pub mod enrolment_join;
+pub mod enrolment_seal;
 pub mod error;
 pub mod eval;
 mod eval_rules;

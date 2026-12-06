@@ -33,18 +33,19 @@ fn is_error_code(code: &str) -> bool {
 
 impl AppState {
     /// Undoes what a failed check-in changed in the credentials, and returns the error to
-    /// report. Reverting a fresh enrolment restores the record as it was, release included.
+    /// report. Reverting a fresh enrolment restores the record as it was, release included; a
+    /// device that asked to leave gets back the admission it left from.
     fn undo_checkin(
         &self,
         device_id: &str,
         rollback: Option<&EnrolRollback>,
-        released_on_leave: bool,
+        left_from: Option<DeviceAdmission>,
         err: CodedError,
     ) -> CodedError {
         if let Some(rollback) = rollback {
             let _ = self.revert_endpoint_enrolment(device_id, rollback);
-        } else if released_on_leave
-            && let Err(undo) = self.restore_admission(device_id, DeviceAdmission::Pending)
+        } else if let Some(admission) = left_from
+            && let Err(undo) = self.restore_admission(device_id, admission)
         {
             return unaudited_change(&err, &undo);
         }
@@ -136,9 +137,9 @@ impl AppState {
 
         let terms = match self.device_enrolment(&guard, &device_id, req.leaving) {
             Ok(terms) => terms,
-            Err(err) => return Err(self.undo_checkin(&device_id, rollback.as_ref(), false, err)),
+            Err(err) => return Err(self.undo_checkin(&device_id, rollback.as_ref(), None, err)),
         };
-        let released_on_leave = terms.released_on_leave;
+        let left_from = terms.left_from;
         let enrolment = terms.enrolment;
         let admitted = enrolment.admission == DeviceAdmission::Admitted;
         let trusted_keys = self.trusted_keys();
@@ -146,7 +147,7 @@ impl AppState {
         if let Some(storage) = &self.storage
             && let Err(err) = storage.persist_inventory_device(&device)
         {
-            return Err(self.undo_checkin(&device_id, rollback.as_ref(), released_on_leave, err));
+            return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
         }
         let (packs, grants, kill_switch) = {
             let code_before = previous
@@ -186,13 +187,13 @@ impl AppState {
                     },
                 );
             }
-            if released_on_leave {
+            if left_from.is_some() {
                 audit.push(AuditEntry {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
-                    kind: "device.released".into(),
+                    kind: "device.left".into(),
                     actor: device.id.clone(),
-                    summary: format!("Released endpoint {} when it left", device.id),
+                    summary: format!("Endpoint {} left the organisation", device.id),
                     target: device.id.clone(),
                 });
             }
@@ -203,12 +204,7 @@ impl AppState {
                         None => storage.delete_inventory_device(&device_id),
                     };
                 }
-                return Err(self.undo_checkin(
-                    &device_id,
-                    rollback.as_ref(),
-                    released_on_leave,
-                    err,
-                ));
+                return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
             }
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();

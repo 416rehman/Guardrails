@@ -82,13 +82,26 @@ pub async fn verify_enrolment(
 /// TLS 1.3 client settings for the enrolment request.
 pub fn enrolment_tls_config(trust: EnrolmentTlsTrust<'_>) -> Result<ClientConfig, EgressError> {
     let provider = crate::fips_rustls_provider()?;
+    let verifier = enrolment_cert_verifier(trust, &provider)?;
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| EgressError::Settings(format!("TLS 1.3 setup failed: {e}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth())
+}
+
+fn enrolment_cert_verifier(
+    trust: EnrolmentTlsTrust<'_>,
+    provider: &Arc<CryptoProvider>,
+) -> Result<Arc<dyn ServerCertVerifier>, EgressError> {
     let pin_only = trust.anchors.is_none() && !trust.spki_pins.is_empty();
     let chain = if pin_only {
         None
     } else {
-        Some(chain_verifier(trust.anchors, &provider)?)
+        Some(chain_verifier(trust.anchors, provider)?)
     };
-    let verifier: Arc<dyn ServerCertVerifier> = match chain {
+    Ok(match chain {
         Some(chain) if trust.spki_pins.is_empty() => chain,
         chain => Arc::new(SpkiPinned {
             pins: trust
@@ -99,13 +112,7 @@ pub fn enrolment_tls_config(trust: EnrolmentTlsTrust<'_>) -> Result<ClientConfig
             chain,
             algorithms: provider.signature_verification_algorithms,
         }),
-    };
-    Ok(ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| EgressError::Settings(format!("TLS 1.3 setup failed: {e}")))?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth())
+    })
 }
 
 /// The chain check: the handed-over roots, or the platform's roots when there are none.

@@ -53,6 +53,18 @@ impl CheckinRejected {
         }
     }
 
+    fn push_error(reason: String) -> Self {
+        if reason.starts_with(crate::engine_bundle::ENGINE_UPDATE_PENDING) {
+            Self {
+                code: crate::engine_bundle::ENGINE_UPDATE_PENDING,
+                reason,
+                refusal_final: false,
+            }
+        } else {
+            Self::local(reason)
+        }
+    }
+
     fn key_purpose(signer: &str, purpose: KeyPurpose, what: &str, key_id_max_chars: usize) -> Self {
         let signer: String = signer.chars().take(key_id_max_chars).collect();
         Self {
@@ -165,7 +177,7 @@ pub(crate) fn apply_checkin_reply_coded(
     store_published_server_pins(state);
     state
         .push_checkin_bundle_in_order(&order)
-        .map_err(CheckinRejected::local)
+        .map_err(CheckinRejected::push_error)
 }
 
 /// Keeps the server certificate pins of the reply for the next uplink start, which follows the
@@ -1006,6 +1018,7 @@ mod tests {
                     spki_pins: vec!["a".repeat(64)],
                     ..Default::default()
                 },
+                joined_at: None,
             });
         let state_dir = state.inner.lock().expect("lock").state_dir.clone();
         let (_, pin_state) = crate::server_pins::with_published_pins(&state_dir, link.clone(), &[]);

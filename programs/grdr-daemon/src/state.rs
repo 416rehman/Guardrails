@@ -326,6 +326,8 @@ impl DaemonState {
             endpoint_gaps: Vec::new(),
             join: None,
             server_enrolment: crate::types::ServerEnrolment::default(),
+            verified_record: crate::enrol_files::VerifiedRecord::default(),
+            record_refusal: None,
         };
         let grants = std::mem::take(&mut data.grants);
         data.grants = grants

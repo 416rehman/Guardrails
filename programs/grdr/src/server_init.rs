@@ -24,7 +24,9 @@ use grdr_server_config::{
     BOOT_CONFIG_PATH_ENV, BootFileKind, BootSettings, CODE_BOOT_CONFIG_UNREADABLE,
     check_distinct_tls_hosts, check_listeners_distinct,
 };
-use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
+use grdr_wire::enrolment_file::{
+    ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity, key_fingerprint,
+};
 use grdr_wire::x509_ca::x509_spki_sha256_hex;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -93,6 +95,7 @@ struct Initialised {
     config: PathBuf,
     enrolment: PathBuf,
     fingerprint: String,
+    fleet_key_fingerprint: String,
 }
 
 struct LocalCaKeys(PathBuf);
@@ -109,10 +112,12 @@ pub fn run(args: &InitArgs) -> ExitCode {
             config,
             enrolment,
             fingerprint,
+            fleet_key_fingerprint,
         }) => {
             println!("Server configuration written to {}", config.display());
             println!("Enrolment file written to {}", enrolment.display());
             println!("Server certificate fingerprint: sha256:{fingerprint}");
+            println!("Fleet signing key fingerprint: {fleet_key_fingerprint}");
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -191,12 +196,13 @@ fn initialise(args: &InitArgs) -> Result<Initialised, String> {
     let material = data.join(format!("bootstrap-{}", uuid::Uuid::now_v7()));
     ensure_private_target_dir(&material).map_err(|err| err.to_string())?;
     match write_installation(args, origin, &config, &data, &material, &installed) {
-        Ok((enrolment, fingerprint)) => {
+        Ok((enrolment, fingerprint, fleet_key_fingerprint)) => {
             sync_parent_dir(config_dir).map_err(|err| err.to_string())?;
             Ok(Initialised {
                 config,
                 enrolment,
                 fingerprint,
+                fleet_key_fingerprint,
             })
         }
         Err(err) => {
@@ -247,7 +253,7 @@ fn write_installation(
     data: &Path,
     material: &Path,
     installed: &InstalledDefaults,
-) -> Result<(PathBuf, String), String> {
+) -> Result<(PathBuf, String, String), String> {
     let limits = crate::brand::cli_limits()?;
     let max_pem_bytes = limits.server_tls_max_pem_bytes;
     let host = origin.host().ok_or("missing console host")?.to_owned();
@@ -310,7 +316,8 @@ fn write_installation(
     let (enrol_token_file, enrol_token) = write_token(material, "enrol-token")?;
     let enrol_path = material.join("enrol.toml");
     let public_url = origin.origin().ascii_serialization();
-    let enrol_bytes = signed_enrolment_file(data, &public_url, &enrol_token, ca)?;
+    let (enrol_bytes, fleet_key_fingerprint) =
+        signed_enrolment_file(data, &public_url, &enrol_token, ca)?;
     let max_credential_bytes = limits.enrolment_credential_max_bytes;
     if u64::try_from(enrol_bytes.len()).map_err(|err| err.to_string())? > max_credential_bytes {
         return Err("enrolment file exceeds the size limit".into());
@@ -360,7 +367,7 @@ fn write_installation(
     sync_parent_dir(material).map_err(|err| err.to_string())?;
     sync_parent_dir(data).map_err(|err| err.to_string())?;
     write(config, text.as_bytes(), true)?;
-    Ok((enrol_path, fingerprint))
+    Ok((enrol_path, fingerprint, fleet_key_fingerprint))
 }
 
 /// The SPKI pin of the console certificate, the value `grdr join --server-fingerprint` takes.
@@ -380,9 +387,11 @@ fn signed_enrolment_file(
     public_url: &str,
     token: &str,
     tls_anchors: Option<String>,
-) -> Result<Zeroizing<String>, String> {
+) -> Result<(Zeroizing<String>, String), String> {
     let fleet_key = grdr_crypto::load_or_create_keypair(&data.join(SIGNING_KEY_FILE))
         .map_err(|_| "cannot create the server signing key")?;
+    let fleet_key_fingerprint = key_fingerprint(&fleet_key.public_key_b64())
+        .map_err(|err| format!("cannot hash fleet signing key: {err}"))?;
     let server = ServerIdentity {
         server_origin: public_url.to_owned(),
         deployment_id: load_or_create_deployment_id(data)?,
@@ -400,9 +409,10 @@ fn signed_enrolment_file(
             .map_err(|_| "cannot sign the enrolment file")?,
         server,
     };
-    toml::to_string(&file)
+    let text = toml::to_string(&file)
         .map(Zeroizing::new)
-        .map_err(|_| "cannot encode enrolment file".into())
+        .map_err(|_| "cannot encode enrolment file".to_owned())?;
+    Ok((text, fleet_key_fingerprint))
 }
 
 fn private_ca(
@@ -512,6 +522,7 @@ mod tests {
             config,
             enrolment: enrollment,
             fingerprint,
+            fleet_key_fingerprint,
         } = initialise(&command.args).expect("first install");
         assert!(grdr_model::enrolment::is_spki_pin(&fingerprint));
         #[cfg(windows)]
@@ -560,6 +571,11 @@ mod tests {
             identity.fleet_key.public_key_b64,
             fleet_key.public_key_b64()
         );
+        assert_eq!(
+            fleet_key_fingerprint,
+            key_fingerprint(&fleet_key.public_key_b64()).expect("fleet key fingerprint")
+        );
+        assert_ne!(fleet_key_fingerprint, format!("sha256:{fingerprint}"));
         assert_eq!(
             identity.deployment_id,
             load_or_create_deployment_id(&data_dir).expect("deployment id")

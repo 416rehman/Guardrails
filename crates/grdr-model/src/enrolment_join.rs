@@ -9,6 +9,10 @@ use zeroize::Zeroize;
 
 use crate::enrolment::FleetTrust;
 
+/// The environment variable `grdr join` reads the enrolment key from, so a deployment template
+/// passes the key as a secret parameter and never puts it on a command line (D-59).
+pub const JOIN_KEY_ENV: &str = "GRDR_ENROL_KEY";
+
 /// One join: where to connect, the enrolment key the server admits, and the trust to pin. The
 /// organisation, readers and locked rules are not part of it: they come from the server's signed
 /// reply.
@@ -25,18 +29,14 @@ pub struct JoinRequest {
     pub fleet_trust: FleetTrust,
 }
 
-impl std::fmt::Debug for JoinRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JoinRequest")
-            .field("server_url", &self.server_url)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for JoinRequest {
-    fn drop(&mut self) {
-        self.enrol_token.zeroize();
-    }
+/// What `grdr leave` asks the service for. With `force`, the machine returns to standalone even
+/// when the server cannot record the leave; the server then lists the machine until an
+/// administrator releases it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaveRequest {
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// Where the latest join stands, as the service reports it in `status`.
@@ -63,6 +63,36 @@ pub enum JoinProgress {
     },
 }
 
+/// The service's answer to a join request: the attempt to follow in `status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinAccepted {
+    pub attempt: u64,
+}
+
+/// The one `grdr join` command line every deployment template runs: the installed program, the
+/// server, and the signed enrolment file that carries the key and the server's identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinCommand<'a> {
+    pub program: &'a str,
+    pub server_url: &'a str,
+    pub enrol_file: &'a str,
+}
+
+impl std::fmt::Debug for JoinRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinRequest")
+            .field("server_url", &self.server_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for JoinRequest {
+    fn drop(&mut self) {
+        self.enrol_token.zeroize();
+    }
+}
+
 impl JoinProgress {
     #[must_use]
     pub const fn attempt(&self) -> u64 {
@@ -73,26 +103,6 @@ impl JoinProgress {
             | Self::Failed { attempt, .. } => *attempt,
         }
     }
-}
-
-/// The service's answer to a join request: the attempt to follow in `status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct JoinAccepted {
-    pub attempt: u64,
-}
-
-/// The environment variable `grdr join` reads the enrolment key from, so a deployment template
-/// passes the key as a secret parameter and never puts it on a command line (D-59).
-pub const JOIN_KEY_ENV: &str = "GRDR_ENROL_KEY";
-
-/// The one `grdr join` command line every deployment template runs: the installed program, the
-/// server, and the signed enrolment file that carries the key and the server's identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JoinCommand<'a> {
-    pub program: &'a str,
-    pub server_url: &'a str,
-    pub enrol_file: &'a str,
 }
 
 impl JoinCommand<'_> {
@@ -134,6 +144,15 @@ impl JoinCommand<'_> {
             expandable(self.enrol_file),
         )
     }
+}
+
+/// Whether `key` has the shape of an enrolment key: `min_chars` to `max_chars` characters with no
+/// blanks or control characters. The command line and the service apply the same check.
+#[must_use]
+pub fn is_well_formed_enrolment_key(key: &str, min_chars: u64, max_chars: u64) -> bool {
+    let chars = u64::try_from(key.chars().count()).unwrap_or(u64::MAX);
+    (min_chars..=max_chars).contains(&chars)
+        && !key.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 #[cfg(test)]

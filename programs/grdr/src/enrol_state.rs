@@ -9,6 +9,7 @@ use grdr_model::InstallProfile;
 use grdr_model::enrolment::{
     CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE, LOCAL_ORG_ID,
 };
+use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 use grdr_wire::data_dirs::data_dirs;
 use grdr_wire::limits::EmbeddedLimits;
 use jiff::Timestamp;
@@ -16,7 +17,7 @@ use jiff::Timestamp;
 use crate::brand::cli_limits;
 use crate::check::active_default_profile;
 use crate::enrol::EnrolCliError;
-use crate::fs_safe::{atomic_write_bytes, read_bounded_utf8};
+use crate::fs_safe::read_bounded_utf8;
 
 const LOCAL_AUDIT_FILE_NAME: &str = "audit.log.jsonl";
 
@@ -57,7 +58,7 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
             }
             let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
                 .map_err(|e| io_err(&path, &e.to_string()))?;
-            serde_json::from_str(&raw).map_err(|e| EnrolCliError::Invalid(e.to_string()))
+            SignedEnrolmentRecord::extract_record(raw.as_bytes()).map_err(EnrolCliError::Invalid)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Ok(DeviceLifecycleState::Standalone {
@@ -72,19 +73,6 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
     }
 }
 
-pub fn save_state(dir: &Path, state: &DeviceLifecycleState) -> Result<(), EnrolCliError> {
-    state
-        .validate()
-        .map_err(|e| EnrolCliError::Invalid(format!("enrolment record rejected: {e}")))?;
-    let path = dir.join(ENROLMENT_RECORD_FILE);
-    let json =
-        serde_json::to_vec_pretty(state).map_err(|e| EnrolCliError::Invalid(e.to_string()))?;
-    if u64::try_from(json.len()).unwrap_or(u64::MAX) > limits()?.enrolment_record_max_bytes {
-        return Err(io_err(&path, "enrolment record exceeds the size limit"));
-    }
-    atomic_write_bytes(&path, &json, true).map_err(|e| io_err(&path, &e.to_string()))
-}
-
 pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, EnrolCliError> {
     let path = state_dir.join(ENROLMENT_RECORD_FILE);
     match std::fs::symlink_metadata(&path) {
@@ -97,7 +85,7 @@ pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, E
             }
             let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
                 .map_err(|e| io_err(&path, &e.to_string()))?;
-            let state: DeviceLifecycleState = serde_json::from_str(&raw).map_err(|e| {
+            let state = SignedEnrolmentRecord::extract_record(raw.as_bytes()).map_err(|e| {
                 EnrolCliError::Invalid(format!("corrupt enrolment state `{}`: {e}", path.display()))
             })?;
             match state {
@@ -122,7 +110,7 @@ pub fn load_enrolled_server(state_dir: Option<&Path>) -> Option<String> {
     let dir = resolve_state_dir(state_dir).ok()?;
     let path = dir.join(ENROLMENT_RECORD_FILE);
     let raw = read_bounded_utf8(&path, limits().ok()?.enrolment_record_max_bytes).ok()?;
-    match serde_json::from_str::<DeviceLifecycleState>(&raw).ok()? {
+    match SignedEnrolmentRecord::extract_record(raw.as_bytes()).ok()? {
         DeviceLifecycleState::Enrolled { server_url, .. } => Some(server_url),
         DeviceLifecycleState::Standalone { .. } | DeviceLifecycleState::Enrolling { .. } => None,
     }
@@ -162,7 +150,14 @@ pub fn write_enrolled_record_for_tests(
         deployment_root_fingerprint: deployment_root_fingerprint.map(ToOwned::to_owned),
         fleet_trust: Box::default(),
     };
-    assert!(save_state(state_dir, &record).is_ok(), "write test record");
+    let key = grdr_crypto::SigningKeypair::generate().expect("test signing key");
+    let signed = SignedEnrolmentRecord::sign(record, &key).expect("sign test record");
+    let json = serde_json::to_vec_pretty(&signed).expect("encode test record");
+    assert!(
+        crate::fs_safe::atomic_write_bytes(&state_dir.join(ENROLMENT_RECORD_FILE), &json, true)
+            .is_ok(),
+        "write test record"
+    );
 }
 
 fn io_err(path: &Path, detail: &str) -> EnrolCliError {

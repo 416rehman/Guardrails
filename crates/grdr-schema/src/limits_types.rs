@@ -232,6 +232,10 @@ pub struct EndpointEnrolmentLimits {
     pub verify_timeout_ms: u64,
     pub join_timeout_ms: u64,
     pub join_checkin_interval_ms: u64,
+    pub join_poll_interval_ms: u64,
+    pub service_wait_ms: u64,
+    pub key_min_chars: u64,
+    pub key_max_chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

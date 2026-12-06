@@ -404,7 +404,7 @@ async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
     let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
     let app = crate::routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "expired-deployment");
-    let mut expired = deployment_key(&state, 1).await.key;
+    let mut expired = deployment_key(&state, 1).await.key.clone();
     expired.id = "key-expired".into();
     expired.expires_at = Timestamp::UNIX_EPOCH.to_string();
     let token = "test-expired-deployment-token";

@@ -157,6 +157,10 @@ pub struct DaemonData {
     pub(crate) join: Option<crate::enrol_join::JoinAttempt>,
     /// The enrolment terms of the latest verified check-in reply.
     pub(crate) server_enrolment: ServerEnrolment,
+    /// The enrolment record as the service last verified or wrote it.
+    pub(crate) verified_record: crate::enrol_files::VerifiedRecord,
+    /// Why the record on disk was last refused while the service kept `verified_record`.
+    pub(crate) record_refusal: Option<String>,
 }
 
 /// The enrolment terms the server signed in its latest verified reply, and whether the enrolment

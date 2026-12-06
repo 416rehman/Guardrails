@@ -149,17 +149,20 @@ fn write_enrolment(machine: &Machine, key: &SigningKeypair, profile: InstallProf
         readers: Vec::new(),
         locked_rules: Vec::new(),
         backfill_audit: false,
-        enrolled_user: None,
+        admission: grdr_model::enrolment::DeviceAdmission::Admitted,
         history_preserved_entries: 0,
         joined_at: Timestamp::now(),
         project_root_fingerprint: None,
         deployment_root_fingerprint: None,
         fleet_trust: Box::new(trust(key, vec![KeyPurpose::Grant])),
     };
+    let signing_key = SigningKeypair::generate().unwrap();
+    let signed =
+        grdr_model::enrolment_seal::SignedEnrolmentRecord::sign(state, &signing_key).unwrap();
     let dir = machine.env.protected.as_ref().unwrap().state_dir.clone();
     std::fs::write(
         dir.join(ENROLMENT_RECORD_FILE),
-        serde_json::to_vec(&state).unwrap(),
+        serde_json::to_vec(&signed).unwrap(),
     )
     .unwrap();
 }
@@ -290,6 +293,29 @@ fn an_unreadable_enrolment_record_refuses_removal() {
     let m = machine(true);
     let dir = m.env.protected.as_ref().unwrap().state_dir.clone();
     std::fs::write(dir.join(ENROLMENT_RECORD_FILE), b"{ not json").unwrap();
+
+    let err = execute(&args(false, None), &m.env, &FakeHost::new()).unwrap_err();
+
+    assert!(err.to_string().contains("GRDR-UNINSTALL-0002"));
+    assert!(m.env.protected.as_ref().unwrap().data_dir.exists());
+}
+
+#[test]
+fn an_unsigned_enrolment_record_refuses_removal() {
+    let m = machine(true);
+    let unsigned = DeviceLifecycleState::Standalone {
+        profile: InstallProfile::Protected,
+        capture_level: grdr_model::enrolment::CaptureLevel::Metadata,
+        local_org_id: "org_local".into(),
+        history_preserved_entries: 0,
+        updated_at: Timestamp::now(),
+    };
+    let dir = m.env.protected.as_ref().unwrap().state_dir.clone();
+    std::fs::write(
+        dir.join(ENROLMENT_RECORD_FILE),
+        serde_json::to_vec(&unsigned).unwrap(),
+    )
+    .unwrap();
 
     let err = execute(&args(false, None), &m.env, &FakeHost::new()).unwrap_err();
 

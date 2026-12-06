@@ -18,7 +18,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::ServerTlsReport;
-use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, canonical_spki_pin};
+use grdr_model::enrolment::canonical_spki_pin;
 use grdr_store_local::fs_hardening::reject_traversal;
 use grdr_wire::limits::embedded_limits;
 
@@ -79,7 +79,7 @@ pub(crate) fn with_published_pins(
         .iter()
         .filter_map(|pin| canonical_spki_pin(pin))
         .collect();
-    let basis = PinBasis::of(state_dir, &fleet, &keep);
+    let basis = PinBasis::of(&fleet, &keep);
     let published = match read_published(state_dir) {
         Ok(Some(published)) if published.binding == basis.binding => Some(published),
         Ok(Some(_)) => {
@@ -162,7 +162,7 @@ pub(crate) fn store_published_pins(
 impl PinBasis {
     /// Binds the state to the server, the enrolment time and the record's pins, so enrolling
     /// again, or a record with other pins, starts afresh. Local overrides do not count.
-    fn of(state_dir: &Path, fleet: &EnrolledLink, keep: &[String]) -> Self {
+    fn of(fleet: &EnrolledLink, keep: &[String]) -> Self {
         let mut record_pins: Vec<String> = fleet
             .trust
             .spki_pins
@@ -172,7 +172,7 @@ impl PinBasis {
             .collect();
         record_pins.sort();
         record_pins.dedup();
-        let enrolled_at = enrolled_at(state_dir).unwrap_or_default();
+        let enrolled_at = fleet.joined_at.map(|at| at.to_string()).unwrap_or_default();
         let binding = grdr_crypto::sha256_hex(
             format!(
                 "{}\n{enrolled_at}\n{}",
@@ -214,15 +214,6 @@ fn apply(fleet: &mut EnrolledLink, published: &PublishedPins, keep: &[String]) {
         {
             fleet.trust.spki_pins.push(pin);
         }
-    }
-}
-
-fn enrolled_at(state_dir: &Path) -> Option<String> {
-    let max_bytes = embedded_limits().ok()?.enrolment_record_max_bytes;
-    let raw = read_trusted_file(&state_dir.join(ENROLMENT_RECORD_FILE), max_bytes).ok()??;
-    match serde_json::from_str::<DeviceLifecycleState>(&raw).ok()? {
-        DeviceLifecycleState::Enrolled { joined_at, .. } => Some(joined_at.to_string()),
-        DeviceLifecycleState::Standalone { .. } | DeviceLifecycleState::Enrolling { .. } => None,
     }
 }
 

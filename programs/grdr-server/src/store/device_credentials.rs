@@ -33,7 +33,7 @@ pub(super) struct DeviceCredentials {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct DeploymentCredential {
     pub(super) key: DeploymentKey,
-    /// The enrolment key as a digest keyed by the server's signing key; never the key itself.
+    /// The enrolment key as a digest keyed by the server's digest secret; never the key itself.
     pub(super) token_digest: String,
     /// The organisation a machine that joins with this key belongs to.
     pub(super) org_id: String,

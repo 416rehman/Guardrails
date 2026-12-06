@@ -327,7 +327,7 @@ pub async fn create_deployment_key(
         request,
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let out = state
+            let mut out = state
                 .create_deployment_key(
                     &auth.tenant_id,
                     ModelCreateKeyReq {
@@ -346,7 +346,7 @@ pub async fn create_deployment_key(
             Ok((
                 CreateDeploymentKeyResponse {
                     key: Some(deployment_key_to_proto(&out.key)),
-                    plaintext_token: out.plaintext_token,
+                    plaintext_token: std::mem::take(&mut out.plaintext_token),
                 },
                 None,
             ))

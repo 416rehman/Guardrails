@@ -173,6 +173,8 @@ pub struct AppState {
     pub(crate) ephemeral_outbox: bool,
     pub(crate) outbox_key_file: Option<PathBuf>,
     pub signing_key: SigningKeypair,
+    /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
+    pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -355,6 +357,9 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
+            identity_dir,
+        )?);
         Ok(Self {
             limits: Arc::new(limits),
             kv,
@@ -370,6 +375,7 @@ impl AppState {
             ephemeral_outbox: false,
             outbox_key_file: None,
             signing_key,
+            enrolment_digest_key,
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),

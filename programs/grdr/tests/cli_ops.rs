@@ -931,12 +931,37 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             &manifest_sha,
             "--state-dir",
             p_str(&state_dir)?,
-            "--apply",
             "--json",
         ],
         &dir,
     )?;
     check(protect.status.success(), "protect failed")?;
+    let protect_apply = run_cli(
+        &[
+            "protect",
+            "--from",
+            p_str(&tar_path)?,
+            "--root",
+            p_str(&ceremony.root)?,
+            "--expected-fingerprint",
+            &fp,
+            "--accept-terms",
+            &manifest_sha,
+            "--state-dir",
+            p_str(&state_dir)?,
+            "--apply",
+            "--json",
+        ],
+        &dir,
+    )?;
+    check(
+        !protect_apply.status.success(),
+        "protect --apply must refuse writing the service's enrolment record",
+    )?;
+    check(
+        !state_dir.join("enrolment-state.json").exists(),
+        "protect --apply must not write enrolment-state.json",
+    )?;
 
     #[cfg(unix)]
     {

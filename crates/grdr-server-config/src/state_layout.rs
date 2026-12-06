@@ -16,6 +16,8 @@ pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The secret enrolment keys are stored as keyed digests under, apart from the fleet key.
+pub const ENROLMENT_DIGEST_KEY_FILE: &str = "enrolment-digest.key";
 pub const FEDERATION_FILE: &str = "federation.json";
 pub const RESPOND_FILE: &str = "respond-ops.json";
 pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
@@ -141,6 +143,11 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(LAKE_KEK_FILE, EntryKind::File, state(ClusterHome::StateDir)),
     entry(
         DEPLOYMENT_ID_FILE,
+        EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        ENROLMENT_DIGEST_KEY_FILE,
         EntryKind::File,
         state(ClusterHome::StateDir),
     ),

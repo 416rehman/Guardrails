@@ -22,11 +22,11 @@ use crate::bff::OPERATOR_TENANT;
 pub(crate) const CODE_ADMISSION_STATE: &str = "GRDR-ENROL-0010";
 const CAPTURE_METADATA_ONLY: &str = "metadata-only";
 
-/// The terms of a check-in reply, and whether this check-in released a waiting device that asked
-/// to leave: the caller audits that release, or undoes it when the check-in fails.
+/// The terms of a check-in reply, and the admission a device that asked to leave was released
+/// from: the caller audits that release, or puts the admission back when the check-in fails.
 pub(super) struct CheckinTerms {
     pub(super) enrolment: DeviceEnrolment,
-    pub(super) released_on_leave: bool,
+    pub(super) left_from: Option<DeviceAdmission>,
 }
 
 /// A machine that joined with a key that needs approval and waits for an administrator.
@@ -177,36 +177,31 @@ impl AppState {
         ))
     }
 
-    /// The terms the device's next signed check-in reply carries. A Pending device that says it
-    /// is leaving is released at once; an admitted one stays until an administrator releases it.
+    /// The terms the device's next signed check-in reply carries. A device that says it is
+    /// leaving is released at once, so its reply returns it to standalone.
     pub(super) fn device_enrolment(
         &self,
         data: &StoreData,
         device_id: &str,
         leaving: bool,
     ) -> Result<CheckinTerms, CodedError> {
-        let (org_id, admission, readers, released_on_leave) =
-            self.update_credentials(|credentials| {
-                let device = credentials
-                    .devices
-                    .get_mut(device_id)
-                    .ok_or_else(not_enrolled)?;
-                let released_on_leave = leaving && device.admission == DeviceAdmission::Pending;
-                if released_on_leave {
-                    device.admission = DeviceAdmission::Released;
-                }
-                let readers = credentials
-                    .deployment_keys
-                    .get(&device.deployment_key_id)
-                    .map(|entry| entry.key.readers.clone())
-                    .unwrap_or_default();
-                Ok((
-                    device.org_id.clone(),
-                    device.admission,
-                    readers,
-                    released_on_leave,
-                ))
-            })?;
+        let (org_id, admission, readers, left_from) = self.update_credentials(|credentials| {
+            let device = credentials
+                .devices
+                .get_mut(device_id)
+                .ok_or_else(not_enrolled)?;
+            let left_from = (leaving && device.admission != DeviceAdmission::Released)
+                .then_some(device.admission);
+            if left_from.is_some() {
+                device.admission = DeviceAdmission::Released;
+            }
+            let readers = credentials
+                .deployment_keys
+                .get(&device.deployment_key_id)
+                .map(|entry| entry.key.readers.clone())
+                .unwrap_or_default();
+            Ok((device.org_id.clone(), device.admission, readers, left_from))
+        })?;
         let locked_rules = locked_rules(data, &self.trusted_keys());
         Ok(CheckinTerms {
             enrolment: DeviceEnrolment {
@@ -215,7 +210,7 @@ impl AppState {
                 readers,
                 locked_rules,
             },
-            released_on_leave,
+            left_from,
         })
     }
 
@@ -233,8 +228,8 @@ impl AppState {
         })
     }
 
-    /// The inventory a console of `org_id` sees: every device except those enrolled in another
-    /// organisation.
+    /// The inventory a console of `org_id` sees: the devices enrolled in it. A device with no
+    /// enrolment is listed to no organisation.
     pub(crate) async fn devices_in(&self, org_id: &str) -> Result<Vec<Device>, CodedError> {
         let credentials = self.credentials()?;
         let guard = self.inner.read().await;
@@ -245,7 +240,7 @@ impl AppState {
                 credentials
                     .devices
                     .get(&device.id)
-                    .is_none_or(|enrolled| enrolled.org_id == org_id)
+                    .is_some_and(|enrolled| enrolled.org_id == org_id)
             })
             .cloned()
             .collect())

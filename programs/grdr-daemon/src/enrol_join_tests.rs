@@ -9,7 +9,7 @@ use grdr_model::enrolment::{
     CaptureLevel, DeviceAdmission, DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust,
     LOCAL_ORG_ID,
 };
-use grdr_model::enrolment_join::{JoinProgress, JoinRequest};
+use grdr_model::enrolment_join::{JoinProgress, JoinRequest, LeaveRequest};
 use grdr_model::{DeviceEnrolment, InstallProfile, KeyPurpose, TrustedKeyInfo};
 use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame, LocalResponseFrame};
 use grdr_wire::peer_auth::Profile;
@@ -54,7 +54,7 @@ impl Fixture {
     }
 
     fn record(&self) -> Option<DeviceLifecycleState> {
-        current_record(&self.state_dir())
+        current_record(&self.state).expect("a verified record")
     }
 
     fn key_file(&self) -> PathBuf {
@@ -62,12 +62,34 @@ impl Fixture {
     }
 
     fn seed(&self, record: &DeviceLifecycleState) {
-        write_record(
-            &self.state_dir(),
-            crate::dir_guard::DirTrust::UserOwned,
-            record,
+        write_record(&self.state, record).expect("seed record");
+    }
+
+    /// Rewrites the record file as a person editing it by hand would.
+    fn edit_by_hand(&self, from: &str, to: &str) {
+        let path = self.state_dir().join(ENROLMENT_RECORD_FILE);
+        let text = std::fs::read_to_string(&path).expect("record text");
+        assert!(text.contains(from), "{from}");
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+            &path,
+            text.replace(from, to).as_bytes(),
         )
-        .expect("seed record");
+        .expect("edit record");
+    }
+
+    /// Forgets what the service verified, as a restart does.
+    fn restart(&self) {
+        let mut guard = self.state.inner.lock().expect("lock");
+        guard.verified_record = crate::enrol_files::VerifiedRecord::Unread;
+        guard.join = None;
+    }
+
+    fn leave(&self, force: bool) -> LocalResponseFrame {
+        self.send(
+            LocalCommandKind::Leave,
+            serde_json::to_vec(&LeaveRequest { force }).expect("leave request"),
+            LocalAccess::Privileged,
+        )
     }
 
     fn send(
@@ -522,5 +544,82 @@ fn a_record_that_cannot_be_written_after_admission_reports_the_server_admitted_i
     };
     assert!(server_admitted);
     assert!(fixture.record_bytes().is_none());
+    assert!(!fixture.key_file().exists());
+}
+
+#[test]
+fn a_hand_edited_record_changes_nothing_and_the_last_verified_one_stays() {
+    let fixture = Fixture::new("edited");
+    let mut joined = enrolled_record(SERVER);
+    if let DeviceLifecycleState::Enrolled { locked_rules, .. } = &mut joined {
+        locked_rules.push("rule-locked".into());
+    }
+    fixture.seed(&joined);
+    fixture.edit_by_hand("fleet.example.test", "attacker.example.test");
+    fixture.edit_by_hand("\"fleet-1\"", "\"evil-1\"");
+    fixture.edit_by_hand("\"rule-locked\"", "\"rule-other\"");
+    fixture.edit_by_hand("\"admitted\"", "\"pending\"");
+
+    assert_eq!(fixture.record(), Some(joined.clone()));
+    let refusal = fixture
+        .state
+        .inner
+        .lock()
+        .expect("lock")
+        .record_refusal
+        .clone()
+        .expect("the refusal is reported");
+    assert!(refusal.starts_with(CODE_ENROLMENT), "{refusal}");
+    assert!(refusal.contains("changed outside the service"), "{refusal}");
+
+    let response = fixture.join(OTHER_SERVER);
+    assert_eq!(
+        response.error_code, CODE_JOIN_CONFLICT,
+        "{}",
+        response.message
+    );
+    assert!(
+        response.message.contains(SERVER),
+        "the verified server stays: {}",
+        response.message
+    );
+}
+
+#[test]
+fn after_a_restart_an_edited_record_is_refused_until_a_forced_leave() {
+    let fixture = Fixture::new("edited-restart");
+    fixture.seed(&enrolled_record(SERVER));
+    fixture.edit_by_hand("fleet.example.test", "attacker.example.test");
+    fixture.restart();
+
+    assert!(current_record(&fixture.state).is_err());
+    let join = fixture.join(SERVER);
+    assert_eq!(join.error_code, CODE_ENROLMENT, "{}", join.message);
+    let leave = fixture.leave(false);
+    assert_eq!(leave.error_code, CODE_ENROLMENT, "{}", leave.message);
+    assert!(leave.message.contains("--force"), "{}", leave.message);
+
+    let forced = fixture.leave(true);
+    assert!(!refused(&forced), "{}", forced.message);
+    assert!(matches!(
+        fixture.record(),
+        Some(DeviceLifecycleState::Standalone { .. })
+    ));
+}
+
+#[test]
+fn a_forced_leave_returns_to_standalone_when_the_server_cannot_be_reached() {
+    let fixture = Fixture::new("forced");
+    fixture.seed(&enrolled_record(SERVER));
+    let refused_leave = fixture.leave(false);
+    assert_eq!(refused_leave.error_code, CODE_LEAVE_REFUSED);
+    assert!(refused_leave.message.contains("--force"));
+
+    let forced = fixture.leave(true);
+    assert!(!refused(&forced), "{}", forced.message);
+    let record: DeviceLifecycleState =
+        serde_json::from_slice(&forced.payload).expect("standalone record");
+    assert!(matches!(record, DeviceLifecycleState::Standalone { .. }));
+    assert_eq!(fixture.record(), Some(record));
     assert!(!fixture.key_file().exists());
 }

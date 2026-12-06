@@ -5,12 +5,15 @@
 //! The service runs `grdr join` and `grdr leave`. A join writes a joining record, which keeps the
 //! record it replaces and the join's deadline, and the one-time enrolment key, then checks in
 //! until the server's signed reply settles it (`enrol_settle`). A leave sends a last signed
-//! check-in that asks the server to release the machine and returns to standalone only once the
-//! server's signed reply says it did.
+//! check-in that asks the server to release the machine and returns to standalone once the
+//! server's signed reply says it did. A forced leave returns to standalone even when the server
+//! cannot be reached, or when the record on disk can no longer be verified.
 
 use grdr_model::KeyPurpose;
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, LOCAL_ORG_ID};
-use grdr_model::enrolment_join::{JoinAccepted, JoinProgress, JoinRequest};
+use grdr_model::enrolment_join::{
+    JoinAccepted, JoinProgress, JoinRequest, LeaveRequest, is_well_formed_enrolment_key,
+};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{LocalRequestFrame, LocalResponseFrame};
 use jiff::{SignedDuration, Timestamp};
@@ -34,7 +37,8 @@ pub(crate) const CODE_JOIN_TIMEOUT: &str = "GRDR-ENROL-0007";
 pub(crate) const CODE_LEAVE_REFUSED: &str = "GRDR-ENROL-0008";
 pub(crate) const CODE_JOIN_CONFLICT: &str = "GRDR-ENROL-0009";
 pub(crate) const CODE_STATE: &str = "GRDR-DAEM-0002";
-const MAX_ENROLMENT_KEY_CHARS: usize = 1024;
+pub(crate) const TIMEOUT_REASON: &str = "the server did not admit this machine in time; check \
+    the server address, the network path and that the enrolment key is still active";
 
 /// The join the service is running or last ran.
 #[derive(Debug, Clone)]
@@ -50,7 +54,6 @@ pub(crate) struct JoinAttempt {
 struct Reservation {
     attempt: u64,
     prior: Option<JoinAttempt>,
-    state_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
     dir_trust: DirTrust,
     profile: grdr_model::InstallProfile,
@@ -73,7 +76,15 @@ pub(crate) fn handle_join(req: &LocalRequestFrame, state: &DaemonState) -> Local
 }
 
 pub(crate) fn handle_leave(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    match leave(state)
+    let request = if req.payload.is_empty() {
+        LeaveRequest::default()
+    } else {
+        match serde_json::from_slice::<LeaveRequest>(&req.payload) {
+            Ok(request) => request,
+            Err(_) => return local_err(req, CODE_ENROLMENT, "the leave request is not valid"),
+        }
+    };
+    match leave(state, request)
         .and_then(|record| serde_json::to_vec(&record).map_err(|e| (CODE_STATE, e.to_string())))
     {
         Ok(payload) => local_ok(req, "standalone", payload, Some(state.health_summary())),
@@ -84,16 +95,20 @@ pub(crate) fn handle_leave(req: &LocalRequestFrame, state: &DaemonState) -> Loca
 /// Picks up a join a restart interrupted: one still inside its deadline resumes, one past it is
 /// rolled back. Outside a join no enrolment key is kept.
 pub(crate) fn resume_at_boot(state: &DaemonState) {
-    let Some((state_dir, data_dir, _)) = dirs(state) else {
+    let Some((data_dir, _)) = dirs(state) else {
         return;
     };
     let now = now_wall();
+    let record = current_record(state).unwrap_or_else(|refusal| {
+        tracing::warn!(%refusal, "the enrolment record is not followed");
+        None
+    });
     let Some(DeviceLifecycleState::Enrolling {
         server_url,
         started_at,
         deadline,
         ..
-    }) = current_record(&state_dir)
+    }) = record
     else {
         if let Err(err) = remove_enrolment_key(&data_dir) {
             tracing::warn!(error = %err, "a leftover enrolment key could not be removed");
@@ -116,16 +131,15 @@ pub(crate) fn resume_at_boot(state: &DaemonState) {
     }
 }
 
-pub(crate) const TIMEOUT_REASON: &str = "the server did not admit this machine in time; check \
-    the server address, the network path and that the enrolment key is still active";
-
 fn start_join(state: &DaemonState, join: &JoinRequest) -> Result<u64, Refusal> {
     let invalid = |reason: &str| (CODE_ENROLMENT, reason.to_owned());
+    let limits = embedded_limits().map_err(|e| (CODE_STATE, e.to_string()))?;
     let token = join.enrol_token.trim();
-    if token.is_empty()
-        || token.chars().count() > MAX_ENROLMENT_KEY_CHARS
-        || token.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if !is_well_formed_enrolment_key(
+        token,
+        limits.enrolment_key_min_chars,
+        limits.enrolment_key_max_chars,
+    ) {
         return Err(invalid("the enrolment key is empty or malformed"));
     }
     let Some(deployment_id) = join.fleet_trust.deployment_id.clone() else {
@@ -139,7 +153,6 @@ fn start_join(state: &DaemonState, join: &JoinRequest) -> Result<u64, Refusal> {
     {
         return Err(invalid("the server did not hand over a fleet key to pin"));
     }
-    let limits = embedded_limits().map_err(|e| (CODE_STATE, e.to_string()))?;
     let now = now_wall();
     let timeout = SignedDuration::from_millis(as_i64(limits.enrolment_join_timeout_ms));
     let deadline = now
@@ -151,7 +164,7 @@ fn start_join(state: &DaemonState, join: &JoinRequest) -> Result<u64, Refusal> {
         deployment_id: Some(deployment_id),
         enroll_token: Some(token.to_owned()),
     };
-    let written = write_joining_record(&reservation, join, &auth, now, deadline);
+    let written = write_joining_record(state, &reservation, join, &auth, now, deadline);
     let mut guard = state
         .inner
         .lock()
@@ -212,7 +225,6 @@ fn reserve(
     Ok(Reservation {
         attempt,
         prior,
-        state_dir: guard.state_dir.clone(),
         data_dir: guard.data_dir.clone(),
         dir_trust: guard.dir_trust,
         profile: guard.install_profile,
@@ -222,13 +234,14 @@ fn reserve(
 }
 
 fn write_joining_record(
+    state: &DaemonState,
     reservation: &Reservation,
     join: &JoinRequest,
     auth: &EnrolmentAuth,
     now: Timestamp,
     deadline: Timestamp,
 ) -> Result<(), Refusal> {
-    let previous = match current_record(&reservation.state_dir) {
+    let previous = match current_record(state).map_err(|refusal| (CODE_ENROLMENT, refusal))? {
         Some(DeviceLifecycleState::Enrolling { previous, .. }) => previous.map(|record| *record),
         other => other,
     };
@@ -264,27 +277,58 @@ fn write_joining_record(
         .map_err(|e| (CODE_ENROLMENT, e.to_string()))?;
     write_enrolment_key(&reservation.data_dir, reservation.dir_trust, auth)
         .map_err(|e| (CODE_STATE, e))?;
-    if let Err(err) = write_record(&reservation.state_dir, reservation.dir_trust, &record) {
+    if let Err(err) = write_record(state, &record) {
         let _ = remove_enrolment_key(&reservation.data_dir);
         return Err((CODE_STATE, err));
     }
     Ok(())
 }
 
-fn leave(state: &DaemonState) -> Result<DeviceLifecycleState, Refusal> {
-    let (state_dir, data_dir, dir_trust) =
+fn leave(state: &DaemonState, request: LeaveRequest) -> Result<DeviceLifecycleState, Refusal> {
+    let (data_dir, _) =
         dirs(state).ok_or_else(|| (CODE_STATE, "daemon state lock poisoned".to_owned()))?;
-    match current_record(&state_dir) {
+    let record = match current_record(state) {
+        Ok(record) => record,
+        Err(_) if request.force => return leave_locally(state, &data_dir),
+        Err(refusal) => {
+            return Err((
+                CODE_ENROLMENT,
+                format!("{refusal}; `grdr leave --force` returns this machine to standalone"),
+            ));
+        }
+    };
+    match record {
         Some(DeviceLifecycleState::Enrolled { .. }) => {}
         Some(DeviceLifecycleState::Enrolling { started_at, .. }) => {
             cancel_join(state, started_at);
-            rollback_join(&state_dir, dir_trust, started_at).map_err(|e| (CODE_STATE, e))?;
+            rollback_join(state, started_at).map_err(|e| (CODE_STATE, e))?;
             remove_enrolment_key(&data_dir).map_err(|e| (CODE_STATE, e))?;
-            return Ok(current_record(&state_dir).unwrap_or_else(|| standalone(state)));
+            return Ok(current_record(state)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| standalone(state)));
         }
         Some(record @ DeviceLifecycleState::Standalone { .. }) => return Ok(record),
         None => return Ok(standalone(state)),
     }
+    let record = match release_by_server(state) {
+        Ok(record) => Ok(record),
+        Err(_) if request.force => leave_locally(state, &data_dir),
+        Err((code, reason)) => Err((
+            code,
+            format!("{reason}; `grdr leave --force` leaves without the server"),
+        )),
+    }?;
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.join = None;
+        guard.server_enrolment = crate::types::ServerEnrolment::Unknown;
+    }
+    Ok(record)
+}
+
+/// Sends the last check-in, which asks the server to release the machine, and writes the release
+/// its signed reply carries.
+fn release_by_server(state: &DaemonState) -> Result<DeviceLifecycleState, Refusal> {
     check_in_now(
         format!("leave-checkin-{}", now_wall().as_millisecond()),
         state,
@@ -300,15 +344,29 @@ fn leave(state: &DaemonState) -> Result<DeviceLifecycleState, Refusal> {
         )
     })?;
     apply_server_terms(state).map_err(|e| (CODE_STATE, e))?;
-    match current_record(&state_dir) {
-        Some(record @ DeviceLifecycleState::Standalone { .. }) => Ok(record),
+    match current_record(state) {
+        Ok(Some(record @ DeviceLifecycleState::Standalone { .. })) => Ok(record),
         _ => Err((
             CODE_LEAVE_REFUSED,
-            "the server has not released this machine; an administrator releases it from the \
-             console's device list"
-                .to_owned(),
+            "the server has not released this machine".to_owned(),
         )),
     }
+}
+
+/// Returns the machine to standalone without the server's confirmation. The server lists the
+/// machine until an administrator releases it.
+fn leave_locally(
+    state: &DaemonState,
+    data_dir: &std::path::Path,
+) -> Result<DeviceLifecycleState, Refusal> {
+    let record = standalone(state);
+    write_record(state, &record).map_err(|e| (CODE_STATE, e))?;
+    remove_enrolment_key(data_dir).map_err(|e| (CODE_STATE, e))?;
+    tracing::warn!(
+        code = CODE_LEAVE_REFUSED,
+        "left without the server's confirmation; it lists this machine until an administrator releases it"
+    );
+    Ok(record)
 }
 
 fn cancel_join(state: &DaemonState, started_at: Timestamp) {
@@ -348,15 +406,10 @@ fn standalone(state: &DaemonState) -> DeviceLifecycleState {
     }
 }
 
-pub(crate) fn dirs(
-    state: &DaemonState,
-) -> Option<(std::path::PathBuf, std::path::PathBuf, DirTrust)> {
+/// The private data folder and who must own it.
+pub(crate) fn dirs(state: &DaemonState) -> Option<(std::path::PathBuf, DirTrust)> {
     let guard = state.inner.lock().ok()?;
-    Some((
-        guard.state_dir.clone(),
-        guard.data_dir.clone(),
-        guard.dir_trust,
-    ))
+    Some((guard.data_dir.clone(), guard.dir_trust))
 }
 
 pub(crate) fn as_i64(ms: u64) -> i64 {

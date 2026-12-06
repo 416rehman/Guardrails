@@ -135,3 +135,52 @@ fn a_join_the_server_already_enrolled_names_who_can_clear_it() {
     assert!(enrolled.contains("administrator releases it"));
     assert!(!enrolled.contains("  "), "{enrolled}");
 }
+
+#[test]
+fn wait_and_send_waits_for_startup_and_stops_immediately_on_daemon_refusal() {
+    let mut calls = 0u32;
+    let ok = wait_and_send(Duration::from_millis(200), Duration::from_millis(5), || {
+        calls = calls.saturating_add(1);
+        if calls < 3 {
+            Err("daemon offline: still starting".into())
+        } else {
+            Ok(LocalResponseFrame {
+                request_id: "r1".into(),
+                ok: true,
+                ..LocalResponseFrame::default()
+            })
+        }
+    })
+    .expect("succeeds once daemon starts");
+    assert!(ok.ok);
+    assert_eq!(calls, 3);
+
+    let mut refused_calls = 0u32;
+    let refused = wait_and_send(Duration::from_millis(200), Duration::from_millis(5), || {
+        refused_calls = refused_calls.saturating_add(1);
+        Ok(LocalResponseFrame {
+            request_id: "r2".into(),
+            ok: false,
+            error_code: "GRDR-DAEM-0004".into(),
+            message: "refused".into(),
+            ..LocalResponseFrame::default()
+        })
+    })
+    .unwrap_err();
+    assert_eq!(refused_calls, 1);
+    assert!(refused.to_string().contains("GRDR-DAEM-0004"));
+
+    let timed_out = wait_and_send(Duration::from_millis(15), Duration::from_millis(5), || {
+        Err("inspect Unix endpoint before connect: missing".into())
+    })
+    .unwrap_err();
+    assert!(timed_out.to_string().contains("not reachable"));
+}
+
+#[test]
+fn fleet_key_prompt_names_the_signing_key_distinctly_from_tls() {
+    let prompt = fleet_key_prompt("sha256:abcd");
+    assert!(prompt.contains("fleet signing key fingerprint is sha256:abcd"));
+    assert!(prompt.contains("Fleet signing key fingerprint"));
+    assert!(prompt.contains("--server-fingerprint"));
+}

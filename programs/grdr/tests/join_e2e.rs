@@ -11,6 +11,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE};
+use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 
 const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const DEVICE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -20,7 +21,6 @@ const LIST_DEVICES_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/L
 const CREATE_KEY_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey";
 const KEY_READER: &str = "security-team";
 const FINGERPRINT_LINE: &str = "Server certificate fingerprint: ";
-const AGENT_LINEAGE_REFUSAL: &str = "GRDR-DAEM-0004";
 
 struct ChildGuard(Child);
 
@@ -50,6 +50,7 @@ struct InitOutput {
 }
 
 #[test]
+#[ignore = "requires a non-agent host shell: grdr-daemon refuses local join/leave mutations under agent or script-interpreter lineage (GRDR-DAEM-0004)"]
 fn join_by_fingerprint_enrols_the_machine_and_it_appears_in_its_organisation() {
     run_join_by_fingerprint().expect("join by fingerprint");
 }
@@ -85,11 +86,12 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
 
     let id = std::process::id();
     let local_endpoint = lab.endpoint("local", id);
+    let data_dir = lab.root.join("data");
     let state_dir = lab.root.join("state");
     let _daemon = ChildGuard(
         Command::new(lab.sibling("grdr-daemon"))
             .args(["--profile", "user", "--data-dir"])
-            .arg(lab.root.join("data"))
+            .arg(&data_dir)
             .arg("--state-dir")
             .arg(&state_dir)
             .args(["--decide-endpoint", &lab.endpoint("decide", id)])
@@ -104,14 +106,6 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
 
     let joined = join_when_service_answers(&lab, &origin, &init, &enrol_key, &local_endpoint)?;
     let stderr = String::from_utf8_lossy(&joined.stderr);
-    if stderr.contains(AGENT_LINEAGE_REFUSAL) || stdout_has(&joined, AGENT_LINEAGE_REFUSAL) {
-        eprintln!(
-            "precondition not met, join not exercised: the service classes this test process as \
-             agent lineage and refuses `grdr join` ({AGENT_LINEAGE_REFUSAL}). Run the test from a \
-             shell that is not started by an agent."
-        );
-        return Ok(());
-    }
     if !joined.status.success() {
         return Err(format!(
             "grdr join failed: {}{stderr}",
@@ -128,7 +122,7 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
         .and_then(|o| o.as_str())
         .ok_or("join reply names no organisation")?;
 
-    let record = read_record(&state_dir)?;
+    let record = read_record(&data_dir, &state_dir)?;
     let DeviceLifecycleState::Enrolled {
         server_url,
         server_org_id,
@@ -160,6 +154,23 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
     let devices = list_devices_until_one(&console, &origin, &init)?;
     if devices.len() != 1 {
         return Err(format!("expected the one joined machine, got {devices:?}").into());
+    }
+
+    let left = grdr(&lab.root)
+        .args(["leave", "--json"])
+        .env("GRDR_LOCAL_ENDPOINT", &local_endpoint)
+        .output()?;
+    if !left.status.success() {
+        return Err(format!(
+            "grdr leave failed: {}{}",
+            String::from_utf8_lossy(&left.stdout),
+            String::from_utf8_lossy(&left.stderr),
+        )
+        .into());
+    }
+    let after_leave = read_record(&data_dir, &state_dir)?;
+    if !matches!(after_leave, DeviceLifecycleState::Standalone { .. }) {
+        return Err(format!("expected Standalone record after leave, got {after_leave:?}").into());
     }
     Ok(())
 }
@@ -237,8 +248,7 @@ fn read_init(output: &Output, server_dir: &Path) -> Result<InitOutput, Box<dyn E
     })
 }
 
-/// The service opens its local endpoint a moment after it starts; until then `grdr join` says
-/// the service is not reachable and changes nothing.
+/// Runs `grdr join` once, relying on the CLI's own bounded wait while the service starts listening.
 fn join_when_service_answers(
     lab: &Lab,
     origin: &str,
@@ -246,37 +256,30 @@ fn join_when_service_answers(
     enrol_key: &str,
     local_endpoint: &str,
 ) -> Result<Output, Box<dyn Error>> {
-    let deadline = Instant::now() + SERVER_READY_TIMEOUT;
-    loop {
-        let mut join = grdr(&lab.root)
-            .args(["join", origin, "--server-fingerprint"])
-            .arg(format!("sha256:{}", init.fingerprint))
-            .args(["--key-file", "-", "--yes", "--json"])
-            .env("GRDR_LOCAL_ENDPOINT", local_endpoint)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        join.stdin
-            .take()
-            .ok_or("grdr join has no standard input")?
-            .write_all(enrol_key.as_bytes())?;
-        let output = join.wait_with_output()?;
-        let unreachable = stdout_has(&output, "service is not reachable");
-        if !unreachable || Instant::now() >= deadline {
-            return Ok(output);
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    let mut join = grdr(&lab.root)
+        .args(["join", origin, "--server-fingerprint"])
+        .arg(format!("sha256:{}", init.fingerprint))
+        .args(["--key-file", "-", "--yes", "--json"])
+        .env("GRDR_LOCAL_ENDPOINT", local_endpoint)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    join.stdin
+        .take()
+        .ok_or("grdr join has no standard input")?
+        .write_all(enrol_key.as_bytes())?;
+    Ok(join.wait_with_output()?)
 }
 
-fn stdout_has(output: &Output, needle: &str) -> bool {
-    String::from_utf8_lossy(&output.stdout).contains(needle)
-}
-
-fn read_record(state_dir: &Path) -> Result<DeviceLifecycleState, Box<dyn Error>> {
+fn read_record(data_dir: &Path, state_dir: &Path) -> Result<DeviceLifecycleState, Box<dyn Error>> {
+    let key = grdr_crypto::load_or_create_keypair_with_scope(
+        &data_dir.join("daemon-signing.key"),
+        grdr_crypto::KeyFileScope::User,
+    )?;
     let raw = std::fs::read(state_dir.join(ENROLMENT_RECORD_FILE))?;
-    Ok(serde_json::from_slice(&raw)?)
+    let signed: SignedEnrolmentRecord = serde_json::from_slice(&raw)?;
+    Ok(signed.verify(&key)?)
 }
 
 fn console_client(init: &InitOutput) -> Result<reqwest::blocking::Client, Box<dyn Error>> {

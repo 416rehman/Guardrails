@@ -2049,6 +2049,7 @@ fn signed_checkin_fixture(
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
             tls_pins: Vec::new(),
+            enrolment: None,
         };
         let bytes = serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply))
             .expect("json");
@@ -2394,6 +2395,7 @@ fn reconcile_trusted_keys_distinguishes_engine_pending_from_local_store_failure(
             )],
             ..Default::default()
         },
+        joined_at: None,
     };
 
     let err = crate::fleet_trust::reconcile_trusted_keys(&state, Some(&enrolled), &[])
@@ -2434,9 +2436,13 @@ fn runtime_follow_record_local_store_failure_degrades_uplink_without_launching()
     .expect("launcher");
     uplink.start(&state, &[]).expect("start unenrolled");
 
-    let (data_dir, state_dir) = {
+    let (data_dir, state_dir, signing_key) = {
         let guard = state.inner.lock().expect("state");
-        (guard.data_dir.clone(), guard.state_dir.clone())
+        (
+            guard.data_dir.clone(),
+            guard.state_dir.clone(),
+            guard.signing_key.clone(),
+        )
     };
     std::fs::write(data_dir.join("applied-fleet.json"), "{corrupt").expect("corrupt marker");
     let trust = FleetTrust {
@@ -2451,7 +2457,7 @@ fn runtime_follow_record_local_store_failure_degrades_uplink_without_launching()
     };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust)).as_bytes(),
+        record_json(&enrolled(SERVER, trust), &signing_key).as_bytes(),
     )
     .expect("write record");
 
@@ -2514,10 +2520,13 @@ fn runtime_trust_key_sync_failure_launches_uplink_sets_applied_and_recovers_with
         )],
         ..FleetTrust::default()
     };
-    let state_dir = state.inner.lock().expect("state").state_dir.clone();
+    let (state_dir, signing_key) = {
+        let guard = state.inner.lock().expect("state");
+        (guard.state_dir.clone(), guard.signing_key.clone())
+    };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust)).as_bytes(),
+        record_json(&enrolled(SERVER, trust), &signing_key).as_bytes(),
     )
     .expect("write record");
 
@@ -2581,7 +2590,7 @@ fn runtime_trust_key_sync_failure_launches_uplink_sets_applied_and_recovers_with
     };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust2)).as_bytes(),
+        record_json(&enrolled(SERVER, trust2), &signing_key).as_bytes(),
     )
     .expect("write updated record");
 
@@ -2633,9 +2642,13 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
         crate::enrolment_record::UplinkOverrides::default(),
     )
     .expect("launcher");
-    let (device_id, state_dir) = {
+    let (device_id, state_dir, signing_key) = {
         let guard = state.inner.lock().expect("state");
-        (guard.device_id.clone(), guard.state_dir.clone())
+        (
+            guard.device_id.clone(),
+            guard.state_dir.clone(),
+            guard.signing_key.clone(),
+        )
     };
     let trust = FleetTrust {
         deployment_id: Some("dep-nb".to_owned()),
@@ -2649,7 +2662,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust)).as_bytes(),
+        record_json(&enrolled(SERVER, trust), &signing_key).as_bytes(),
     )
     .expect("write record");
 

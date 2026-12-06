@@ -2,7 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use grdr_crypto::{SECRET_KEY_LEN, Zeroizing};
+use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
     CodedError, DeploymentKey, DeploymentKeyStatus, TrustedKeyInfo, error::CODE_NOT_FOUND,
 };
@@ -15,6 +18,9 @@ use super::device_credentials::{
     DeploymentCredential, DeviceCredential, check_enrol_slot, forbidden, invalid_proof, valid_key,
 };
 
+/// The domain of the keyed digest a deployment key is stored as.
+const ENROLMENT_KEY_DIGEST_DOMAIN: &str = "grdr.enrolment-key.v1";
+
 pub(super) fn require_issuing_key(
     keys: &BTreeMap<String, DeploymentCredential>,
     device: &DeviceCredential,
@@ -25,8 +31,30 @@ pub(super) fn require_issuing_key(
     Err(forbidden("Issuing deployment key is unavailable."))
 }
 
-/// The domain of the keyed digest a deployment key is stored as.
-const ENROLMENT_KEY_DIGEST_DOMAIN: &str = "grdr.enrolment-key.v1";
+/// The secret enrolment key digests are keyed with, kept beside the signing key in `dir`. A
+/// server without a state folder keeps one for its own lifetime.
+pub(super) fn load_enrolment_digest_key(
+    dir: Option<&Path>,
+) -> Result<Zeroizing<[u8; SECRET_KEY_LEN]>, CodedError> {
+    let unavailable = |e: grdr_crypto::CryptoError| {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!("The enrolment key digest secret is unavailable: {e}"),
+            "Verify write permissions in the server state directory.",
+        )
+    };
+    match dir {
+        Some(dir) => grdr_crypto::load_or_create_secret_key(
+            &dir.join(grdr_server_config::state_layout::ENROLMENT_DIGEST_KEY_FILE),
+        )
+        .map_err(unavailable),
+        None => {
+            let mut key = Zeroizing::new([0_u8; SECRET_KEY_LEN]);
+            grdr_crypto::fill_random(key.as_mut()).map_err(unavailable)?;
+            Ok(key)
+        }
+    }
+}
 
 pub(super) fn find_active_deployment_key<'a>(
     keys: &'a BTreeMap<String, DeploymentCredential>,
@@ -70,13 +98,14 @@ fn is_deployment_key_usable(key: &DeploymentKey, now: Timestamp) -> bool {
 }
 
 impl AppState {
-    /// The stored form of an enrolment key: a digest keyed by the server's fleet signing key under
-    /// its own domain, so a copy of the credential store does not let anyone test guesses
-    /// offline. Replacing the fleet key ends every outstanding deployment key with the enrolment
-    /// files that pin the old key: both are issued again from the new key.
+    /// The stored form of an enrolment key: a digest keyed by the server's own digest secret, so
+    /// a copy of the credential store does not let anyone test guesses offline.
     pub(super) fn enrolment_key_digest(&self, token: &str) -> String {
-        self.signing_key
-            .keyed_digest_hex(ENROLMENT_KEY_DIGEST_DOMAIN, token.as_bytes())
+        grdr_crypto::keyed_digest_hex(
+            &self.enrolment_digest_key,
+            ENROLMENT_KEY_DIGEST_DOMAIN,
+            token.as_bytes(),
+        )
     }
 
     pub(crate) fn issue_deployment_credential(
@@ -85,6 +114,13 @@ impl AppState {
         key: &DeploymentKey,
         token: &str,
     ) -> Result<(), CodedError> {
+        if org_id != crate::auth::DEFAULT_TENANT {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_INVALID_INPUT,
+                "Deployment keys are issued only in the default organisation.",
+                "Issue the key from the default organisation's console; policy packs and locked rules are not yet kept per organisation.",
+            ));
+        }
         let token_digest = self.enrolment_key_digest(token);
         self.update_credentials(|credentials| {
             if !credentials

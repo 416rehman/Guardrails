@@ -211,3 +211,35 @@ fn a_server_fingerprint_pins_the_certificate_key() {
         "a loopback server needs a pin or its roots"
     );
 }
+
+#[test]
+fn key_length_bounds_come_from_limits_toml() {
+    let limits = crate::brand::cli_limits().expect("embedded limits");
+    let min_chars = usize::try_from(limits.enrolment_key_min_chars).expect("min chars");
+    let max_chars = usize::try_from(limits.enrolment_key_max_chars).expect("max chars");
+    let too_short = "k".repeat(min_chars.saturating_sub(1));
+    let too_long = "k".repeat(max_chars.saturating_add(1));
+    for bad in [too_short, too_long] {
+        let res = load_join_material(
+            SERVER,
+            JoinSources {
+                key_env: Some(Zeroizing::new(bad)),
+                ..JoinSources::default()
+            },
+            MAX,
+        );
+        assert!(matches!(res, Err(EnrolCliError::Invalid(m)) if m.contains("GRDR-ENROL-0002")));
+    }
+    let at_min = "k".repeat(min_chars);
+    assert!(
+        load_join_material(
+            SERVER,
+            JoinSources {
+                key_env: Some(Zeroizing::new(at_min)),
+                ..JoinSources::default()
+            },
+            MAX,
+        )
+        .is_ok()
+    );
+}

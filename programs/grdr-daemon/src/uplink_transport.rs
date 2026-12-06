@@ -142,9 +142,16 @@ fn provision_enrolment_auth(
         .map(|raw| token_for_origin(raw, origin))
         .transpose()?
         .flatten();
-    let payload = serde_json::to_vec(&BTreeMap::from([("enroll_token", token.as_deref())]))
-        .map_err(|e| transport_error(e.to_string()))?;
-    configure_uplink(link, "configure_auth", "auth-configured", payload)
+    let mut payload = Zeroizing::new(
+        serde_json::to_vec(&BTreeMap::from([("enroll_token", token.as_deref())]))
+            .map_err(|e| transport_error(e.to_string()))?,
+    );
+    configure_uplink(
+        link,
+        "configure_auth",
+        "auth-configured",
+        std::mem::take(&mut *payload),
+    )
 }
 
 fn token_for_origin(
@@ -168,12 +175,15 @@ fn configure_uplink(
     payload: Vec<u8>,
 ) -> Result<(), SupervisorError> {
     let command_id = uuid::Uuid::now_v7().to_string();
-    let response = link.send_uplink_command(UplinkCommandFrame {
+    let mut frame = UplinkCommandFrame {
         command_id: command_id.clone(),
         action: action.into(),
         payload,
         ..UplinkCommandFrame::default()
-    })?;
+    };
+    let response = link.send_uplink_command(frame.clone());
+    frame.payload.zeroize();
+    let response = response?;
     match response.payload {
         Some(WirePayload::UplinkEvent(event))
             if event.command_id == command_id

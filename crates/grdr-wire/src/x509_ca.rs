@@ -57,19 +57,32 @@ struct ParsedExtensions {
     server_auth_eku_present: bool,
 }
 
-type DerTlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
-
-pub fn parse_x509_ca_constraints_der(der: &[u8]) -> Result<X509CaMeta<'_>, &'static str> {
-    let now_s = jiff::Timestamp::now().as_second();
-    validate_x509_ca_der_at(der, now_s)
+struct CertEnvelope<'a> {
+    tbs_val: &'a [u8],
+    tbs_full: &'a [u8],
+    sig_alg_val: &'a [u8],
+    sig_alg_full: &'a [u8],
+    sig_bytes: &'a [u8],
 }
 
-pub fn parse_x509_sig_parts(der: &[u8]) -> Result<X509SigParts<'_>, &'static str> {
+struct TbsCore<'a> {
+    is_v3: bool,
+    issuer_full: &'a [u8],
+    validity_bytes: &'a [u8],
+    subject_full: &'a [u8],
+    spki_val: &'a [u8],
+    spki_full: &'a [u8],
+    after_spki: &'a [u8],
+}
+
+type DerTlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+
+fn split_certificate_envelope(der: &[u8]) -> Result<CertEnvelope<'_>, &'static str> {
     let (cert_tag, cert_val, _, cert_trail) = read_der_tlv(der)?;
     if cert_tag != 0x30 || !cert_trail.is_empty() {
         return Err("Outer certificate is not a single complete SEQUENCE.");
     }
-    let (tbs_tag, mut tbs_cursor, tbs_full, after_tbs) = read_der_tlv(cert_val)?;
+    let (tbs_tag, tbs_val, tbs_full, after_tbs) = read_der_tlv(cert_val)?;
     if tbs_tag != 0x30 {
         return Err("TBSCertificate is not a SEQUENCE.");
     }
@@ -81,126 +94,21 @@ pub fn parse_x509_sig_parts(der: &[u8]) -> Result<X509SigParts<'_>, &'static str
     if sig_tag != 0x03 || sig_val.first().copied() != Some(0x00) || !sig_trail.is_empty() {
         return Err("Certificate signatureValue is not a valid BIT STRING.");
     }
-    let sig_bytes = sig_val.get(1..).unwrap_or(&[]);
-
-    let (first_tag, _, _, after_first) = read_der_tlv(tbs_cursor)?;
-    if first_tag == 0xA0 {
-        tbs_cursor = after_first;
-    }
-    let (serial_tag, _, _, after_serial) = read_der_tlv(tbs_cursor)?;
-    if serial_tag != 0x02 {
-        return Err("Invalid TBSCertificate serialNumber tag.");
-    }
-    let (tbs_sig_tag, _, tbs_sig_full, after_tbs_sig) = read_der_tlv(after_serial)?;
-    if tbs_sig_tag != 0x30 || sig_alg_full != tbs_sig_full {
-        return Err("Certificate signatureAlgorithm mismatches TBSCertificate signature.");
-    }
-    let (issuer_tag, _, issuer_full, after_issuer) = read_der_tlv(after_tbs_sig)?;
-    if issuer_tag != 0x30 {
-        return Err("Invalid TBSCertificate issuer tag.");
-    }
-    let (val_tag, _, _, after_validity) = read_der_tlv(after_issuer)?;
-    if val_tag != 0x30 {
-        return Err("Invalid TBSCertificate validity tag.");
-    }
-    let (subj_tag, _, subject_full, after_subj) = read_der_tlv(after_validity)?;
-    if subj_tag != 0x30 {
-        return Err("Invalid TBSCertificate subject tag.");
-    }
-    let (spki_tag, spki_val, _, _) = read_der_tlv(after_subj)?;
-    if spki_tag != 0x30 {
-        return Err("Invalid TBSCertificate SPKI tag.");
-    }
-    let (spki_alg_tag, spki_alg_val, _, after_spki_alg) = read_der_tlv(spki_val)?;
-    if spki_alg_tag != 0x30 {
-        return Err("Invalid SubjectPublicKeyInfo algorithm tag.");
-    }
-    let (pk_tag, pk_val, _, pk_trail) = read_der_tlv(after_spki_alg)?;
-    if pk_tag != 0x03 || pk_val.first().copied() != Some(0x00) || !pk_trail.is_empty() {
-        return Err("Invalid SubjectPublicKeyInfo BIT STRING.");
-    }
-    Ok(X509SigParts {
+    Ok(CertEnvelope {
+        tbs_val,
         tbs_full,
         sig_alg_val,
-        sig_bytes,
-        issuer_full,
-        subject_full,
-        spki_alg_val,
-        spki_key_bytes: pk_val.get(1..).unwrap_or(&[]),
+        sig_alg_full,
+        sig_bytes: sig_val.get(1..).unwrap_or(&[]),
     })
 }
 
-pub fn validate_x509_ca_der_at(
-    der: &[u8],
-    now_unix_s: i64,
-) -> Result<X509CaMeta<'_>, &'static str> {
-    let summary = parse_x509_der_meta(der)?;
-    if now_unix_s < summary.not_before_s || now_unix_s > summary.not_after_s {
-        return Err("CA certificate is expired or not yet valid.");
-    }
-    if !matches!(summary.role, X509BasicRole::Ca { .. }) || !summary.key_usage.key_cert_sign {
-        return Err("Certificate is not a CA with keyCertSign KeyUsage.");
-    }
-    Ok(summary)
-}
-
-/// The DER `SubjectPublicKeyInfo` of a certificate: the bytes an SPKI pin hashes (RFC 7469).
-pub fn x509_spki_der(der: &[u8]) -> Result<&[u8], &'static str> {
-    let (cert_tag, cert_val, _, _) = read_der_tlv(der)?;
-    if cert_tag != 0x30 {
-        return Err("Outer certificate is not a SEQUENCE.");
-    }
-    let (tbs_tag, tbs_val, _, _) = read_der_tlv(cert_val)?;
-    if tbs_tag != 0x30 {
-        return Err("TBSCertificate is not a SEQUENCE.");
-    }
-    let (first_tag, _, _, after_first) = read_der_tlv(tbs_val)?;
-    let mut cursor = if first_tag == 0xA0 {
-        after_first
-    } else {
-        tbs_val
-    };
-    for expected in [0x02u8, 0x30, 0x30, 0x30, 0x30] {
-        let (tag, _, _, rest) = read_der_tlv(cursor)?;
-        if tag != expected {
-            return Err("Unexpected TBSCertificate field before the SPKI.");
-        }
-        cursor = rest;
-    }
-    let (spki_tag, _, spki_full, _) = read_der_tlv(cursor)?;
-    if spki_tag != 0x30 {
-        return Err("Invalid TBSCertificate SPKI tag.");
-    }
-    Ok(spki_full)
-}
-
-/// The hex SHA-256 of a certificate's `SubjectPublicKeyInfo`, the form SPKI pins take.
-pub fn x509_spki_sha256_hex(der: &[u8]) -> Result<String, &'static str> {
-    Ok(grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(
-        x509_spki_der(der)?,
-    )))
-}
-
-pub fn parse_x509_der_meta(der: &[u8]) -> Result<X509CaMeta<'_>, &'static str> {
-    let (cert_tag, cert_val, _, cert_trail) = read_der_tlv(der)?;
-    if cert_tag != 0x30 || !cert_trail.is_empty() {
-        return Err("Outer certificate is not a single complete SEQUENCE.");
-    }
-    let (tbs_tag, mut tbs_cursor, tbs_full, after_tbs) = read_der_tlv(cert_val)?;
-    if tbs_tag != 0x30 {
-        return Err("TBSCertificate is not a SEQUENCE.");
-    }
-    let (sig_alg_tag, _, sig_alg_full, after_sig_alg) = read_der_tlv(after_tbs)?;
-    if sig_alg_tag != 0x30 {
-        return Err("Certificate signatureAlgorithm is not a SEQUENCE.");
-    }
-    let (sig_tag, sig_val, _, sig_trail) = read_der_tlv(after_sig_alg)?;
-    if sig_tag != 0x03 || sig_val.first().copied() != Some(0x00) || !sig_trail.is_empty() {
-        return Err("Certificate signatureValue is not a valid BIT STRING.");
-    }
-    let sig_bytes = sig_val.get(1..).unwrap_or(&[]);
-
+fn parse_tbs_core<'a>(
+    tbs_val: &'a [u8],
+    sig_alg_full: &'a [u8],
+) -> Result<TbsCore<'a>, &'static str> {
     let mut is_v3 = false;
+    let mut tbs_cursor = tbs_val;
     let (first_tag, first_val, _, after_first) = read_der_tlv(tbs_cursor)?;
     if first_tag == 0xA0 {
         let (ver_tag, ver_val, _, ver_trail) = read_der_tlv(first_val)?;
@@ -233,12 +141,86 @@ pub fn parse_x509_der_meta(der: &[u8]) -> Result<X509CaMeta<'_>, &'static str> {
     if subj_tag != 0x30 {
         return Err("Invalid TBSCertificate subject tag.");
     }
-    let (spki_tag, _, _, after_spki) = read_der_tlv(after_subj)?;
+    let (spki_tag, spki_val, spki_full, after_spki) = read_der_tlv(after_subj)?;
     if spki_tag != 0x30 {
         return Err("Invalid TBSCertificate SPKI tag.");
     }
+    Ok(TbsCore {
+        is_v3,
+        issuer_full,
+        validity_bytes,
+        subject_full,
+        spki_val,
+        spki_full,
+        after_spki,
+    })
+}
 
-    let (nb_tag, nb_bytes, _, after_nb) = read_der_tlv(validity_bytes)?;
+pub fn parse_x509_ca_constraints_der(der: &[u8]) -> Result<X509CaMeta<'_>, &'static str> {
+    let now_s = jiff::Timestamp::now().as_second();
+    validate_x509_ca_der_at(der, now_s)
+}
+
+pub fn parse_x509_sig_parts(der: &[u8]) -> Result<X509SigParts<'_>, &'static str> {
+    let env = split_certificate_envelope(der)?;
+    let core = parse_tbs_core(env.tbs_val, env.sig_alg_full)?;
+    let (spki_alg_tag, spki_alg_val, _, after_spki_alg) = read_der_tlv(core.spki_val)?;
+    if spki_alg_tag != 0x30 {
+        return Err("Invalid SubjectPublicKeyInfo algorithm tag.");
+    }
+    let (pk_tag, pk_val, _, pk_trail) = read_der_tlv(after_spki_alg)?;
+    if pk_tag != 0x03 || pk_val.first().copied() != Some(0x00) || !pk_trail.is_empty() {
+        return Err("Invalid SubjectPublicKeyInfo BIT STRING.");
+    }
+    Ok(X509SigParts {
+        tbs_full: env.tbs_full,
+        sig_alg_val: env.sig_alg_val,
+        sig_bytes: env.sig_bytes,
+        issuer_full: core.issuer_full,
+        subject_full: core.subject_full,
+        spki_alg_val,
+        spki_key_bytes: pk_val.get(1..).unwrap_or(&[]),
+    })
+}
+
+pub fn validate_x509_ca_der_at(
+    der: &[u8],
+    now_unix_s: i64,
+) -> Result<X509CaMeta<'_>, &'static str> {
+    let summary = parse_x509_der_meta(der)?;
+    if now_unix_s < summary.not_before_s || now_unix_s > summary.not_after_s {
+        return Err("CA certificate is expired or not yet valid.");
+    }
+    if !matches!(summary.role, X509BasicRole::Ca { .. }) || !summary.key_usage.key_cert_sign {
+        return Err("Certificate is not a CA with keyCertSign KeyUsage.");
+    }
+    Ok(summary)
+}
+
+/// The DER `SubjectPublicKeyInfo` of a certificate: the bytes an SPKI pin hashes (RFC 7469).
+pub fn x509_spki_der(der: &[u8]) -> Result<&[u8], &'static str> {
+    let env = split_certificate_envelope(der)?;
+    let core = parse_tbs_core(env.tbs_val, env.sig_alg_full)?;
+    let mut after_spki = core.after_spki;
+    while !after_spki.is_empty() {
+        let (_, _, _, next) = read_der_tlv(after_spki)?;
+        after_spki = next;
+    }
+    Ok(core.spki_full)
+}
+
+/// The hex SHA-256 of a certificate's `SubjectPublicKeyInfo`, the form SPKI pins take.
+pub fn x509_spki_sha256_hex(der: &[u8]) -> Result<String, &'static str> {
+    Ok(grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(
+        x509_spki_der(der)?,
+    )))
+}
+
+pub fn parse_x509_der_meta(der: &[u8]) -> Result<X509CaMeta<'_>, &'static str> {
+    let env = split_certificate_envelope(der)?;
+    let core = parse_tbs_core(env.tbs_val, env.sig_alg_full)?;
+
+    let (nb_tag, nb_bytes, _, after_nb) = read_der_tlv(core.validity_bytes)?;
     let (na_tag, na_bytes, _, val_trail) = read_der_tlv(after_nb)?;
     if !val_trail.is_empty() {
         return Err("Validity SEQUENCE contains trailing data.");
@@ -248,12 +230,12 @@ pub fn parse_x509_der_meta(der: &[u8]) -> Result<X509CaMeta<'_>, &'static str> {
     if not_before_s > not_after_s {
         return Err("Certificate notBefore exceeds notAfter.");
     }
-    let exts = parse_ca_extensions(after_spki, is_v3)?;
+    let exts = parse_ca_extensions(core.after_spki, core.is_v3)?;
     Ok(X509CaMeta {
-        tbs_full,
-        issuer_full,
-        subject_full,
-        sig_bytes,
+        tbs_full: env.tbs_full,
+        issuer_full: core.issuer_full,
+        subject_full: core.subject_full,
+        sig_bytes: env.sig_bytes,
         not_before_s,
         not_after_s,
         role: exts.role,

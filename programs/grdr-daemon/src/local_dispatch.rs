@@ -384,6 +384,7 @@ fn handle_local_status(
                 "install_profile": g.install_profile,
                 "uplink": uplink,
                 "join": g.join.as_ref().filter(|_| privileged_caller).map(|j| &j.progress),
+                "enrolment_record_refused": g.record_refusal.as_ref().filter(|_| privileged_caller),
                 "kill_switch": g.kill_switch,
                 "packs_count": g.packs.len(),
                 "grants_count": g.grants.len(),

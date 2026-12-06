@@ -22,6 +22,7 @@ mod key_file_acl_win;
 mod key_file_acl_win_sd;
 #[cfg(windows)]
 mod key_file_acl_win_sec;
+mod secret_key;
 pub use aead::{AeadKey, open_token, seal_token};
 pub use aes_gcm::{AES_256_KEY_LEN, Aes256GcmKey};
 pub use asymmetric::{
@@ -34,6 +35,7 @@ pub use key_file_acl::{
 };
 #[cfg(windows)]
 pub use key_file_acl_win_sd::verify_win32_security_descriptor;
+pub use secret_key::{SECRET_KEY_LEN, keyed_digest_hex, load_or_create_secret_key};
 pub use zeroize::Zeroizing;
 pub mod approver;
 #[cfg(feature = "test-keys")]
@@ -151,18 +153,6 @@ impl SigningKeypair {
         let key = AeadKey::from_bytes(raw).derive_subkey(domain);
         raw.zeroize();
         key
-    }
-
-    /// A keyed digest of `data` under a key derived from this signing key for `domain`, so a
-    /// stored digest of a secret is useless to anyone without the server's key.
-    #[must_use]
-    pub fn keyed_digest_hex(&self, domain: &str, data: &[u8]) -> String {
-        let mut raw = self.signing_key.to_bytes();
-        let mut mac = domain_hmac_sha256(&raw, domain, data);
-        raw.zeroize();
-        let digest = encode_lower_hex(&mac);
-        mac.zeroize();
-        digest
     }
 
     #[must_use]
@@ -556,18 +546,6 @@ mod tests {
     use std::fs;
 
     use super::*;
-
-    #[test]
-    fn keyed_digest_depends_on_the_key_and_the_domain() {
-        let a = SigningKeypair::generate().expect("key");
-        let b = SigningKeypair::generate().expect("key");
-        let digest = a.keyed_digest_hex("enrolment-key", b"secret");
-        assert_eq!(digest, a.keyed_digest_hex("enrolment-key", b"secret"));
-        assert_ne!(digest, b.keyed_digest_hex("enrolment-key", b"secret"));
-        assert_ne!(digest, a.keyed_digest_hex("other", b"secret"));
-        assert_ne!(digest, sha256_hex(b"secret"));
-        assert!(!digest.contains("secret"));
-    }
 
     #[test]
     fn public_key_validation_rejects_weak_ed25519_keys() {

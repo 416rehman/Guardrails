@@ -8,7 +8,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use grdr_model::enrolment::is_spki_pin;
-use grdr_model::enrolment_join::JOIN_KEY_ENV;
+use grdr_model::enrolment_join::{JOIN_KEY_ENV, is_well_formed_enrolment_key};
 use grdr_wire::enrolment_file::{EnrolmentFile, FINGERPRINT_PREFIX, ServerIdentity};
 use url::Url;
 use zeroize::Zeroizing;
@@ -17,8 +17,6 @@ use crate::enrol::EnrolCliError;
 use crate::enrol_tls::{OriginTrust, https_origin};
 use crate::fs_safe::{read_bounded_regular, secure_delete_file};
 
-/// The shortest enrolment key `grdr join` accepts.
-const MIN_KEY_CHARS: usize = 8;
 /// What `--key-file` names to read the key from standard input.
 const STDIN_PATH: &str = "-";
 
@@ -157,10 +155,13 @@ pub fn load_join_material(
             )));
         }
     };
+    let limits = crate::brand::cli_limits().map_err(EnrolCliError::Invalid)?;
     let token = Zeroizing::new(token.trim().to_owned());
-    if token.chars().count() < MIN_KEY_CHARS
-        || token.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if !is_well_formed_enrolment_key(
+        &token,
+        limits.enrolment_key_min_chars,
+        limits.enrolment_key_max_chars,
+    ) {
         return Err(invalid("the enrolment key is malformed"));
     }
     Ok(JoinMaterial {
@@ -184,9 +185,12 @@ fn read_key_file(path: &Path, max_bytes: u64) -> Result<Zeroizing<String>, Enrol
     let raw = if path == Path::new(STDIN_PATH) {
         let mut buf = Zeroizing::new(Vec::new());
         std::io::stdin()
-            .take(max_bytes)
+            .take(max_bytes.saturating_add(1))
             .read_to_end(&mut buf)
             .map_err(|e| io(path, &e))?;
+        if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
+            return Err(invalid("the enrolment key is larger than expected"));
+        }
         buf
     } else {
         Zeroizing::new(read_bounded_regular(path, max_bytes).map_err(|e| io(path, &e))?)

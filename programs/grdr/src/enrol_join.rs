@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use grdr_egress::EnrolmentTlsTrust;
 use grdr_model::TrustedKeyInfo;
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
-use grdr_model::enrolment_join::{JoinAccepted, JoinProgress, JoinRequest};
+use grdr_model::enrolment_join::{JoinAccepted, JoinProgress, JoinRequest, LeaveRequest};
 use grdr_wire::enrolment_file::{EnrolmentOffer, SignedEnrolmentOffer, key_fingerprint};
 use grdr_wire::messages::{LocalCommandKind, LocalResponseFrame};
 
@@ -21,8 +21,6 @@ use crate::enrol_credential::{
     JoinMaterial, JoinSources, delete_enrolment_file, load_join_material,
 };
 use crate::enrol_tls::fetch_offer;
-
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 pub struct JoinOptions {
@@ -155,8 +153,7 @@ pub(crate) fn offer_root(
     if prompt.interactive {
         let fingerprint = key_fingerprint(&presented.public_key_b64)
             .map_err(|e| EnrolCliError::Invalid(format!("GRDR-ENROL-0006: {e}")))?;
-        eprintln!("The server's fleet key fingerprint is {fingerprint}.");
-        eprintln!("Compare it with the fingerprint your administrator gave you.");
+        eprintln!("{}", fleet_key_prompt(&fingerprint));
         if prompt.ask("Does it match?") {
             return Ok(presented);
         }
@@ -237,22 +234,35 @@ pub(crate) fn join_request(
     }
 }
 
-pub fn execute_leave() -> Result<DeviceLifecycleState, EnrolCliError> {
-    let response = ask_service(LocalCommandKind::Leave, Vec::new())?;
+pub fn execute_leave(force: bool) -> Result<DeviceLifecycleState, EnrolCliError> {
+    let payload = serde_json::to_vec(&LeaveRequest { force })
+        .map_err(|e| EnrolCliError::Invalid(format!("cannot encode leave: {e}")))?;
+    let response = ask_service(LocalCommandKind::Leave, payload)?;
     serde_json::from_slice(&response.payload)
         .map_err(|_| EnrolCliError::Service("the service sent an unreadable record".into()))
 }
 
 /// Hands the join to the service, then follows it in `status` until it settles.
 fn run_join(request: &JoinRequest) -> Result<JoinOutcome, EnrolCliError> {
+    let limits = crate::brand::cli_limits().map_err(EnrolCliError::Invalid)?;
+    let poll_interval = Duration::from_millis(limits.enrolment_join_poll_interval_ms);
+    let service_wait = Duration::from_millis(limits.enrolment_service_wait_ms);
     let payload = zeroize::Zeroizing::new(
         serde_json::to_vec(request)
             .map_err(|e| EnrolCliError::Invalid(format!("cannot encode the join: {e}")))?,
     );
-    let accepted: JoinAccepted =
-        serde_json::from_slice(&ask_service(LocalCommandKind::Join, payload.to_vec())?.payload)
-            .map_err(|_| EnrolCliError::Service("the service sent an unreadable answer".into()))?;
-    let limits = crate::brand::cli_limits().map_err(EnrolCliError::Invalid)?;
+    let accepted: JoinAccepted = serde_json::from_slice(
+        &wait_and_send(service_wait, poll_interval, || {
+            crate::cli_term::send_daemon_ipc(
+                LocalCommandKind::Join,
+                String::new(),
+                payload.to_vec(),
+                0,
+            )
+        })?
+        .payload,
+    )
+    .map_err(|_| EnrolCliError::Service("the service sent an unreadable answer".into()))?;
     let wait = Duration::from_millis(
         limits
             .enrolment_join_timeout_ms
@@ -276,7 +286,7 @@ fn run_join(request: &JoinRequest) -> Result<JoinOutcome, EnrolCliError> {
                 )));
             }
             Some(JoinProgress::Joining { .. }) | None if started.elapsed() < wait => {
-                std::thread::sleep(POLL_INTERVAL);
+                std::thread::sleep(poll_interval);
             }
             Some(JoinProgress::Joining { .. }) | None => {
                 return Err(EnrolCliError::Service(
@@ -313,25 +323,62 @@ fn join_progress(attempt: u64) -> Result<Option<JoinProgress>, EnrolCliError> {
         .filter(|progress| progress.attempt() == attempt))
 }
 
+fn fleet_key_prompt(fingerprint: &str) -> String {
+    format!(
+        "The server's fleet signing key fingerprint is {fingerprint}.\n\
+         Compare it with \"Fleet signing key fingerprint\" from `grdr server init` or the \
+         server startup log (not the TLS certificate `--server-fingerprint`)."
+    )
+}
+
+fn is_service_not_listening(err: &str) -> bool {
+    err.starts_with("daemon offline:") || err.starts_with("inspect Unix endpoint before connect:")
+}
+
+fn wait_and_send<F>(
+    wait: Duration,
+    poll: Duration,
+    mut attempt: F,
+) -> Result<LocalResponseFrame, EnrolCliError>
+where
+    F: FnMut() -> Result<LocalResponseFrame, String>,
+{
+    let started = Instant::now();
+    loop {
+        match attempt() {
+            Ok(frame) if frame.ok => return Ok(frame),
+            Ok(frame) => {
+                return Err(EnrolCliError::Service(format!(
+                    "{}: {}",
+                    frame.error_code, frame.message
+                )));
+            }
+            Err(err) if is_service_not_listening(&err) && started.elapsed() < wait => {
+                let remaining = wait.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(EnrolCliError::Service(format!(
+                        "the Guardrails service is not reachable ({err}); start it and try again"
+                    )));
+                }
+                std::thread::sleep(poll.min(remaining));
+            }
+            Err(err) => {
+                return Err(EnrolCliError::Service(format!(
+                    "the Guardrails service is not reachable ({err}); start it and try again"
+                )));
+            }
+        }
+    }
+}
+
 fn ask_service(
     kind: LocalCommandKind,
     payload: Vec<u8>,
 ) -> Result<LocalResponseFrame, EnrolCliError> {
     let mut payload = zeroize::Zeroizing::new(payload);
-    let response =
+    wait_and_send(Duration::ZERO, Duration::ZERO, || {
         crate::cli_term::send_daemon_ipc(kind, String::new(), std::mem::take(&mut *payload), 0)
-            .map_err(|err| {
-                EnrolCliError::Service(format!(
-                    "the Guardrails service is not reachable ({err}); start it and try again"
-                ))
-            })?;
-    if response.ok {
-        return Ok(response);
-    }
-    Err(EnrolCliError::Service(format!(
-        "{}: {}",
-        response.error_code, response.message
-    )))
+    })
 }
 
 #[cfg(test)]

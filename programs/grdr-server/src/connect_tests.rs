@@ -117,7 +117,7 @@ async fn rpc_post_raw<Req: Serialize>(
 #[tokio::test]
 async fn connect_unary_json_proto_get_etag_and_error_envelope() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_router(state, None);
+    let app = routes::build_router(state.clone(), None);
 
     // Connect GET health
     let health_resp = app
@@ -174,6 +174,11 @@ async fn connect_unary_json_proto_get_etag_and_error_envelope() {
         .await
         .unwrap();
     assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+
+    for host in ["proto-a", "proto-b"] {
+        let ep = crate::device_auth_tests::TestEndpoint::named(&state, host);
+        ep.enrol(&app, &state, host).await;
+    }
 
     // Connect binary Protobuf wire encoding (application/proto)
     let list_req = ListDevicesRequest {

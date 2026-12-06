@@ -115,9 +115,9 @@ impl AppState {
                 "Retry key creation.",
             )
         })?;
-        let suffix = URL_SAFE_NO_PAD.encode(secret.as_ref());
+        let suffix = Zeroizing::new(URL_SAFE_NO_PAD.encode(secret.as_ref()));
         let preview_part: String = suffix.chars().take(8).collect();
-        let plaintext_token = format!("grdr_wk_{suffix}");
+        let mut plaintext_token = Zeroizing::new(format!("grdr_wk_{}", suffix.as_str()));
         let key_id = format!("key-{}", Uuid::now_v7().simple());
 
         let key = DeploymentKey {
@@ -164,7 +164,7 @@ impl AppState {
 
         Ok(CreateDeploymentKeyResponse {
             key,
-            plaintext_token,
+            plaintext_token: std::mem::take(&mut *plaintext_token),
         })
     }
 

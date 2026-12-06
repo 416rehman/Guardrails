@@ -53,6 +53,24 @@ impl Fleet {
         Self { state, app }
     }
 
+    /// A key whose credential places machines in `org`, as a key issued there would. Issuing
+    /// outside the default organisation is refused until packs are kept per organisation.
+    async fn key_in(&self, org: &str, requires_approval: bool) -> String {
+        let token = self.key(DEFAULT_TENANT, requires_approval, 5).await;
+        let digest = self.state.enrolment_key_digest(&token);
+        self.state
+            .update_credentials(|credentials| {
+                for entry in credentials.deployment_keys.values_mut() {
+                    if entry.token_digest == digest {
+                        entry.org_id = org.to_owned();
+                    }
+                }
+                Ok(())
+            })
+            .expect("move the key");
+        token
+    }
+
     async fn key(&self, org: &str, requires_approval: bool, max_uses: u32) -> String {
         self.state
             .create_deployment_key(
@@ -70,6 +88,7 @@ impl Fleet {
             .await
             .expect("key")
             .plaintext_token
+            .clone()
     }
 
     async fn device_call(
@@ -212,7 +231,7 @@ async fn a_joined_device_appears_in_the_device_list_of_its_key_organisation() {
 #[tokio::test]
 async fn a_key_issued_in_another_organisation_enrols_the_device_there() {
     let fleet = Fleet::new();
-    let token = fleet.key("org-b", false, 5).await;
+    let token = fleet.key_in("org-b", false).await;
     let device = TestEndpoint::named(&fleet.state, "org-b-device");
     assert_eq!(
         fleet
@@ -329,7 +348,7 @@ async fn concurrent_joins_never_exceed_the_key_quota() {
 }
 
 #[tokio::test]
-async fn leaving_releases_a_waiting_device_but_an_admitted_one_needs_an_administrator() {
+async fn leaving_releases_a_device_whatever_its_admission_and_audits_it() {
     let fleet = Fleet::new();
     let waiting_key = fleet.key(DEFAULT_TENANT, true, 5).await;
     let waiting = TestEndpoint::named(&fleet.state, "leaves-waiting");
@@ -342,17 +361,12 @@ async fn leaving_releases_a_waiting_device_but_an_admitted_one_needs_an_administ
     fleet
         .device_call(&admitted, Some(&admitted_key), false)
         .await;
-    let (_, asked) = fleet.device_call(&admitted, None, true).await;
-    assert_eq!(admission(&asked.expect("reply")), DeviceAdmission::Admitted);
-
-    let (status, _) = fleet
-        .console("ReleaseDevice", json!({ "deviceId": admitted.id }))
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, released) = fleet.device_call(&admitted, None, true).await;
-    let released = released.expect("reply");
-    assert_eq!(admission(&released), DeviceAdmission::Released);
-    assert!(released.packs.is_empty());
+    let (_, left) = fleet.device_call(&admitted, None, true).await;
+    let left = left.expect("reply");
+    assert_eq!(admission(&left), DeviceAdmission::Released);
+    assert!(left.packs.is_empty());
+    assert!(audited(&fleet, "device.left", &waiting).await);
+    assert!(audited(&fleet, "device.left", &admitted).await);
 
     let (status, rejoined) = fleet
         .device_call(&admitted, Some(&admitted_key), false)
@@ -411,7 +425,7 @@ async fn a_waiting_or_released_device_writes_nothing_into_the_organisation() {
 #[tokio::test]
 async fn the_console_cannot_approve_or_release_a_device_of_another_organisation() {
     let fleet = Fleet::new();
-    let token = fleet.key("org-b", true, 5).await;
+    let token = fleet.key_in("org-b", true).await;
     let device = TestEndpoint::named(&fleet.state, "org-b-waiting");
     let (status, _) = fleet.device_call(&device, Some(&token), false).await;
     assert_eq!(status, StatusCode::OK);
@@ -496,7 +510,7 @@ async fn neither_a_device_nor_the_operator_realm_reaches_the_admission_queue() {
 #[tokio::test]
 async fn a_device_never_acts_in_the_operator_realm() {
     let fleet = Fleet::new();
-    let token = fleet.key(OPERATOR_TENANT, false, 5).await;
+    let token = fleet.key_in(OPERATOR_TENANT, false).await;
     assert!(
         fleet
             .state
@@ -547,10 +561,29 @@ async fn an_admission_change_stands_only_with_its_audit_record() {
     let held = TestEndpoint::named(&fleet.state, "release-unaudited");
     fleet.device_call(&leaving, Some(&token), false).await;
     fleet.device_call(&held, Some(&token), false).await;
+    let admitted_key = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let admitted = TestEndpoint::named(&fleet.state, "admitted-leaves-unaudited");
+    fleet
+        .device_call(&admitted, Some(&admitted_key), false)
+        .await;
 
     break_audit(&fleet);
     let (status, _) = fleet.device_call(&leaving, None, true).await;
     assert_ne!(status, StatusCode::OK);
+    let (status, _) = fleet.device_call(&admitted, None, true).await;
+    assert_ne!(status, StatusCode::OK);
+    let still = fleet
+        .state
+        .credentials()
+        .expect("credentials")
+        .devices
+        .get(&admitted.id)
+        .map(|device| device.admission);
+    assert_eq!(
+        still,
+        Some(DeviceAdmission::Admitted),
+        "an unaudited leave does not stand"
+    );
     let (status, _) = fleet
         .console("ReleaseDevice", json!({ "deviceId": held.id }))
         .await;
@@ -569,12 +602,12 @@ async fn an_admission_change_stands_only_with_its_audit_record() {
         .expect("repair audit");
     let (_, left) = fleet.device_call(&leaving, None, true).await;
     assert_eq!(admission(&left.expect("reply")), DeviceAdmission::Released);
-    assert!(audited(&fleet, "device.released", &leaving).await);
+    assert!(audited(&fleet, "device.left", &leaving).await);
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
-async fn replacing_the_fleet_key_ends_every_outstanding_deployment_key() {
+async fn replacing_the_fleet_key_keeps_every_outstanding_deployment_key() {
     let dir = std::env::temp_dir().join(format!("grdr-fleet-key-{}", uuid::Uuid::now_v7()));
     let token = Fleet::with_backend(StorageBackend::Disk(dir.clone()))
         .key(DEFAULT_TENANT, false, 5)
@@ -589,6 +622,64 @@ async fn replacing_the_fleet_key_ends_every_outstanding_deployment_key() {
     std::fs::remove_file(dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE))
         .expect("drop the fleet key");
     let replaced = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("new fleet key");
-    assert!(replaced.enrolment_offer(&token).await.is_err());
+    assert!(
+        replaced.enrolment_offer(&token).await.is_ok(),
+        "the enrolment key digest does not depend on the fleet key"
+    );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_key_is_issued_only_in_the_default_organisation_until_packs_are_per_organisation() {
+    let fleet = Fleet::new();
+    for org in ["org-b", OPERATOR_TENANT] {
+        let refused = fleet
+            .state
+            .create_deployment_key(
+                org,
+                CreateDeploymentKeyRequest {
+                    label: "Wave".into(),
+                    wave: String::new(),
+                    install_profile: "protected".into(),
+                    max_uses: 5,
+                    ttl_days: 1,
+                    requires_approval: false,
+                    readers: Vec::new(),
+                },
+            )
+            .await;
+        assert!(refused.is_err(), "{org}");
+    }
+    assert!(fleet.state.deployment_keys().expect("keys").is_empty());
+}
+
+#[tokio::test]
+async fn a_device_without_an_enrolment_is_listed_to_no_organisation() {
+    let fleet = Fleet::new();
+    let unenrolled = grdr_model::Device {
+        id: "dev-unenrolled".into(),
+        hostname: "unenrolled".into(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        install_profile: grdr_model::InstallProfile::Protected,
+        daemon_version: "0.1.0".into(),
+        online: true,
+        hook_effective: true,
+        agents: Vec::new(),
+        mcp_servers: Vec::new(),
+        artifacts: Vec::new(),
+        user_id: None,
+        user_display: None,
+        last_seen: jiff::Timestamp::UNIX_EPOCH,
+        public_key: None,
+        last_refusal: None,
+    };
+    fleet.state.inner.write().await.devices.push(unenrolled);
+    for org in [DEFAULT_TENANT, "org-b"] {
+        let listed = fleet.state.devices_in(org).await.expect("list");
+        assert!(
+            listed.iter().all(|device| device.id != "dev-unenrolled"),
+            "{org}"
+        );
+    }
 }

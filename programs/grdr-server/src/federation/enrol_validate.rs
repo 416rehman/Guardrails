@@ -352,7 +352,8 @@ mod tests {
         let script = render_join_script(MdmFormat::IntuneWin32, &material)
             .expect("render")
             .expect("script")
-            .payload;
+            .payload
+            .clone();
         assert!(validate_intune_script(&script).is_ok());
         let inline = script.replace("'--enrol-file'", "'--key' 'secret'");
         assert!(validate_intune_script(&inline).is_err());

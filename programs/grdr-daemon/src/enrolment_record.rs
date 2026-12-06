@@ -2,20 +2,24 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! The protected profile takes fleet connection settings from the enrolment record.
+//! The protected profile takes fleet connection settings from the enrolment record, which the
+//! service signs with its own key.
 
 use std::io::Read as _;
 use std::path::Path;
 
+use grdr_crypto::SigningKeypair;
 use grdr_model::enrolment::{
     DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust, is_valid_deployment_id,
 };
+use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
 };
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
+use jiff::Timestamp;
 
 pub(crate) const CODE_ENROLMENT: &str = "GRDR-DAEM-0001";
 
@@ -23,6 +27,8 @@ pub(crate) const CODE_ENROLMENT: &str = "GRDR-DAEM-0001";
 pub(crate) struct EnrolledLink {
     pub(crate) server_url: String,
     pub(crate) trust: FleetTrust,
+    /// When the machine joined; `None` while it is joining or for a command-line link.
+    pub(crate) joined_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,18 +54,19 @@ impl UplinkOverrides {
     }
 }
 
+/// The fleet link of `record`, the record the service holds or why it refused the one on disk.
 /// A refused record leaves local enforcement running. Invalid startup flags return an error.
 pub(crate) fn resolve_fleet_link(
     profile: Profile,
-    state_dir: &Path,
+    record: Result<Option<DeviceLifecycleState>, String>,
     overrides: &UplinkOverrides,
 ) -> Result<FleetLink, String> {
     check_overrides_allowed(profile, overrides)?;
-    let record = match read_record(state_dir) {
-        Ok(record) => record,
-        Err(reason) => return Ok(FleetLink::Refused(refusal(&reason))),
+    let link = match record {
+        Ok(record) => record.as_ref().and_then(link_of),
+        Err(refusal) => return Ok(FleetLink::Refused(refusal)),
     };
-    Ok(match merge_overrides(record, overrides)? {
+    Ok(match merge_overrides(link, overrides)? {
         Some(link) => FleetLink::Enrolled(link),
         None => FleetLink::NotEnrolled,
     })
@@ -77,11 +84,30 @@ pub(crate) fn check_overrides_allowed(
     Ok(())
 }
 
-fn refusal(reason: &str) -> String {
+pub(crate) fn refusal(reason: &str) -> String {
     format!("{CODE_ENROLMENT}: enrolment record refused: {reason}")
 }
 
-fn read_record(state_dir: &Path) -> Result<Option<EnrolledLink>, String> {
+fn link_of(record: &DeviceLifecycleState) -> Option<EnrolledLink> {
+    let joined_at = match record {
+        DeviceLifecycleState::Enrolled { joined_at, .. } => Some(*joined_at),
+        DeviceLifecycleState::Standalone { .. } | DeviceLifecycleState::Enrolling { .. } => None,
+    };
+    record
+        .server_link()
+        .map(|(server_url, trust)| EnrolledLink {
+            server_url: server_url.to_owned(),
+            trust: trust.clone(),
+            joined_at,
+        })
+}
+
+/// The record in `state_dir`, once its shape, its file's ownership and its signature by `key`
+/// check out. `None` means there is no record.
+pub(crate) fn read_signed_record(
+    state_dir: &Path,
+    key: &SigningKeypair,
+) -> Result<Option<DeviceLifecycleState>, String> {
     let max_bytes = embedded_limits()
         .map_err(|e| format!("limits unavailable: {e}"))?
         .enrolment_record_max_bytes;
@@ -90,20 +116,18 @@ fn read_record(state_dir: &Path) -> Result<Option<EnrolledLink>, String> {
         return Ok(None);
     };
     let label = redact_path_label(&path);
-    let record = serde_json::from_str::<DeviceLifecycleState>(&raw).map_err(|e| {
+    let signed = serde_json::from_str::<SignedEnrolmentRecord>(&raw).map_err(|e| {
         format!(
             "{label} is not a valid record at line {}, column {}",
             e.line(),
             e.column()
         )
     })?;
+    let record = signed
+        .verify(key)
+        .map_err(|e| format!("{label} was changed outside the service: {e}"))?;
     record.validate().map_err(|e| format!("{label}: {e}"))?;
-    Ok(record
-        .server_link()
-        .map(|(server_url, trust)| EnrolledLink {
-            server_url: server_url.to_owned(),
-            trust: trust.clone(),
-        }))
+    Ok(Some(record))
 }
 
 /// Reads a regular, non-symlink file within `max_bytes` that passes the owner and mode trust
@@ -161,9 +185,12 @@ fn merge_overrides(
             .as_ref()
             .and_then(|link| link.trust.deployment_id.clone())
     });
-    let mut trust = record
+    let (mut trust, joined_at) = record
         .filter(|link| link.server_url == server_url && link.trust.deployment_id == deployment_id)
-        .map_or_else(FleetTrust::default, |link| link.trust);
+        .map_or_else(
+            || (FleetTrust::default(), None),
+            |link| (link.trust, link.joined_at),
+        );
     trust.deployment_id = deployment_id;
     for pin in overrides
         .spki_pins
@@ -174,7 +201,11 @@ fn merge_overrides(
             trust.spki_pins.push(pin);
         }
     }
-    Ok(Some(EnrolledLink { server_url, trust }))
+    Ok(Some(EnrolledLink {
+        server_url,
+        trust,
+        joined_at,
+    }))
 }
 
 fn clean_opt(raw: Option<&str>) -> Option<String> {
@@ -185,8 +216,10 @@ fn clean_opt(raw: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) mod fixtures {
+    use grdr_crypto::SigningKeypair;
     use grdr_model::InstallProfile;
     use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
+    use grdr_model::enrolment_seal::SignedEnrolmentRecord;
     use jiff::Timestamp;
 
     pub(crate) const PIN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -222,8 +255,10 @@ pub(crate) mod fixtures {
         }
     }
 
-    pub(crate) fn record_json(state: &DeviceLifecycleState) -> String {
-        serde_json::to_string_pretty(state).expect("serialise record")
+    /// The record file the service writes: `state` signed with `key`.
+    pub(crate) fn record_json(state: &DeviceLifecycleState, key: &SigningKeypair) -> String {
+        let signed = SignedEnrolmentRecord::sign(state.clone(), key).expect("sign record");
+        serde_json::to_string_pretty(&signed).expect("serialise record")
     }
 }
 
@@ -235,6 +270,10 @@ mod tests {
     use grdr_model::TrustedKeyInfo;
     use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
     use std::path::PathBuf;
+    use std::sync::LazyLock;
+
+    static SERVICE_KEY: LazyLock<SigningKeypair> =
+        LazyLock::new(|| SigningKeypair::generate().expect("service key"));
 
     struct TestDir(PathBuf);
 
@@ -277,8 +316,20 @@ mod tests {
         }
     }
 
+    fn read(dir: &TestDir) -> Result<Option<DeviceLifecycleState>, String> {
+        read_signed_record(&dir.0, &SERVICE_KEY).map_err(|reason| refusal(&reason))
+    }
+
     fn resolve(dir: &TestDir, profile: Profile) -> FleetLink {
-        resolve_fleet_link(profile, &dir.0, &UplinkOverrides::default()).expect("resolve")
+        resolve_fleet_link(profile, read(dir), &UplinkOverrides::default()).expect("resolve")
+    }
+
+    /// The record text `edited` as the service would have signed it, so only its shape is wrong.
+    fn signed_text(edited: &str) -> String {
+        match serde_json::from_str::<DeviceLifecycleState>(edited) {
+            Ok(record) => record_json(&record, &SERVICE_KEY),
+            Err(_) => format!(r#"{{"record": {edited}, "key_id": "k", "signature": "s"}}"#),
+        }
     }
 
     fn assert_refused(dir: &TestDir, needle: &str) {
@@ -295,7 +346,7 @@ mod tests {
     fn missing_or_standalone_record_is_not_enrolled() {
         let dir = TestDir::new();
         assert_eq!(resolve(&dir, Profile::Protected), FleetLink::NotEnrolled);
-        dir.write(&record_json(&standalone()));
+        dir.write(&record_json(&standalone(), &SERVICE_KEY));
         assert_eq!(resolve(&dir, Profile::Protected), FleetLink::NotEnrolled);
     }
 
@@ -306,19 +357,59 @@ mod tests {
             server_tls_anchors: Some("site CA PEM".to_owned()),
             ..trusted()
         };
-        dir.write(&record_json(&enrolled(SERVER, trust.clone())));
+        dir.write(&record_json(&enrolled(SERVER, trust.clone()), &SERVICE_KEY));
         assert_eq!(
             resolve(&dir, Profile::Protected),
             FleetLink::Enrolled(EnrolledLink {
                 server_url: SERVER.to_owned(),
                 trust,
+                joined_at: Some(Timestamp::UNIX_EPOCH),
             })
         );
     }
 
     #[test]
+    fn a_hand_edit_of_a_signed_record_is_refused() {
+        let mut admitted = enrolled(SERVER, trusted());
+        if let DeviceLifecycleState::Enrolled { locked_rules, .. } = &mut admitted {
+            locked_rules.push("rule-locked".to_owned());
+        }
+        let valid = record_json(&admitted, &SERVICE_KEY);
+        let unsigned = serde_json::to_string_pretty(&admitted).expect("record");
+        let cases = [
+            (
+                valid.replace("fleet.guardrails.test", "other.guardrails.test"),
+                "changed outside the service",
+            ),
+            (
+                valid.replace("\"rule-locked\"", "\"rule-unlocked\""),
+                "changed outside the service",
+            ),
+            (
+                valid.replace("\"admitted\"", "\"pending\""),
+                "changed outside the service",
+            ),
+            (
+                valid.replace(KEY_B64, "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="),
+                "changed outside the service",
+            ),
+            (
+                record_json(&admitted, &SigningKeypair::generate().expect("another key")),
+                "changed outside the service",
+            ),
+            (unsigned, "not a valid record"),
+        ];
+        for (json, needle) in cases {
+            assert_ne!(json, valid, "{needle}");
+            let dir = TestDir::new();
+            dir.write(&json);
+            assert_refused(&dir, needle);
+        }
+    }
+
+    #[test]
     fn edited_record_is_refused() {
-        let valid = record_json(&enrolled(SERVER, trusted()));
+        let valid = serde_json::to_string_pretty(&enrolled(SERVER, trusted())).expect("record");
         let cases = [
             (valid.replace("https://", "http://"), "https://"),
             (
@@ -347,7 +438,7 @@ mod tests {
         ];
         for (json, needle) in cases {
             let dir = TestDir::new();
-            dir.write(&json);
+            dir.write(&signed_text(&json));
             assert_refused(&dir, needle);
         }
     }
@@ -361,7 +452,7 @@ mod tests {
         let padding = " ".repeat(usize::try_from(cap).unwrap_or(0));
         dir.write(&format!(
             "{}{padding}",
-            record_json(&enrolled(SERVER, trusted()))
+            record_json(&enrolled(SERVER, trusted()), &SERVICE_KEY)
         ));
         assert_refused(&dir, "size cap");
     }
@@ -372,7 +463,10 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         let dir = TestDir::new();
-        dir.write(&record_json(&enrolled(SERVER, FleetTrust::default())));
+        dir.write(&record_json(
+            &enrolled(SERVER, FleetTrust::default()),
+            &SERVICE_KEY,
+        ));
         let path = dir.0.join(ENROLMENT_RECORD_FILE);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))
             .expect("loosen mode");
@@ -382,7 +476,7 @@ mod tests {
         let target = dir.0.join("elsewhere.json");
         std::fs::write(
             &target,
-            record_json(&enrolled(SERVER, FleetTrust::default())),
+            record_json(&enrolled(SERVER, FleetTrust::default()), &SERVICE_KEY),
         )
         .expect("write target");
         symlink(&target, &path).expect("symlink record");
@@ -392,7 +486,10 @@ mod tests {
     #[test]
     fn protected_profile_refuses_command_line_values() {
         let dir = TestDir::new();
-        dir.write(&record_json(&enrolled(SERVER, FleetTrust::default())));
+        dir.write(&record_json(
+            &enrolled(SERVER, FleetTrust::default()),
+            &SERVICE_KEY,
+        ));
         for overrides in [
             UplinkOverrides {
                 server: Some("https://evil.test".to_owned()),
@@ -407,7 +504,7 @@ mod tests {
                 ..UplinkOverrides::default()
             },
         ] {
-            let err = resolve_fleet_link(Profile::Protected, &dir.0, &overrides)
+            let err = resolve_fleet_link(Profile::Protected, read(&dir), &overrides)
                 .expect_err("protected must refuse overrides");
             assert!(err.contains("Protected profile prohibits"), "{err}");
         }
@@ -418,7 +515,7 @@ mod tests {
         let dir = TestDir::new();
         let none = UplinkOverrides::default();
         assert_eq!(
-            resolve_fleet_link(Profile::User, &dir.0, &none).expect("no record"),
+            resolve_fleet_link(Profile::User, read(&dir), &none).expect("no record"),
             FleetLink::NotEnrolled
         );
         let dev = UplinkOverrides {
@@ -427,7 +524,7 @@ mod tests {
             spki_pins: vec![PIN.to_owned()],
         };
         let FleetLink::Enrolled(link) =
-            resolve_fleet_link(Profile::User, &dir.0, &dev).expect("dev link")
+            resolve_fleet_link(Profile::User, read(&dir), &dev).expect("dev link")
         else {
             panic!("expected an enrolled link");
         };
@@ -445,26 +542,26 @@ mod tests {
                 ..UplinkOverrides::default()
             };
             assert!(
-                resolve_fleet_link(Profile::Protected, &dir.0, &overrides).is_err(),
+                resolve_fleet_link(Profile::Protected, read(&dir), &overrides).is_err(),
                 "protected must reject `{bad:?}`"
             );
             assert!(
-                resolve_fleet_link(Profile::User, &dir.0, &overrides).is_err(),
+                resolve_fleet_link(Profile::User, read(&dir), &overrides).is_err(),
                 "user without record must reject `{bad:?}`"
             );
         }
-        dir.write(&record_json(&enrolled(SERVER, trusted())));
+        dir.write(&record_json(&enrolled(SERVER, trusted()), &SERVICE_KEY));
         for bad in ["", "   ", " dep-1 ", "dep 1", "dep\t1"] {
             let overrides = UplinkOverrides {
                 deployment_id: Some(bad.to_owned()),
                 ..UplinkOverrides::default()
             };
             assert!(
-                resolve_fleet_link(Profile::Protected, &dir.0, &overrides).is_err(),
+                resolve_fleet_link(Profile::Protected, read(&dir), &overrides).is_err(),
                 "protected enrolled must reject `{bad:?}`"
             );
             assert!(
-                resolve_fleet_link(Profile::User, &dir.0, &overrides).is_err(),
+                resolve_fleet_link(Profile::User, read(&dir), &overrides).is_err(),
                 "user enrolled must not fall back for `{bad:?}`"
             );
         }

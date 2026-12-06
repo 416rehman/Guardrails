@@ -171,4 +171,36 @@ fn the_fingerprint_hashes_the_certificate_public_key() {
         "a reissued certificate with the same key keeps its fingerprint"
     );
     assert!(x509_spki_sha256_hex(b"not a certificate").is_err());
+
+    let mut trailing = first.der().as_ref().to_vec();
+    trailing.push(0x00);
+    assert!(
+        x509_spki_sha256_hex(&trailing).is_err(),
+        "trailing bytes after the certificate must be refused"
+    );
+
+    let first_fp = x509_spki_sha256_hex(first.der()).expect("first fp");
+    let provider = crate::fips_rustls_provider().expect("provider");
+    let verifier = enrolment_cert_verifier(
+        EnrolmentTlsTrust {
+            anchors: None,
+            spki_pins: &[first_fp],
+        },
+        &provider,
+    )
+    .expect("pin verifier");
+    let server_name = ServerName::try_from("a.test").expect("name");
+    assert!(
+        verifier
+            .verify_server_cert(first.der(), &[], &server_name, &[], UnixTime::now())
+            .is_ok(),
+        "pin-only verifier must accept the exact certificate"
+    );
+    let padded_cert = rustls::pki_types::CertificateDer::from(trailing);
+    assert!(
+        verifier
+            .verify_server_cert(&padded_cert, &[], &server_name, &[], UnixTime::now())
+            .is_err(),
+        "pin-only verifier must reject trailing bytes on the certificate"
+    );
 }

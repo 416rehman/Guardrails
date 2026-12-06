@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use grdr_model::InstallProfile;
 use grdr_model::enrolment::DeviceLifecycleState;
 use grdr_model::enrolment_join::JOIN_KEY_ENV;
-use jiff::Timestamp;
 use zeroize::Zeroizing;
 
 use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
@@ -18,10 +16,7 @@ use crate::egress::NetworkMode;
 use crate::enrol_credential::JoinSources;
 use crate::enrol_join::{JoinOptions, Prompt, execute_join, execute_leave};
 use crate::enrol_output::{print_enrol_error, print_joined, print_lifecycle_output};
-use crate::enrol_state::{
-    count_local_audit_entries, load_enrolled_server, load_or_init_state, resolve_state_dir,
-    save_state,
-};
+use crate::enrol_state::{load_enrolled_server, load_or_init_state, resolve_state_dir};
 use crate::fs_safe::reject_symlinks_on_existing_prefixes;
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
@@ -68,6 +63,9 @@ pub struct JoinCliArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct LeaveCliArgs {
+    /// Leave locally without waiting for the server, e.g. when the server is unreachable.
+    #[arg(long, default_value_t = false)]
+    pub force: bool,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -126,7 +124,7 @@ pub fn handle_join_args(args: JoinCliArgs) -> ExitCode {
 }
 
 pub fn handle_leave_args(args: LeaveCliArgs) -> ExitCode {
-    match execute_leave() {
+    match execute_leave(args.force) {
         Ok(state) => print_lifecycle_output("enrol.leave", &state, args.json),
         Err(err) => print_enrol_error("enrol.leave", &err, args.json),
     }
@@ -190,65 +188,22 @@ pub fn execute_protect(
         None => None,
     };
 
+    if opts.apply {
+        return Err(EnrolCliError::Invalid(
+            "switching to the Protected profile requires installing the Guardrails system package; the CLI does not write the service's enrolment record"
+                .into(),
+        ));
+    }
+
     let dir = resolve_state_dir(opts.state_dir.as_deref())?;
     let current = load_or_init_state(&dir)?;
-    let now = Timestamp::now();
-    let history_count = count_local_audit_entries(&dir);
-
-    let next = match current {
-        DeviceLifecycleState::Standalone {
-            capture_level,
-            local_org_id,
-            ..
-        } => DeviceLifecycleState::Standalone {
-            profile: InstallProfile::Protected,
-            capture_level,
-            local_org_id,
-            history_preserved_entries: history_count,
-            updated_at: now,
-        },
-        DeviceLifecycleState::Enrolling { .. } => {
-            return Err(EnrolCliError::Invalid(
-                "GRDR-ENROL-0009: a join is in progress; wait until `grdr status` shows it settled"
-                    .into(),
-            ));
-        }
-        DeviceLifecycleState::Enrolled {
-            server_url,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            admission,
-            backfill_audit,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            fleet_trust,
-            ..
-        } => DeviceLifecycleState::Enrolled {
-            server_url,
-            profile: InstallProfile::Protected,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            admission,
-            backfill_audit,
-            history_preserved_entries: history_count,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            fleet_trust,
-        },
-    };
-
-    if opts.apply {
-        save_state(&dir, &next)?;
+    if matches!(current, DeviceLifecycleState::Enrolling { .. }) {
+        return Err(EnrolCliError::Invalid(
+            "GRDR-ENROL-0009: a join is in progress; wait until `grdr status` shows it settled"
+                .into(),
+        ));
     }
-    Ok((next, opts.apply, verified_sha))
+    Ok((current, false, verified_sha))
 }
 
 fn verify_protect_bundle(
@@ -324,7 +279,9 @@ fn verify_protect_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_model::enrolment::{CaptureLevel, FleetTrust};
+    use grdr_model::InstallProfile;
+    use grdr_model::enrolment::{CaptureLevel, ENROLMENT_RECORD_FILE, FleetTrust};
+    use jiff::Timestamp;
 
     #[test]
     fn protect_refuses_a_bare_package_without_a_verified_bundle() {
@@ -388,14 +345,42 @@ mod tests {
 
     #[test]
     fn join_and_leave_write_no_enrolment_record_of_their_own() {
-        let sources = [
+        let non_test_sources = [
+            include_str!("enrol.rs"),
             include_str!("enrol_join.rs"),
             include_str!("enrol_output.rs"),
         ];
-        for source in sources {
+        for source in non_test_sources {
+            let prod = source.split("#[cfg(test)]").next().unwrap_or(source);
             for writer in ["save_state", "atomic_write_bytes", "ENROLMENT_RECORD_FILE"] {
-                assert!(!source.contains(writer), "{writer}");
+                assert!(!prod.contains(writer), "{writer}");
             }
         }
+        let state_src = include_str!("enrol_state.rs");
+        let state_prod = state_src.split("#[cfg(test)]").next().unwrap_or(state_src);
+        for writer in ["save_state", "atomic_write_bytes"] {
+            assert!(!state_prod.contains(writer), "{writer}");
+        }
+    }
+
+    #[test]
+    fn protect_apply_refuses_without_writing_the_service_record() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-refuse-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let err = execute_protect(&ProtectOptions {
+            from: None,
+            accept_terms: None,
+            expected_fingerprint: None,
+            root: None,
+            apply: true,
+            state_dir: Some(dir.clone()),
+        })
+        .unwrap_err();
+        assert!(matches!(err, EnrolCliError::Invalid(_)), "got: {err}");
+        assert!(!dir.join(ENROLMENT_RECORD_FILE).exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

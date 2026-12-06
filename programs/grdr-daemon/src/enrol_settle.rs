@@ -27,6 +27,12 @@ enum Step {
     CheckIn { attempt: u64 },
 }
 
+enum Next {
+    Write(Box<DeviceLifecycleState>),
+    Rollback,
+    Nothing,
+}
+
 /// Moves a running join forward and writes new server terms into the record. Called from the
 /// service loop.
 pub(crate) fn drive(state: &DaemonState) {
@@ -97,7 +103,7 @@ fn next_step(state: &DaemonState, now_ms: i64) -> Step {
 pub(crate) fn apply_server_terms(
     state: &DaemonState,
 ) -> Result<Option<DeviceLifecycleState>, String> {
-    let (terms, state_dir, data_dir, dir_trust, history) = {
+    let (terms, data_dir, history) = {
         let guard = state
             .inner
             .lock()
@@ -107,13 +113,11 @@ pub(crate) fn apply_server_terms(
         };
         (
             terms.clone(),
-            guard.state_dir.clone(),
             guard.data_dir.clone(),
-            guard.dir_trust,
             usize::try_from(guard.last_recorder_head_seq).unwrap_or(usize::MAX),
         )
     };
-    let current = current_record(&state_dir);
+    let current = current_record(state)?;
     let joining = match &current {
         Some(DeviceLifecycleState::Enrolling { started_at, .. }) => Some(*started_at),
         _ => None,
@@ -139,7 +143,7 @@ pub(crate) fn apply_server_terms(
             return Ok(None);
         }
     };
-    if let Err(err) = write_record(&state_dir, dir_trust, &next) {
+    if let Err(err) = write_record(state, &next) {
         if joining.is_some()
             && let Some(attempt) = joining_attempt(state)
         {
@@ -153,12 +157,6 @@ pub(crate) fn apply_server_terms(
     mark_applied(state, &terms);
     advance_join(state, terms.admission);
     Ok(Some(next))
-}
-
-enum Next {
-    Write(Box<DeviceLifecycleState>),
-    Rollback,
-    Nothing,
 }
 
 fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: usize) -> Next {
@@ -320,24 +318,15 @@ pub(crate) fn fail_join(
     reason: &str,
     server_admitted: bool,
 ) {
-    let Some((state_dir, data_dir, dir_trust, started_at)) =
-        state.inner.lock().ok().and_then(|guard| {
-            let join = guard.join.as_ref()?;
-            matches!(join.progress, JoinProgress::Joining { attempt: id, .. } if id == attempt)
-                .then(|| {
-                    (
-                        guard.state_dir.clone(),
-                        guard.data_dir.clone(),
-                        guard.dir_trust,
-                        join.started_at,
-                    )
-                })
-        })
-    else {
+    let Some((data_dir, started_at)) = state.inner.lock().ok().and_then(|guard| {
+        let join = guard.join.as_ref()?;
+        matches!(join.progress, JoinProgress::Joining { attempt: id, .. } if id == attempt)
+            .then(|| (guard.data_dir.clone(), join.started_at))
+    }) else {
         return;
     };
-    if let Err(err) = rollback_join(&state_dir, dir_trust, started_at)
-        .and_then(|()| remove_enrolment_key(&data_dir))
+    if let Err(err) =
+        rollback_join(state, started_at).and_then(|()| remove_enrolment_key(&data_dir))
     {
         tracing::warn!(error = %err, "restoring the record after a failed join failed");
     }

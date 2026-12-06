@@ -99,6 +99,10 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             verify_timeout_ms: req_u64(sections, en, "verify_timeout_ms")?,
             join_timeout_ms: req_u64(sections, en, "join_timeout_ms")?,
             join_checkin_interval_ms: req_u64(sections, en, "join_checkin_interval_ms")?,
+            join_poll_interval_ms: req_u64(sections, en, "join_poll_interval_ms")?,
+            service_wait_ms: req_u64(sections, en, "service_wait_ms")?,
+            key_min_chars: req_u64(sections, en, "key_min_chars")?,
+            key_max_chars: req_u64(sections, en, "key_max_chars")?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,

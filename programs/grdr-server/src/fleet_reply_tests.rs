@@ -763,7 +763,8 @@ fn a_device_key_is_stored_with_the_purposes_the_server_gives_it() {
     let token = fleet
         .runtime
         .block_on(deployment_key(&fleet.state, 1))
-        .plaintext_token;
+        .plaintext_token
+        .clone();
     assert_eq!(
         fleet
             .post(endpoint.request(ENROL_DEVICE_PATH, &report, Some(&token)))

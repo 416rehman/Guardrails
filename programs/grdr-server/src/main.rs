@@ -267,6 +267,7 @@ async fn main() -> ExitCode {
     info!(
         deployment_id = %state.fleet_replies.deployment_id(),
         fleet_key_id = %state.signing_key.key_id(),
+        fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
         pinned_key = %state
             .signing_key
             .public_info_for(&KeyPurpose::fleet_delegable())

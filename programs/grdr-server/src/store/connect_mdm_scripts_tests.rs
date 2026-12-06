@@ -53,7 +53,7 @@ fn every_script_runs_the_join_command_with_the_installed_program() {
                 continue;
             }
         };
-        let script = rendered.expect("a script").payload;
+        let script = rendered.expect("a script").payload.clone();
         for line in expected {
             assert!(script.contains(&line), "{format:?} runs {line}");
         }
@@ -73,6 +73,7 @@ fn each_mdm_supplies_the_key_through_its_own_secret_channel() {
             .expect("render")
             .expect("script")
             .payload
+            .clone()
     };
     assert!(script(MdmFormat::JamfMobileconfig).contains("GRDR_ENROL_KEY=\"${4:?"));
     assert!(script(MdmFormat::Hexnode).contains("GRDR_ENROL_KEY=\"${1:?"));
@@ -103,7 +104,8 @@ fn the_intune_script_checks_the_installer_exit_code_with_the_system_msiexec() {
     let script = render_join_script(MdmFormat::IntuneWin32, &material(true))
         .expect("render")
         .expect("script")
-        .payload;
+        .payload
+        .clone();
     assert!(script.contains(r#""$env:SystemRoot\System32\msiexec.exe""#));
     assert!(script.contains("-Wait -PassThru"));
     assert!(script.contains("0, 3010 -notcontains $install.ExitCode"));
@@ -116,7 +118,8 @@ fn posix_scripts_remove_the_enrolment_file_and_keep_it_private() {
     let script = render_join_script(MdmFormat::LinuxRepo, &material(true))
         .expect("render")
         .expect("script")
-        .payload;
+        .payload
+        .clone();
     assert!(script.starts_with("#!/bin/sh\nset -eu\numask 077\n"));
     assert!(script.contains("trap 'rm -rf \"$work\"' EXIT"));
 }
