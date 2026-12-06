@@ -9,7 +9,7 @@ use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurity
 use crate::listeners::ListenAddress;
 use crate::store::{AppState, StorageBackend};
 
-use super::{SignIn, check_credentials, console_origin, has_credential};
+use super::{SignIn, check_credentials, console_origin, follow_bound_console, has_credential};
 
 const LOOPBACK: &str = "127.0.0.1:8443";
 const NETWORK: &str = "192.0.2.1:8443";
@@ -195,4 +195,62 @@ fn only_an_origin_taken_from_the_listen_follows_the_bound_address() {
     assert_eq!(origin.url, "http://127.0.0.1:8787");
     assert!(origin.follows_listen);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_listen_name_bound_on_a_later_address_moves_its_issuer_and_launch_link_there() {
+    let boot = grdr_server_config::BootSettings::load(
+        None,
+        &|_| None,
+        &crate::boot_config::verify_boot_file_trust,
+    )
+    .unwrap()
+    .resolve()
+    .unwrap();
+    let listen = ListenAddress::new(
+        "localhost:8787",
+        vec![
+            "[::1]:8787".parse().unwrap(),
+            "127.0.0.1:8787".parse().unwrap(),
+        ],
+    )
+    .unwrap();
+    let app = AppState::init(StorageBackend::Memory, false).unwrap();
+    let mut browser = crate::bff::config::load(
+        &app,
+        None,
+        grdr_ports::ProfileKind::Embedded,
+        listen.addr(),
+        "127.0.0.1:44444".parse().unwrap(),
+        true,
+    )
+    .unwrap();
+    let origin = console_origin(&browser, &boot, &listen).unwrap();
+    assert_eq!(origin.url, "http://[::1]:8787");
+    assert!(origin.follows_listen);
+    let fallback: SocketAddr = "127.0.0.1:8787".parse().unwrap();
+
+    let issuer = follow_bound_console(
+        &mut browser,
+        &boot,
+        origin.follows_listen,
+        listen.addr(),
+        fallback,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(issuer, "http://127.0.0.1:8787");
+    let (_, link) = crate::console_launch::ConsoleLaunch::prepare_for_server(
+        fallback,
+        &app.limits.server.rest,
+        None,
+        browser.console.clone(),
+    )
+    .unwrap();
+    assert!(link.starts_with(&format!("{issuer}/")), "{}", link.as_str());
+
+    assert_eq!(
+        follow_bound_console(&mut browser, &boot, true, fallback, fallback).unwrap(),
+        None
+    );
 }

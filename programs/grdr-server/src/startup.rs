@@ -192,6 +192,37 @@ pub(crate) fn console_origin(
     })
 }
 
+/// Moves the Console launch realm to the address the listen bound, when that differs from the
+/// planned one, and returns the issuer to set when the origin follows the listen. Refuses
+/// rather than serve a launch link or issuer for an address the Console is not on.
+pub(crate) fn follow_bound_console(
+    browser: &mut Listeners,
+    boot: &BootConfig,
+    follows_listen: bool,
+    planned: SocketAddr,
+    bound: SocketAddr,
+) -> Result<Option<String>, ExitCode> {
+    if bound == planned {
+        return Ok(None);
+    }
+    if browser.move_local_console(bound).is_err() {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Failed moving the Console launch realm to the bound address"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !follows_listen {
+        return Ok(None);
+    }
+    console_public_url(browser, boot, bound)
+        .map(Some)
+        .map_err(|err| {
+            error!(code = %err.code, message = %err.message, "Invalid Console origin");
+            ExitCode::FAILURE
+        })
+}
+
 /// Gates the Console listener's key on the devices that pin it, after reading the switch the
 /// shared store decided, so a restarted replica serves the same key as the others.
 pub(crate) fn gate_console_transport(

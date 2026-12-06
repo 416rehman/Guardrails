@@ -98,7 +98,7 @@ impl FederationState {
         }
     }
 
-    /// Sets the issuer to the Console origin a port-0 listen learns once bound.
+    /// Sets the issuer to the Console origin of the address the listen bound.
     pub async fn set_issuer(&self, issuer_url: String) {
         self.runtime.write().await.issuer_url = issuer_url;
     }

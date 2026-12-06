@@ -432,27 +432,17 @@ async fn main() -> ExitCode {
     };
     // A port-0 listen learns its port once bound, and a listen name may bind a later address.
     // The checks judged every such address, and the launch realm was proved movable.
-    if console_address != planned.console.addr() {
-        if browser.move_local_console(console_address).is_err() {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Failed moving the Console launch realm to the bound address"
-            );
-            return ExitCode::FAILURE;
-        }
-        if public_origin.follows_listen {
-            federation
-                .set_issuer(format!("http://{console_address}"))
-                .await;
-        }
+    match startup::follow_bound_console(
+        &mut browser,
+        &boot,
+        public_origin.follows_listen,
+        planned.console.addr(),
+        console_address,
+    ) {
+        Ok(Some(issuer)) => federation.set_issuer(issuer).await,
+        Ok(None) => {}
+        Err(code) => return code,
     }
-    if let Err(code) =
-        startup::start_runtime_services(&state, security.enroll_token.as_deref(), integrations)
-            .await
-    {
-        return code;
-    }
-
     let launch_link = if !needs_launch_link {
         None
     } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
@@ -470,6 +460,12 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    if let Err(code) =
+        startup::start_runtime_services(&state, security.enroll_token.as_deref(), integrations)
+            .await
+    {
+        return code;
+    }
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
