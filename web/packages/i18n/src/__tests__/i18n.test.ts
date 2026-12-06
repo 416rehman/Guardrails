@@ -93,13 +93,13 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
     expect(document.documentElement.getAttribute("lang")).toBe("ar");
     expect(document.documentElement.getAttribute("dir")).toBe("rtl");
     expect(document.documentElement.getAttribute("data-script")).toBe("arab");
-    expect(t("route.home")).toBe("الرئيسية");
+    expect(t("route.respond.review_queue")).toBe("قائمة المراجعة");
     expect(t("common.count.sandboxed_devices", { count: 1 })).toContain("جهاز");
     expect(t("common.count.sandboxed_devices", { count: 2 })).toContain("جهازان");
 
     setLocale("de-DE");
     expect(document.documentElement.getAttribute("dir")).toBe("ltr");
-    expect(t("route.home")).toBe("Start");
+    expect(t("route.respond.review_queue")).toBe("Prüfliste");
     expect(t("common.count.sandboxed_devices", { count: 1 })).toBe("1 eingegrenztes Gerät");
     expect(t("common.count.sandboxed_devices", { count: 3 })).toBe("3 eingegrenzte Geräte");
 

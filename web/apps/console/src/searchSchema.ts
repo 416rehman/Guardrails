@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 // The shared search bag that WEB-83 replaces with per-route search fragments.
 export interface ConsoleSearchParams {
   q?: string;

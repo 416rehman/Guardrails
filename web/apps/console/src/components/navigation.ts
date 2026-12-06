@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import type { Device } from "@grdr/api";
 import {
   CONSOLE_PALETTE,

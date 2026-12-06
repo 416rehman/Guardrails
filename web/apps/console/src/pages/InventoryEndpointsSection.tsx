@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
 import { api, type Device } from "@grdr/api";
 import { pluralize, type ConsoleRouteId } from "@grdr/i18n";

@@ -15,7 +15,7 @@ use grdr_model::{Device, InstallProfile};
 use grdr_ports::{
     BlobPort, BusAppendMessage, BusPort, CODE_BUS_STALE_FENCE, CODE_LAKE_STALE_FENCE, DeviceRepo,
     EventsPort, FencingToken, JobEnqueueRequest, JobPort, KvSnapshotRepo, LeaseAcquireOutcome,
-    LeaseState, OrgId, SingleCtx, TenantCtx, TenantPath,
+    LeaseState, OperatorKvRepo, OrgId, SingleCtx, TenantCtx, TenantPath,
 };
 use grdr_ports_testkit::MemoryJobJournal;
 use grdr_rel_postgres::PostgresRelationalStore;
@@ -533,6 +533,74 @@ fn migrated_key_material_is_private_whatever_the_source_mode() {
 }
 
 #[test]
+fn migrate_moves_the_operator_realm_outside_every_tenant() {
+    let fx = Fixture::new("operator-realm");
+    let rel = SqliteRelationalStore::open(&fx.src.join("relational.sqlite3")).unwrap();
+    let operator_rows = [
+        ("operator.governance", "state", r#"{"rev":1,"owner":"op"}"#),
+        ("operator.audit", "ledger", r#"{"entries":[]}"#),
+        ("bff.operator.v1", "sess-1", r#"{"principal":"op"}"#),
+        ("gitops.binding", "binding", r#"{"source":"none"}"#),
+    ];
+    for (ns, key, value) in operator_rows {
+        rel.put_operator_kv(ns, key, value).unwrap();
+        // Operator state an older release kept in a tenant namespace must not follow it.
+        rel.put_kv(&ctx(), ns, "legacy-key", r#"{"stale":true}"#)
+            .unwrap();
+    }
+    assert_eq!(
+        copy::discover_organisations(&fx.src.join("relational.sqlite3")).unwrap(),
+        vec![OrgId::new(ORG).unwrap()],
+        "operator rows add no organisation"
+    );
+
+    let targets = offline();
+    let report = migrate_with_targets(&fx.opts("ha"), &targets).unwrap();
+    assert!(
+        report.verification.iter().all(ParityRecord::matches),
+        "{report:?}"
+    );
+    let read = TenantCtx::Single(ctx());
+    let pg = &targets.relational;
+    for (ns, key, value) in operator_rows {
+        let item = format!("operator_kv:{ns}");
+        assert!(
+            report
+                .verification
+                .iter()
+                .any(|r| r.item == item && r.target_count == 1),
+            "{item} verified"
+        );
+        assert!(
+            !report
+                .verification
+                .iter()
+                .any(|r| r.item == format!("kv:{ns}"))
+        );
+        let stored = pg.get_operator_kv(ns, key).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+            serde_json::from_str::<serde_json::Value>(value).unwrap()
+        );
+        assert!(
+            pg.list_kv(&read, ns).unwrap().is_empty(),
+            "{ns} stays out of tenant_kv"
+        );
+    }
+    assert_eq!(pg.list_kv(&read, "settings").unwrap().len(), 1);
+}
+
+#[test]
+fn operator_only_store_discovers_no_organisation() {
+    let fx = Fixture::new("operator-only");
+    let path = fx.base.join("operator-only.sqlite3");
+    let rel = SqliteRelationalStore::open(&path).unwrap();
+    rel.put_operator_kv("operator.governance", "state", r#"{"rev":1}"#)
+        .unwrap();
+    assert!(copy::discover_organisations(&path).unwrap().is_empty());
+}
+
+#[test]
 fn migrate_refuses_a_database_that_already_holds_rows() {
     let fx = Fixture::new("occupied");
     let targets = offline();
@@ -547,8 +615,53 @@ fn migrate_refuses_a_database_that_already_holds_rows() {
 }
 
 #[test]
+fn migrate_refuses_a_cluster_whose_operator_realm_already_started() {
+    let fx = Fixture::new("operator-occupied");
+    let rel = SqliteRelationalStore::open(&fx.src.join("relational.sqlite3")).unwrap();
+    rel.put_operator_kv(
+        "operator.governance",
+        "state",
+        r#"{"rev":1,"owner":"embedded"}"#,
+    )
+    .unwrap();
+    let targets = offline();
+    let live = r#"{"rev":7,"owner":"cluster"}"#;
+    targets
+        .relational
+        .put_operator_kv("operator.governance", "state", live)
+        .unwrap();
+    targets
+        .relational
+        .put_operator_kv("operator.audit", "ledger", r#"{"entries":[1]}"#)
+        .unwrap();
+
+    for resume in [false, true] {
+        let mut opts = fx.opts("ha");
+        opts.resume = resume;
+        let err = migrate_with_targets(&opts, &targets).unwrap_err();
+        assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY, "{err:?}");
+        assert!(err.message.contains("operator.audit"), "{err:?}");
+    }
+    let kept = targets
+        .relational
+        .get_operator_kv("operator.governance", "state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&kept).unwrap(),
+        serde_json::from_str::<serde_json::Value>(live).unwrap()
+    );
+    assert!(!fx.bucket.exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
 fn migrate_failure_mid_copy_leaves_directories_clean_and_blocks_the_cluster_until_resumed() {
     let fx = Fixture::new("partial");
+    SqliteRelationalStore::open(&fx.src.join("relational.sqlite3"))
+        .unwrap()
+        .put_operator_kv("operator.governance", "state", r#"{"rev":1}"#)
+        .unwrap();
     let catalogue = fx.src.join("lake-catalogue.sqlite3");
     let good = std::fs::read(&catalogue).unwrap();
     std::fs::write(&catalogue, vec![0x5a; 8_192]).unwrap();
