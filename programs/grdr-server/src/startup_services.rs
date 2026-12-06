@@ -10,13 +10,13 @@ use tracing::{error, info};
 
 use crate::CODE_STARTUP_AUTH;
 use crate::bff::{Bff, Notice};
-use crate::chat::declared_callbacks;
+use crate::chat::{ChatCallbackSpec, declared_callbacks};
 use crate::pollers::{Poller, PollerSourceSpec};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::OpenedOutbox;
 use crate::store::outbox::store::SharedMetadata;
-use crate::vpa::declared_instances;
+use crate::vpa::{VpaInstanceSpec, declared_instances};
 
 /// The operator's integration files, read, checked and, for vendor hooks and chat callbacks,
 /// loaded into memory, and the delivery store opened, before any port opens, so a malformed
@@ -33,6 +33,28 @@ pub(crate) struct RuntimeServices {
     outbox: Option<Arc<OutboxWorker>>,
     pollers: Option<Poller>,
     pub(super) bootstrap_notice: Option<Notice>,
+}
+
+#[derive(Default)]
+pub(super) struct IntegrationDeclarations {
+    pub(super) poller_sources: Vec<PollerSourceSpec>,
+    pub(super) vpa_hooks: Vec<VpaInstanceSpec>,
+    pub(super) chat_callbacks: Vec<ChatCallbackSpec>,
+}
+
+impl RuntimeServices {
+    /// Starts outbox delivery, the server certificate pin gate and the pollers, and hands back
+    /// where to find the bootstrap credential, if one is open.
+    pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
+        state.start_outbox_delivery(self.outbox.as_ref());
+        tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
+            state.clone(),
+        ));
+        if let Some(pollers) = self.pollers {
+            pollers.spawn();
+        }
+        self.bootstrap_notice
+    }
 }
 
 /// Logs why `step` failed and fails the start.
@@ -74,28 +96,41 @@ pub(super) fn prepare_integrations_with_shared(
     let poller_sources = state
         .declared_poller_sources()
         .map_err(failed("Invalid poller sources file"))?;
+    let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
+    let chat_callbacks =
+        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    prepare_integrations_with_declarations(
+        state,
+        IntegrationDeclarations {
+            poller_sources,
+            vpa_hooks,
+            chat_callbacks,
+        },
+        shared,
+    )
+}
+
+pub(super) fn prepare_integrations_with_declarations(
+    state: &AppState,
+    declared: IntegrationDeclarations,
+    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+) -> Result<Integrations, ExitCode> {
+    let IntegrationDeclarations {
+        poller_sources,
+        vpa_hooks,
+        chat_callbacks,
+    } = declared;
     let poller_orgs = poller_sources
         .iter()
         .map(PollerSourceSpec::org)
         .collect::<Result<Vec<_>, _>>()
         .map_err(failed("Invalid poller sources file"))?;
-    let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
-    let chat_callbacks =
-        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
     let worker_needed =
         !poller_sources.is_empty() || !vpa_hooks.is_empty() || !chat_callbacks.is_empty();
-    let count = state
-        .start_vpa_hooks(vpa_hooks)
-        .map_err(failed("Failed loading the vendor hook instances"))?;
-    info!(count, "Vendor hook instances loaded");
-    let count = state
-        .start_chat_callbacks(chat_callbacks)
-        .map_err(failed("Failed loading the chat callback instances"))?;
-    info!(count, "Chat callback instances loaded");
     let inputs = state
         .outbox_inputs(worker_needed)
         .map_err(failed("Invalid outbox delivery settings"))?;
-    // Opened last: opening creates the embedded outbox database or stores the cluster seed.
+    // Opened after configuration checks: opening creates the embedded outbox database or stores the cluster seed.
     let outbox = inputs
         .map(|inputs| match shared {
             Some(shared) => inputs.open_with_shared(state, Some(shared)),
@@ -108,6 +143,14 @@ pub(super) fn prepare_integrations_with_shared(
             .check_declared_organisations(&poller_orgs)
             .map_err(failed("Invalid outbox delivery settings"))?;
     }
+    let count = state
+        .start_vpa_hooks(vpa_hooks)
+        .map_err(failed("Failed loading the vendor hook instances"))?;
+    info!(count, "Vendor hook instances loaded");
+    let count = state
+        .start_chat_callbacks(chat_callbacks)
+        .map_err(failed("Failed loading the chat callback instances"))?;
+    info!(count, "Chat callback instances loaded");
     Ok(Integrations {
         outbox,
         poller_sources,
@@ -129,10 +172,6 @@ pub(crate) async fn prepare_runtime_services(
         error!(code = %err.code, "Failed to register the server enrollment key");
         return Err(ExitCode::FAILURE);
     }
-    state
-        .start_event_feed()
-        .await
-        .map_err(failed("Failed starting the event feed"))?;
     let outbox = state
         .install_outbox_delivery(integrations.outbox)
         .await
@@ -142,6 +181,10 @@ pub(crate) async fn prepare_runtime_services(
         .build_pollers(outbox.clone(), integrations.poller_sources)
         .map_err(failed("Failed starting the pollers"))?;
     info!(count, "Poller sources loaded");
+    state
+        .start_event_feed()
+        .await
+        .map_err(failed("Failed starting the event feed"))?;
     // Last fallible step, so a start that fails after bind never issues a token it cannot show.
     let bootstrap_notice = operator
         .map(Bff::bootstrap_notice)
@@ -159,19 +202,4 @@ pub(crate) async fn prepare_runtime_services(
         pollers,
         bootstrap_notice,
     })
-}
-
-impl RuntimeServices {
-    /// Starts outbox delivery, the server certificate pin gate and the pollers, and hands back
-    /// where to find the bootstrap credential, if one is open.
-    pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
-        state.start_outbox_delivery(self.outbox.as_ref());
-        tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
-            state.clone(),
-        ));
-        if let Some(pollers) = self.pollers {
-            pollers.spawn();
-        }
-        self.bootstrap_notice
-    }
 }

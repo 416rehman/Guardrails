@@ -47,6 +47,51 @@ pub struct BindFailure {
     pub error: io::Error,
 }
 
+impl BindFailure {
+    /// Logs why `step` refused the listen value and fails the start.
+    pub fn refuse(&self, step: &str) -> ExitCode {
+        error!(code = CODE_BOOT_CONFIG_INVALID, key = self.key, addr = %self.addr, error = %self.error, "{step}");
+        ExitCode::FAILURE
+    }
+}
+
+impl ListenAddress {
+    pub(crate) fn new(text: &str, resolved: Vec<SocketAddr>) -> io::Result<Self> {
+        let mut resolved = resolved.into_iter();
+        let first = resolved.next().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "the listen address resolved to no address",
+            )
+        })?;
+        let rest: Vec<SocketAddr> = resolved.collect();
+        if rest
+            .iter()
+            .any(|addr| addr.ip().is_loopback() != first.ip().is_loopback())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the listen name resolves to both loopback and network addresses; listen on one IP address",
+            ));
+        }
+        Ok(Self {
+            text: text.to_owned(),
+            first,
+            rest,
+        })
+    }
+
+    /// The address the start-up checks judge.
+    pub fn addr(&self) -> SocketAddr {
+        self.first
+    }
+
+    /// Every resolved address, in the order binding tries them.
+    pub fn all(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        std::iter::once(self.first).chain(self.rest.iter().copied())
+    }
+}
+
 pub async fn resolve(boot: &BootConfig) -> Result<PlannedListeners, BindFailure> {
     resolve_with(boot, |addr| async move {
         tokio::net::lookup_host(addr).await.map(Iterator::collect)
@@ -108,51 +153,6 @@ fn management_router(state: AppState) -> Router {
         .route("/livez", get(status_ok))
         .route("/readyz", get(readyz_status))
         .with_state(state)
-}
-
-impl BindFailure {
-    /// Logs why `step` refused the listen value and fails the start.
-    pub fn refuse(&self, step: &str) -> ExitCode {
-        error!(code = CODE_BOOT_CONFIG_INVALID, key = self.key, addr = %self.addr, error = %self.error, "{step}");
-        ExitCode::FAILURE
-    }
-}
-
-impl ListenAddress {
-    pub(crate) fn new(text: &str, resolved: Vec<SocketAddr>) -> io::Result<Self> {
-        let mut resolved = resolved.into_iter();
-        let first = resolved.next().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                "the listen address resolved to no address",
-            )
-        })?;
-        let rest: Vec<SocketAddr> = resolved.collect();
-        if rest
-            .iter()
-            .any(|addr| addr.ip().is_loopback() != first.ip().is_loopback())
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the listen name resolves to both loopback and network addresses; listen on one IP address",
-            ));
-        }
-        Ok(Self {
-            text: text.to_owned(),
-            first,
-            rest,
-        })
-    }
-
-    /// The address the start-up checks judge.
-    pub fn addr(&self) -> SocketAddr {
-        self.first
-    }
-
-    /// Every resolved address, in the order binding tries them.
-    pub fn all(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        std::iter::once(self.first).chain(self.rest.iter().copied())
-    }
 }
 
 async fn resolve_one<F, Fut>(

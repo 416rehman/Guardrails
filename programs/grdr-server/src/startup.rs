@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "startup_services.rs"]
+mod services;
+
 use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -24,6 +27,7 @@ use crate::store::AppState;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
 use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
+pub(crate) use services::{prepare_integrations, prepare_runtime_services};
 
 /// Which realms offer a browser sign-in.
 #[derive(Clone, Copy)]
@@ -37,6 +41,15 @@ pub(crate) struct SignIn {
 pub(crate) struct ConsoleOrigin {
     pub url: String,
     pub follows_listen: bool,
+}
+
+impl SignIn {
+    pub(crate) fn of(browser: &Listeners) -> Self {
+        Self {
+            console: browser.console.as_deref().is_some_and(Bff::has_sign_in),
+            operator: browser.operator.as_deref().is_some_and(Bff::has_sign_in),
+        }
+    }
 }
 
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
@@ -117,15 +130,6 @@ pub(crate) fn has_credential(security: &ServerSecurityConfig, plane: AuthPlane) 
             .principal_token_hashes
             .values()
             .any(|id| id.plane == plane)
-}
-
-impl SignIn {
-    pub(crate) fn of(browser: &Listeners) -> Self {
-        Self {
-            console: browser.console.as_deref().is_some_and(Bff::has_sign_in),
-            operator: browser.operator.as_deref().is_some_and(Bff::has_sign_in),
-        }
-    }
 }
 
 /// Refuses a start whose listeners would accept callers with no way to authenticate. Runs
@@ -427,10 +431,6 @@ pub(crate) fn federation_failure(err: &CodedError) -> ExitCode {
     error!(code = %err.code, message = %err.message, "Failed initializing federation state");
     ExitCode::FAILURE
 }
-
-#[path = "startup_services.rs"]
-mod services;
-pub(crate) use services::{prepare_integrations, prepare_runtime_services};
 
 #[cfg(test)]
 #[path = "startup_tests.rs"]

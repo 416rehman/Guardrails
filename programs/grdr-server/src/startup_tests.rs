@@ -624,3 +624,319 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-hook-refusal-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let vpa_spec = || crate::vpa::VpaInstanceSpec {
+        organisation_id: crate::auth::DEFAULT_TENANT.to_owned(),
+        instance_id: "vendor-1".to_owned(),
+        vendor: crate::vpa::VpaVendor::AnthropicInferenceHooks {
+            signing_secret: grdr_integrations::manifest::SecretRef {
+                store: "env".to_owned(),
+                key: "hook".to_owned(),
+            },
+        },
+        pseudonym_key: grdr_integrations::manifest::SecretRef {
+            store: "env".to_owned(),
+            key: "pseudo".to_owned(),
+        },
+        vendor_on_failure: grdr_model::OnFailure::Closed,
+        shadow_mode: false,
+        callouts: Vec::new(),
+    };
+    let chat_spec = || crate::chat::ChatCallbackSpec {
+        organisation_id: crate::auth::DEFAULT_TENANT.to_owned(),
+        instance_id: "slack-1".to_owned(),
+        signing_secret: grdr_integrations::manifest::SecretRef {
+            store: "env".to_owned(),
+            key: "chat".to_owned(),
+        },
+        chat_users: std::collections::BTreeMap::from([(
+            "U02ALICE".to_owned(),
+            "alice@example.invalid".to_owned(),
+        )]),
+    };
+
+    let mut ha_state = AppState::init(StorageBackend::Memory, false).unwrap();
+    ha_state.backend = StorageBackend::Ha {
+        postgres_dsn: Zeroizing::new(String::new()),
+        object_store_dir: dir.clone(),
+        state_dir: dir.clone(),
+    };
+    ha_state.outbox_key_file = Some(dir.join("missing.key"));
+    assert!(
+        super::services::prepare_integrations_with_declarations(
+            &ha_state,
+            super::services::IntegrationDeclarations {
+                poller_sources: Vec::new(),
+                vpa_hooks: vec![vpa_spec()],
+                chat_callbacks: vec![chat_spec()],
+            },
+            None,
+        )
+        .is_err()
+    );
+    assert!(ha_state.vpa.instance("vendor-1").is_none());
+    assert!(ha_state.chat.instance("slack-1").is_none());
+
+    let disk_state = AppState::init(StorageBackend::Disk(dir.join("state")), false).unwrap();
+    let (journal, store) =
+        crate::store::outbox::bootstrap::open_journal_and_store(&disk_state.backend).unwrap();
+    let org_default = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
+    journal
+        .enqueue(
+            &grdr_ports::SingleCtx::new(org_default),
+            &grdr_ports::JobEnqueueRequest {
+                kind: format!("{}.siem", crate::store::outbox::OUTBOX_JOB_KIND),
+                idempotency_key: "seed-1".to_owned(),
+                payload_json: "{}".to_owned(),
+                not_before_ms: 0,
+            },
+        )
+        .unwrap();
+    drop(store);
+    drop(journal);
+
+    let mut other_poller = declared_poller();
+    other_poller.organisation_id = "org-other".to_owned();
+    assert!(
+        super::services::prepare_integrations_with_declarations(
+            &disk_state,
+            super::services::IntegrationDeclarations {
+                poller_sources: vec![other_poller],
+                vpa_hooks: vec![vpa_spec()],
+                chat_callbacks: vec![chat_spec()],
+            },
+            None,
+        )
+        .is_err()
+    );
+    assert!(disk_state.vpa.instance("vendor-1").is_none());
+    assert!(disk_state.chat.instance("slack-1").is_none());
+
+    super::services::prepare_integrations_with_declarations(
+        &disk_state,
+        super::services::IntegrationDeclarations {
+            poller_sources: vec![declared_poller()],
+            vpa_hooks: vec![vpa_spec()],
+            chat_callbacks: vec![chat_spec()],
+        },
+        None,
+    )
+    .unwrap();
+    assert!(disk_state.vpa.instance("vendor-1").is_some());
+    assert!(disk_state.chat.instance("slack-1").is_some());
+    drop(disk_state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or_job() {
+    use std::collections::BTreeSet;
+
+    use grdr_egress::OrgEgressSettings;
+    use grdr_integrations::outbox::ExportStream;
+
+    use crate::feed::FeedSubscription;
+    use crate::store::outbox::bootstrap::{DeclaredOutbox, OutboxInputs};
+    use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+
+    let org = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
+    let declared = || DeclaredOutbox {
+        organisations: vec![(
+            org.clone(),
+            OrgEgressSettings {
+                allowed_internal_ranges: vec!["10.0.0.0/8".to_owned()],
+                ..OrgEgressSettings::default()
+            },
+        )],
+        destinations: vec![(
+            org.clone(),
+            OutboxDestinationSpec {
+                destination_id: "siem".to_owned(),
+                endpoint_url: "https://siem.example.invalid/hook".to_owned(),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::WebhookEd25519,
+                paused: false,
+                feed: FeedSubscription {
+                    streams: BTreeSet::from([ExportStream::Finding, ExportStream::Audit]),
+                    min_severity: None,
+                    notify: None,
+                    email: None,
+                },
+            },
+        )],
+    };
+    let finding = |id: &str| grdr_model::Finding {
+        id: id.to_owned(),
+        session_id: "sess-1".to_owned(),
+        device_id: "dev-1".to_owned(),
+        device_name: "laptop".to_owned(),
+        agent_name: "agent".to_owned(),
+        class: grdr_model::FindingClass::Threat,
+        finding_class_other: None,
+        severity: grdr_model::FindingSeverity::High,
+        lifecycle: grdr_model::FindingLifecycle::Open,
+        rule_id: Some("rule.test".to_owned()),
+        title: "Credential read".to_owned(),
+        summary: "Read a credential store".to_owned(),
+        target: "~/.aws/credentials".to_owned(),
+        detected_at: jiff::Timestamp::now(),
+    };
+    let sqlite_counts = |db: &std::path::Path| -> (i64, i64, i64, i64) {
+        let conn =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        (
+            count("outbox_org_egress"),
+            count("feed_cursor"),
+            count("feed_log"),
+            count("job"),
+        )
+    };
+    let base = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-feed-post-bind-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&base);
+
+    let egress_fail_dir = base.join("egress-fail");
+    crate::boot_config::create_private_scratch_dir(&egress_fail_dir);
+    let (state, browser) = open_bootstrap_server(&egress_fail_dir);
+    {
+        let mut guard = state.inner.write().await;
+        guard.findings.insert(0, finding("fnd_old"));
+        state.persist_store(&guard).unwrap();
+    }
+    let opened = OutboxInputs::read(&state, declared())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    {
+        let conn = opened.store.lock().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_org_egress BEFORE INSERT ON outbox_org_egress
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected egress save failure');
+             END;",
+        )
+        .unwrap();
+    }
+    let res = prepare_runtime_services(
+        &state,
+        browser.operator.as_deref(),
+        None,
+        super::services::Integrations {
+            outbox: Some(opened),
+            poller_sources: Vec::new(),
+        },
+    )
+    .await;
+    assert!(res.is_err());
+    let egress_fail_db = egress_fail_dir
+        .join("state")
+        .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    assert_eq!(sqlite_counts(&egress_fail_db), (0, 0, 0, 0));
+    drop(browser);
+    drop(state);
+
+    let reopened =
+        AppState::init(StorageBackend::Disk(egress_fail_dir.join("state")), false).unwrap();
+    let persisted_audit = {
+        let data = reopened.inner.read().await;
+        reopened.audit_snapshot(&data).unwrap()
+    };
+    assert!(
+        persisted_audit
+            .iter()
+            .any(|entry| entry.kind == "egress.settings.changed")
+    );
+    drop(reopened);
+
+    let bootstrap_fail_dir = base.join("bootstrap-fail");
+    crate::boot_config::create_private_scratch_dir(&bootstrap_fail_dir);
+    let (state, browser) = open_bootstrap_server(&bootstrap_fail_dir);
+    {
+        let mut guard = state.inner.write().await;
+        guard.findings.insert(0, finding("fnd_old"));
+        state.persist_store(&guard).unwrap();
+    }
+    let opened = OutboxInputs::read(&state, declared())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    state
+        .operator_kv
+        .put(
+            BFF_OPERATOR_REALM,
+            "bootstrap",
+            Expect::Absent,
+            &"unreadable",
+        )
+        .unwrap();
+    let res = prepare_runtime_services(
+        &state,
+        browser.operator.as_deref(),
+        None,
+        super::services::Integrations {
+            outbox: Some(opened),
+            poller_sources: Vec::new(),
+        },
+    )
+    .await;
+    assert!(res.is_err());
+    let bootstrap_fail_db = bootstrap_fail_dir
+        .join("state")
+        .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    assert_eq!(sqlite_counts(&bootstrap_fail_db), (1, 0, 0, 0));
+    drop(browser);
+    drop(state);
+
+    let ok_dir = base.join("ok");
+    crate::boot_config::create_private_scratch_dir(&ok_dir);
+    let (state, browser) = open_bootstrap_server(&ok_dir);
+    {
+        let mut guard = state.inner.write().await;
+        guard.findings.insert(0, finding("fnd_old"));
+        state.persist_store(&guard).unwrap();
+    }
+    let opened = OutboxInputs::read(&state, declared())
+        .unwrap()
+        .open(&state)
+        .unwrap();
+    prepare_runtime_services(
+        &state,
+        browser.operator.as_deref(),
+        None,
+        super::services::Integrations {
+            outbox: Some(opened),
+            poller_sources: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let ok_db = ok_dir
+        .join("state")
+        .join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    assert_eq!(sqlite_counts(&ok_db), (1, 0, 0, 0));
+    {
+        let mut guard = state.inner.write().await;
+        guard.findings.insert(0, finding("fnd_post_start"));
+        state.persist_store(&guard).unwrap();
+    }
+    assert_eq!(sqlite_counts(&ok_db), (1, 1, 0, 1));
+    drop(browser);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&base);
+}

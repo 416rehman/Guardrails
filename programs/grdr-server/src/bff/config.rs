@@ -49,76 +49,6 @@ pub(crate) struct Listeners {
     pub operator: Option<Arc<Bff>>,
 }
 
-pub(crate) fn console_public_url(
-    listeners: &Listeners,
-    boot: &BootConfig,
-    listen: SocketAddr,
-) -> Result<String, grdr_model::CodedError> {
-    let browser_origin = listeners.configured_console().map(Bff::origin);
-    let origin = match (boot.configured_public_url(), browser_origin) {
-        (Some(_), _) | (None, None) => boot.public_origin(listen)?,
-        (None, Some(browser)) => browser.origin().ascii_serialization(),
-    };
-    let url = Url::parse(&origin).map_err(|_| origin_conflict())?;
-    if browser_origin.is_some_and(|browser| browser.origin() != url.origin()) {
-        return Err(origin_conflict());
-    }
-    let console_host = url.host_str().unwrap_or_default();
-    if let Some(op_host) = listeners
-        .operator
-        .as_ref()
-        .and_then(|bff| bff.origin().host_str())
-    {
-        grdr_server_config::check_distinct_tls_hosts(console_host, op_host)
-            .map_err(|_| origin_conflict())?;
-    }
-    if let Some(op_host) = boot.operator.host.as_deref() {
-        grdr_server_config::check_distinct_tls_hosts(console_host, op_host)
-            .map_err(|_| origin_conflict())?;
-    }
-    Ok(origin)
-}
-
-fn origin_conflict() -> grdr_model::CodedError {
-    grdr_model::CodedError::new(
-        grdr_model::error::CODE_INVALID_INPUT,
-        "The public URL must match the Console browser origin and use a different hostname from the Operator Plane.",
-        "Configure distinct Console and Operator hostnames, and use the Console origin for server.public_url or --public-url.",
-    )
-}
-
-pub(crate) fn read(file: Option<&Path>) -> Result<ParsedConfig, Error> {
-    let inner = match file {
-        Some(file) => {
-            let raw = read_trusted_file(
-                file,
-                BootFileKind::BootConfig,
-                &crate::boot_config::verify_boot_file_trust,
-            )
-            .map_err(|_| Error::Invalid)?;
-            serde_json::from_str(&raw).map_err(|_| Error::Invalid)?
-        }
-        None => Config::default(),
-    };
-    Ok(ParsedConfig { inner })
-}
-
-#[cfg(test)]
-pub(crate) fn load(
-    state: &AppState,
-    file: Option<&Path>,
-    profile: ProfileKind,
-    console_address: SocketAddr,
-    operator_address: SocketAddr,
-    local_launch: bool,
-) -> Result<Listeners, Error> {
-    let mut listeners = read(file)?.build(state, profile, console_address, operator_address)?;
-    if local_launch {
-        listeners.attach_local_console(state, profile, console_address)?;
-    }
-    Ok(listeners)
-}
-
 impl ParsedConfig {
     pub(crate) fn console_origin(&self) -> Option<&Url> {
         self.inner.console.as_ref().map(|realm| &realm.origin)
@@ -270,6 +200,76 @@ impl Realm {
         }
         Ok(Arc::new(bff))
     }
+}
+
+pub(crate) fn console_public_url(
+    listeners: &Listeners,
+    boot: &BootConfig,
+    listen: SocketAddr,
+) -> Result<String, grdr_model::CodedError> {
+    let browser_origin = listeners.configured_console().map(Bff::origin);
+    let origin = match (boot.configured_public_url(), browser_origin) {
+        (Some(_), _) | (None, None) => boot.public_origin(listen)?,
+        (None, Some(browser)) => browser.origin().ascii_serialization(),
+    };
+    let url = Url::parse(&origin).map_err(|_| origin_conflict())?;
+    if browser_origin.is_some_and(|browser| browser.origin() != url.origin()) {
+        return Err(origin_conflict());
+    }
+    let console_host = url.host_str().unwrap_or_default();
+    if let Some(op_host) = listeners
+        .operator
+        .as_ref()
+        .and_then(|bff| bff.origin().host_str())
+    {
+        grdr_server_config::check_distinct_tls_hosts(console_host, op_host)
+            .map_err(|_| origin_conflict())?;
+    }
+    if let Some(op_host) = boot.operator.host.as_deref() {
+        grdr_server_config::check_distinct_tls_hosts(console_host, op_host)
+            .map_err(|_| origin_conflict())?;
+    }
+    Ok(origin)
+}
+
+fn origin_conflict() -> grdr_model::CodedError {
+    grdr_model::CodedError::new(
+        grdr_model::error::CODE_INVALID_INPUT,
+        "The public URL must match the Console browser origin and use a different hostname from the Operator Plane.",
+        "Configure distinct Console and Operator hostnames, and use the Console origin for server.public_url or --public-url.",
+    )
+}
+
+pub(crate) fn read(file: Option<&Path>) -> Result<ParsedConfig, Error> {
+    let inner = match file {
+        Some(file) => {
+            let raw = read_trusted_file(
+                file,
+                BootFileKind::BootConfig,
+                &crate::boot_config::verify_boot_file_trust,
+            )
+            .map_err(|_| Error::Invalid)?;
+            serde_json::from_str(&raw).map_err(|_| Error::Invalid)?
+        }
+        None => Config::default(),
+    };
+    Ok(ParsedConfig { inner })
+}
+
+#[cfg(test)]
+pub(crate) fn load(
+    state: &AppState,
+    file: Option<&Path>,
+    profile: ProfileKind,
+    console_address: SocketAddr,
+    operator_address: SocketAddr,
+    local_launch: bool,
+) -> Result<Listeners, Error> {
+    let mut listeners = read(file)?.build(state, profile, console_address, operator_address)?;
+    if local_launch {
+        listeners.attach_local_console(state, profile, console_address)?;
+    }
+    Ok(listeners)
 }
 
 fn distinct_hosts(console: &Url, operator: &Url) -> bool {

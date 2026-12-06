@@ -224,23 +224,6 @@ impl ConsoleLaunch {
     }
 }
 
-/// Whether a launch link on `origin` reaches the Console listening on `address`: plain HTTP
-/// to `localhost` or the listen's own loopback IP, on its port. Port 0 is never reachable.
-pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
-    let local_host = match origin.host() {
-        Some(url::Host::Domain("localhost")) => true,
-        Some(url::Host::Ipv4(ip)) => address.ip() == ip,
-        Some(url::Host::Ipv6(ip)) => address.ip() == ip,
-        _ => false,
-    };
-    address.ip().is_loopback()
-        && local_host
-        && origin.scheme() == "http"
-        && origin
-            .port_or_known_default()
-            .is_some_and(|port| port != 0 && port == address.port())
-}
-
 impl LaunchCode {
     /// Draws the token; its lifetime starts now and again when `ConsoleLaunch::start_expiry`
     /// shows it.
@@ -256,6 +239,23 @@ impl LaunchCode {
         };
         Some(Self { token, access })
     }
+}
+
+/// Whether a launch link on `origin` reaches the Console listening on `address`: plain HTTP
+/// to `localhost` or the listen's own loopback IP, on its port. Port 0 is never reachable.
+pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
+    let local_host = match origin.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => address.ip() == ip,
+        Some(url::Host::Ipv6(ip)) => address.ip() == ip,
+        _ => false,
+    };
+    address.ip().is_loopback()
+        && local_host
+        && origin.scheme() == "http"
+        && origin
+            .port_or_known_default()
+            .is_some_and(|port| port != 0 && port == address.port())
 }
 
 async fn launch_page(State(launch): State<Arc<ConsoleLaunch>>, request: Request) -> Response {

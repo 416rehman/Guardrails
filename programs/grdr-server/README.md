@@ -100,10 +100,10 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
   - The operating system cannot report a bound listener's address, or, when the Console bound an address other than the one planned, the Console sign-in realm or the Console origin cannot be rebuilt for it. Nothing has been written.
   - The Console launch link does not reach the bound address. The checks before bind rule this out for every address the listen resolves to. Nothing has been written.
   - The enrolment key cannot be stored, or the device credentials record, readable before bind, can no longer be read. Nothing else has been written.
-  - The event feed cannot record its starting point because an in-memory lock is poisoned. The enrolment key has been written.
   - The delivery worker cannot be built: an in-memory lock is poisoned, the embedded limits are unusable, or the outbox store cannot bind its existing organisation, remove finished jobs or expired dead letters past their retention, or save a declared destination. When a declared destination changes the stored one, the worker can also fail after saving it, while locking its queue or requeuing that destination's dead letters. The enrolment key, any local organisation binding, that cleanup and the destinations saved before the failure have been written, including a changed destination and any of its dead letters requeued before the failure.
-  - An egress setting or its audit entry cannot be saved. The writes above, any settings saved before the failure and, when saving the setting fails after auditing, the failing change's audit entry have been written.
+  - An egress setting or its audit entry cannot be saved. The writes above, any settings saved before the failure and, when saving the setting fails after auditing, the failing change's audit entry have been written; no event-feed entry or delivery job is queued.
   - The pollers cannot be built because the embedded limits are unusable. The writes above have been written.
+  - The event feed cannot record its starting point because an in-memory lock is poisoned. The writes above have been written.
   - The Operator bootstrap token cannot be drawn or stored, or its record, readable before bind, can no longer be read. The writes above have been written, and the next start issues the token.
 
 ## Device enrollment and reporting
