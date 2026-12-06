@@ -56,6 +56,10 @@ fn every_route_fixture_fails_with_the_fix_it_names() -> TestResult {
     }
     let iface = temp_root.join("contracts/interface");
     copy_dir_recursive(&root.join("contracts/interface"), &iface)?;
+    fs::copy(
+        root.join("contracts/limits.toml"),
+        temp_root.join("contracts/limits.toml"),
+    )?;
     let routes_path = iface.join("routes.toml");
     let original = fs::read_to_string(&routes_path)?;
 
