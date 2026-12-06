@@ -14,11 +14,21 @@ use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
 pub(crate) const MAX_CONFIG_BYTES: u64 = 1_048_576;
+const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MergeOutcome {
     Added,
     AlreadyPresent,
+}
+
+/// How one event's array holds the Guardrails entry the installer would write now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    Current,
+    Missing,
+    /// A Guardrails entry written by another version, such as one without `--event`.
+    Stale,
 }
 
 /// A declared hook timeout the agent's config unit cannot hold exactly.
@@ -140,15 +150,6 @@ pub(crate) fn compute_hook_preview(
     Ok((MergeOutcome::Added, format!("{serialized}\n"), added))
 }
 
-/// How one event's array holds the Guardrails entry the installer would write now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EntryState {
-    Current,
-    Missing,
-    /// A Guardrails entry written by another version, such as one without `--event`.
-    Stale,
-}
-
 fn plan_event_entries(
     root: &Value,
     manifest: &AgentManifest,
@@ -191,8 +192,6 @@ fn plan_event_entries(
     }
     Ok(plan)
 }
-
-const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
 
 /// Whether every command in the entry that runs `hook_command` is exactly `expected`.
 fn our_commands_are(item: &Value, hook_command: &str, expected: &str) -> bool {

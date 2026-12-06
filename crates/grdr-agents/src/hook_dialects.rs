@@ -110,6 +110,11 @@ pub enum HookFormatState {
     NoNativeHook,
 }
 
+struct ClassificationDoc {
+    classification: BTreeMap<&'static str, Vec<String>>,
+    fields: BTreeMap<&'static str, HookFieldKeys>,
+}
+
 impl HookResponseFormat {
     #[must_use]
     pub fn from_id(raw: &str) -> Option<Self> {
@@ -225,11 +230,6 @@ fn table_err(msg: impl Into<String>) -> CodedError {
         msg,
         "Fix packs/catalogue/hook-classification.yaml or the agent entry: every field must be known.",
     )
-}
-
-struct ClassificationDoc {
-    classification: BTreeMap<&'static str, Vec<String>>,
-    fields: BTreeMap<&'static str, HookFieldKeys>,
 }
 
 fn parse_classification_doc(raw: &str) -> Result<ClassificationDoc, CodedError> {

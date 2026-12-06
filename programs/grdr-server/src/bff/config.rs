@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 use crate::auth::AuthPlane;
 use crate::store::AppState;
 
+use super::bootstrap::Delivery;
+use super::bootstrap_delivery::host_name;
 use super::{Account, Bff, BrowserPlane, Error, oidc, saml};
 
 pub(crate) struct ParsedConfig {
@@ -216,7 +218,7 @@ impl Realm {
         }
         if self.bootstrap {
             bff.webauthn()?;
-            bff.bootstrap_enabled = true;
+            bff.bootstrap = Some(Delivery::for_listener(&app.backend, listen, host_name())?);
         }
         Ok(Arc::new(bff))
     }
