@@ -16,6 +16,8 @@ mod history;
 mod hwm;
 #[path = "operator_realm_ledger.rs"]
 mod ledger;
+#[path = "operator_realm_ledger_ops.rs"]
+mod ledger_ops;
 #[path = "operator_realm_seed.rs"]
 pub(crate) mod seed;
 
@@ -41,6 +43,8 @@ pub(crate) use ledger::{OperatorAuditRecord, OperatorAuditSpec};
 
 pub(super) const KEY_OPERATOR_STATE: &str = "state";
 const MAX_CAS_ATTEMPTS: usize = 4;
+/// The actor recorded for changes and maintenance the server makes on its own.
+pub(crate) const SERVER_ACTOR: &str = "server";
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OperatorPrecondition<'a> {
@@ -80,7 +84,7 @@ impl OperatorRealmStore {
                 &initial,
             ) {
                 Ok(_) | Err(KvError::Mismatch { .. }) => {}
-                Err(err) => return Err(ledger::kv_io_error(err)),
+                Err(err) => return Err(ledger_ops::kv_io_error(err)),
             }
         }
         let store = Self {
@@ -152,7 +156,7 @@ impl OperatorRealmStore {
                         KvError::Mismatch { .. }
                             if attempt.saturating_add(1) < MAX_CAS_ATTEMPTS => {}
                         KvError::Mismatch { .. } => break,
-                        other => return Err(ledger::kv_io_error(other).into()),
+                        other => return Err(ledger_ops::kv_io_error(other).into()),
                     }
                 }
             }
@@ -250,13 +254,13 @@ impl OperatorRealmStore {
         &self,
         kv: &DurableKv,
         spec: &OperatorAuditSpec,
-    ) -> Result<OperatorAuditRecord, ledger::AppendError> {
+    ) -> Result<OperatorAuditRecord, ledger_ops::AppendError> {
         let policy = ledger::LedgerPolicy {
             max_entries: self.max_audit_entries,
             segment_entries: self.audit_segment_entries,
             retention: audit_retention(kv)?,
         };
-        ledger::append_entry(kv, &self.archive, &self.audit_key, &policy, spec)
+        ledger_ops::append_entry(kv, &self.archive, &self.audit_key, &policy, spec)
     }
 
     /// Records that an audited change did not land. A failure here is logged: the intent entry
@@ -282,7 +286,7 @@ fn load_governance(
     kv: &DurableKv,
 ) -> Result<Option<Versioned<OperatorGovernanceState>>, CodedError> {
     kv.get(OPERATOR_GOVERNANCE, KEY_OPERATOR_STATE)
-        .map_err(ledger::kv_io_error)
+        .map_err(ledger_ops::kv_io_error)
 }
 
 /// Archived operator audit entries are kept for the applied configuration's `audit_days`. With

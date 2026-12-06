@@ -11,15 +11,12 @@ use grdr_model::CodedError;
 use grdr_model::error::{CODE_CONFLICT, CODE_STORE_IO};
 use grdr_ports::operator_namespaces::SERVER_TLS_ROTATION;
 
-use crate::store::AppState;
 use crate::store::kv::{Expect, Versioned};
 use crate::store::operator_realm::OperatorAuditSpec;
+use crate::store::{AppState, SERVER_ACTOR};
 use crate::tls_rotation::ServedKeys;
 
 use super::{SWITCH, SwitchReason, SwitchRecord, coded};
-
-/// The actor recorded for changes the server makes on its own.
-const SERVER_ACTOR: &str = "server";
 
 impl AppState {
     /// Brings this replica in line with the shared switch: withdraws a switch whose staged key

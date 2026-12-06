@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::CODE_STORE_IO;
 use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
-use super::ledger::{MAX_CAS_ATTEMPTS, kv_io_error};
+use super::ledger_ops::{MAX_CAS_ATTEMPTS, kv_io_error};
 
 pub(super) const KEY_HWM: &str = "hwm";
 

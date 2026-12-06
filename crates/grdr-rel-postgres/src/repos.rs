@@ -18,7 +18,7 @@ use crate::store::{
 use crate::wire::WireStatement;
 use crate::wire_repos::{
     org_array_param, search_sync_statements, wire_applied_migrations, wire_get_json,
-    wire_list_json, wire_search_entities,
+    wire_list_json, wire_search_entities, wire_trusted_clock_ms,
 };
 
 impl PolicyRepo for PostgresRelationalStore {
@@ -367,5 +367,12 @@ impl RelationalStorePort for PostgresRelationalStore {
 
         let conn = self.lock_offline()?;
         crate::schema_pg::read_offline_ledger(&conn)
+    }
+
+    fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
+        if matches!(self.backend, StoreBackend::WireTcp) {
+            return wire_trusted_clock_ms(self).map(Some);
+        }
+        Ok(None)
     }
 }

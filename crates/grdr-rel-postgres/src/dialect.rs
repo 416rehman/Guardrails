@@ -44,6 +44,7 @@ pub enum PostgresStatementId {
     InsertSearchRow,
     SearchEntities,
     AppliedMigrations,
+    ClockNowMs,
 }
 
 pub struct PostgresSqlRegistry;
@@ -86,6 +87,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::InsertSearchRow,
         PostgresStatementId::SearchEntities,
         PostgresStatementId::AppliedMigrations,
+        PostgresStatementId::ClockNowMs,
     ];
 
     pub fn sql_for(id: PostgresStatementId) -> &'static str {
@@ -290,6 +292,9 @@ impl PostgresSqlRegistry {
                  LIMIT $3"
             }
             PostgresStatementId::AppliedMigrations => crate::schema_pg::PG_LEDGER_SELECT_SQL,
+            PostgresStatementId::ClockNowMs => {
+                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint::text"
+            }
         }
     }
 }

@@ -16,9 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::kv::{DurableKv, Expect, KvError, RawRecord};
 
-use super::ledger::{
-    OperatorAuditLedger, OperatorAuditRecord, kv_io_error, load_ledger, tampered, verify_chain,
-};
+use super::ledger::{OperatorAuditLedger, OperatorAuditRecord, verify_chain};
+use super::ledger_ops::{kv_io_error, load_ledger, tampered};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ArchiveSegment {
@@ -138,10 +137,20 @@ pub(crate) fn store_segment(
 }
 
 /// Whether `segment`, stored at `first_seq`, is one an unfinished append cut from `row`.
+/// Because `segment_entries <= max_entries`, a real unfinished append only moves entries the
+/// stored row already holds, oldest first.
 fn is_leftover_of(row: &OperatorAuditLedger, first_seq: u64, segment: &ArchiveSegment) -> bool {
     first_seq == row.rotated_count().saturating_add(1)
         && segment.first_seq == first_seq
         && segment.prev_digest == row.checkpoint_digest()
+        && !segment.entries.is_empty()
+        && segment.entries.len() <= row.entries().len()
+        && row
+            .entries()
+            .iter()
+            .rev()
+            .take(segment.entries.len())
+            .eq(segment.entries.iter())
 }
 
 impl VerifiedArchive {
@@ -165,12 +174,7 @@ impl VerifiedArchive {
             )));
         }
         if let Some(leftover) = stored.get(&next_key) {
-            verify_segment(
-                leftover,
-                leftover.fingerprint(),
-                next_key,
-                ledger.checkpoint_digest(),
-            )?;
+            verify_leftover(leftover, ledger, next_key)?;
         }
         let held = self
             .held
@@ -210,6 +214,30 @@ impl VerifiedArchive {
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = chain;
         Ok(segments)
     }
+}
+
+/// Checks a segment at `rotated_count + 1`: it is valid only as a leftover cut from `ledger`.
+fn verify_leftover(
+    record: &RawRecord,
+    ledger: &OperatorAuditLedger,
+    next_key: u64,
+) -> Result<(), CodedError> {
+    let segment = record
+        .decode::<ArchiveSegment>(OPERATOR_AUDIT_ARCHIVE)
+        .map_err(kv_io_error)?
+        .value;
+    if !is_leftover_of(ledger, next_key, &segment) {
+        return Err(tampered(&format!(
+            "operator audit archive segment {next_key} was not cut from the ledger's checkpoint"
+        )));
+    }
+    verify_chain(
+        segment.entries.iter(),
+        next_key.saturating_sub(1),
+        ledger.checkpoint_digest(),
+    )
+    .map_err(|e| tampered(&e))?;
+    Ok(())
 }
 
 /// Decodes one stored segment and checks it starts at `first_seq`, follows `prev_digest` and

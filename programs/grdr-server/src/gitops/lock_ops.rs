@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::step_up::{ChallengeOut, new_nonce};
-use crate::store::AppState;
 use crate::store::kv::{Expect, etag_mismatch};
+use crate::store::{AppState, SERVER_ACTOR};
 
 use super::binding::{
     failed_precondition, invalid_arg, require_operator_plane, validate_binding_request,
@@ -378,7 +378,7 @@ impl GitopsStore {
     /// change, so it can never be replayed. If either write fails, the caller still gets the
     /// change's own result, the operation stays `Applying`, and it is settled as
     /// `OutcomeUnrecorded` once its approval window ends.
-    async fn settle_operation(
+    pub(super) async fn settle_operation(
         &self,
         app_state: &AppState,
         actor: &str,
@@ -400,7 +400,29 @@ impl GitopsStore {
             Ok(stored) => op.version = stored,
             Err(err) => {
                 tracing::error!(operation = %op.id, error = ?err, "GitOps operation outcome could not be recorded");
-                app_state.record_operator_abort(&intent).await;
+                if op.state == GitopsOperationState::Applied {
+                    let note = format!(
+                        "The two-operator GitOps change took effect (applied audit {}), but the operation outcome record could not be saved",
+                        intent.id
+                    );
+                    if let Err(audit_err) = audit_operation(
+                        app_state,
+                        SERVER_ACTOR,
+                        "policy.gitops.operation.outcome_not_recorded",
+                        &note,
+                        &op.id,
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            operation = %op.id,
+                            reason = audit_err.reason(),
+                            "GitOps operation outcome-not-recorded audit entry could not be written"
+                        );
+                    }
+                } else {
+                    app_state.record_operator_abort(&intent).await;
+                }
             }
         }
     }

@@ -179,6 +179,12 @@ pub trait RelationalStorePort:
         limit: usize,
     ) -> Result<Vec<EntitySearchHit>, CodedError>;
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError>;
+
+    /// Current UTC time in milliseconds from a shared database clock, or `None` when the store is
+    /// local to this process and shares its clock.
+    fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
+        Ok(None)
+    }
 }
 
 impl StoredPolicyPack {

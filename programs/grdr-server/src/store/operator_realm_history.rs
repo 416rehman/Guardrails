@@ -12,7 +12,8 @@ use grdr_model::CodedError;
 use crate::store::kv::DurableKv;
 
 use super::archive::{VerifiedArchive, VerifiedSegment};
-use super::ledger::{self, OperatorAuditRecord};
+use super::ledger::OperatorAuditRecord;
+use super::ledger_ops;
 
 /// Every retained entry, newest first: the ledger row, then the archive segments.
 #[derive(Debug, Clone)]
@@ -57,7 +58,7 @@ impl VerifiedArchive {
         kv: &DurableKv,
         public_key_b64: &str,
     ) -> Result<AuditHistory, CodedError> {
-        let verified = ledger::verify_stored(kv, self, public_key_b64)?;
+        let verified = ledger_ops::verify_stored(kv, self, public_key_b64)?;
         let mut archive = verified.archive;
         archive.reverse();
         Ok(AuditHistory {

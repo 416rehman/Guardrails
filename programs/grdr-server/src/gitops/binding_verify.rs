@@ -70,7 +70,7 @@ pub(crate) fn verify_bundle_envelope(
         return Err(failed_precondition(
             "BUNDLE_SOURCE_MISSING",
             &format!(
-                "The bundle does not name its {}. The Console export leaves them empty: the                  pipeline that signs the bundle sets the bound repository and the commit it built from.",
+                "The bundle does not name its {}. The Console export leaves them empty: the pipeline that signs the bundle sets the bound repository and the commit it built from.",
                 missing.join(" and ")
             ),
         ));
@@ -366,7 +366,9 @@ mod tests {
         };
         let err = verify_bundle_envelope(&binding, &[], &bundle("", "")).unwrap_err();
         assert_eq!(err.reason(), "BUNDLE_SOURCE_MISSING");
-        assert!(format!("{err:?}").contains("repoUrl and commit"), "{err:?}");
+        let debug = format!("{err:?}");
+        assert!(debug.contains("repoUrl and commit"), "{debug}");
+        assert!(!debug.contains("  "), "no stray whitespace: {debug}");
 
         let err = verify_bundle_envelope(
             &binding,

@@ -140,7 +140,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-pub(crate) use operator_realm::{AuditHistory, OperatorAuditRecord};
+pub(crate) use operator_realm::{AuditHistory, OperatorAuditRecord, SERVER_ACTOR};
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
@@ -332,10 +332,7 @@ impl AppState {
             &limits.server.operator,
         )?);
         let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.held_ceiling = operator_ceiling::HeldCeiling::Current {
-            version,
-            ceiling: operator_ceiling::OperatorCeiling::from_snapshot(&governance.current),
-        };
+        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
@@ -429,7 +426,7 @@ impl AppState {
         Ok(())
     }
 
-    fn observe_live_feed(&self, data: &StoreData) {
+    pub(in crate::store) fn observe_live_feed(&self, data: &StoreData) {
         if self.outbox_mode().supports_live_feed() {
             self.feed.observe(self, data);
         }

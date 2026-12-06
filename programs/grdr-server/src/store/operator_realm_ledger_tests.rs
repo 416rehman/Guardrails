@@ -3,8 +3,9 @@
 
 use grdr_ports::operator_namespaces::{OPERATOR_AUDIT_ARCHIVE, OPERATOR_AUDIT_HWM};
 
-use super::super::archive::VerifiedArchive;
-use super::super::hwm::{HighWaterMark, KEY_HWM};
+use super::super::archive::{ArchiveSegment, SegmentWrite, VerifiedArchive};
+use super::super::hwm::{HighWaterMark, KEY_HWM, load_hwm, raise_hwm};
+use super::super::ledger::*;
 use super::*;
 
 fn verified_history(
@@ -469,6 +470,110 @@ fn a_ledger_row_and_high_water_mark_restored_behind_the_archive_fail_and_replace
 }
 
 #[test]
+fn a_ledger_row_and_high_water_mark_restored_behind_one_full_segment_fail_and_replace_nothing() {
+    let key = SigningKeypair::from_seed([15_u8; 32]);
+    let pk = key.public_key_b64();
+    let kv = DurableKv::new_operator(None).unwrap();
+    let policy = policy(4, 4);
+    append_n(&kv, &key, &policy, 6);
+    assert_eq!(archive_keys(&kv).len(), 1);
+    let older_row = load_ledger(&kv).unwrap().unwrap().value;
+    let older_hwm = load_hwm(&kv).unwrap().unwrap().value;
+
+    append_n(&kv, &key, &policy, 3);
+    assert_eq!(
+        archive_keys(&kv).len(),
+        2,
+        "exactly one newer segment was archived after the backup"
+    );
+    let archived = archive_segments(&kv);
+
+    let row = load_ledger(&kv).unwrap().unwrap();
+    kv.put(
+        OPERATOR_AUDIT,
+        KEY_LEDGER,
+        Expect::Version(row.version),
+        &older_row,
+    )
+    .unwrap();
+    let hwm = load_hwm(&kv).unwrap().unwrap();
+    kv.put(
+        OPERATOR_AUDIT_HWM,
+        KEY_HWM,
+        Expect::Version(hwm.version),
+        &HighWaterMark {
+            entry_count: older_hwm.entry_count,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        verified_history(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    let refused = append(&kv, &key, &policy, &spec("after the restore")).unwrap_err();
+    assert_eq!(refused.error.code, CODE_OPERATOR_AUDIT_TAMPERED);
+    assert!(refused.committed.is_none());
+
+    let mut replacement = older_row.clone();
+    while replacement.entries.len() <= policy.max_entries {
+        replacement.push(&spec("diverged after restore"));
+    }
+    let next_segment = replacement.take_segment(&policy).unwrap();
+    assert_eq!(
+        archive::store_segment(&kv, &next_segment).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        archive_segments(&kv),
+        archived,
+        "the newer archived segment was never overwritten"
+    );
+}
+
+#[test]
+fn a_leftover_whose_entries_differ_from_the_stored_row_fails_verification() {
+    let key = SigningKeypair::from_seed([16_u8; 32]);
+    let pk = key.public_key_b64();
+    let kv = DurableKv::new_operator(None).unwrap();
+    let policy = policy(4, 2);
+    append_n(&kv, &key, &policy, 6);
+
+    let row = verified(&kv, &pk).unwrap();
+    let mut diverged = row.clone();
+    diverged.entries.clear();
+    for label in ["different 3", "different 4"] {
+        diverged.push(&spec(label));
+    }
+    let mut entries = diverged.entries.clone();
+    entries.reverse();
+    let fake_leftover = ArchiveSegment {
+        first_seq: row.rotated_count().saturating_add(1),
+        prev_digest: row.checkpoint_digest().to_owned(),
+        entries,
+    };
+    kv.put(
+        OPERATOR_AUDIT_ARCHIVE,
+        &format!("{:020}", fake_leftover.first_seq),
+        Expect::Absent,
+        &fake_leftover,
+    )
+    .unwrap();
+
+    assert_eq!(
+        verified_history(&kv, &pk).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    let mut real_next = row;
+    real_next.push(&spec("five"));
+    let real_segment = real_next.take_segment(&policy).unwrap();
+    assert_eq!(
+        archive::store_segment(&kv, &real_segment).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+}
+
+#[test]
 fn retention_is_measured_from_the_ledger_and_moves_one_segment_per_append() {
     let key = SigningKeypair::from_seed([11_u8; 32]);
     let pk = key.public_key_b64();
@@ -573,5 +678,67 @@ fn a_standby_refusal_keeps_its_code() {
     assert_eq!(
         kv_io_error(KvError::Storage(standby)).code,
         CODE_STORE_WRITER_STANDBY
+    );
+}
+
+#[test]
+fn a_skewed_writer_behind_a_trusted_relational_clock_never_prunes_recent_segments() {
+    let key = SigningKeypair::from_seed([17_u8; 32]);
+    let pk = key.public_key_b64();
+    let kv = DurableKv::new_operator(None).unwrap();
+    let pol = policy(4, 2);
+    store_dated_ledger(&kv, &key, &pol, 12);
+
+    // Host clock (Timestamp::now()) is decades ahead of 1970; the relational clock stays at +20s.
+    let trusted_t0 = Timestamp::UNIX_EPOCH
+        .checked_add(SignedDuration::from_secs(20))
+        .unwrap();
+    kv.set_trusted_clock_for_test(Some(trusted_t0));
+
+    let mut aged = pol;
+    aged.retention = Some(SignedDuration::from_hours(1));
+    for i in 0..4 {
+        let entry = append(&kv, &key, &aged, &spec(&format!("bounded {i}"))).unwrap();
+        assert_eq!(entry.recorded_at, trusted_t0);
+    }
+    assert_eq!(
+        verified(&kv, &pk).unwrap().pruned_count(),
+        0,
+        "host clock skew cannot push retention past the relational clock"
+    );
+
+    let after_retention = trusted_t0
+        .checked_add(SignedDuration::from_hours(2))
+        .unwrap();
+    kv.set_trusted_clock_for_test(Some(after_retention));
+    append(&kv, &key, &aged, &spec("now aged")).unwrap();
+    assert_eq!(
+        verified(&kv, &pk).unwrap().pruned_count(),
+        2,
+        "once the relational clock passes retention, one segment prunes"
+    );
+
+    // Even if a row entry already holds a future timestamp, a relational clock behind it stops pruning.
+    let current = load_ledger(&kv).unwrap().unwrap();
+    let mut future_row = current.value.clone();
+    let far_future = after_retention
+        .checked_add(SignedDuration::from_hours(48))
+        .unwrap();
+    future_row.push_at(&spec("prior future entry"), far_future);
+    future_row.seal(&key);
+    kv.put(
+        OPERATOR_AUDIT,
+        KEY_LEDGER,
+        Expect::Version(current.version),
+        &future_row,
+    )
+    .unwrap();
+    raise_hwm(&kv, future_row.entry_count()).unwrap();
+
+    append(&kv, &key, &aged, &spec("still behind future entry")).unwrap();
+    assert_eq!(
+        verified(&kv, &pk).unwrap().pruned_count(),
+        2,
+        "nothing prunes while the relational clock is behind the ledger"
     );
 }

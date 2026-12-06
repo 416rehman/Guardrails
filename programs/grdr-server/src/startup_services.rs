@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use grdr_model::CodedError;
+use grdr_rel_postgres::PostgresRelationalStore;
+use tracing::{error, info};
+
+use crate::CODE_STARTUP_AUTH;
+use crate::bff::{Bff, Notice};
+use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::pollers::{Poller, PollerSourceSpec};
+use crate::store::AppState;
+use crate::store::outbox::OutboxWorker;
+use crate::store::outbox::bootstrap::OpenedOutbox;
+use crate::store::outbox::store::SharedMetadata;
+use crate::vpa::{VpaInstanceSpec, declared_instances};
+
+/// The operator's integration files, read, checked and, for vendor hooks and chat callbacks,
+/// loaded into memory, and the delivery store opened, before any port opens, so a malformed
+/// file, organisations the embedded store cannot serve, a store that cannot open or a shared
+/// outbox key that differs from the cluster's refuses the start without listening.
+pub(crate) struct Integrations {
+    pub(crate) outbox: Option<OpenedOutbox>,
+    pub(super) poller_sources: Vec<PollerSourceSpec>,
+}
+
+/// The workers a start built after bind and has not started, and the Operator bootstrap
+/// credential it issued, so a start refused while building them has sent and polled nothing.
+pub(crate) struct RuntimeServices {
+    outbox: Option<Arc<OutboxWorker>>,
+    pollers: Option<Poller>,
+    pub(super) bootstrap_notice: Option<Notice>,
+}
+
+#[derive(Default)]
+pub(super) struct IntegrationDeclarations {
+    pub(super) poller_sources: Vec<PollerSourceSpec>,
+    pub(super) vpa_hooks: Vec<VpaInstanceSpec>,
+    pub(super) chat_callbacks: Vec<ChatCallbackSpec>,
+}
+
+impl RuntimeServices {
+    /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
+    /// the stuck GitOps operation sweep and the pollers, and hands back where to find the
+    /// bootstrap credential, if one is open.
+    pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
+        state.start_outbox_delivery(self.outbox.as_ref());
+        tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
+            state.clone(),
+        ));
+        tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
+            state.clone(),
+        ));
+        tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(state.clone()));
+        if let Some(pollers) = self.pollers {
+            pollers.spawn();
+        }
+        self.bootstrap_notice
+    }
+}
+
+/// Logs why `step` failed and fails the start.
+fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
+    move |err| {
+        error!(code = %err.code, message = %err.message, "{step}");
+        ExitCode::FAILURE
+    }
+}
+
+pub(crate) fn prepare_integrations(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+) -> Result<Integrations, ExitCode> {
+    prepare_integrations_with_shared(state, operator, enroll_token, None)
+}
+
+pub(super) fn prepare_integrations_with_shared(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+) -> Result<Integrations, ExitCode> {
+    if let Some(operator) = operator
+        && operator.check_bootstrap_record().is_err()
+    {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "The stored Operator bootstrap credential cannot be read"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if enroll_token.is_some() {
+        state
+            .check_device_credentials()
+            .map_err(failed("The stored device credentials cannot be read"))?;
+    }
+    let poller_sources = state
+        .declared_poller_sources()
+        .map_err(failed("Invalid poller sources file"))?;
+    let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
+    let chat_callbacks =
+        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    prepare_integrations_with_declarations(
+        state,
+        IntegrationDeclarations {
+            poller_sources,
+            vpa_hooks,
+            chat_callbacks,
+        },
+        shared,
+    )
+}
+
+pub(super) fn prepare_integrations_with_declarations(
+    state: &AppState,
+    declared: IntegrationDeclarations,
+    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+) -> Result<Integrations, ExitCode> {
+    let IntegrationDeclarations {
+        poller_sources,
+        vpa_hooks,
+        chat_callbacks,
+    } = declared;
+    let poller_orgs = poller_sources
+        .iter()
+        .map(PollerSourceSpec::org)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failed("Invalid poller sources file"))?;
+    let worker_needed =
+        !poller_sources.is_empty() || !vpa_hooks.is_empty() || !chat_callbacks.is_empty();
+    let inputs = state
+        .outbox_inputs(worker_needed)
+        .map_err(failed("Invalid outbox delivery settings"))?;
+    // Opened after configuration checks: opening creates the embedded outbox database or stores the cluster seed.
+    let outbox = inputs
+        .map(|inputs| match shared {
+            Some(shared) => inputs.open_with_shared(state, Some(shared)),
+            None => inputs.open(state),
+        })
+        .transpose()
+        .map_err(failed("Failed opening the outbox delivery store"))?;
+    if let Some(opened) = &outbox {
+        opened
+            .check_declared_organisations(&poller_orgs)
+            .map_err(failed("Invalid outbox delivery settings"))?;
+    }
+    let count = state
+        .start_vpa_hooks(vpa_hooks)
+        .map_err(failed("Failed loading the vendor hook instances"))?;
+    info!(count, "Vendor hook instances loaded");
+    let count = state
+        .start_chat_callbacks(chat_callbacks)
+        .map_err(failed("Failed loading the chat callback instances"))?;
+    info!(count, "Chat callback instances loaded");
+    Ok(Integrations {
+        outbox,
+        poller_sources,
+    })
+}
+
+/// Runs, after bind, every step that writes: the startup enrolment key, the declared outbox
+/// destinations and audited egress settings, and last the Operator bootstrap credential.
+/// Builds the workers but starts none.
+pub(crate) async fn prepare_runtime_services(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+    integrations: Integrations,
+) -> Result<RuntimeServices, ExitCode> {
+    if let Some(token) = enroll_token
+        && let Err(err) = state.register_bootstrap_deployment_key(token)
+    {
+        error!(code = %err.code, "Failed to register the server enrollment key");
+        return Err(ExitCode::FAILURE);
+    }
+    let outbox = state
+        .install_outbox_delivery(integrations.outbox)
+        .await
+        .map_err(failed("Failed starting outbox delivery worker"))?;
+    let count = integrations.poller_sources.len();
+    let pollers = state
+        .build_pollers(outbox.clone(), integrations.poller_sources)
+        .map_err(failed("Failed starting the pollers"))?;
+    info!(count, "Poller sources loaded");
+    state
+        .start_event_feed()
+        .await
+        .map_err(failed("Failed starting the event feed"))?;
+    // Last fallible step, so a start that fails after bind never issues a token it cannot show.
+    let bootstrap_notice = operator
+        .map(Bff::bootstrap_notice)
+        .transpose()
+        .map(Option::flatten)
+        .map_err(|_| {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed initializing the Operator bootstrap credential"
+            );
+            ExitCode::FAILURE
+        })?;
+    Ok(RuntimeServices {
+        outbox,
+        pollers,
+        bootstrap_notice,
+    })
+}

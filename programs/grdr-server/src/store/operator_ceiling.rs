@@ -25,8 +25,9 @@ pub struct OperatorCeiling {
 
 /// The ceiling this replica enforces and the governance version it was read at. Until a read
 /// succeeds, once reads have failed for `ceiling_stale_after_ms`, and after a read found the
-/// stored version below the held one, the most private ceiling applies: a replica never holds on
-/// to a wider ceiling it cannot confirm. `Stale` keeps the version the next read must reach.
+/// stored version or content diverged from what this replica holds, the most private ceiling
+/// applies: a replica never holds on to a wider ceiling it cannot confirm. `Stale` keeps the
+/// version the next read must reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum HeldCeiling {
     #[default]
@@ -34,6 +35,7 @@ pub(crate) enum HeldCeiling {
     Current {
         version: u64,
         ceiling: OperatorCeiling,
+        digest: [u8; 32],
     },
     Stale {
         version: u64,
@@ -41,6 +43,14 @@ pub(crate) enum HeldCeiling {
 }
 
 impl HeldCeiling {
+    pub(crate) fn current(version: u64, snapshot: &OperatorConfigSnapshot) -> Self {
+        Self::Current {
+            version,
+            ceiling: OperatorCeiling::from_snapshot(snapshot),
+            digest: snapshot_digest(snapshot),
+        }
+    }
+
     pub(crate) fn effective(self) -> OperatorCeiling {
         match self {
             Self::Current { ceiling, .. } => ceiling,
@@ -48,22 +58,55 @@ impl HeldCeiling {
         }
     }
 
-    /// Whether a ceiling read at `version` replaces this one. Governance versions only grow, so a
-    /// read that finishes late never puts back a ceiling a newer apply or rollback replaced.
-    fn admits(self, version: u64) -> bool {
+    /// Next ceiling state after reading `(version, ceiling, digest)` from governance. A newer
+    /// version replaces the held one; a different ceiling or snapshot digest at the same version
+    /// is treated as store divergence (after a restore of `operator_kv`) and drops to `Stale`.
+    fn on_refresh(self, version: u64, ceiling: OperatorCeiling, digest: [u8; 32]) -> Option<Self> {
         match self {
-            Self::Unread => true,
-            Self::Current { version: held, .. } => version > held,
-            Self::Stale { version: held } => version >= held,
+            Self::Unread => Some(Self::Current {
+                version,
+                ceiling,
+                digest,
+            }),
+            Self::Current {
+                version: held,
+                ceiling: held_ceiling,
+                digest: held_digest,
+            } => {
+                if version > held {
+                    Some(Self::Current {
+                        version,
+                        ceiling,
+                        digest,
+                    })
+                } else if version == held && (ceiling != held_ceiling || digest != held_digest) {
+                    Some(Self::Stale { version })
+                } else {
+                    None
+                }
+            }
+            Self::Stale { version: held } => (version >= held).then_some(Self::Current {
+                version,
+                ceiling,
+                digest,
+            }),
         }
     }
 
-    /// Whether a read of the shared store at `version` shows the store went back behind this
-    /// ceiling, as after `operator_kv` is restored from an older backup.
-    fn went_back(self, version: u64) -> bool {
+    /// Whether a read of the shared store at `(version, ceiling, digest)` shows the store
+    /// diverged from this ceiling, as after `operator_kv` is restored from an older backup.
+    fn diverged(self, version: u64, ceiling: OperatorCeiling, digest: [u8; 32]) -> bool {
         match self {
             Self::Unread => false,
-            Self::Current { version: held, .. } | Self::Stale { version: held } => version < held,
+            Self::Current {
+                version: held,
+                ceiling: held_ceiling,
+                digest: held_digest,
+            } => {
+                version < held
+                    || (version == held && (ceiling != held_ceiling || digest != held_digest))
+            }
+            Self::Stale { version: held } => version < held,
         }
     }
 
@@ -73,6 +116,11 @@ impl HeldCeiling {
             other => other,
         }
     }
+}
+
+fn snapshot_digest(snapshot: &OperatorConfigSnapshot) -> [u8; 32] {
+    let encoded = serde_json::to_vec(snapshot).unwrap_or_default();
+    grdr_crypto::sha256_digest(&encoded)
 }
 
 impl OperatorCeiling {
@@ -160,14 +208,19 @@ impl AppState {
         version: u64,
         current: &OperatorConfigSnapshot,
     ) {
-        if !self.inner.read().await.held_ceiling.admits(version) {
+        let ceiling = OperatorCeiling::from_snapshot(current);
+        let digest = snapshot_digest(current);
+        if self
+            .inner
+            .read()
+            .await
+            .held_ceiling
+            .on_refresh(version, ceiling, digest)
+            .is_none()
+        {
             return;
         }
-        let next = HeldCeiling::Current {
-            version,
-            ceiling: OperatorCeiling::from_snapshot(current),
-        };
-        self.replace_held_ceiling(|held| held.admits(version).then_some(next))
+        self.replace_held_ceiling(|held| held.on_refresh(version, ceiling, digest))
             .await;
     }
 
@@ -219,14 +272,16 @@ impl AppState {
                 "Retry.",
             )
         })??;
+        let ceiling = OperatorCeiling::from_snapshot(&governance.current);
+        let digest = snapshot_digest(&governance.current);
         let held = self.inner.read().await.held_ceiling;
-        if held.went_back(version) {
+        if held.diverged(version, ceiling, digest) {
             tracing::warn!(
                 read = version,
-                "Operator governance version went back; enforcing the most private ceiling until the next read"
+                "Operator governance state diverged; enforcing the most private ceiling until the next read"
             );
             self.replace_held_ceiling(|held| {
-                held.went_back(version)
+                held.diverged(version, ceiling, digest)
                     .then_some(HeldCeiling::Stale { version })
             })
             .await;
@@ -250,10 +305,12 @@ pub(crate) async fn run_operator_ceiling_sync(state: AppState) {
     .await;
 }
 
-/// Each read is bounded by `ceiling_stale_after_ms`, so a read that hangs (a pool checkout, a
-/// slow statement, a saturated blocking pool) counts as failed and never postpones the fallback.
-/// A read that timed out keeps running, holding a pool connection and a blocking thread, so no
-/// new read starts until it ends: a database brownout costs one connection, not one per tick.
+/// Each read is bounded by the remaining budget in `ceiling_stale_after_ms` (and by
+/// `ceiling_stale_after_ms` once already stale), so a read that hangs (a pool checkout, a slow
+/// statement, a saturated blocking pool) counts as failed and never postpones the fallback past
+/// `ceiling_stale_after_ms`. A read that timed out keeps running, holding a pool connection and
+/// a blocking thread, so no new read starts until it ends: a database brownout costs one
+/// connection, not one per tick.
 async fn keep_ceiling_current<F, R>(state: &AppState, read: F)
 where
     F: Fn() -> R,
@@ -269,11 +326,21 @@ where
     let mut timed_out: Option<tokio::task::JoinHandle<Result<(), CodedError>>> = None;
     loop {
         interval.tick().await;
+        let remaining = stale_after.saturating_sub(last_read.elapsed());
+        if remaining.is_zero() {
+            state.mark_operator_ceiling_stale().await;
+        }
         if timed_out.as_ref().is_some_and(|task| !task.is_finished()) {
             tracing::warn!("Operator ceiling refresh skipped: the previous read is still running");
         } else {
+            timed_out = None;
+            let budget = if remaining.is_zero() {
+                stale_after
+            } else {
+                remaining
+            };
             let mut task = tokio::spawn(read());
-            match tokio::time::timeout(stale_after, &mut task).await {
+            match tokio::time::timeout(budget, &mut task).await {
                 Ok(Ok(Ok(()))) => last_read = tokio::time::Instant::now(),
                 Ok(Ok(Err(err))) => {
                     tracing::warn!(code = %err.code, message = %err.message, "Operator ceiling refresh failed");
@@ -342,7 +409,6 @@ mod tests {
         assert!(!open.telemetry_export(false));
     }
 
-    /// A second replica: its own in-memory tenant state, the same shared operator store.
     /// A second replica: its own in-memory tenant state booted from the same shared operator
     /// store.
     async fn second_replica(a: &AppState) -> AppState {
@@ -453,25 +519,68 @@ mod tests {
     async fn a_read_that_hangs_falls_back_to_the_most_private_after_the_stale_window() {
         let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
         a.inner.write().await.privacy.identity_mode = IdentityMode::Named;
-        let limits = &a.limits.server.operator;
-        let stale_after = std::time::Duration::from_millis(limits.ceiling_stale_after_ms);
-        let tick = std::time::Duration::from_millis(limits.ceiling_refresh_interval_ms);
+        let stale_after =
+            std::time::Duration::from_millis(a.limits.server.operator.ceiling_stale_after_ms);
+        let one_ms = std::time::Duration::from_millis(1);
         let state = a.clone();
         let sync = tokio::spawn(async move {
             keep_ceiling_current(&state, std::future::pending::<Result<(), CodedError>>).await;
         });
 
-        tokio::time::sleep(stale_after.saturating_sub(tick)).await;
+        tokio::time::sleep(stale_after.saturating_sub(one_ms)).await;
+        tokio::task::yield_now().await;
         assert_eq!(
             a.inner.read().await.effective_privacy().identity_mode,
             IdentityMode::Named,
             "inside the window the held ceiling stays"
         );
-        tokio::time::sleep(tick.saturating_mul(3)).await;
+        tokio::time::sleep(one_ms).await;
+        tokio::task::yield_now().await;
         assert_eq!(
             a.inner.read().await.effective_privacy().identity_mode,
             IdentityMode::Pseudonymous,
-            "a hanging read does not postpone the fallback"
+            "the fallback takes effect right at ceiling_stale_after_ms"
+        );
+        sync.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_hangs_after_a_prior_success_still_falls_back_at_the_stale_window() {
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        a.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        let stale_after =
+            std::time::Duration::from_millis(a.limits.server.operator.ceiling_stale_after_ms);
+        let one_ms = std::time::Duration::from_millis(1);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = std::sync::Arc::clone(&calls);
+        let state = a.clone();
+        let sync = tokio::spawn(async move {
+            keep_ceiling_current(&state, move || {
+                let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        Ok(())
+                    } else {
+                        std::future::pending::<Result<(), CodedError>>().await
+                    }
+                }
+            })
+            .await;
+        });
+
+        tokio::time::sleep(stale_after.saturating_sub(one_ms)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            a.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Named,
+            "inside the window after the last success the held ceiling stays"
+        );
+        tokio::time::sleep(one_ms).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            a.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous,
+            "a read hanging one tick after success still falls back at ceiling_stale_after_ms"
         );
         sync.abort();
     }
@@ -551,6 +660,129 @@ mod tests {
             b.inner.read().await.effective_privacy().identity_mode,
             IdentityMode::Named,
             "the next read enforces what the restored store holds"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_store_restored_and_advanced_to_the_same_version_is_enforced_as_divergence() {
+        use crate::store::kv::Expect;
+        use grdr_ports::operator_namespaces::OPERATOR_GOVERNANCE;
+        use grdr_proto::api::operator::StageConfigRevisionRequest;
+
+        let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
+        let (_, backup) = a
+            .operator_realm
+            .snapshot_governance(&a.operator_kv)
+            .unwrap();
+        let (staged_wide, _) = a
+            .stage_config_revision(
+                StageConfigRevisionRequest {
+                    capture_level: "content-grant-only".into(),
+                    privacy_profile: "standard".into(),
+                    retention_preset: "default".into(),
+                    otlp_enabled: true,
+                    release_channel: "stable".into(),
+                    summary: "Wide ceiling".into(),
+                },
+                &operator(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (_, _, rev_wide) = a
+            .apply_config_revision(&staged_wide.revision_id, &operator(), None)
+            .await
+            .unwrap();
+        let wide_version = rev_wide.high_water_mark;
+        let b = second_replica(&a).await;
+        b.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        b.inner.write().await.otlp_config.enabled = true;
+        a.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+        a.inner.write().await.otlp_config.enabled = true;
+
+        a.operator_kv
+            .delete(
+                OPERATOR_GOVERNANCE,
+                super::super::operator_realm::KEY_OPERATOR_STATE,
+            )
+            .unwrap();
+        a.operator_kv
+            .put(
+                OPERATOR_GOVERNANCE,
+                super::super::operator_realm::KEY_OPERATOR_STATE,
+                Expect::Absent,
+                &backup,
+            )
+            .unwrap();
+
+        let third = second_replica(&a).await;
+        let rev_narrow = apply_works_council(&third).await;
+        assert_eq!(rev_narrow.high_water_mark, wide_version);
+
+        b.sync_operator_ceiling().await.unwrap();
+        assert!(
+            matches!(
+                b.inner.read().await.held_ceiling,
+                HeldCeiling::Stale { version } if version == wide_version
+            ),
+            "different content at the held version is divergence"
+        );
+        assert_eq!(
+            b.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous
+        );
+        b.sync_operator_ceiling().await.unwrap();
+        assert_eq!(
+            b.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous
+        );
+
+        a.operator_kv
+            .delete(
+                OPERATOR_GOVERNANCE,
+                super::super::operator_realm::KEY_OPERATOR_STATE,
+            )
+            .unwrap();
+        a.operator_kv
+            .put(
+                OPERATOR_GOVERNANCE,
+                super::super::operator_realm::KEY_OPERATOR_STATE,
+                Expect::Absent,
+                &backup,
+            )
+            .unwrap();
+        let (_, _, local_narrow) = {
+            let (staged, _) = a
+                .stage_config_revision(
+                    StageConfigRevisionRequest {
+                        capture_level: "metadata-only".into(),
+                        privacy_profile: "works-council".into(),
+                        retention_preset: "default".into(),
+                        otlp_enabled: false,
+                        release_channel: "stable".into(),
+                        summary: "Local narrow ceiling after restore".into(),
+                    },
+                    &operator(),
+                    None,
+                )
+                .await
+                .unwrap();
+            a.apply_config_revision(&staged.revision_id, &operator(), None)
+                .await
+                .unwrap()
+        };
+        assert_eq!(local_narrow.high_water_mark, wide_version);
+        assert_eq!(
+            a.inner.read().await.effective_privacy().identity_mode,
+            IdentityMode::Pseudonymous,
+            "local refresh after apply at the same version never keeps the old wider ceiling"
+        );
+        assert!(
+            !a.inner
+                .read()
+                .await
+                .operator_ceiling()
+                .telemetry_export(true)
         );
     }
 

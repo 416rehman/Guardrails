@@ -38,7 +38,7 @@ result has:
 - `tests/` for integration tests; unit tests beside the code.
 - The crate `AGENTS.md` from the template of team/06 section 5, under 60 lines, its front block matching `[package.metadata.grdr]`. See step 5: agents may not edit this file.
 
-The root manifest's `members = ["crates/*", "programs/*"]` already picks up the new directory, so `Cargo.toml` at the root needs no edit unless the crate changes `default-members`, `exclude` or workspace dependencies.
+The root manifest's `members = ["crates/grdr*", "programs/grdr*"]` already picks up the new directory (every crate folder name starts with `grdr`), so `Cargo.toml` at the root needs no edit unless the crate changes `default-members`, `exclude` or workspace dependencies.
 
 ## 4. Follow the conventions from the first line
 

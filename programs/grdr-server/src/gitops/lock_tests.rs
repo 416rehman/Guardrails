@@ -921,3 +921,146 @@ async fn an_edit_whose_binding_update_fails_after_the_packs_changed_is_audited_a
         .expect("the newest entry for the operation");
     assert_eq!(outcome.kind, "policy.gitops.operation.applied");
 }
+
+#[tokio::test]
+async fn settle_operation_after_applied_records_outcome_not_recorded_instead_of_abort() {
+    use super::store::{GitopsStore, NS_OPERATIONS};
+    use super::types::{GitopsOperation, GitopsOperationState};
+    use crate::store::kv::Expect;
+
+    let (state, _app, op_app) = bound_apps().await;
+    let (op_id, _) = request_edit_anyway(&op_app, "settle-cas-fail").await;
+    let stored = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap();
+    let mut in_flight = stored.value;
+    in_flight.state = GitopsOperationState::Applying;
+    in_flight.created_unix = 0;
+    let current_ver = state
+        .operator_kv
+        .put(
+            NS_OPERATIONS,
+            &op_id,
+            Expect::Version(stored.version),
+            &in_flight,
+        )
+        .unwrap();
+
+    // Another write moves the KV version past `stale_applied.version`, forcing `settle_operation`
+    // to fail its CAS put after the policy change took effect.
+    state
+        .operator_kv
+        .put(
+            NS_OPERATIONS,
+            &op_id,
+            Expect::Version(current_ver),
+            &in_flight,
+        )
+        .unwrap();
+
+    let mut stale_applied = in_flight;
+    stale_applied.version = stored.version;
+    stale_applied.state = GitopsOperationState::Applied;
+    GitopsStore::new(&state)
+        .settle_operation(
+            &state,
+            "op-bob",
+            &mut stale_applied,
+            "policy.gitops.operation.applied",
+            "Applied a two-operator GitOps change; the GitOps binding could not record it",
+        )
+        .await;
+
+    let entries = state.operator_audit_entries().unwrap();
+    assert!(
+        !entries.iter().any(|e| e.kind == "operator.change.aborted"),
+        "a change that took effect never writes a generic abort entry"
+    );
+    let not_recorded = entries
+        .iter()
+        .find(|e| e.kind == "policy.gitops.operation.outcome_not_recorded" && e.target == op_id)
+        .expect("outcome_not_recorded entry recorded");
+    assert!(not_recorded.summary.contains("took effect"));
+    assert_eq!(not_recorded.actor, crate::store::SERVER_ACTOR);
+
+    let settled = GitopsStore::new(&state)
+        .settle_stuck_operations(&state)
+        .await
+        .unwrap();
+    assert_eq!(settled, 1);
+    let final_op = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(final_op.state, GitopsOperationState::OutcomeUnrecorded);
+}
+
+#[tokio::test]
+async fn the_sweep_continues_past_a_failing_operation_to_settle_the_rest() {
+    use super::store::{GitopsStore, NS_OPERATIONS};
+    use super::types::{GitopsOperation, GitopsOperationState};
+    use crate::store::kv::Expect;
+
+    let (state, _app, op_app) = bound_apps().await;
+    let (op_a, _) = request_edit_anyway(&op_app, "stuck-a").await;
+    let (op_b, _) = request_edit_anyway(&op_app, "stuck-b").await;
+    for id in [&op_a, &op_b] {
+        let stored = state
+            .operator_kv
+            .get::<GitopsOperation>(NS_OPERATIONS, id)
+            .unwrap()
+            .unwrap();
+        let mut stuck = stored.value;
+        stuck.state = GitopsOperationState::Applying;
+        stuck.created_unix = 0;
+        state
+            .operator_kv
+            .put(NS_OPERATIONS, id, Expect::Version(stored.version), &stuck)
+            .unwrap();
+    }
+
+    let store = GitopsStore::new(&state);
+    let stuck = store
+        .stuck_operations(jiff::Timestamp::now().as_second())
+        .unwrap();
+    assert_eq!(stuck.len(), 2);
+
+    // Bump the first listed operation so its CAS check fails during the sweep.
+    let first_id = stuck[0].id.clone();
+    let second_id = stuck[1].id.clone();
+    let first_stored = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &first_id)
+        .unwrap()
+        .unwrap();
+    state
+        .operator_kv
+        .put(
+            NS_OPERATIONS,
+            &first_id,
+            Expect::Version(first_stored.version),
+            &first_stored.value,
+        )
+        .unwrap();
+
+    let settled = store.settle_all_stuck(&state, stuck).await;
+    assert_eq!(settled, 1);
+    let state_of = |id: &str| {
+        state
+            .operator_kv
+            .get::<GitopsOperation>(NS_OPERATIONS, id)
+            .unwrap()
+            .unwrap()
+            .value
+            .state
+    };
+    assert_eq!(state_of(&first_id), GitopsOperationState::Applying);
+    assert_eq!(
+        state_of(&second_id),
+        GitopsOperationState::OutcomeUnrecorded
+    );
+}

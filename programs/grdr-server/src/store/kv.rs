@@ -31,6 +31,8 @@ enum KvBackend {
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
+        #[cfg(test)]
+        clock: Arc<Mutex<Option<jiff::Timestamp>>>,
     },
 }
 
@@ -93,6 +95,8 @@ impl DurableKv {
             None => KvBackend::Process {
                 map: Arc::new(Mutex::new(BTreeMap::new())),
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
+                #[cfg(test)]
+                clock: Arc::new(Mutex::new(None)),
             },
         };
         Ok(Self {
@@ -123,6 +127,44 @@ impl DurableKv {
         match &self.backend {
             KvBackend::Relational(store) => store.jobs(),
             KvBackend::Process { jobs, .. } => jobs.as_ref(),
+        }
+    }
+
+    /// Current UTC time from a shared relational database clock, or `None` when the store is
+    /// local and shares this process's clock.
+    pub(crate) fn trusted_clock(&self) -> Result<Option<jiff::Timestamp>, KvError> {
+        match &self.backend {
+            KvBackend::Relational(store) => {
+                let Some(ms) = store.trusted_clock_ms().map_err(KvError::Storage)? else {
+                    return Ok(None);
+                };
+                jiff::Timestamp::from_millisecond(ms)
+                    .map(Some)
+                    .map_err(|err| io_err(format!("invalid relational clock timestamp: {err}")))
+            }
+            KvBackend::Process {
+                #[cfg(test)]
+                clock,
+                ..
+            } => {
+                #[cfg(test)]
+                {
+                    Ok(*clock
+                        .lock()
+                        .map_err(|_| io_err("process clock mutex poisoned".into()))?)
+                }
+                #[cfg(not(test))]
+                Ok(None)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_trusted_clock_for_test(&self, now: Option<jiff::Timestamp>) {
+        if let KvBackend::Process { clock, .. } = &self.backend
+            && let Ok(mut guard) = clock.lock()
+        {
+            *guard = now;
         }
     }
 

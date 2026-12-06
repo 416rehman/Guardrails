@@ -8,14 +8,12 @@
 use jiff::Timestamp;
 
 use crate::connect_error::ApiError;
-use crate::store::AppState;
 use crate::store::kv::Expect;
+use crate::store::{AppState, SERVER_ACTOR};
 
 use super::lock_ops::audit_operation;
 use super::store::{GitopsStore, NS_OPERATIONS};
 use super::types::{GitopsOperation, GitopsOperationState};
-
-const SERVER_ACTOR: &str = "server";
 
 impl GitopsStore {
     pub(super) fn window_ended(&self, op: &GitopsOperation, now: i64) -> bool {
@@ -23,15 +21,20 @@ impl GitopsStore {
         u64::try_from(age).is_ok_and(|age| age >= self.limits.server.rest.edit_anyway_ttl_secs)
     }
 
-    /// Settles every operation left `Applying` past its window and returns how many. Budget: one
-    /// listing of the operations namespace per sweep.
+    /// Settles every operation left `Applying` past its window and returns how many settled.
+    /// Budget: one listing of the operations namespace per sweep.
     pub(crate) async fn settle_stuck_operations(
         &self,
         app_state: &AppState,
     ) -> Result<usize, ApiError> {
         let now = Timestamp::now().as_second();
         let _gate = self.op_kv.lock().await;
-        let stuck: Vec<GitopsOperation> = self
+        let stuck = self.stuck_operations(now)?;
+        Ok(self.settle_all_stuck(app_state, stuck).await)
+    }
+
+    pub(super) fn stuck_operations(&self, now: i64) -> Result<Vec<GitopsOperation>, ApiError> {
+        Ok(self
             .op_kv
             .list::<GitopsOperation>(NS_OPERATIONS, "")?
             .into_iter()
@@ -40,12 +43,27 @@ impl GitopsStore {
                 ..stored.value
             })
             .filter(|op| op.state == GitopsOperationState::Applying && self.window_ended(op, now))
-            .collect();
-        let count = stuck.len();
+            .collect())
+    }
+
+    pub(super) async fn settle_all_stuck(
+        &self,
+        app_state: &AppState,
+        stuck: Vec<GitopsOperation>,
+    ) -> usize {
+        let mut settled: usize = 0;
         for op in stuck {
-            self.settle_stale(app_state, op).await?;
+            let op_id = op.id.clone();
+            match self.settle_stale(app_state, op).await {
+                Ok(()) => settled = settled.saturating_add(1),
+                Err(err) => tracing::warn!(
+                    operation = %op_id,
+                    reason = err.reason(),
+                    "Failed settling stuck GitOps operation; continuing sweep"
+                ),
+            }
         }
-        Ok(count)
+        settled
     }
 
     /// The server, not the operator who happened to load the operation, settles it.

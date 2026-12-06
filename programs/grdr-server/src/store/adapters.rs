@@ -6,8 +6,8 @@ use grdr_bus_nats::NatsJetStreamBus;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo, FencingToken,
-    FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, SchemaStatus, SessionSummaryRepo,
-    SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
+    FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, RelationalStorePort, SchemaStatus,
+    SessionSummaryRepo, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
@@ -287,6 +287,13 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.delete_operator_kv_if_unchanged(namespace, key, expected),
             Self::Postgres(p) => p.delete_operator_kv_if_unchanged(namespace, key, expected),
+        }
+    }
+
+    pub(crate) fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.trusted_clock_ms(),
+            Self::Postgres(p) => p.trusted_clock_ms(),
         }
     }
 }

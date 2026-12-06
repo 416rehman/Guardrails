@@ -197,3 +197,30 @@ pub(crate) fn wire_applied_migrations(
     }
     Ok(out)
 }
+
+pub(crate) fn wire_trusted_clock_ms(store: &PostgresRelationalStore) -> Result<i64, CodedError> {
+    let stmts = [WireStatement {
+        sql: PostgresSqlRegistry::sql_for(PostgresStatementId::ClockNowMs),
+        params: Vec::new(),
+    }];
+    let res = store.execute_wire_statements(&[], &stmts)?;
+    let raw = res
+        .first()
+        .and_then(|rows| rows.first())
+        .and_then(|cols| cols.first())
+        .and_then(|val| val.as_deref())
+        .ok_or_else(|| {
+            CodedError::new(
+                crate::CODE_PG_IO,
+                "PostgreSQL did not return a clock timestamp.",
+                "Verify PostgreSQL connectivity and retry.",
+            )
+        })?;
+    raw.parse::<i64>().map_err(|err| {
+        CodedError::new(
+            crate::CODE_PG_CODEC,
+            format!("Invalid PostgreSQL clock timestamp `{raw}`: {err}"),
+            "Verify PostgreSQL server version and retry.",
+        )
+    })
+}
