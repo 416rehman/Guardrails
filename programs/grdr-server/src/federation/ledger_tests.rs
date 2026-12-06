@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use grdr_crypto::SigningKeypair;
 use grdr_identity::jwt_keys::TokenKeyRing;
 use grdr_identity::standards_adapters::{
@@ -13,12 +14,13 @@ use grdr_identity::standards_adapters::{
     build_security_event_token,
 };
 use grdr_ports::{LeaseAcquireOutcome, LeaseState, OrgId, SingleCtx, TokenUseKind};
+use grdr_rel_sqlite::SqliteRelationalStore;
 use jiff::Timestamp;
 use tokio::sync::Barrier;
 use uuid::Uuid;
 
 use crate::federation::FederationState;
-use crate::federation::ledger::TOKEN_USE_PRUNE_LEASE;
+use crate::federation::ledger::{TOKEN_USE_PRUNE_LEASE, TokenUseLedger};
 use crate::federation::mcp_access::ResourceTokenError;
 use crate::federation::types::FEDERATION_STATE_FILENAME;
 use crate::routes;
@@ -506,6 +508,52 @@ async fn cross_replica_one_time_tokens_revocations_restart_and_pruning() {
                 now_sec.saturating_add(20),
             )
             .expect("check long kept")
+    );
+}
+
+/// Two ledgers on separate connections to one database file, each with its own rate limiter,
+/// stand for two server processes sharing a database.
+#[tokio::test]
+async fn two_store_handles_on_one_database_share_token_uses_and_revocations() {
+    let dir = std::env::temp_dir().join(format!("grdr-fed-handles-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let _guard = TempDirGuard(dir.clone());
+    let file = dir.join("token-ledger.db");
+    let app = AppState::init(StorageBackend::Memory, false).expect("memory");
+    let ledger_on_own_connection = || {
+        let store = SqliteRelationalStore::open(&file).expect("open ledger database");
+        TokenUseLedger::with_ports(Arc::new(store), app.kv.jobs_port(), &app.limits)
+    };
+    let (a, b) = (ledger_on_own_connection(), ledger_on_own_connection());
+    let (org, iss) = ("org-default", "https://idp.example.test");
+    let now = Timestamp::now().as_second();
+    let exp = now.saturating_add(300);
+
+    a.consume_id_jag(org, iss, "jag-handles", exp, now)
+        .await
+        .expect("first use");
+    let replay = b
+        .consume_id_jag(org, iss, "jag-handles", exp, now)
+        .await
+        .expect_err("replay through the other handle");
+    assert_eq!(replay.into_response().status(), StatusCode::FORBIDDEN);
+
+    a.revoke_jtis(org, &[("jti-handles".to_owned(), exp)])
+        .await
+        .expect("revoke");
+    assert!(
+        b.is_jti_revoked(org, "jti-handles", now)
+            .await
+            .expect("read")
+    );
+
+    let (first, second) = tokio::join!(
+        a.consume_id_jag(org, iss, "jag-handles-race", exp, now),
+        b.consume_id_jag(org, iss, "jag-handles-race", exp, now),
+    );
+    assert!(
+        first.is_ok() != second.is_ok(),
+        "exactly one handle may consume"
     );
 }
 

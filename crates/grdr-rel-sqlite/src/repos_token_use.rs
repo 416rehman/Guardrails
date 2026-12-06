@@ -71,16 +71,14 @@ impl TokenUseRepo for SqliteRelationalStore {
         ctx: &SingleCtx,
         jti: &str,
         expires_at_secs: i64,
-        now_secs: i64,
     ) -> Result<(), CodedError> {
-        self.record_token_revocations(ctx, &[(jti, expires_at_secs)], now_secs)
+        self.record_token_revocations(ctx, &[(jti, expires_at_secs)])
     }
 
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
         revocations: &[(&str, i64)],
-        now_secs: i64,
     ) -> Result<(), CodedError> {
         for &(jti, _) in revocations {
             validate_token_use_jti(jti)?;
@@ -92,9 +90,6 @@ impl TokenUseRepo for SqliteRelationalStore {
                 .prepare(TOKEN_USE_SQLITE_REVOKE_SQL)
                 .map_err(sql_io_err)?;
             for &(jti, expires_at_secs) in revocations {
-                if expires_at_secs <= now_secs {
-                    continue;
-                }
                 stmt.execute(rusqlite::params![
                     ctx.organisation_id().as_str(),
                     TokenUseKind::RevokedJti.as_str(),

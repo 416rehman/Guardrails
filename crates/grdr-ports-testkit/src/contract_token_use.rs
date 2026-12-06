@@ -62,10 +62,10 @@ pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(),
     }
 
     store
-        .record_token_revocation(&ctx_a, "rev-jti-1", 1_300, 1_000)
+        .record_token_revocation(&ctx_a, "rev-jti-1", 1_300)
         .map_err(|e| e.to_string())?;
     store
-        .record_token_revocation(&ctx_a, "rev-jti-1", 1_150, 1_000)
+        .record_token_revocation(&ctx_a, "rev-jti-1", 1_150)
         .map_err(|e| e.to_string())?;
     if !store
         .is_token_use_active(&ctx_a, TokenUseKind::RevokedJti, "rev-jti-1", 1_250)
@@ -104,7 +104,6 @@ pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(),
         .record_token_revocations(
             &ctx_a,
             &[("batch-ok-never-committed", 1_500), (" bad-jti", 1_500)],
-            1_000,
         )
         .is_ok()
     {
@@ -122,11 +121,7 @@ pub fn assert_token_use_contract(store: &impl RelationalStorePort) -> Result<(),
         return Err("expected rejected batch revocation to leave no partial state".into());
     }
     store
-        .record_token_revocations(
-            &ctx_a,
-            &[("batch-rev-1", 1_400), ("batch-rev-2", 1_450)],
-            1_000,
-        )
+        .record_token_revocations(&ctx_a, &[("batch-rev-1", 1_400), ("batch-rev-2", 1_450)])
         .map_err(|e| e.to_string())?;
     if !store
         .is_token_use_active(&ctx_a, TokenUseKind::RevokedJti, "batch-rev-1", 1_350)

@@ -303,9 +303,7 @@ async fn commit_ssf_events(
     let mut rt = st.runtime.write().await;
     let mut tenant = rt.tenant_mut(tenant_id).clone();
     let out = apply_ssf_events(&mut tenant, issuer_url, max_ssf_events, set_tok, now)?;
-    st.ledger
-        .revoke_jtis(tenant_id, &out.revoked, now.as_second())
-        .await?;
+    st.ledger.revoke_jtis(tenant_id, &out.revoked).await?;
     rt.tenants.insert(tenant_id.to_owned(), tenant);
     st.persist_runtime(&rt)?;
     Ok(out)

@@ -201,7 +201,7 @@ pub async fn patch_scim_user(
     };
     let outcome = res?;
     st.ledger
-        .revoke_jtis(&ctx.tenant_id, &outcome.revoked, now.as_second())
+        .revoke_jtis(&ctx.tenant_id, &outcome.revoked)
         .await?;
     rt.tenants.insert(ctx.tenant_id.clone(), tenant);
     st.persist_runtime(&rt)?;
@@ -268,7 +268,7 @@ pub async fn delete_scim_user(
         now,
     )?;
     st.ledger
-        .revoke_jtis(&ctx.tenant_id, &outcome.revoked, now.as_second())
+        .revoke_jtis(&ctx.tenant_id, &outcome.revoked)
         .await?;
     rt.tenants.insert(ctx.tenant_id.clone(), tenant);
     st.persist_runtime(&rt)?;

@@ -170,9 +170,7 @@ pub async fn revoke_lease(
         }
         // The shared ledger is written before local state commits: if it fails, the leases
         // stay unrevoked here and a retry revokes them again on every replica.
-        st.ledger
-            .revoke_jtis(&ctx.tenant_id, &revoked, now_sec)
-            .await?;
+        st.ledger.revoke_jtis(&ctx.tenant_id, &revoked).await?;
         rt.tenants.insert(ctx.tenant_id.clone(), tenant);
         st.persist_runtime(&rt)?;
         revoked

@@ -21,8 +21,10 @@ use super::enrol::EnrolmentDecisionResponse;
 use super::runtime::{
     api_bad_request, api_conflict, api_denied, require_console_scope, tenant_trust_domain,
 };
+use super::trust_anchors::WorkloadTrustAnchor;
 use super::types::{
-    EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationState, ServerEnrolmentState,
+    EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationRuntime, FederationState,
+    ServerEnrolmentState,
 };
 
 #[derive(Debug, Deserialize)]
@@ -101,13 +103,7 @@ pub async fn enrol_workload_oidc(
         let mut rt = st.runtime.write().await;
         let now = Timestamp::now();
         let now_sec = now.as_second();
-        if !rt
-            .tenant(&ctx.tenant_id)
-            .and_then(|tenant| tenant.workload_trust_anchors.get(&req.claim.issuer))
-            .is_some_and(|current| current.same_registration(&anchor))
-        {
-            return Err(api_denied("workload issuer registration changed"));
-        }
+        ensure_registration_unchanged(&rt, &ctx.tenant_id, &req.claim.issuer, &anchor)?;
         let expected_aud = rt.issuer_url.clone();
         let expected_domain = tenant_trust_domain(&ctx.tenant_id);
         let max_skew = rt.limits.max_skew_secs;
@@ -183,6 +179,8 @@ pub async fn enrol_workload_oidc(
         enrolled_at: now,
     };
     let mut rt = st.runtime.write().await;
+    // The ledger wait released the lock: the anchor may have been removed or rotated since.
+    ensure_registration_unchanged(&rt, &ctx.tenant_id, &req.claim.issuer, &anchor)?;
     let max_devices = rt.limits.max_devices;
     {
         let tenant = rt.tenant_mut(&ctx.tenant_id);
@@ -210,6 +208,23 @@ pub async fn enrol_workload_oidc(
         cert: Some(cert),
         workload_spiffe_id: Some(spiffe.as_str().to_owned()),
     }))
+}
+
+fn ensure_registration_unchanged(
+    rt: &FederationRuntime,
+    tenant_id: &str,
+    issuer: &str,
+    verified_with: &WorkloadTrustAnchor,
+) -> Result<(), FedError> {
+    if rt
+        .tenant(tenant_id)
+        .and_then(|tenant| tenant.workload_trust_anchors.get(issuer))
+        .is_some_and(|current| current.same_registration(verified_with))
+    {
+        Ok(())
+    } else {
+        Err(api_denied("workload issuer registration changed"))
+    }
 }
 
 fn verify_oidc_workload_subject_binding(

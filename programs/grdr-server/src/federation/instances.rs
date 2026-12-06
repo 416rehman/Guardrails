@@ -246,9 +246,7 @@ pub async fn retire_instance(
             .ok_or_else(|| api_not_found("agent instance not found"))?;
         // Ledger first, as in revoke_lease: a failed write leaves the instance Active so the
         // retry can revoke its leases on every replica.
-        st.ledger
-            .revoke_jtis(&ctx.tenant_id, &revoked, now_sec)
-            .await?;
+        st.ledger.revoke_jtis(&ctx.tenant_id, &revoked).await?;
         rt.tenants.insert(ctx.tenant_id.clone(), tenant);
         st.persist_runtime(&rt)?;
         updated

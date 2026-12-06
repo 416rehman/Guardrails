@@ -35,11 +35,14 @@ use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
 use super::ledger_tests::{TempDirGuard, federation_replica, setup_tenant_fixtures};
-use super::tests::{send_json, test_security_config};
+use super::tests::{dpop_header, send_json, test_security_config};
 
 const CONSOLE: Option<&str> = Some("console-secret");
 const AGI: &str = "agi_rep_1";
 const MCP_RESOURCE: &str = "https://mcp.vendor.example/api";
+const DEVICE_CLIENT: &str = "cli_race_device";
+const WORKLOAD_ISSUER: &str = "https://token.actions.githubusercontent.com";
+const HARDWARE_VENDOR: &str = "tpm2";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HookedCall {
@@ -147,22 +150,19 @@ impl TokenUseRepo for HookedRepo {
         ctx: &SingleCtx,
         jti: &str,
         expires_at_secs: i64,
-        now_secs: i64,
     ) -> Result<(), CodedError> {
         self.refuse_revocations()?;
         self.inner
-            .record_token_revocation(ctx, jti, expires_at_secs, now_secs)
+            .record_token_revocation(ctx, jti, expires_at_secs)
     }
 
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
         revocations: &[(&str, i64)],
-        now_secs: i64,
     ) -> Result<(), CodedError> {
         self.refuse_revocations()?;
-        self.inner
-            .record_token_revocations(ctx, revocations, now_secs)
+        self.inner.record_token_revocations(ctx, revocations)
     }
 
     fn is_token_use_active(
@@ -425,6 +425,7 @@ impl Harness {
         call: HookedCall,
         path: &'static str,
         token: Option<&'static str>,
+        dpop: Option<String>,
         body: serde_json::Value,
         between: F,
     ) -> StatusCode
@@ -434,10 +435,14 @@ impl Harness {
     {
         let (reached, resume) = self.repo.arm(call);
         let app = self.app.clone();
-        let request =
-            tokio::spawn(
-                async move { send_json(&app, "POST", path, token, &[], Some(body)).await },
-            );
+        let request = tokio::spawn(async move {
+            let headers: Vec<(&str, &str)> = dpop
+                .as_deref()
+                .map(|proof| ("DPoP", proof))
+                .into_iter()
+                .collect();
+            send_json(&app, "POST", path, token, &headers, Some(body)).await
+        });
         tokio::task::spawn_blocking(move || reached.wait())
             .await
             .expect("reached");
@@ -461,6 +466,57 @@ impl Harness {
             .expect("ledger read")
     }
 
+    async fn authorize_device(&self, user_code: &str, approve: bool) -> StatusCode {
+        send_json(
+            &self.app,
+            "POST",
+            "/oauth2/device_authorize",
+            CONSOLE,
+            &[],
+            Some(serde_json::json!({
+                "user_code": user_code,
+                "os_username": "alice_local",
+                "idp_subject": "alice@default.test",
+                "approve": approve
+            })),
+        )
+        .await
+        .0
+    }
+
+    /// Returns an approved `(device_code, user_code)` pair.
+    async fn approved_device_code(&self) -> (String, String) {
+        let (status, body) = send_json(
+            &self.app,
+            "POST",
+            "/oauth2/device_authorization",
+            None,
+            &[],
+            Some(serde_json::json!({ "client_id": DEVICE_CLIENT, "scope": "mcp:invoke" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let device_code = body["device_code"]
+            .as_str()
+            .expect("device_code")
+            .to_owned();
+        let user_code = body["user_code"].as_str().expect("user_code").to_owned();
+        assert_eq!(
+            self.authorize_device(&user_code, true).await,
+            StatusCode::OK
+        );
+        (device_code, user_code)
+    }
+
+    async fn enrolled(&self, device_id: &str) -> bool {
+        self.fed
+            .runtime
+            .read()
+            .await
+            .tenant("org-default")
+            .is_some_and(|tenant| tenant.enrolled_devices.contains_key(device_id))
+    }
+
     async fn instance_lifecycle(&self) -> AgentLifecycle {
         self.fed
             .runtime
@@ -471,6 +527,93 @@ impl Harness {
             .map(|inst| inst.lifecycle)
             .expect("instance")
     }
+}
+
+fn device_token_body(device_code: &str) -> serde_json::Value {
+    serde_json::json!({
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "client_id": DEVICE_CLIENT,
+        "device_code": device_code,
+        "instance_agi_id": AGI
+    })
+}
+
+fn token_dpop(kp: &SigningKeypair, jti: &str) -> String {
+    let url = format!("{}/oauth2/token", FederationState::TEST_PUBLIC_URL);
+    dpop_header(kp, "POST", &url, None, jti)
+}
+
+fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, device_id: &str) -> serde_json::Value {
+    let now_sec = Timestamp::now().as_second();
+    let id_jwt = ring
+        .sign_jwt(
+            "JWT",
+            &serde_json::json!({
+                "iss": WORKLOAD_ISSUER,
+                "sub": "repo:org/app:ref:refs/heads/main",
+                "aud": FederationState::TEST_PUBLIC_URL,
+                "jti": jti,
+                "iat": now_sec,
+                "exp": now_sec.saturating_add(300)
+            }),
+        )
+        .expect("id jwt");
+    let device_key = SigningKeypair::generate().expect("device key");
+    serde_json::json!({
+        "id_token_jwt": id_jwt,
+        "claim": {
+            "source": "git_hub_actions_oidc",
+            "issuer": WORKLOAD_ISSUER,
+            "subject": "repo:org/app:ref:refs/heads/main",
+            "trust_domain": "org-default",
+            "cluster_or_repo": "org/app",
+            "workload_ref": "main",
+            "digest": null,
+            "expires_at": Timestamp::from_second(now_sec.saturating_add(300))
+                .expect("ts")
+                .to_string()
+        },
+        "device_id": device_id,
+        "hostname": "gha-runner",
+        "boot_id": "boot_gha",
+        "public_key_b64": device_key.public_key_b64()
+    })
+}
+
+fn hardware_enrol_body(ca: &SigningKeypair, nonce: &str, device_id: &str) -> serde_json::Value {
+    let now_sec = Timestamp::now().as_second();
+    let device_key = SigningKeypair::generate().expect("device key");
+    let payload = serde_json::json!({
+        "device_id": device_id,
+        "boot_id": "boot_hw",
+        "hardware_vendor": HARDWARE_VENDOR,
+        "device_pubkey_b64": device_key.public_key_b64(),
+        "nonce": nonce,
+        "iat": now_sec,
+        "exp": now_sec.saturating_add(300)
+    })
+    .to_string();
+    serde_json::json!({
+        "device_id": device_id,
+        "hostname": "hw-box",
+        "boot_id": "boot_hw",
+        "hardware_vendor": HARDWARE_VENDOR,
+        "attestation_signature_b64": ca.sign_bytes("grdr.enrol.hardware.v1", payload.as_bytes()),
+        "attestation_payload": payload
+    })
+}
+
+async fn register_anchor(h: &Harness, anchor: serde_json::Value) {
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+        CONSOLE,
+        &[],
+        Some(anchor),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 fn exchange_body(subject: &str) -> serde_json::Value {
@@ -507,6 +650,7 @@ async fn token_exchange_refuses_a_subject_revoked_after_its_ledger_check() {
             HookedCall::Active(TokenUseKind::RevokedJti),
             "/oauth2/token",
             None,
+            None,
             exchange_body(&subject),
             || async { assert_eq!(h.revoke_instance().await, StatusCode::OK) },
         )
@@ -521,6 +665,7 @@ async fn id_jag_grant_refuses_an_instance_retired_after_its_assertion_is_consume
         .race(
             HookedCall::Consume(TokenUseKind::IdJag),
             "/oauth2/token",
+            None,
             None,
             h.jag_body("jag-retire-race", MCP_RESOURCE),
             || async { assert_eq!(h.retire_instance().await, StatusCode::OK) },
@@ -539,6 +684,7 @@ async fn transaction_token_refuses_a_subject_revoked_after_its_ledger_check() {
             HookedCall::Active(TokenUseKind::RevokedJti),
             "/oauth2/transaction-token",
             CONSOLE,
+            None,
             serde_json::json!({
                 "subject_token": subject,
                 "audience": MCP_RESOURCE,
@@ -550,6 +696,183 @@ async fn transaction_token_refuses_a_subject_revoked_after_its_ledger_check() {
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn device_code_grant_refuses_an_instance_retired_after_its_proof_is_consumed() {
+    let h = Harness::start().await;
+    let dpop_kp = SigningKeypair::generate().expect("dpop");
+    let (control, _) = h.approved_device_code().await;
+    let proof = token_dpop(&dpop_kp, "dpop-device-control");
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[("DPoP", &proof)],
+        Some(device_token_body(&control)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "control grant: {body}");
+
+    let (device_code, _) = h.approved_device_code().await;
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::DpopProof),
+            "/oauth2/token",
+            None,
+            Some(token_dpop(&dpop_kp, "dpop-device-retire")),
+            device_token_body(&device_code),
+            || async { assert_eq!(h.retire_instance().await, StatusCode::OK) },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn device_code_grant_refuses_a_code_denied_after_its_proof_is_consumed() {
+    let h = Harness::start().await;
+    let dpop_kp = SigningKeypair::generate().expect("dpop");
+    let (device_code, user_code) = h.approved_device_code().await;
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::DpopProof),
+            "/oauth2/token",
+            None,
+            Some(token_dpop(&dpop_kp, "dpop-device-deny")),
+            device_token_body(&device_code),
+            || async {
+                assert_eq!(
+                    h.authorize_device(&user_code, false).await,
+                    StatusCode::FORBIDDEN
+                );
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn workload_enrolment_refuses_an_anchor_removed_after_its_token_is_consumed() {
+    let h = Harness::start().await;
+    let oidc_ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("oidc")));
+    register_anchor(
+        &h,
+        serde_json::json!({
+            "kind": "workload_oidc",
+            "jwk": oidc_ring.active_jwk(),
+            "issuer_url": WORKLOAD_ISSUER
+        }),
+    )
+    .await;
+    let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc";
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        path,
+        CONSOLE,
+        &[],
+        Some(workload_enrol_body(
+            &oidc_ring,
+            "oidc-control",
+            "dev_wl_control",
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "control enrolment: {body}");
+
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::WorkloadOidcEnrol),
+            path,
+            CONSOLE,
+            None,
+            workload_enrol_body(&oidc_ring, "oidc-race", "dev_wl_race"),
+            || async {
+                let (status, _) = send_json(
+                    &h.app,
+                    "POST",
+                    "/grdr.api.identity.v1alpha1.IdentityService/RemoveTrustAnchor",
+                    CONSOLE,
+                    &[],
+                    Some(serde_json::json!({ "issuer_url": WORKLOAD_ISSUER })),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK);
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!h.enrolled("dev_wl_race").await);
+}
+
+#[tokio::test]
+async fn hardware_enrolment_refuses_a_ca_key_unpinned_after_its_nonce_is_consumed() {
+    let h = Harness::start().await;
+    let ca = SigningKeypair::generate().expect("hardware ca");
+    let ca_ring = TokenKeyRing::from_active(Arc::new(ca.clone()));
+    register_anchor(
+        &h,
+        serde_json::json!({
+            "kind": "hardware_ca",
+            "hardware_vendor": HARDWARE_VENDOR,
+            "jwk": ca_ring.active_jwk()
+        }),
+    )
+    .await;
+    let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        path,
+        CONSOLE,
+        &[],
+        Some(hardware_enrol_body(&ca, "nonce-control", "dev_hw_control")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "control enrolment: {body}");
+
+    // No API unpins a hardware CA key, so the test edits the runtime directly.
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::HardwareNonce),
+            path,
+            CONSOLE,
+            None,
+            hardware_enrol_body(&ca, "nonce-race", "dev_hw_race"),
+            || async {
+                h.fed
+                    .runtime
+                    .write()
+                    .await
+                    .tenant_mut("org-default")
+                    .trusted_hardware_ca_keys
+                    .remove(HARDWARE_VENDOR);
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!h.enrolled("dev_hw_race").await);
+}
+
+#[tokio::test]
+async fn a_ledger_failure_answers_without_the_store_error_text() {
+    let h = Harness::start().await;
+    h.access_token("jag-ledger-error", MCP_RESOURCE).await;
+    h.repo.fail_revocations.store(true, Ordering::SeqCst);
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({ "scope": "instance", "target_id": AGI })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let text = body.to_string();
+    assert!(!text.contains("injected ledger outage"), "{text}");
+    assert!(text.contains("token use ledger is unavailable"), "{text}");
 }
 
 #[tokio::test]

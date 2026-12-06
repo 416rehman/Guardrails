@@ -60,25 +60,20 @@ impl TokenUseRepo for MemoryRelationalStore {
         ctx: &SingleCtx,
         jti: &str,
         expires_at_secs: i64,
-        now_secs: i64,
     ) -> Result<(), CodedError> {
-        self.record_token_revocations(ctx, &[(jti, expires_at_secs)], now_secs)
+        self.record_token_revocations(ctx, &[(jti, expires_at_secs)])
     }
 
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
         revocations: &[(&str, i64)],
-        now_secs: i64,
     ) -> Result<(), CodedError> {
         for &(jti, _) in revocations {
             validate_token_use_jti(jti)?;
         }
         let mut g = lock_rel(&self.inner)?;
         for &(jti, expires_at_secs) in revocations {
-            if expires_at_secs <= now_secs {
-                continue;
-            }
             let key = (
                 ctx.organisation_id().as_str().to_string(),
                 TokenUseKind::RevokedJti.as_str(),

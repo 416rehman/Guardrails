@@ -109,34 +109,27 @@ impl TokenUseRepo for PostgresRelationalStore {
         ctx: &SingleCtx,
         jti: &str,
         expires_at_secs: i64,
-        now_secs: i64,
     ) -> Result<(), CodedError> {
-        self.record_token_revocations(ctx, &[(jti, expires_at_secs)], now_secs)
+        self.record_token_revocations(ctx, &[(jti, expires_at_secs)])
     }
 
     fn record_token_revocations(
         &self,
         ctx: &SingleCtx,
         revocations: &[(&str, i64)],
-        now_secs: i64,
     ) -> Result<(), CodedError> {
         for &(jti, _) in revocations {
             validate_token_use_jti(jti)?;
         }
-        let active: Vec<(&str, i64)> = revocations
-            .iter()
-            .copied()
-            .filter(|&(_, exp)| exp > now_secs)
-            .collect();
-        if active.is_empty() {
+        if revocations.is_empty() {
             return Ok(());
         }
         let rls = self.token_use_write_guards(ctx)?;
         if matches!(self.backend, StoreBackend::WireTcp) {
             let org = ctx.organisation_id().as_str();
-            let stmts: Vec<WireStatement> = active
-                .into_iter()
-                .map(|(jti, expires_at_secs)| WireStatement {
+            let stmts: Vec<WireStatement> = revocations
+                .iter()
+                .map(|&(jti, expires_at_secs)| WireStatement {
                     sql: PostgresSqlRegistry::sql_for(PostgresStatementId::RecordTokenRevocation),
                     params: vec![
                         Some(org.to_string()),
@@ -156,7 +149,7 @@ impl TokenUseRepo for PostgresRelationalStore {
             let mut stmt = tx
                 .prepare(TOKEN_USE_SQLITE_REVOKE_SQL)
                 .map_err(pg_sql_err)?;
-            for (jti, expires_at_secs) in active {
+            for &(jti, expires_at_secs) in revocations {
                 stmt.execute(rusqlite::params![
                     ctx.organisation_id().as_str(),
                     TokenUseKind::RevokedJti.as_str(),

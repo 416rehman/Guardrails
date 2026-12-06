@@ -29,6 +29,7 @@ use super::types::{FedError, FederationState};
 pub(crate) const TOKEN_USE_PRUNE_LEASE: &str = "federation.token_use_prune";
 const CONSUME_WINDOW_SECS: i64 = 60;
 const CONSUME_BUCKET_PRINCIPAL: &str = "token_use";
+const LEDGER_UNAVAILABLE: &str = "The token use ledger is unavailable.";
 
 #[derive(Clone)]
 pub struct TokenUseLedger {
@@ -112,21 +113,6 @@ impl TokenUseLedger {
             now_secs,
             || api_denied("ID-JAG single-use jti replay rejected"),
         )
-        .await
-    }
-
-    pub(crate) async fn is_dpop_used(
-        &self,
-        org_id: &str,
-        verified: &VerifiedDpop,
-        now_secs: i64,
-    ) -> Result<bool, FedError> {
-        let key = composite_digest("dpop", &[org_id, &verified.jkt, &verified.jti])?;
-        let ctx = org_ctx(org_id)?;
-        let repo = Arc::clone(&self.repo);
-        spawn_blocking_repo(move || {
-            repo.is_token_use_active(&ctx, TokenUseKind::DpopProof, &key, now_secs)
-        })
         .await
     }
 
@@ -233,7 +219,6 @@ impl TokenUseLedger {
         &self,
         org_id: &str,
         revoked: &[(String, i64)],
-        now_secs: i64,
     ) -> Result<(), FedError> {
         if revoked.is_empty() {
             return Ok(());
@@ -246,7 +231,7 @@ impl TokenUseLedger {
                 .iter()
                 .map(|(jti, expires_at)| (jti.trim(), *expires_at))
                 .collect();
-            repo.record_token_revocations(&ctx, &trimmed, now_secs)
+            repo.record_token_revocations(&ctx, &trimmed)
         })
         .await
     }
@@ -407,8 +392,17 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, CodedError> + Send + 'static,
 {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| api_internal(&format!("token use ledger worker failed: {e}")))?
-        .map_err(|e| api_internal(&e.to_string()))
+    let outcome = tokio::task::spawn_blocking(work).await.map_err(|err| {
+        tracing::error!(error = %err, "Federation token use ledger worker failed");
+        api_internal(LEDGER_UNAVAILABLE)
+    })?;
+    // Adapter errors carry SQL, table and server detail: log them, never return them.
+    outcome.map_err(|err| {
+        tracing::error!(
+            code = %err.code,
+            message = %err.message,
+            "Federation token use ledger call failed"
+        );
+        api_internal(LEDGER_UNAVAILABLE)
+    })
 }

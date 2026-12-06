@@ -353,13 +353,12 @@ pub async fn handle_id_jag_grant(
         )
     };
 
-    if let Some((ref verified, _)) = verified_dpop
-        && st
-            .ledger
-            .is_dpop_used(&resolved_tenant, verified, now_sec)
-            .await?
-    {
-        return Err(api_unauthorized("DPoP proof jti replayed"));
+    // The proof goes first: a client makes a new one cheaply, while a replay or 429 after the
+    // assertion was consumed would burn an assertion the client cannot replace.
+    if let Some((ref verified, dpop_iat)) = verified_dpop {
+        st.ledger
+            .consume_dpop(&resolved_tenant, verified, dpop_iat, now_sec)
+            .await?;
     }
     st.ledger
         .consume_id_jag(
@@ -370,11 +369,6 @@ pub async fn handle_id_jag_grant(
             now_sec,
         )
         .await?;
-    if let Some((ref verified, dpop_iat)) = verified_dpop {
-        st.ledger
-            .consume_dpop(&resolved_tenant, verified, dpop_iat, now_sec)
-            .await?;
-    }
 
     let mut rt = st.runtime.write().await;
     ensure_still_issuable(

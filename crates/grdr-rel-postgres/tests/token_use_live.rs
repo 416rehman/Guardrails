@@ -79,7 +79,7 @@ fn a_second_replica_sees_consumes_and_revocations() {
             .unwrap(),
         TokenConsumeOutcome::AlreadyUsed
     );
-    a.record_token_revocations(&ctx, &[("jti-1", now + 300)], now)
+    a.record_token_revocations(&ctx, &[("jti-1", now + 300)])
         .unwrap();
     assert!(
         b.is_token_use_active(&ctx, TokenUseKind::RevokedJti, "jti-1", now)
@@ -95,7 +95,7 @@ fn a_replica_with_a_fast_clock_cannot_reopen_a_live_record() {
     let now = now_secs();
     a.consume_token_use(&ctx, TokenUseKind::IdJag, "skew-1", now + 300, now)
         .unwrap();
-    a.record_token_revocations(&ctx, &[("skew-rev", now + 300)], now)
+    a.record_token_revocations(&ctx, &[("skew-rev", now + 300)])
         .unwrap();
     let fast = now + 86_400;
     assert_eq!(
@@ -121,7 +121,7 @@ fn row_level_security_keeps_organisations_apart() {
     let (ctx_a, ctx_b) = (org("tok-rls-a").unwrap(), org("tok-rls-b").unwrap());
     let now = now_secs();
     store
-        .record_token_revocations(&ctx_a, &[("rls-jti", now + 300)], now)
+        .record_token_revocations(&ctx_a, &[("rls-jti", now + 300)])
         .unwrap();
     assert!(
         !store

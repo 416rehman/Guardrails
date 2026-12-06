@@ -432,7 +432,6 @@ mod tests {
             &store,
             &ctx,
             &[("wire-rev-1", 2_000), ("wire-rev-2", 2_100)],
-            1_000,
         )
         .unwrap();
         assert!(

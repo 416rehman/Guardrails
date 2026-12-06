@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
-use grdr_identity::spiffe::{AgentLifecycle, SpiffeId};
+use grdr_identity::spiffe::SpiffeId;
 use grdr_identity::standards_adapters::{ID_JAG_GRANT_TYPE, MAX_STATUS_LIST_BYTES};
 use grdr_identity::token_exchange::{
     DpopCnfClaim, GrdrAccessClaims, VerifiedDpop, verify_dpop_proof_stateless,
@@ -15,9 +15,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::id_jag::{handle_id_jag_grant, handle_token_exchange};
+use super::issuance::{IssuanceCheck, ensure_still_issuable};
 use super::runtime::{api_bad_request, api_denied, api_not_found, api_unauthorized};
 use super::types::{
-    ActiveServerLease, DeviceFlowStatus, FedError, FederationState, TenantFederationState,
+    ActiveServerLease, DeviceCodeRecord, DeviceFlowStatus, FedError, FederationRuntime,
+    FederationState, TenantFederationState,
 };
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -100,19 +102,7 @@ async fn handle_device_code_token(
             None,
             now,
         )?;
-        let rec = rt
-            .device_codes
-            .get(code)
-            .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
-        if rec.client_id != client_id {
-            return Err(api_unauthorized("device_code client_id mismatch"));
-        }
-        if rec.expires_at <= now_sec {
-            return Err(api_denied("expired_token"));
-        }
-        if rec.status != DeviceFlowStatus::Authorized {
-            return Err(api_bad_request("authorization_pending"));
-        }
+        let rec = authorized_device_code(&rt, code, client_id, now_sec)?;
         let tenant_id = rec
             .tenant_id
             .clone()
@@ -125,12 +115,7 @@ async fn handle_device_code_token(
             .instance_agi_id
             .clone()
             .unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
-        if let Some(tenant) = rt.tenant(&tenant_id)
-            && let Some(inst) = tenant.instances.get(&agi_id)
-            && inst.lifecycle != AgentLifecycle::Active
-        {
-            return Err(api_denied("target agent instance is not active"));
-        }
+        ensure_registered_instance_issuable(&rt, &tenant_id, &agi_id, now_sec)?;
         let org_seg = tenant_id.strip_prefix("org-").unwrap_or(&tenant_id);
         let spiffe = SpiffeId::agent_instance(org_seg, &agi_id)
             .map_err(|e| api_bad_request(&e.to_string()))?;
@@ -157,11 +142,17 @@ async fn handle_device_code_token(
     }
 
     let mut rt = st.runtime.write().await;
-    let rec = rt
-        .device_codes
-        .remove(code)
-        .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
-    rt.user_code_index.remove(&rec.user_code);
+    // The ledger wait released the lock: a denial or retirement may have landed since.
+    let rec = authorized_device_code(&rt, code, client_id, now_sec)?;
+    if rec.tenant_id.as_deref() != Some(tenant_id.as_str())
+        || rec.pseudonym_sub.as_deref() != Some(sub.as_str())
+    {
+        return Err(api_denied("device_code authorization changed"));
+    }
+    ensure_registered_instance_issuable(&rt, &tenant_id, &agi_id, now_sec)?;
+    if let Some(rec) = rt.device_codes.remove(code) {
+        rt.user_code_index.remove(&rec.user_code);
+    }
 
     let jti = format!("jti_{}", Uuid::now_v7().simple());
     let exp = now_sec.saturating_add(ttl);
@@ -221,6 +212,54 @@ async fn handle_device_code_token(
         sub,
         cnf_jkt: dpop_jkt,
     }))
+}
+
+fn authorized_device_code<'a>(
+    rt: &'a FederationRuntime,
+    code: &str,
+    client_id: &str,
+    now_sec: i64,
+) -> Result<&'a DeviceCodeRecord, FedError> {
+    let rec = rt
+        .device_codes
+        .get(code)
+        .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
+    if rec.client_id != client_id {
+        return Err(api_unauthorized("device_code client_id mismatch"));
+    }
+    if rec.expires_at <= now_sec {
+        return Err(api_denied("expired_token"));
+    }
+    if rec.status != DeviceFlowStatus::Authorized {
+        return Err(api_bad_request("authorization_pending"));
+    }
+    Ok(rec)
+}
+
+/// A device code may name an instance that is not registered yet; one that is must be issuable.
+fn ensure_registered_instance_issuable(
+    rt: &FederationRuntime,
+    tenant_id: &str,
+    agi_id: &str,
+    now_sec: i64,
+) -> Result<(), FedError> {
+    let registered = rt
+        .tenant(tenant_id)
+        .is_some_and(|tenant| tenant.instances.contains_key(agi_id));
+    if !registered {
+        return Ok(());
+    }
+    ensure_still_issuable(
+        rt,
+        &IssuanceCheck {
+            tenant_id,
+            agi_id,
+            spiffe_id: None,
+            required_leases: &[],
+            unrevoked_jtis: &[],
+            now_sec,
+        },
+    )
 }
 
 pub(crate) fn verify_optional_dpop_stateless(
