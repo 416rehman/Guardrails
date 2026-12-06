@@ -69,13 +69,15 @@ where
     })
 }
 
+/// Binds the Console, the listener users and agents reach, last, so a start refused at any
+/// bind never opened it.
 pub async fn bind(planned: &PlannedListeners) -> Result<BoundListeners, BindFailure> {
-    let console = bind_one("server.api.listen", &planned.console).await?;
     let operator = bind_one("server.operator.listen", &planned.operator).await?;
     let management = match &planned.management {
         Some(addr) => Some(bind_one("server.management.listen", addr).await?),
         None => None,
     };
+    let console = bind_one("server.api.listen", &planned.console).await?;
     Ok(BoundListeners {
         console,
         operator,

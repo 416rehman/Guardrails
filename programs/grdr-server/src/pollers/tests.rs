@@ -321,12 +321,14 @@ fn declared_sources_are_validated_against_the_limits() {
 #[test]
 fn declared_sources_start_only_through_the_worker_built_at_start() {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
-    assert_eq!(
-        state.start_pollers(None, Vec::new()).expect("no sources"),
-        0
+    assert!(
+        state
+            .build_pollers(None, Vec::new())
+            .expect("no sources")
+            .is_none()
     );
     let spec = source(PollerKind::McpRegistry, "http://127.0.0.1:9".to_owned());
-    assert!(state.start_pollers(None, vec![spec]).is_err());
+    assert!(state.build_pollers(None, vec![spec]).is_err());
 }
 
 const RISKY_PAGE: &str = r#"{"data":[

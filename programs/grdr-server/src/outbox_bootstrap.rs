@@ -67,6 +67,15 @@ pub struct OutboxInputs {
     pub(super) declared: DeclaredOutbox,
 }
 
+/// The delivery store, opened before any port opens so a store that cannot open, or a shared
+/// key that cannot open the cluster's signing seed, refuses the start without listening.
+pub struct OpenedOutbox {
+    pub(super) journal: Arc<dyn JobPort + Send + Sync>,
+    pub(super) store: OutboxStore,
+    pub(super) openbao: Option<Arc<OpenBaoSecretStore>>,
+    pub(super) declared: DeclaredOutbox,
+}
+
 impl OutboxInputs {
     /// Reads the shared outbox key (shared servers only) and the OpenBao settings, and checks
     /// `declared`.
@@ -81,6 +90,28 @@ impl OutboxInputs {
             shared_key,
             openbao: open_openbao()?,
             declared,
+        })
+    }
+
+    /// Opens the delivery store. A shared store saves the cluster signing seed when none is
+    /// saved yet (the first replica's wins) and refuses a key that cannot open it.
+    pub fn open(self, state: &AppState) -> Result<OpenedOutbox, CodedError> {
+        let postgres = state
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.postgres());
+        let (journal, store) = match shared_parts(postgres, self.shared_key)? {
+            Some((pg, key)) => {
+                let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
+                (journal, OutboxStore::shared(pg.clone(), key)?)
+            }
+            None => open_journal_and_store(&state.backend)?,
+        };
+        Ok(OpenedOutbox {
+            journal,
+            store,
+            openbao: self.openbao,
+            declared: self.declared,
         })
     }
 }

@@ -274,6 +274,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let _release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
     state.outbox_key_file = boot.outbox_key_file.clone();
     if args.apply_outbox_config {
@@ -414,7 +415,7 @@ async fn main() -> ExitCode {
     if let Err(code) = startup::set_console_url(&state, feed_console_url) {
         return code;
     }
-    let integrations = match startup::read_integrations(&state) {
+    let integrations = match startup::prepare_integrations(&state) {
         Ok(integrations) => integrations,
         Err(code) => return code,
     };
@@ -462,7 +463,7 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let bootstrap_token = match startup::start_runtime_services(
+    let services = match startup::prepare_runtime_services(
         &state,
         browser.operator.as_deref(),
         security.enroll_token.as_deref(),
@@ -470,9 +471,10 @@ async fn main() -> ExitCode {
     )
     .await
     {
-        Ok(token) => token,
+        Ok(services) => services,
         Err(code) => return code,
     };
+    let bootstrap_token = services.start(&state);
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
@@ -539,9 +541,6 @@ async fn main() -> ExitCode {
     };
     let drain = std::time::Duration::from_millis(state.limits.server.rest.shutdown_drain_ms);
     let served = shutdown.serve(servers, drain).await;
-    // Free the event-store lease however the listeners ended, so the next process writes
-    // at once instead of waiting for the lease to lapse.
-    state.release_store_writer();
     if let Err(err) = served {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;

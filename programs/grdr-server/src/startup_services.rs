@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use grdr_model::CodedError;
+use tracing::{error, info};
+use zeroize::Zeroizing;
+
+use crate::CODE_STARTUP_AUTH;
+use crate::bff::Bff;
+use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::pollers::{Poller, PollerSourceSpec};
+use crate::store::AppState;
+use crate::store::outbox::OutboxWorker;
+use crate::store::outbox::bootstrap::OpenedOutbox;
+use crate::vpa::{VpaInstanceSpec, declared_instances};
+
+/// The operator's integration files, read and checked, and the delivery store opened, before
+/// any port opens, so a malformed file, a store that cannot open or a shared outbox key that
+/// differs from the cluster's refuses the start without listening.
+pub(crate) struct Integrations {
+    outbox: Option<OpenedOutbox>,
+    vpa_hooks: Vec<VpaInstanceSpec>,
+    chat_callbacks: Vec<ChatCallbackSpec>,
+    poller_sources: Vec<PollerSourceSpec>,
+}
+
+/// The workers a start built after bind and has not started, and the Operator bootstrap
+/// credential it issued, so a start refused while building them has sent and polled nothing.
+pub(crate) struct RuntimeServices {
+    outbox: Option<Arc<OutboxWorker>>,
+    pollers: Option<Poller>,
+    bootstrap_token: Option<Zeroizing<String>>,
+}
+
+/// Logs why `step` failed and fails the start.
+fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
+    move |err| {
+        error!(code = %err.code, message = %err.message, "{step}");
+        ExitCode::FAILURE
+    }
+}
+
+pub(crate) fn prepare_integrations(state: &AppState) -> Result<Integrations, ExitCode> {
+    let poller_sources = state
+        .declared_poller_sources()
+        .map_err(failed("Invalid poller sources file"))?;
+    let outbox = state
+        .outbox_inputs(!poller_sources.is_empty())
+        .map_err(failed("Invalid outbox delivery settings"))?
+        .map(|inputs| inputs.open(state))
+        .transpose()
+        .map_err(failed("Failed opening the outbox delivery store"))?;
+    Ok(Integrations {
+        outbox,
+        vpa_hooks: declared_instances().map_err(failed("Invalid vendor hook instances file"))?,
+        chat_callbacks: declared_callbacks()
+            .map_err(failed("Invalid chat callback instances file"))?,
+        poller_sources,
+    })
+}
+
+/// Runs, after bind, every step that writes: the startup enrolment key, the declared outbox
+/// destinations and audited egress settings, and last the Operator bootstrap credential.
+/// Builds the workers but starts none.
+pub(crate) async fn prepare_runtime_services(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+    integrations: Integrations,
+) -> Result<RuntimeServices, ExitCode> {
+    if let Some(token) = enroll_token
+        && let Err(err) = state.register_bootstrap_deployment_key(token)
+    {
+        error!(code = %err.code, "Failed to register the server enrollment key");
+        return Err(ExitCode::FAILURE);
+    }
+    state
+        .start_event_feed()
+        .await
+        .map_err(failed("Failed starting the event feed"))?;
+    let outbox = state
+        .install_outbox_delivery(integrations.outbox)
+        .await
+        .map_err(failed("Failed starting outbox delivery worker"))?;
+    let count = state
+        .start_vpa_hooks(integrations.vpa_hooks)
+        .map_err(failed("Failed loading the vendor hook instances"))?;
+    info!(count, "Vendor hook instances loaded");
+    let count = state
+        .start_chat_callbacks(integrations.chat_callbacks)
+        .map_err(failed("Failed loading the chat callback instances"))?;
+    info!(count, "Chat callback instances loaded");
+    let count = integrations.poller_sources.len();
+    let pollers = state
+        .build_pollers(outbox.clone(), integrations.poller_sources)
+        .map_err(failed("Failed starting the pollers"))?;
+    info!(count, "Poller sources loaded");
+    // Last fallible step: a token stored by a start that then fails is never shown, and later
+    // starts do not issue another.
+    let bootstrap_token = operator
+        .map(Bff::bootstrap_token)
+        .transpose()
+        .map(Option::flatten)
+        .map_err(|_| {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed initializing the Operator bootstrap credential"
+            );
+            ExitCode::FAILURE
+        })?;
+    Ok(RuntimeServices {
+        outbox,
+        pollers,
+        bootstrap_token,
+    })
+}
+
+impl RuntimeServices {
+    /// Starts outbox delivery, the server certificate pin gate and the pollers, and hands back
+    /// the bootstrap credential to show, if one was issued.
+    pub(crate) fn start(self, state: &AppState) -> Option<Zeroizing<String>> {
+        state.start_outbox_delivery(self.outbox.as_ref());
+        tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
+            state.clone(),
+        ));
+        if let Some(pollers) = self.pollers {
+            pollers.spawn();
+        }
+        self.bootstrap_token
+    }
+}

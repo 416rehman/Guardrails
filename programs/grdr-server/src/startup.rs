@@ -19,14 +19,10 @@ use zeroize::Zeroizing;
 use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::bff::Bff;
 use crate::bff::config::{Listeners, console_public_url};
-use crate::chat::{ChatCallbackSpec, declared_callbacks};
 use crate::listeners::ListenAddress;
-use crate::pollers::PollerSourceSpec;
 use crate::store::AppState;
-use crate::store::outbox::bootstrap::OutboxInputs;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
-use crate::vpa::{VpaInstanceSpec, declared_instances};
 use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
 
 /// Which realms offer a browser sign-in.
@@ -404,90 +400,9 @@ pub(crate) fn set_console_url(
     Ok(())
 }
 
-/// The operator's integration files, read and checked before any port opens, so a malformed
-/// file refuses the start without listening.
-pub(crate) struct Integrations {
-    outbox: Option<OutboxInputs>,
-    vpa_hooks: Vec<VpaInstanceSpec>,
-    chat_callbacks: Vec<ChatCallbackSpec>,
-    poller_sources: Vec<PollerSourceSpec>,
-}
-
-/// Logs why `step` failed and fails the start.
-fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
-    move |err| {
-        error!(code = %err.code, message = %err.message, "{step}");
-        ExitCode::FAILURE
-    }
-}
-
-pub(crate) fn read_integrations(state: &AppState) -> Result<Integrations, ExitCode> {
-    let poller_sources = state
-        .declared_poller_sources()
-        .map_err(failed("Invalid poller sources file"))?;
-    Ok(Integrations {
-        outbox: state
-            .outbox_inputs(!poller_sources.is_empty())
-            .map_err(failed("Invalid outbox delivery settings"))?,
-        vpa_hooks: declared_instances().map_err(failed("Invalid vendor hook instances file"))?,
-        chat_callbacks: declared_callbacks()
-            .map_err(failed("Invalid chat callback instances file"))?,
-        poller_sources,
-    })
-}
-
-/// Registers the startup enrolment key, starts background feed, outbox, webhook, and poller
-/// workers, and issues the Operator bootstrap credential once listeners are bound, so a start
-/// refused at bind writes nothing. Returns the new bootstrap credential, if one was issued.
-pub(crate) async fn start_runtime_services(
-    state: &AppState,
-    operator: Option<&Bff>,
-    enroll_token: Option<&str>,
-    integrations: Integrations,
-) -> Result<Option<Zeroizing<String>>, ExitCode> {
-    if let Some(token) = enroll_token
-        && let Err(err) = state.register_bootstrap_deployment_key(token)
-    {
-        error!(code = %err.code, "Failed to register the server enrollment key");
-        return Err(ExitCode::FAILURE);
-    }
-    state
-        .start_event_feed()
-        .await
-        .map_err(failed("Failed starting the event feed"))?;
-    let worker = state
-        .start_outbox_delivery(integrations.outbox)
-        .await
-        .map_err(failed("Failed starting outbox delivery worker"))?;
-    tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
-        state.clone(),
-    ));
-    let count = state
-        .start_vpa_hooks(integrations.vpa_hooks)
-        .map_err(failed("Failed loading the vendor hook instances"))?;
-    info!(count, "Vendor hook instances loaded");
-    let count = state
-        .start_chat_callbacks(integrations.chat_callbacks)
-        .map_err(failed("Failed loading the chat callback instances"))?;
-    info!(count, "Chat callback instances loaded");
-    let count = state
-        .start_pollers(worker, integrations.poller_sources)
-        .map_err(failed("Failed starting the pollers"))?;
-    info!(count, "Poller sources started");
-    // Last fallible step: a token stored by a start that then fails is never shown, and later
-    // starts do not issue another.
-    operator
-        .map(Bff::bootstrap_token)
-        .transpose()
-        .map(Option::flatten)
-        .map_err(|_| {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Failed initializing the Operator bootstrap credential"
-            );
-            ExitCode::FAILURE
-        })
-}
+#[path = "startup_services.rs"]
+mod services;
+pub(crate) use services::{prepare_integrations, prepare_runtime_services};
 
 #[cfg(test)]
 #[path = "startup_tests.rs"]

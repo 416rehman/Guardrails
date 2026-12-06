@@ -22,7 +22,7 @@ use grdr_ports::SingleCtx;
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
 use self::outbox::OutboxWorker;
-use self::outbox::bootstrap::OutboxInputs;
+use self::outbox::bootstrap::{OpenedOutbox, OutboxInputs};
 use self::outbox::dispatch::OutboxDispatchPayload;
 use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
 use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
@@ -178,25 +178,32 @@ impl AppState {
         OutboxInputs::read(self, OutboxWorker::serving_declaration(self)?).map(Some)
     }
 
-    /// Builds the worker from `inputs` and, unless delivery is disabled, starts it, first
-    /// bringing the declared egress settings into force, each change audited before it is saved.
-    pub async fn start_outbox_delivery(
+    /// Builds the worker from the store opened before bind and, unless delivery is disabled or
+    /// shared, brings the declared egress settings into force, each change audited before it
+    /// is saved. Starts nothing.
+    pub async fn install_outbox_delivery(
         &self,
-        inputs: Option<OutboxInputs>,
+        opened: Option<OpenedOutbox>,
     ) -> Result<Option<Arc<OutboxWorker>>, CodedError> {
-        let worker = inputs
-            .map(|inputs| OutboxWorker::with_inputs(self, || Ok(inputs)))
+        let worker = opened
+            .map(|opened| OutboxWorker::with_opened(self, || Ok(opened)))
             .transpose()?;
-        match &worker {
+        if let Some(worker) = &worker
+            && matches!(
+                self.outbox_mode(),
+                OutboxMode::Ephemeral | OutboxMode::Embedded
+            )
+        {
+            self.apply_egress_settings(worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+                .await?;
+        }
+        Ok(worker)
+    }
+
+    /// Starts delivering through `worker`, unless delivery is disabled.
+    pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
+        match worker {
             Some(worker) if self.outbox_mode() != OutboxMode::Disabled => {
-                if self.outbox_mode() != OutboxMode::Shared {
-                    self.apply_egress_settings(
-                        worker,
-                        worker.declared_egress(),
-                        DESTINATIONS_FILE_ACTOR,
-                    )
-                    .await?;
-                }
                 tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
                 worker.ensure_background_loop(self.clone());
             }
@@ -204,7 +211,6 @@ impl AppState {
                 "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
             ),
         }
-        Ok(worker)
     }
 
     /// Records the store as it is now, so only records written after startup reach destinations.

@@ -75,8 +75,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time::Instant;
 
 use self::bootstrap::{
-    DeclaredOutbox, OutboxInputs, declared_outbox, open_journal_and_store, shared_parts,
-    storage_key_for_state,
+    DeclaredOutbox, OpenedOutbox, OutboxInputs, declared_outbox, storage_key_for_state,
 };
 use self::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary, empty_snapshot,
@@ -102,7 +101,7 @@ pub struct OutboxWorker {
     keystore: Option<Arc<OsKeystore>>,
     openbao: Option<Arc<OpenBaoSecretStore>>,
     wake_notify: Arc<Notify>,
-    pub(super) loop_started: AtomicBool,
+    pub(crate) loop_started: AtomicBool,
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
@@ -144,15 +143,15 @@ impl OutboxWorker {
         state: &AppState,
         declare: impl FnOnce() -> Result<DeclaredOutbox, CodedError>,
     ) -> Result<Arc<Self>, CodedError> {
-        Self::with_inputs(state, || OutboxInputs::read(state, declare()?))
+        Self::with_opened(state, || OutboxInputs::read(state, declare()?)?.open(state))
     }
 
-    /// The worker for `state`, built from `prepare` the first time. Declared egress settings
-    /// are checked here but only come into force through `AppState::apply_egress_settings`,
-    /// which audits each change before saving it.
-    pub(crate) fn with_inputs(
+    /// The worker for `state`, built from the store `open` returns the first time. Declared
+    /// egress settings are checked here but only come into force through
+    /// `AppState::apply_egress_settings`, which audits each change before saving it.
+    pub(crate) fn with_opened(
         state: &AppState,
-        prepare: impl FnOnce() -> Result<OutboxInputs, CodedError>,
+        open: impl FnOnce() -> Result<OpenedOutbox, CodedError>,
     ) -> Result<Arc<Self>, CodedError> {
         let key = storage_key_for_state(state);
         let registry = OUTBOX_WORKERS.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -162,21 +161,12 @@ impl OutboxWorker {
         if let Some(existing) = guard.get(&key) {
             return Ok(Arc::clone(existing));
         }
-        let inputs = prepare()?;
-        let shared = shared_parts(
-            state
-                .storage
-                .as_ref()
-                .and_then(|storage| storage.postgres()),
-            inputs.shared_key,
-        )?;
-        let (journal, store) = match shared {
-            Some((pg, shared_key)) => {
-                let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
-                (journal, OutboxStore::shared(pg.clone(), shared_key)?)
-            }
-            None => open_journal_and_store(&state.backend)?,
-        };
+        let OpenedOutbox {
+            journal,
+            store,
+            openbao,
+            declared,
+        } = open()?;
         let mut built = Self::new(
             key.clone(),
             journal,
@@ -184,10 +174,10 @@ impl OutboxWorker {
             state.signing_key.clone(),
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
-        built.openbao = inputs.openbao;
-        built.declared_egress = inputs.declared.organisations;
+        built.openbao = openbao;
+        built.declared_egress = declared.organisations;
         let worker = Arc::new(built);
-        for (org_id, spec) in inputs.declared.destinations {
+        for (org_id, spec) in declared.destinations {
             worker.register_destination(&org_id, spec)?;
         }
         guard.insert(key, Arc::clone(&worker));

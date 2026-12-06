@@ -13,7 +13,7 @@ use crate::store::{AppState, StorageBackend};
 
 use super::{
     SignIn, check_credentials, console_origin, follow_bound_console, has_credential,
-    read_integrations, start_runtime_services,
+    prepare_integrations, prepare_runtime_services,
 };
 
 const LOOPBACK: &str = "127.0.0.1:8443";
@@ -290,11 +290,11 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         .put(credentials, tenant, Expect::Absent, &"unreadable")
         .unwrap();
 
-    let failed = start_runtime_services(
+    let failed = prepare_runtime_services(
         &state,
         operator,
         Some("enrol-token-878"),
-        read_integrations(&state).unwrap(),
+        prepare_integrations(&state).unwrap(),
     )
     .await;
     assert!(failed.is_err());
@@ -307,14 +307,15 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
     );
 
     state.kv.delete(credentials, tenant).unwrap();
-    let token = start_runtime_services(
+    let token = prepare_runtime_services(
         &state,
         operator,
         Some("enrol-token-878"),
-        read_integrations(&state).unwrap(),
+        prepare_integrations(&state).unwrap(),
     )
     .await
     .unwrap()
+    .start(&state)
     .unwrap();
     let stored = state
         .operator_kv
@@ -327,5 +328,56 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         grdr_crypto::sha256_hex(token.as_bytes())
     );
     assert_eq!(state.deployment_keys().unwrap().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-workers-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &auth_path,
+        br#"{"operator":{"origin":"https://operator.localhost","bootstrap":true}}"#,
+    )
+    .unwrap();
+    let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
+    state.ephemeral_outbox = true;
+    let browser = crate::bff::config::load(
+        &state,
+        Some(&auth_path),
+        grdr_ports::ProfileKind::Embedded,
+        LOOPBACK.parse().unwrap(),
+        "127.0.0.1:44444".parse().unwrap(),
+        false,
+    )
+    .unwrap();
+    state
+        .operator_kv
+        .put(
+            BFF_OPERATOR_REALM,
+            "bootstrap",
+            Expect::Absent,
+            &"unreadable",
+        )
+        .unwrap();
+
+    let refused = prepare_runtime_services(
+        &state,
+        browser.operator.as_deref(),
+        None,
+        prepare_integrations(&state).unwrap(),
+    )
+    .await;
+    assert!(refused.is_err());
+    let worker = crate::store::outbox::OutboxWorker::for_app_state(&state).unwrap();
+    assert!(
+        !worker
+            .loop_started
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

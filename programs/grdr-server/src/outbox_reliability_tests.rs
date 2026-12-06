@@ -14,7 +14,6 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tracing::instrument::WithSubscriber as _;
 
 use super::deliver::PendingAck;
 use super::dispatch::{
@@ -183,20 +182,15 @@ async fn memory_outbox_requires_acknowledgement_to_start() {
         .with_ansi(false)
         .with_writer(move || capture.clone())
         .finish();
-    state
-        .start_outbox_delivery(state.outbox_inputs(false).unwrap())
-        .with_subscriber(subscriber)
-        .await
-        .unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        state.start_outbox_delivery(Some(&worker));
+    });
     assert!(!worker.loop_started.load(Ordering::SeqCst));
     let log = String::from_utf8_lossy(&messages.0.lock().unwrap()).into_owned();
     assert!(log.contains("memory storage"));
     assert!(log.contains("--ephemeral-outbox"));
     state.ephemeral_outbox = true;
-    state
-        .start_outbox_delivery(state.outbox_inputs(false).unwrap())
-        .await
-        .unwrap();
+    state.start_outbox_delivery(Some(&worker));
     assert!(worker.loop_started.load(Ordering::SeqCst));
     assert_eq!(state.outbox_mode().status(), "ephemeral");
 }
