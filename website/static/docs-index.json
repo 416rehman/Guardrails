@@ -65,8 +65,8 @@
     {
       "path": "docs/product/tutorials/quickstart.md",
       "title": "Quickstart",
-      "sha256": "8d730d08760f39cb596d51132eca1e4b504ff912ab544b4f4e626277e864ce52",
-      "bytes": 2040
+      "sha256": "28270ad46e01d1a39cc286d84d3a8471e4f776b1bba71af006bcc19da478aac8",
+      "bytes": 2061
     },
     {
       "path": "docs/runbooks/FLEET-VERIFY.md",
@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "32098e4126096c2864703d2c82d2bb0b497f9fe858c9015c04ece80b014f590e",
-      "bytes": 47918
+      "sha256": "6d31e8121aad307d95a7d50778c575680fec4feda184e420ad885512a092e55f",
+      "bytes": 48002
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

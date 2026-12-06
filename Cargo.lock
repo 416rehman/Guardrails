@@ -3124,6 +3124,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-model",
  "grdr-schema",
+ "grdr-sensor-macos",
  "grdr-sensor-windows",
  "libc",
  "serde",
@@ -3191,6 +3192,7 @@ dependencies = [
  "libc",
  "serde",
  "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]

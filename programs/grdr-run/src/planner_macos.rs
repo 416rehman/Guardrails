@@ -78,6 +78,7 @@ pub(crate) fn build_macos_plan(
 
     let sb_spec = SeatbeltProfileSpec {
         session_id: req.session_id.clone(),
+        agent_kind: req.agent_name.clone(),
         workspace_root: req.workspace_root.clone(),
         state_dirs: req.state_dirs.clone(),
         protected_paths: req.protected_paths.clone(),
