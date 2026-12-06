@@ -202,6 +202,7 @@ fn only_a_privileged_caller_outside_an_agent_may_join_or_leave() {
             windows_sid: Some("S-1-5-21-9-9-9-1001"),
             uid: None,
             win_elevated_admin: Some(true),
+            trusted_administrator_sids: &[],
         },
         Some("S-1-5-18"),
         0,
