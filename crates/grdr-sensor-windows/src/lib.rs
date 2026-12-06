@@ -65,6 +65,8 @@ mod win_pipe_io;
 #[cfg(windows)]
 mod win_process_probe;
 #[cfg(windows)]
+mod win_thread_sys;
+#[cfg(windows)]
 mod win_wfp_filters;
 #[cfg(windows)]
 mod win_wfp_sys;
@@ -135,7 +137,7 @@ pub use win_amsi_sys::{AmsiAccept, AmsiClientOutcome};
 pub use win_containment::{
     AclJournalEntry, AppContainerProvisioned, WinJobObjectHandle, WinRestrictedTokenHandle,
     WinSecurityCapabilitiesHandle, apply_deny_aces, provision_app_container, remove_app_container,
-    restore_deny_aces,
+    restore_deny_aces, resume_suspended_process,
 };
 pub use win_dev_drive::{
     EnumeratedVolume, WindowsDriveKind, enumerate_windows_volumes,

@@ -225,6 +225,7 @@ GRDR-ENGINE-0003 = { owner = "grdr-engine", file = "programs/grdr-engine/src/mai
 GRDR-ENGINE-0004 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENGINE-0005 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENGINE-0006 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
+GRDR-ENGINE-0007 = { owner = "grdr-engine", file = "programs/grdr-engine/src/infer_client.rs" }
 GRDR-EXT-0001 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0002 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0003 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }

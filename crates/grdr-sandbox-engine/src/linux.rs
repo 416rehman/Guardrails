@@ -33,7 +33,7 @@ pub use crate::linux_seccomp::{
     build_seccomp_notify_filter, lookup_seccomp_syscall_nr,
 };
 #[cfg(target_os = "linux")]
-use crate::linux_sys::{create_bwrap_seccomp_pipe, install_linux_pre_exec};
+use crate::linux_sys::{ChildPrivilegeStep, create_bwrap_seccomp_pipe, install_linux_pre_exec};
 pub use crate::linux_sys::{open_nofollow_nonblock_ro, path_writable_os};
 #[cfg(target_os = "linux")]
 use crate::policy::{
@@ -46,6 +46,11 @@ use crate::{ContainmentMode, SandboxReport};
 
 #[cfg(target_os = "linux")]
 const NOTIFY_SKIPPED_REASON: &str = "seccomp notify skipped: the systemd scope wrapper would be filtered before it launches the tree, so connect and sendto are not brokered";
+
+/// The Landlock rule for `/proc/self` is built before exec, so it names the launched process's
+/// own entry only.
+#[cfg(target_os = "linux")]
+const DIRECT_PROC_SELF_WARNING: &str = "direct Landlock launch: processes the agent starts cannot read their own /proc entries; install bubblewrap for a private /proc";
 
 #[cfg(target_os = "linux")]
 struct PreparedNetworkSetup {
@@ -262,6 +267,7 @@ pub fn execute_linux_with_options(
             if coverage == LandlockCoverage::FsNetAndAbi6Scope {
                 mechanisms.push(EnforcedMechanism::LandlockUnixScope);
             }
+            warnings.push(DIRECT_PROC_SELF_WARNING.into());
         } else if spec.mode == ContainmentMode::WorkspaceContained {
             warnings.push("Landlock ABI unavailable; skipping Landlock ruleset".into());
         }
@@ -270,7 +276,7 @@ pub fn execute_linux_with_options(
         }
         install_linux_pre_exec(
             &mut cmd,
-            enforce_no_new_privs,
+            ChildPrivilegeStep::no_new_privs(enforce_no_new_privs),
             net_setup.landlock_abi,
             landlock_entries,
             allowed_tcp_ports,
@@ -286,7 +292,7 @@ pub fn execute_linux_with_options(
     {
         install_linux_pre_exec(
             &mut cmd,
-            enforce_no_new_privs && !used_systemd_scope,
+            ChildPrivilegeStep::no_new_privs(enforce_no_new_privs && !used_systemd_scope),
             None,
             Vec::new(),
             Vec::new(),
