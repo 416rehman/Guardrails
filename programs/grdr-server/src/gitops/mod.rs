@@ -127,7 +127,10 @@ pub(crate) async fn create_change(
 fn action_policy(action: &str) -> Option<RestPolicy> {
     let write = READ_POLICY;
     match action {
-        "check" | "simulate" => Some(write),
+        "check" | "simulate" => Some(RestPolicy {
+            actor: ActorRule::HumanOnly,
+            ..write
+        }),
         "apply" => Some(RestPolicy {
             assurance: AssuranceRule::Confirmed,
             ..write

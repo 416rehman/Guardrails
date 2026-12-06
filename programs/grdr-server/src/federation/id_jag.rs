@@ -191,6 +191,8 @@ pub async fn handle_token_exchange(
         now_sec,
     )?;
     st.persist_runtime(&rt)?;
+    st.app
+        .bind_session_sponsor(&tenant_id, &session_id, &sponsor_id);
 
     Ok(Json(OAuthTokenResponse {
         access_token: jwt,
@@ -332,6 +334,8 @@ pub async fn handle_id_jag_grant(
             .map_err(|e| api_unauthorized(&e.to_string()))?;
     }
     st.persist_runtime(&rt)?;
+    st.app
+        .bind_session_sponsor(&resolved_tenant, &session_id, &access.sub);
 
     Ok(Json(OAuthTokenResponse {
         access_token: jwt,

@@ -42,6 +42,10 @@ async fn send(
         .unwrap()
 }
 
+fn launch_code(state: &AppState) -> LaunchCode {
+    LaunchCode::new(&state.limits.server.rest).unwrap()
+}
+
 async fn error_detail(response: Response) -> Value {
     let body = to_bytes(response.into_body(), 32_768).await.unwrap();
     let json: Value = serde_json::from_slice(&body).unwrap();
@@ -55,7 +59,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, code) = ConsoleLaunch::new(
         HOST.parse().unwrap(),
-        &state.limits.server.rest,
+        launch_code(&state),
         None,
         bff.clone(),
     )
@@ -267,6 +271,76 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         "the local Console only proposes, so its widening change waits for an approver"
     );
 
+    for suffix in ["check", "simulate"] {
+        let denied = send(
+            &app,
+            local_request(
+                Method::POST,
+                &format!("/v1/policy-changes/{change_id}:{suffix}"),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie)
+            .header("x-grdr-csrf", csrf),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            denied.status(),
+            StatusCode::FORBIDDEN,
+            "local Console must not run :{suffix}"
+        );
+    }
+
+    let other_created = send(
+        &app,
+        local_request(Method::POST, "/v1/policy-changes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer console-token")
+            .header("x-grdr-confirm", "confirmed")
+            .header("idempotency-key", "admin-proposal"),
+        json!({
+            "title": "Admin proposal",
+            "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "watch"}]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(other_created.status(), StatusCode::OK);
+    let other_json: Value =
+        serde_json::from_slice(&to_bytes(other_created.into_body(), 32_768).await.unwrap())
+            .unwrap();
+    let other_id = other_json["change"]["id"].as_str().unwrap();
+    let other_cancel = send(
+        &app,
+        local_request(
+            Method::POST,
+            &format!("/v1/policy-changes/{other_id}:cancel"),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", "launch-cancel-other"),
+        "{}",
+    )
+    .await;
+    assert_eq!(other_cancel.status(), StatusCode::FORBIDDEN);
+    let own_cancel = send(
+        &app,
+        local_request(
+            Method::POST,
+            &format!("/v1/policy-changes/{change_id}:cancel"),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", "launch-cancel-own"),
+        "{}",
+    )
+    .await;
+    assert_eq!(own_cancel.status(), StatusCode::OK);
+
     let prior_mode = state_privacy(&app, &cookie).await;
     let invalid = send(
         &app,
@@ -339,10 +413,27 @@ fn expired_launch_link_cannot_issue_a_session() {
     let bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &state.limits.server.rest, None, bff).unwrap();
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
     launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
     assert!(launch.exchange(token.as_bytes()).is_none());
     assert!(launch.access.lock().unwrap().is_none());
+}
+
+#[test]
+fn showing_the_launch_link_restarts_its_full_lifetime() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let bff =
+        Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
+    let (launch, token) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
+    // The work after bind used up the lifetime drawn with the token.
+    launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
+    let shown = Instant::now();
+    launch.start_expiry();
+    let lifetime = Duration::from_secs(state.limits.server.rest.console_launch_secs);
+    let expires_at = launch.access.lock().unwrap().as_ref().unwrap().expires_at;
+    assert!(expires_at >= shown + lifetime);
+    assert!(launch.exchange(token.as_bytes()).is_some());
 }
 
 #[tokio::test]
@@ -422,7 +513,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     assert!(
         ConsoleLaunch::new(
             HOST.parse().unwrap(),
-            &state.limits.server.rest,
+            launch_code(&state),
             None,
             https_bff.clone(),
         )
@@ -442,13 +533,8 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
 
     let http_bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
-    let (launch, code) = ConsoleLaunch::new(
-        HOST.parse().unwrap(),
-        &state.limits.server.rest,
-        None,
-        http_bff,
-    )
-    .unwrap();
+    let (launch, code) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, http_bff).unwrap();
     let security = ServerSecurityConfig {
         console_launch: Some(Arc::new(launch)),
         ..Default::default()
@@ -461,4 +547,27 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     )
     .await;
     assert_eq!(wrong_scheme.status(), StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn a_launch_link_reaches_only_plain_http_on_the_listen_address() {
+    for (origin, listen, reaches) in [
+        ("http://127.0.0.1:8443", "127.0.0.1:8443", true),
+        ("http://localhost:8443", "127.0.0.1:8443", true),
+        ("http://localhost:8443", "[::1]:8443", true),
+        ("http://[::1]:8443", "[::1]:8443", true),
+        ("http://127.0.0.1:8443", "[::1]:8443", false),
+        ("http://127.0.0.1:0", "127.0.0.1:0", false),
+        ("https://127.0.0.1:8443", "127.0.0.1:8443", false),
+        ("https://console.example.invalid", "127.0.0.1:8443", false),
+        ("http://[::1]:8443", "127.0.0.1:8443", false),
+        ("http://127.0.0.1:9443", "127.0.0.1:8443", false),
+        ("http://192.0.2.1:8443", "192.0.2.1:8443", false),
+    ] {
+        assert_eq!(
+            launch_reaches(&origin.parse().unwrap(), listen.parse().unwrap()),
+            reaches,
+            "{origin} on {listen}"
+        );
+    }
 }

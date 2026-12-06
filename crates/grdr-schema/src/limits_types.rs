@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
@@ -221,17 +222,6 @@ pub struct EndpointLatencyMs {
     pub fastpath_uncached_us: u32,
     pub proxy_added_p99: u32,
     pub proxy_first_byte_p99: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointIpcLimits {
-    pub max_frame_bytes: usize,
-    pub connect_timeout_ms: u64,
-    pub read_timeout_ms: u64,
-    pub command_hold_max_ms: u64,
-    pub child_queue_max: u32,
-    pub child_hang_factor: u32,
-    pub child_credit_skip_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

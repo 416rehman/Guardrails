@@ -29,6 +29,7 @@ use axum::routing::{get, post};
 
 #[cfg(test)]
 pub(crate) use mcp_access::TEST_SPONSOR;
+pub use persist::load_limits;
 pub use types::FederationState;
 
 pub fn public_routes(state: FederationState) -> Router<()> {

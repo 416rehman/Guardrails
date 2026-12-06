@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectPost } from "./connect";
+import { CONNECT_PATHS, connectConfirmedPost, connectPasskeyPost, connectPost } from "./connect";
 import { rec, recArr, str, strArr, type RawRecord } from "./normalize";
 
 export type PermissionKind = "read" | "propose" | "write";
@@ -28,6 +28,28 @@ export interface RoleEntry {
 export interface RoleCatalogue {
   roles: RoleEntry[];
   permissions: CataloguePermission[];
+}
+
+export interface RoleMutationOptions {
+  passkey?: boolean;
+  step_up?: boolean;
+  step_up_token?: string;
+}
+
+async function postRoleMutation<T>(
+  path: string,
+  request: unknown,
+  opts?: RoleMutationOptions,
+): Promise<T> {
+  if (opts?.passkey) {
+    return connectPasskeyPost<T>(path, request);
+  }
+  return connectConfirmedPost<T>(
+    path,
+    request,
+    opts?.step_up ? "step-up" : "confirmed",
+    opts?.step_up_token,
+  );
 }
 
 function normKind(raw: unknown): PermissionKind {
@@ -66,17 +88,45 @@ export const roleApi = {
     };
   },
 
-  createRole: async (body: {
-    id: string;
-    name: string;
-    summary: string;
-    permissions: string[];
-  }): Promise<RoleEntry> => {
-    const res = await connectConfirmedPost<RawRecord>(CONNECT_PATHS.createRole, body);
+  createRole: async (
+    body: {
+      id: string;
+      name: string;
+      summary: string;
+      permissions: string[];
+    } & RoleMutationOptions,
+  ): Promise<RoleEntry> => {
+    const request = {
+      id: body.id,
+      name: body.name,
+      summary: body.summary,
+      permissions: body.permissions,
+    };
+    const res = await postRoleMutation<RawRecord>(CONNECT_PATHS.createRole, request, body);
     return normRole(rec(res.role));
   },
 
-  deleteRole: async (id: string): Promise<void> => {
-    await connectConfirmedPost<RawRecord>(CONNECT_PATHS.deleteRole, { id });
+  updateRole: async (
+    body: {
+      id: string;
+      name: string;
+      summary: string;
+      permissions: string[];
+      version: number;
+    } & RoleMutationOptions,
+  ): Promise<RoleEntry> => {
+    const request = {
+      id: body.id,
+      name: body.name,
+      summary: body.summary,
+      permissions: body.permissions,
+      version: body.version,
+    };
+    const res = await postRoleMutation<RawRecord>(CONNECT_PATHS.updateRole, request, body);
+    return normRole(rec(res.role));
+  },
+
+  deleteRole: async (id: string, opts?: RoleMutationOptions): Promise<void> => {
+    await postRoleMutation<RawRecord>(CONNECT_PATHS.deleteRole, { id }, opts);
   },
 };

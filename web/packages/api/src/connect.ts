@@ -46,6 +46,7 @@ export const CONNECT_PATHS = {
   updatePrivacyConfig: "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
   listRoles: "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
   createRole: "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
+  updateRole: "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
   deleteRole: "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
   listApprovals: "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
   decideApproval: "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",

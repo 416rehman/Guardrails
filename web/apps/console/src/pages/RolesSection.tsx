@@ -5,10 +5,15 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
+  fetchBffSession,
+  getApiToken,
+  getStepUpToken,
+  listPasskeys,
+  type BffSessionProbe,
   type CataloguePermission,
-  type PermissionKind,
   type RoleCatalogue,
   type RoleEntry,
+  type RoleMutationOptions,
 } from "@grdr/api";
 import { pluralize } from "@grdr/i18n";
 import {
@@ -19,40 +24,78 @@ import {
   GrdrIcon,
   Heading,
   HStack,
-  SelectableTile,
   StatusInline,
   Text,
-  TextInput,
   VStack,
 } from "@grdr/ui";
 import { consoleQueryKeys } from "../queries";
+import {
+  KIND_ORDER,
+  KIND_TITLE,
+  RoleEditor,
+  roleId,
+  stepUpRequired,
+  type RoleDraft,
+} from "./RoleEditor";
 
-const KIND_ORDER: readonly PermissionKind[] = ["read", "propose", "write"];
-const KIND_TITLE: Record<PermissionKind, string> = {
-  read: "Read",
-  propose: "Propose",
-  write: "Change",
-};
-
-interface RoleDraft {
-  name: string;
-  summary: string;
-  permissions: string[];
-}
-
-/** Role ids are lowercase words joined by hyphens, derived from the name a person types. */
-function roleId(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function draftFrom(role: RoleEntry): RoleDraft {
+function createDraftFrom(role: RoleEntry): RoleDraft {
   return {
+    mode: "create",
     name: `${role.name} custom`,
     summary: role.summary,
     permissions: [...role.permissions],
+    stepUpToken: "",
+  };
+}
+
+function editDraftFrom(role: RoleEntry): RoleDraft {
+  return {
+    mode: "edit",
+    id: role.id,
+    version: role.version,
+    name: role.name,
+    summary: role.summary,
+    permissions: [...role.permissions],
+    originalPermissions: new Set(role.permissions),
+    stepUpToken: "",
+  };
+}
+
+function computeHeldPermissions(
+  catalogue: RoleCatalogue | undefined,
+  sessionProbe: BffSessionProbe | undefined,
+): ReadonlySet<string> | null {
+  if (!catalogue || !sessionProbe || sessionProbe.status !== "authenticated") {
+    return null;
+  }
+  const account = sessionProbe.session.account;
+  const roleSet = new Set(account.roles);
+  const held = new Set<string>();
+  for (const role of catalogue.roles) {
+    if (roleSet.has(role.id) || role.bound_principals.includes(account.id)) {
+      for (const permission of role.permissions) {
+        held.add(permission);
+      }
+    }
+  }
+  return held;
+}
+
+function mutationAuth(
+  needsStepUp: boolean,
+  isBrowserSession: boolean,
+  stepUpToken: string,
+): RoleMutationOptions {
+  if (!needsStepUp) {
+    return {};
+  }
+  if (isBrowserSession) {
+    return { passkey: true };
+  }
+  const token = stepUpToken.trim() || getStepUpToken();
+  return {
+    step_up: true,
+    step_up_token: token || undefined,
   };
 }
 
@@ -62,18 +105,73 @@ function errorText(error: unknown): string {
 
 export function RolesSection() {
   const queryClient = useQueryClient();
+  const usesBearerToken = Boolean(getApiToken());
   const rolesQuery = useQuery<RoleCatalogue>({
     queryKey: consoleQueryKeys.roles(),
     queryFn: api.listRoles,
+  });
+  const bffQuery = useQuery<BffSessionProbe>({
+    queryKey: [...consoleQueryKeys.roles(), "bffSession"],
+    queryFn: () =>
+      usesBearerToken ? Promise.resolve({ status: "unavailable" } as const) : fetchBffSession(),
+  });
+  const passkeysQuery = useQuery({
+    queryKey: [...consoleQueryKeys.roles(), "passkeys"],
+    queryFn: () => (usesBearerToken ? Promise.resolve([]) : listPasskeys().catch(() => [])),
+    enabled: bffQuery.data?.status === "authenticated",
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<RoleDraft | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
+  const isBrowserSession = !usesBearerToken && bffQuery.data?.status === "authenticated";
+  const hasPasskey = (passkeysQuery.data?.length ?? 0) > 0;
+  const catalogue = rolesQuery.data;
+
+  const permissionsById = useMemo(() => {
+    const map = new Map<string, CataloguePermission>();
+    for (const permission of catalogue?.permissions ?? []) {
+      map.set(permission.id, permission);
+    }
+    return map;
+  }, [catalogue?.permissions]);
+
+  const heldPermissions = useMemo(
+    () => computeHeldPermissions(catalogue, isBrowserSession ? bffQuery.data : undefined),
+    [catalogue, isBrowserSession, bffQuery.data],
+  );
+
+  const needsStepUp = useMemo(
+    () => (draft ? stepUpRequired(draft, permissionsById, heldPermissions) : false),
+    [draft, permissionsById, heldPermissions],
+  );
+
   const refresh = () => queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles() });
-  const create = useMutation({
-    mutationFn: (next: RoleDraft) =>
-      api.createRole({ id: roleId(next.name), ...next }),
+  const save = useMutation({
+    mutationFn: (next: RoleDraft) => {
+      const auth = mutationAuth(
+        stepUpRequired(next, permissionsById, heldPermissions),
+        isBrowserSession,
+        next.stepUpToken,
+      );
+      if (next.mode === "edit") {
+        return api.updateRole({
+          id: next.id,
+          name: next.name,
+          summary: next.summary,
+          permissions: next.permissions,
+          version: next.version,
+          ...auth,
+        });
+      }
+      return api.createRole({
+        id: roleId(next.name),
+        name: next.name,
+        summary: next.summary,
+        permissions: next.permissions,
+        ...auth,
+      });
+    },
     onSuccess: (role) => {
       setDraft(null);
       setSelectedId(role.id);
@@ -81,7 +179,7 @@ export function RolesSection() {
     },
   });
   const remove = useMutation({
-    mutationFn: api.deleteRole,
+    mutationFn: (id: string) => api.deleteRole(id),
     onSuccess: () => {
       setPendingDelete(null);
       setSelectedId(null);
@@ -89,7 +187,6 @@ export function RolesSection() {
     },
   });
 
-  const catalogue = rolesQuery.data;
   const selected =
     catalogue?.roles.find((role) => role.id === selectedId) ?? catalogue?.roles[0] ?? null;
 
@@ -123,7 +220,10 @@ export function RolesSection() {
             <Button
               variant="secondary"
               label={`New role from ${selected.name}`}
-              onClick={() => setDraft(draftFrom(selected))}
+              onClick={() => {
+                save.reset();
+                setDraft(createDraftFrom(selected));
+              }}
             />
           ) : null}
         </HStack>
@@ -132,11 +232,17 @@ export function RolesSection() {
           <RoleEditor
             draft={draft}
             permissions={catalogue.permissions}
-            busy={create.isPending}
-            error={create.isError ? errorText(create.error) : null}
+            needsStepUp={needsStepUp}
+            isBrowserSession={isBrowserSession}
+            hasPasskey={hasPasskey}
+            busy={save.isPending}
+            error={save.isError ? errorText(save.error) : null}
             onChange={setDraft}
-            onCancel={() => setDraft(null)}
-            onSave={() => create.mutate(draft)}
+            onCancel={() => {
+              save.reset();
+              setDraft(null);
+            }}
+            onSave={() => save.mutate(draft)}
           />
         ) : null}
 
@@ -147,6 +253,7 @@ export function RolesSection() {
                 key={role.id}
                 type="button"
                 role="listitem"
+                aria-label={role.name}
                 className="ledger-row roles-row"
                 aria-current={role.id === selected?.id ? "true" : undefined}
                 onClick={() => {
@@ -179,6 +286,11 @@ export function RolesSection() {
               confirmingDelete={pendingDelete === selected.id}
               deleting={remove.isPending}
               deleteError={remove.isError ? errorText(remove.error) : null}
+              onEdit={() => {
+                save.reset();
+                setPendingDelete(null);
+                setDraft(editDraftFrom(selected));
+              }}
               onDelete={() =>
                 pendingDelete === selected.id
                   ? remove.mutate(selected.id)
@@ -236,6 +348,7 @@ function RoleDetail({
   confirmingDelete,
   deleting,
   deleteError,
+  onEdit,
   onDelete,
 }: {
   role: RoleEntry;
@@ -243,6 +356,7 @@ function RoleDetail({
   confirmingDelete: boolean;
   deleting: boolean;
   deleteError: string | null;
+  onEdit: () => void;
   onDelete: () => void;
 }) {
   const granted = useMemo(() => new Set(role.permissions), [role.permissions]);
@@ -280,6 +394,7 @@ function RoleDetail({
         <VStack gap={1}>
           {deleteError ? <Banner status="error" title={deleteError} collapsible={false} /> : null}
           <HStack gap={2} align="center">
+            <Button variant="secondary" label="Edit role" isDisabled={deleting} onClick={onEdit} />
             <Button
               variant="destructive"
               label={confirmingDelete ? `Delete ${role.name} now` : "Delete role"}
@@ -298,79 +413,6 @@ function RoleDetail({
           </HStack>
         </VStack>
       )}
-    </VStack>
-  );
-}
-
-function RoleEditor({
-  draft,
-  permissions,
-  busy,
-  error,
-  onChange,
-  onCancel,
-  onSave,
-}: {
-  draft: RoleDraft;
-  permissions: CataloguePermission[];
-  busy: boolean;
-  error: string | null;
-  onChange: (next: RoleDraft) => void;
-  onCancel: () => void;
-  onSave: () => void;
-}) {
-  const granted = new Set(draft.permissions);
-  const id = roleId(draft.name);
-  const toggle = (permissionId: string, on: boolean) =>
-    onChange({
-      ...draft,
-      permissions: on
-        ? [...draft.permissions, permissionId]
-        : draft.permissions.filter((p) => p !== permissionId),
-    });
-  return (
-    <VStack gap={2} className="roles-editor">
-      <Heading level={3}>New custom role</Heading>
-      {error ? <Banner status="error" title={error} collapsible={false} /> : null}
-      <TextInput
-        label="Name"
-        value={draft.name}
-        onChange={(name) => onChange({ ...draft, name })}
-        description={id ? `Role id: ${id}` : "Use letters or digits."}
-      />
-      <TextInput
-        label="Summary"
-        value={draft.summary}
-        onChange={(summary) => onChange({ ...draft, summary })}
-      />
-      {KIND_ORDER.map((kind) => (
-        <VStack key={kind} gap={1}>
-          <Text size="sm" weight="semibold">
-            {KIND_TITLE[kind]}
-          </Text>
-          <div className="roles-permission-grid">
-            {permissions
-              .filter((p) => p.kind === kind)
-              .map((permission) => (
-                <SelectableTile
-                  key={permission.id}
-                  label={permission.widens ? `${permission.id} (widens access)` : permission.id}
-                  checked={granted.has(permission.id)}
-                  onChange={(on) => toggle(permission.id, on)}
-                />
-              ))}
-          </div>
-        </VStack>
-      ))}
-      <HStack gap={2}>
-        <Button
-          variant="primary"
-          label={`Create role with ${pluralize(draft.permissions.length, "permission")}`}
-          isDisabled={busy || !id || draft.permissions.length === 0}
-          onClick={onSave}
-        />
-        <Button variant="secondary" label="Cancel" onClick={onCancel} />
-      </HStack>
     </VStack>
   );
 }

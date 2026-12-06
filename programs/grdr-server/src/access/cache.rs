@@ -13,13 +13,20 @@ use std::time::{Duration, Instant};
 
 type Key = (String, String);
 
+const MAX_RELOAD_ATTEMPTS: usize = 8;
+
+struct CacheState {
+    epoch: u64,
+    entries: HashMap<Key, Entry>,
+}
+
 struct Entry {
     fetched: Instant,
     permissions: Option<Arc<Vec<String>>>,
 }
 
 pub(crate) struct RoleCache {
-    entries: Mutex<HashMap<Key, Entry>>,
+    state: Mutex<CacheState>,
     ttl: Duration,
     capacity: usize,
 }
@@ -35,51 +42,72 @@ impl RoleCache {
 
     pub(crate) fn new(ttl_secs: u32, capacity: u32) -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            state: Mutex::new(CacheState {
+                epoch: 0,
+                entries: HashMap::new(),
+            }),
             ttl: Duration::from_secs(u64::from(ttl_secs)),
             capacity: usize::try_from(capacity).unwrap_or(usize::MAX),
         }
     }
 
     /// The cached permissions of `id`, or what `load` reads when there is no fresh entry.
+    /// Never caches a load that started before an intervening `invalidate`.
     pub(crate) fn get_or_load(
         &self,
         tenant: &str,
         id: &str,
-        load: impl FnOnce() -> Option<Vec<String>>,
+        load: impl Fn() -> Option<Vec<String>>,
     ) -> Option<Arc<Vec<String>>> {
         let key = (tenant.to_owned(), id.to_owned());
-        if let Ok(entries) = self.entries.lock()
-            && let Some(entry) = entries.get(&key)
-            && entry.fetched.elapsed() < self.ttl
-        {
-            return entry.permissions.clone();
-        }
-        let permissions = load().map(Arc::new);
-        if self.capacity > 0
-            && !self.ttl.is_zero()
-            && let Ok(mut entries) = self.entries.lock()
-        {
-            if entries.len() >= self.capacity {
-                entries.retain(|_, entry| entry.fetched.elapsed() < self.ttl);
+        for _ in 0..MAX_RELOAD_ATTEMPTS {
+            let start_epoch = match self.state.lock() {
+                Ok(state) => {
+                    if let Some(entry) = state.entries.get(&key)
+                        && entry.fetched.elapsed() < self.ttl
+                    {
+                        return entry.permissions.clone();
+                    }
+                    Some(state.epoch)
+                }
+                Err(_) => None,
+            };
+            let permissions = load().map(Arc::new);
+            let Some(start_epoch) = start_epoch else {
+                return permissions;
+            };
+            let Ok(mut state) = self.state.lock() else {
+                return permissions;
+            };
+            if state.epoch != start_epoch {
+                continue;
             }
-            if entries.len() >= self.capacity {
-                entries.clear();
+            if self.capacity > 0 && !self.ttl.is_zero() {
+                if state.entries.len() >= self.capacity {
+                    state
+                        .entries
+                        .retain(|_, entry| entry.fetched.elapsed() < self.ttl);
+                }
+                if state.entries.len() >= self.capacity {
+                    state.entries.clear();
+                }
+                state.entries.insert(
+                    key,
+                    Entry {
+                        fetched: Instant::now(),
+                        permissions: permissions.clone(),
+                    },
+                );
             }
-            entries.insert(
-                key,
-                Entry {
-                    fetched: Instant::now(),
-                    permissions: permissions.clone(),
-                },
-            );
+            return permissions;
         }
-        permissions
+        load().map(Arc::new)
     }
 
     pub(crate) fn invalidate(&self, tenant: &str, id: &str) {
-        if let Ok(mut entries) = self.entries.lock() {
-            entries.remove(&(tenant.to_owned(), id.to_owned()));
+        if let Ok(mut state) = self.state.lock() {
+            state.epoch = state.epoch.wrapping_add(1);
+            state.entries.remove(&(tenant.to_owned(), id.to_owned()));
         }
     }
 }
@@ -87,6 +115,10 @@ impl RoleCache {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use super::*;
 
@@ -107,11 +139,50 @@ mod tests {
         assert_eq!(reads.get(), 2);
         assert!(cache.get_or_load("org", "a", || None).is_none());
         assert!(cache.get_or_load("org", "b", || None).is_none());
-        assert!(cache.entries.lock().unwrap().len() <= 2);
+        assert!(cache.state.lock().unwrap().entries.len() <= 2);
 
         let off = RoleCache::new(0, 10);
         off.get_or_load("org", "x", load);
         off.get_or_load("org", "x", load);
         assert_eq!(reads.get(), 4);
+    }
+
+    #[test]
+    fn concurrent_invalidate_during_load_does_not_cache_stale_permissions() {
+        let cache = Arc::new(RoleCache::new(60, 100));
+        let stored_perms = Arc::new(Mutex::new(vec!["response.execute".to_owned()]));
+        let entered_load = Arc::new(Barrier::new(2));
+        let committed_narrow = Arc::new(Barrier::new(2));
+        let call_count = Arc::new(AtomicUsize::new(0));
+
+        let cache_reader = Arc::clone(&cache);
+        let perms_reader = Arc::clone(&stored_perms);
+        let entered_clone = Arc::clone(&entered_load);
+        let committed_clone = Arc::clone(&committed_narrow);
+        let calls_clone = Arc::clone(&call_count);
+
+        let reader = std::thread::spawn(move || {
+            cache_reader.get_or_load("org", "narrowed", || {
+                let n = calls_clone.fetch_add(1, Ordering::SeqCst);
+                let snapshot = perms_reader.lock().unwrap().clone();
+                if n == 0 {
+                    entered_clone.wait();
+                    committed_clone.wait();
+                }
+                Some(snapshot)
+            })
+        });
+
+        entered_load.wait();
+        *stored_perms.lock().unwrap() = vec!["overview.read".to_owned()];
+        cache.invalidate("org", "narrowed");
+        committed_narrow.wait();
+
+        let observed = reader.join().unwrap().unwrap();
+        assert_eq!(observed.as_ref(), &vec!["overview.read".to_owned()]);
+        let subsequent = cache
+            .get_or_load("org", "narrowed", || Some(vec!["unexpected".to_owned()]))
+            .unwrap();
+        assert_eq!(subsequent.as_ref(), &vec!["overview.read".to_owned()]);
     }
 }

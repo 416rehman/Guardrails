@@ -54,6 +54,17 @@ ensure_dir "/Library/Logs/grdr" 0755 "root:wheel"
 ensure_dir "/var/lib/grdr-server" 0750 "_grdr-server:_grdr-server"
 ensure_dir "/Library/Logs/grdr/server" 0750 "_grdr-server:_grdr-server"
 
+UNINSTALL="/Library/Application Support/grdr/uninstall.sh"
+refuse_if_symlink "${UNINSTALL}"
+cat > "${UNINSTALL}" <<'SH'
+#!/bin/sh
+# Removes Guardrails ADR: run `sudo "/Library/Application Support/grdr/uninstall.sh"`.
+# Add --keep-data to keep this device's identity for a reinstall.
+exec "/Library/Application Support/grdr/bin/grdr" uninstall "$@"
+SH
+chmod 0755 "${UNINSTALL}"
+chown root:wheel "${UNINSTALL}"
+
 PLIST="/Library/LaunchDaemons/com.guardrailshq.grdr.daemon.plist"
 refuse_if_symlink "${PLIST}"
 if [ -f "${PLIST}" ]; then

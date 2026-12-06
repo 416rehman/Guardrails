@@ -187,6 +187,7 @@ async fn handle_device_code_token(
         now_sec,
     )?;
     st.persist_runtime(&rt)?;
+    st.app.bind_session_sponsor(&tenant_id, &session_id, &sub);
 
     Ok(Json(OAuthTokenResponse {
         access_token: jwt,

@@ -306,7 +306,7 @@
       "method": "post",
       "path": "/policy-changes/{id}:check",
       "summary": "Check Cedar policy compilation and semantic diff",
-      "permission": "policy.change.propose",
+      "permission": "policy.draft.write",
       "route": "/policy-changes/{id}",
       "handler": "policy_change_action"
     },
@@ -315,7 +315,7 @@
       "method": "post",
       "path": "/policy-changes/{id}:simulate",
       "summary": "Run 4-bucket historical replay simulation",
-      "permission": "policy.change.propose",
+      "permission": "policy.draft.write",
       "route": "/policy-changes/{id}",
       "handler": "policy_change_action"
     },

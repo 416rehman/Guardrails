@@ -71,6 +71,17 @@ pub(super) fn test_security() -> ServerSecurityConfig {
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
+    tokens.insert(
+        "contributor-tok".into(),
+        PrincipalIdentity {
+            principal_id: "contrib-bob".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["policy-contributor".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
     for (token, principal, assurance) in [
         ("op-alice", "op-alice", ConfirmAssertion::StepUpVerified),
         ("op-bob", "op-bob", ConfirmAssertion::StepUpVerified),
@@ -1025,4 +1036,227 @@ async fn rest_gitops_conformance_vectors_hold_end_to_end() {
         lock_rules["ui_write_error_code"].as_str().unwrap()
     );
     assert!(lock_rules["edit_anyway_min_approvers"].as_u64().unwrap() >= 2);
+}
+
+#[tokio::test]
+async fn policy_contributor_cannot_check_simulate_cancel_others_or_halt_rollouts() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = routes::build_console_router_with_security(state, None, test_security());
+
+    let (st_create, alice_created) = send_req(
+        &app,
+        "POST",
+        "/v1/policy-changes",
+        "human-admin",
+        Some("idem-pc-contrib-alice"),
+        Some(json!({
+            "title": "Alice narrow rule",
+            "operations": [{
+                "kind": "upsert_rule",
+                "pack_id": "pack-essentials-slice0",
+                "id": "custom.contrib_test",
+                "title": "Watch custom",
+                "description": "Observe reads",
+                "mode": "watch",
+                "matcher": {
+                    "action_classes": ["file.read"],
+                    "target_prefixes": [],
+                    "target_contains": [".secret.local"],
+                    "agents": []
+                },
+                "reason_template": "observed"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_create, StatusCode::OK);
+    let alice_id = alice_created["change"]["id"].as_str().unwrap().to_owned();
+
+    for suffix in ["check", "simulate", "apply", "cancel"] {
+        let (st, _) = send_req(
+            &app,
+            "POST",
+            &format!("/v1/policy-changes/{alice_id}:{suffix}"),
+            "contributor-tok",
+            Some(&format!("idem-pc-contrib-deny-{suffix}")),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "contributor must be refused :{suffix} on someone else's change"
+        );
+    }
+
+    let (st_chk, _) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{alice_id}:check"),
+        "human-admin",
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_chk, StatusCode::OK);
+    let (st_roll, rolled) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{alice_id}:apply"),
+        "human-admin",
+        Some("idem-pc-contrib-rollout"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_roll, StatusCode::OK);
+    assert_eq!(rolled["change"]["state"], "ROLLING_OUT");
+
+    let (st_halt_denied, _) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{alice_id}:cancel"),
+        "contributor-tok",
+        Some("idem-pc-contrib-halt-alice"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_halt_denied, StatusCode::FORBIDDEN);
+    let (st_get_after, got_after) = send_req(
+        &app,
+        "GET",
+        &format!("/v1/policy-changes/{alice_id}"),
+        "human-admin",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_get_after, StatusCode::OK);
+    assert_eq!(got_after["change"]["state"], "ROLLING_OUT");
+
+    let (st_bob_c, bob_created) = send_req(
+        &app,
+        "POST",
+        "/v1/policy-changes",
+        "contributor-tok",
+        Some("idem-pc-contrib-bob"),
+        Some(json!({
+            "title": "Bob own proposal",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "off"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_bob_c, StatusCode::OK);
+    let bob_id = bob_created["change"]["id"].as_str().unwrap().to_owned();
+    for suffix in ["check", "simulate"] {
+        let (st, _) = send_req(
+            &app,
+            "POST",
+            &format!("/v1/policy-changes/{bob_id}:{suffix}"),
+            "contributor-tok",
+            None,
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "contributor must not run :{suffix} directly"
+        );
+    }
+    let (st_withdraw, withdrawn) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_id}:cancel"),
+        "contributor-tok",
+        Some("idem-pc-contrib-withdraw-own"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_withdraw, StatusCode::OK);
+    assert_eq!(withdrawn["change"]["state"], "SUPERSEDED");
+
+    let (st_bob_r, bob_r) = send_req(
+        &app,
+        "POST",
+        "/v1/policy-changes",
+        "contributor-tok",
+        Some("idem-pc-contrib-bob-roll"),
+        Some(json!({
+            "title": "Bob narrowing rule",
+            "operations": [{
+                "kind": "upsert_rule",
+                "pack_id": "pack-essentials-slice0",
+                "id": "custom.bob_roll",
+                "title": "Watch env",
+                "description": "Observe env",
+                "mode": "watch",
+                "matcher": {
+                    "action_classes": ["file.read"],
+                    "target_prefixes": [],
+                    "target_contains": [".bob.env"],
+                    "agents": []
+                },
+                "reason_template": "observed"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_bob_r, StatusCode::OK);
+    let bob_roll_id = bob_r["change"]["id"].as_str().unwrap().to_owned();
+    let (st_app_bob, _) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_roll_id}:apply"),
+        "contributor-tok",
+        Some("idem-pc-contrib-bob-apply"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_app_bob, StatusCode::FORBIDDEN);
+    let (st_chk_bob, _) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_roll_id}:check"),
+        "human-admin",
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_chk_bob, StatusCode::OK);
+    let (st_rev_bob, rev_bob) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_roll_id}:approve"),
+        "human-reviewer",
+        Some("idem-pc-contrib-bob-approve"),
+        Some(json!({ "note": "ok" })),
+    )
+    .await;
+    assert_eq!(st_rev_bob, StatusCode::OK);
+    assert_eq!(rev_bob["change"]["state"], "ROLLING_OUT");
+    let (st_bob_halt, _) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_roll_id}:cancel"),
+        "contributor-tok",
+        Some("idem-pc-contrib-bob-halt"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_bob_halt, StatusCode::FORBIDDEN);
+    let (st_alice_halt, halted) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{bob_roll_id}:cancel"),
+        "human-admin",
+        Some("idem-pc-alice-halt-bob"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_alice_halt, StatusCode::OK);
+    assert_eq!(halted["change"]["state"], "HALTED");
 }

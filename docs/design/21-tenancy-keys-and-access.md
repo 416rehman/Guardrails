@@ -200,7 +200,7 @@ The auditor is read-only and normally held through JIT elevation with a time box
 
 Invariants 1 and 2 also forbid the person an agent session acts for (its sponsor) from approving what that session proposed or requested.
 
-**Deviation (#442).** The base forbids ship with scenario tests per invariant (`programs/grdr-server/src/access/tests.rs`) and not yet with the `cedar-policy-symcc` proofs that section 7's verification row names: those need the cvc5 solver in CI, which no gate provides yet. The symbolic checks land with that gate, before A4 is marked done.
+**Deviation (#442).** The base forbids ship with scenario tests per invariant (`programs/grdr-server/src/access/tests.rs`) and not yet with the `cedar-policy-symcc` proofs that section 7's verification row names: those need the cvc5 solver in CI, which no gate provides yet (tracked in [#1008](https://github.com/416rehman/Guardrails/issues/1008)). The symbolic checks land with that gate, before A4 is marked done.
 
 ### 8. Content access, re-identification and operator access
 
@@ -388,7 +388,7 @@ Co-branding requires the provider tier. The rebuilt white-label requires the bra
 
 The operator plane is the `operator` server target on its own listener and origin (20, 24). Its accounts, sessions, authorisation and audit form a realm of their own: nothing in it is a console account, session or permission, and neither realm accepts the other's tokens. Its API is `grdr.operator.v1alpha1` (23 section 15).
 
-- **Accounts.** Operator accounts (`opa_`) belong to the operator node of section 1 and to nothing else. They sign in with a passkey, or through the operator's own IdP by OIDC or SAML, configured apart from every organisation's IdP. At first start the `operator` target prints a bootstrap token once; it can only register the first operator passkey and is void after that. An account that cannot use a passkey signs in through the operator's IdP and may add TOTP as its second factor; such an account can neither widen a `security` setting nor approve anything (section 6).
+- **Accounts.** Operator accounts (`opa_`) belong to the operator node of section 1 and to nothing else. They sign in with a passkey, or through the operator's own IdP by OIDC or SAML, configured apart from every organisation's IdP. At first start the `operator` target issues an expiring bootstrap token into an owner-only file in its state directory (24 section 6); it can only register the first operator passkey and is void after that. An account that cannot use a passkey signs in through the operator's IdP and may add TOTP as its second factor; such an account can neither widen a `security` setting nor approve anything (section 6).
 - **Roles.** Authorisation is Cedar in the `Grdr::Operator` namespace, with its own schema and policy store, separate from `Grdr::Console` and the runtime `Grdr` (section 7). The schema declares no entity for tenant content, content grants or re-identification, so no operator policy can name one.
 
 | Role | May |

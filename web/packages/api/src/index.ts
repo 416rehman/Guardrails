@@ -7,4 +7,10 @@ export * from "./types-surfaces";
 export * from "./connect";
 export * from "./bff";
 export * from "./client";
-export type { CataloguePermission, PermissionKind, RoleCatalogue, RoleEntry } from "./client-roles";
+export type {
+  CataloguePermission,
+  PermissionKind,
+  RoleCatalogue,
+  RoleEntry,
+  RoleMutationOptions,
+} from "./client-roles";

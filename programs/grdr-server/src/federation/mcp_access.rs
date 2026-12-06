@@ -157,6 +157,8 @@ impl FederationState {
             expires_at: now.saturating_add(ttl_secs.max(0)),
             revoked: false,
         });
+        self.app
+            .bind_session_sponsor(tenant_id, "ses_test", TEST_SPONSOR);
         self.app.role_bindings.rebind(
             tenant_id,
             TEST_SPONSOR,

@@ -1699,7 +1699,7 @@
             }
           }
         ],
-        "x-grdr-permission": "policy.change.propose",
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",
@@ -1743,7 +1743,7 @@
             }
           }
         ],
-        "x-grdr-permission": "policy.change.propose",
+        "x-grdr-permission": "policy.draft.write",
         "responses": {
           "200": {
             "description": "Success",

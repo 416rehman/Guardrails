@@ -96,6 +96,17 @@ pub(crate) fn require(
     require_on(roles, auth, permission, Target::Collection)
 }
 
+/// Route-middleware capability precheck before a handler loads a record and calls `require_on`.
+/// Do not call this from a handler body: owner-scoped approval actions bypass their self-approval
+/// forbid when evaluated without the record's author or requester.
+pub(crate) fn require_route_capability(
+    roles: &dyn RoleSource,
+    auth: &AuthContext,
+    permission: &str,
+) -> Result<(), ApiError> {
+    decide_capability(roles, auth, permission).map_err(|denial| denial.into_api_error(permission))
+}
+
 /// Refuses the request unless the caller may exercise `permission` on `target`.
 pub(crate) fn require_on(
     roles: &dyn RoleSource,
@@ -147,6 +158,35 @@ pub(crate) fn decide_with_proof_age(
     target: Target<'_>,
     proof_age_s: i64,
 ) -> Result<(), Denial> {
+    let (catalogue, entry, granted) = prepare_decision(roles, auth, permission)?;
+    if entry.realm == Realm::Device {
+        return device_decision(auth, permission);
+    }
+    cedar::evaluate(catalogue, entry, auth, &granted, target, proof_age_s)
+}
+
+fn decide_capability(
+    roles: &dyn RoleSource,
+    auth: &AuthContext,
+    permission: &str,
+) -> Result<(), Denial> {
+    let (catalogue, entry, granted) = prepare_decision(roles, auth, permission)?;
+    if entry.realm == Realm::Device {
+        return device_decision(auth, permission);
+    }
+    let proof_age_s = if auth.confirmation.is_step_up() {
+        0
+    } else {
+        -1
+    };
+    cedar::evaluate_route_capability(catalogue, entry, auth, &granted, proof_age_s)
+}
+
+fn prepare_decision(
+    roles: &dyn RoleSource,
+    auth: &AuthContext,
+    permission: &str,
+) -> Result<(&'static Catalogue, &'static Permission, Vec<GrantedRole>), Denial> {
     let catalogue = catalogue().map_err(|_| Denial::Unavailable)?;
     let entry = catalogue.permission(permission).ok_or(Denial::Unknown)?;
     let plane_realm = match auth.plane {
@@ -157,16 +197,21 @@ pub(crate) fn decide_with_proof_age(
     if entry.realm != plane_realm {
         return Err(Denial::Missing);
     }
-    if entry.realm == Realm::Device {
-        // A device credential is minted for one device operation and carries only it.
-        return if auth.has_token_scope(permission) {
-            Ok(())
-        } else {
-            Err(Denial::Missing)
-        };
+    let granted = if entry.realm == Realm::Device {
+        Vec::new()
+    } else {
+        granted_roles(catalogue, roles, auth, entry.realm)
+    };
+    Ok((catalogue, entry, granted))
+}
+
+fn device_decision(auth: &AuthContext, permission: &str) -> Result<(), Denial> {
+    // A device credential is minted for one device operation and carries only it.
+    if auth.has_token_scope(permission) {
+        Ok(())
+    } else {
+        Err(Denial::Missing)
     }
-    let granted = granted_roles(catalogue, roles, auth, entry.realm);
-    cedar::evaluate(catalogue, entry, auth, &granted, target, proof_age_s)
 }
 
 /// Every permission the caller's roles grant in its own realm, before the base forbids.

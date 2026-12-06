@@ -81,6 +81,11 @@ unsafe extern "C" {
         value_callbacks: *const c_void,
     ) -> *const c_void;
     fn CFDictionaryGetValue(the_dict: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFBooleanGetValue(boolean: *const c_void) -> u8;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFArrayGetCount(the_array: *const c_void) -> isize;
 }
 
 #[link(name = "Security", kind = "framework")]
@@ -139,7 +144,7 @@ pub(crate) fn darwin_probe_self_signing() -> (DeveloperSigningStatus, Option<Str
         return (DeveloperSigningStatus::Unavailable, None, false);
     }
     let _guard = CfGuard(self_code);
-    let outcome = darwin_inspect_seccode_ref(self_code, 0);
+    let outcome = darwin_inspect_seccode_ref(self_code, K_SEC_CS_DYNAMIC_INFORMATION);
     let has_profile = std::env::current_exe()
         .ok()
         .and_then(|exe| {
@@ -348,7 +353,36 @@ unsafe fn has_entitlement_key(ent_dict: *const c_void, key_name: &str) -> bool {
             false
         } else {
             let _key_guard = CfGuard(cf_key);
-            !CFDictionaryGetValue(ent_dict, cf_key).is_null()
+            entitlement_value_grants(CFDictionaryGetValue(ent_dict, cf_key))
+        }
+    }
+}
+
+/// An entitlement is granted only by `<true/>` or a non-empty array (the Network
+/// Extension entitlement lists provider kinds); `<false/>`, an empty array and any
+/// other value type are not grants.
+#[allow(
+    unsafe_code,
+    reason = "Classify a borrowed entitlement CFTypeRef by CoreFoundation type ID."
+)]
+// SAFETY: value is null or a borrowed CFTypeRef inside a retained entitlements dictionary.
+unsafe fn entitlement_value_grants(value: *const c_void) -> bool {
+    if value.is_null() {
+        return false;
+    }
+    #[allow(
+        unsafe_code,
+        reason = "Read CFTypeID, CFBoolean value or CFArray count of a borrowed CFTypeRef."
+    )]
+    // SAFETY: value is non-null; each accessor is only called after its type ID matches.
+    unsafe {
+        let type_id = CFGetTypeID(value);
+        if type_id == CFBooleanGetTypeID() {
+            CFBooleanGetValue(value) != 0
+        } else if type_id == CFArrayGetTypeID() {
+            CFArrayGetCount(value) > 0
+        } else {
+            false
         }
     }
 }

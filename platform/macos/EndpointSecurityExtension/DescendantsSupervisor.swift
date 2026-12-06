@@ -134,9 +134,7 @@ public final class GrdrDescendantsSupervisor: @unchecked Sendable {
         var newClient: OpaquePointer?
         let status = es_new_descendants_client(&newClient) { [weak self] clientRef, message in
             guard let self = self else {
-                if message.pointee.action_type == ES_ACTION_TYPE_AUTH {
-                    _ = es_respond_auth_result(clientRef, message, ES_AUTH_RESULT_ALLOW, false)
-                }
+                GrdrEsResponder.respond(client: clientRef, message: message, allow: true, cache: false)
                 return
             }
             es_retain_message(message)
@@ -239,17 +237,13 @@ public final class GrdrDescendantsSupervisor: @unchecked Sendable {
         lock.unlock()
 
         guard let f = f else {
-            if msg.action_type == ES_ACTION_TYPE_AUTH {
-                let fallback = failClosed ? ES_AUTH_RESULT_DENY : ES_AUTH_RESULT_ALLOW
-                _ = es_respond_auth_result(client, message, fallback, false)
-            }
+            GrdrEsResponder.respond(client: client, message: message, allow: !failClosed, cache: false)
             return
         }
 
         let elapsedMs = elapsedMilliseconds(since: startMach)
         if msg.action_type == ES_ACTION_TYPE_AUTH && elapsedMs > holdCapMs {
-            let fallback = failClosed ? ES_AUTH_RESULT_DENY : ES_AUTH_RESULT_ALLOW
-            _ = es_respond_auth_result(client, message, fallback, false)
+            GrdrEsResponder.respond(client: client, message: message, allow: !failClosed, cache: false)
             emitSynthesizedTelemetry(
                 concernCode: UInt8(GRDR_MAC_ES_CONCERN_EXEC_AUTHORIZER.rawValue),
                 kindCode: UInt8(GRDR_MAC_ES_AUTH_EXEC.rawValue),
@@ -290,9 +284,7 @@ public final class GrdrDescendantsSupervisor: @unchecked Sendable {
             let writeMask = Int32(FWRITE) | O_APPEND | O_TRUNC | O_CREAT
             accessFlags = (msg.event.open.fflag & writeMask) != 0 ? 0x2 : 0x1
         default:
-            if msg.action_type == ES_ACTION_TYPE_AUTH {
-                _ = es_respond_auth_result(client, message, ES_AUTH_RESULT_ALLOW, false)
-            }
+            GrdrEsResponder.respond(client: client, message: message, allow: true, cache: false)
             return
         }
 
@@ -340,13 +332,12 @@ public final class GrdrDescendantsSupervisor: @unchecked Sendable {
             }
         }
 
-        if msg.action_type == ES_ACTION_TYPE_AUTH {
-            let authRes: es_auth_result_t = (verdictOut.verdict_code == UInt8(GRDR_MAC_VERDICT_ALLOW.rawValue))
-                ? ES_AUTH_RESULT_ALLOW
-                : ES_AUTH_RESULT_DENY
-            let cacheFlag = (authRes == ES_AUTH_RESULT_ALLOW) && (verdictOut.should_cache != 0)
-            _ = es_respond_auth_result(client, message, authRes, cacheFlag)
-        }
+        GrdrEsResponder.respond(
+            client: client,
+            message: message,
+            allow: verdictOut.verdict_code == UInt8(GRDR_MAC_VERDICT_ALLOW.rawValue),
+            cache: verdictOut.should_cache != 0
+        )
 
         emitSynthesizedTelemetry(
             concernCode: concernCode,

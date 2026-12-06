@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+use crate::access::{RoleSource, Target};
 use crate::auth::{AuthContext, PrincipalKind};
 use crate::connect_error::ApiError;
 use crate::store::AppState;
@@ -32,7 +33,8 @@ pub(crate) const NS_OPERATIONS: &str = grdr_ports::operator_namespaces::GITOPS_O
 pub(crate) const BINDING_KEY: &str = "global";
 
 /// Applying a change that needs no approval writes policy directly.
-const ROLLOUT_PERMISSION: &str = crate::access::perm::POLICY_DRAFT_WRITE;
+pub(crate) const ROLLOUT_PERMISSION: &str = crate::access::perm::POLICY_DRAFT_WRITE;
+const PROPOSE_PERMISSION: &str = crate::access::perm::POLICY_CHANGE_PROPOSE;
 
 /// Held for the whole of a policy-pack or GitOps-binding write. Every such write, from either
 /// plane, takes it first, so the lock check and the write it guards can never interleave.
@@ -287,6 +289,7 @@ impl GitopsStore {
         let loaded = self.load_change(auth, change_id)?;
         let loaded_version = loaded.version;
         let mut rec = loaded.value;
+        authorize_change_proposer(&self.kv, &rec, auth)?;
         if matches!(
             rec.state,
             PolicyChangeState::Applied | PolicyChangeState::Denied | PolicyChangeState::Superseded
@@ -374,6 +377,7 @@ impl GitopsStore {
         change_id: &str,
     ) -> Result<PolicyChangeRecord, ApiError> {
         let rec = self.get_change(auth, change_id).await?;
+        authorize_change_proposer(&self.kv, &rec, auth)?;
         if rec.state == PolicyChangeState::Applied {
             return Ok(rec);
         }
@@ -408,6 +412,7 @@ impl GitopsStore {
                 return Err(changed_underfoot());
             }
             let mut slot = loaded.value;
+            authorize_change_proposer(&self.kv, &slot, auth)?;
             slot.requires_human_approval = true;
             slot.state = PolicyChangeState::AwaitingApproval;
             self.save_change(&mut slot, loaded_version)?;
@@ -429,6 +434,25 @@ impl GitopsStore {
 
     pub(crate) async fn current_effective_hash(app_state: &AppState) -> Result<String, ApiError> {
         compute_effective_hash(&app_state.inner.read().await.packs)
+    }
+}
+
+/// Refuses contributor mutations on policy changes they did not propose unless they hold policy
+/// write permission.
+pub(crate) fn authorize_change_proposer(
+    roles: &dyn RoleSource,
+    rec: &PolicyChangeRecord,
+    auth: &AuthContext,
+) -> Result<(), ApiError> {
+    let target = Target::PolicyChange {
+        id: &rec.id,
+        author: &rec.proposer_id,
+        author_sponsor: rec.proposer_sponsor.as_deref(),
+    };
+    match crate::access::require_on(roles, auth, PROPOSE_PERMISSION, target) {
+        Ok(()) => Ok(()),
+        Err(_) if crate::access::require(roles, auth, ROLLOUT_PERMISSION).is_ok() => Ok(()),
+        Err(err) => Err(err),
     }
 }
 

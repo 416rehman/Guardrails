@@ -7,6 +7,7 @@
 // An author never approves their own policy change, nor does the person an authoring agent session
 // acts for.
 @id("forbid-author-approves-own-change")
+@requires_record("true")
 @reason("PROPOSER_SELF_APPROVAL_FORBIDDEN")
 @message("You proposed this policy change, so you cannot approve it.")
 @fix("Ask another policy approver to decide it.")
@@ -47,6 +48,7 @@ when {
 // Whoever asked for an Exception or a re-identification never approves it, nor does the person a
 // requesting agent session acts for.
 @id("forbid-requester-approves-own-request")
+@requires_record("true")
 @reason("REQUESTER_SELF_APPROVAL_FORBIDDEN")
 @message("You asked for this, so you cannot approve it.")
 @fix("Ask another approver to decide it.")
@@ -84,3 +86,23 @@ forbid (
   action == Grdr::Console::Action::"reidentify.request",
   resource
 );
+
+// A contributor submits or withdraws only their own pending policy change, never someone else's.
+@id("forbid-contributor-mutates-others-change")
+@reason("POLICY_CHANGE_NOT_OWNED")
+@message("You can only submit or withdraw your own pending policy changes.")
+@fix("Ask the change author or a policy writer to act on this change.")
+forbid (
+  principal,
+  action == Grdr::Console::Action::"policy.change.propose",
+  resource is Grdr::Console::PolicyChange
+)
+unless {
+  principal in Grdr::Console::Permission::"policy.draft.write" ||
+  principal in Grdr::Console::Permission::"policy.change.approve" ||
+  (resource has author && resource.author == principal.subject) ||
+  (resource has author_sponsor && resource.author_sponsor == principal.subject)
+}
+when {
+  resource has author
+};

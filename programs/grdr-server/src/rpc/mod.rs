@@ -213,7 +213,7 @@ fn authorize_descriptor(
             "Use a device credential for device requests and a Console credential for administration.",
         ));
     }
-    crate::access::require(state, auth, desc.permission)?;
+    crate::access::require_route_capability(state, auth, desc.permission)?;
     if !matches!(desc.confirm, ConfirmClass::None | ConfirmClass::Unspecified)
         && !auth.confirmation.is_confirmed()
     {

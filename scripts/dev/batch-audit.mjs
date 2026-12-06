@@ -172,6 +172,7 @@ export function writeWaveManifest(plan, { repoRoot, stateDir }) {
       `Files (${bucket.files.length}): ${bucket.files.join(", ")}`,
       `Diff file: ${join(waveDir, `${bucketName}.diff`)}`,
       `Rules: single-pass review ONLY, report blocker or major issues ONLY with exact file:line evidence.`,
+      `Group similar bugs or pattern defects across the wave diff into one finding listing every matching file:line.`,
       `D-62: put any suspected security vulnerability ONLY in privateSecurity, never on GitHub.`,
       `Return valid JSON: {"verdict":"pass|fail","blockingIssues":[],"privateSecurity":[],"followUpIssues":[]}.`,
     ].join("\n");

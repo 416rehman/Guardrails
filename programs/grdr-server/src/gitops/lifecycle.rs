@@ -81,17 +81,15 @@ fn revalidate_for_rollout(
             if rec.state != PolicyChangeState::Halted {
                 return refuse("Only halted PolicyChanges can be resumed.");
             }
-            if needs_step_up(rec) {
-                authorize_approval(roles, rec, auth)?;
-            }
+            authorize_approval(roles, rec, auth)?;
         }
     }
     Ok(())
 }
 
-/// Cedar decides the approval on the change itself, so the base policy that forbids an author
-/// approving their own change applies.
-fn authorize_approval(
+/// Cedar decides an approval-plane decision (`approve`, `deny`, `resume`) on the change itself,
+/// enforcing base policies including proposer self-approval forbids.
+fn authorize_change_decision(
     roles: &dyn RoleSource,
     rec: &PolicyChangeRecord,
     auth: &AuthContext,
@@ -105,7 +103,17 @@ fn authorize_approval(
             author: &rec.proposer_id,
             author_sponsor: rec.proposer_sponsor.as_deref(),
         },
-    )?;
+    )
+}
+
+/// Cedar decides the approval on the change itself, so the base policy that forbids an author
+/// approving their own change applies.
+fn authorize_approval(
+    roles: &dyn RoleSource,
+    rec: &PolicyChangeRecord,
+    auth: &AuthContext,
+) -> Result<(), ApiError> {
+    authorize_change_decision(roles, rec, auth)?;
     if needs_step_up(rec) {
         require_step_up(auth)?;
     }
@@ -166,6 +174,7 @@ impl GitopsStore {
         let loaded = self.load_change(auth, change_id)?;
         let loaded_version = loaded.version;
         let mut slot = loaded.value;
+        authorize_change_decision(&self.kv, &slot, auth)?;
         if matches!(
             slot.state,
             PolicyChangeState::Applied | PolicyChangeState::Denied | PolicyChangeState::Superseded
@@ -197,6 +206,18 @@ impl GitopsStore {
         let loaded = self.load_change(auth, change_id)?;
         let loaded_version = loaded.version;
         let mut slot = loaded.value;
+        if slot.state == PolicyChangeState::RollingOut {
+            if let Err(err) =
+                crate::access::require(&self.kv, auth, super::store::ROLLOUT_PERMISSION)
+                && authorize_change_decision(&self.kv, &slot, auth).is_err()
+            {
+                return Err(err);
+            }
+        } else if let Err(err) = super::store::authorize_change_proposer(&self.kv, &slot, auth)
+            && authorize_change_decision(&self.kv, &slot, auth).is_err()
+        {
+            return Err(err);
+        }
         if matches!(
             slot.state,
             PolicyChangeState::Applied
@@ -237,9 +258,7 @@ impl GitopsStore {
                 "Only halted PolicyChanges can be resumed.",
             ));
         }
-        if needs_step_up(&rec) {
-            authorize_approval(&self.kv, &rec, auth)?;
-        }
+        authorize_approval(&self.kv, &rec, auth)?;
         self.commit_rollout(
             app_state,
             auth,

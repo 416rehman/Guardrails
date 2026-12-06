@@ -71,7 +71,15 @@ struct SessionResponse<'a> {
 
 struct LaunchToken {
     digest: [u8; SHA256_DIGEST_LEN],
+    lifetime: Duration,
     expires_at: Instant,
+}
+
+/// A one-time launch token drawn before any port opens, so a start never refuses after bind
+/// because the random source failed.
+pub struct LaunchCode {
+    token: Zeroizing<String>,
+    access: LaunchToken,
 }
 
 pub struct ConsoleLaunch {
@@ -85,45 +93,26 @@ pub struct ConsoleLaunch {
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
-        limits: &ServerRestLimits,
+        code: LaunchCode,
         overview: Option<String>,
         bff: Arc<Bff>,
     ) -> Option<(Self, Zeroizing<String>)> {
-        if !address.ip().is_loopback() {
+        if !launch_reaches(bff.origin(), address) {
             return None;
         }
-        let token = new_token()?;
-        let url = bff.origin();
-        let local_host = match url.host() {
-            Some(url::Host::Domain("localhost")) => true,
-            Some(url::Host::Ipv4(ip)) => address.ip() == ip,
-            Some(url::Host::Ipv6(ip)) => address.ip() == ip,
-            _ => false,
-        };
-        if !local_host
-            || url.scheme() != "http"
-            || url.port_or_known_default() != Some(address.port())
-        {
-            return None;
-        }
-        let origin = url.origin().ascii_serialization();
+        let origin = bff.origin().origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
         bff.bind_sign_in(&launch_account(), &SignIn::LocalConsole)
             .ok()?;
-        let access = LaunchToken {
-            digest: sha256_digest(token.as_bytes()),
-            expires_at: Instant::now()
-                .checked_add(Duration::from_secs(limits.console_launch_secs))?,
-        };
         Some((
             Self {
                 host,
                 origin,
                 bff,
                 overview,
-                access: Mutex::new(Some(access)),
+                access: Mutex::new(Some(code.access)),
             },
-            token,
+            code.token,
         ))
     }
 
@@ -131,9 +120,20 @@ impl ConsoleLaunch {
         Zeroizing::new(format!("{}{LAUNCH_PATH}#{token}", self.origin))
     }
 
+    /// Restarts the link's lifetime as it is shown, so the work between drawing the token and
+    /// showing it does not shorten the window the operator is told about.
+    pub(crate) fn start_expiry(&self) {
+        if let Ok(mut access) = self.access.lock()
+            && let Some(pending) = access.as_mut()
+            && let Some(expires_at) = Instant::now().checked_add(pending.lifetime)
+        {
+            pending.expires_at = expires_at;
+        }
+    }
+
     pub(crate) fn prepare_for_server(
         address: SocketAddr,
-        limits: &ServerRestLimits,
+        code: LaunchCode,
         web_dir: Option<&std::path::Path>,
         bff: Option<Arc<Bff>>,
     ) -> Option<(Arc<Self>, Zeroizing<String>)> {
@@ -149,7 +149,7 @@ impl ConsoleLaunch {
             ))
         };
         let bff = bff?;
-        let (launch, token) = Self::new(address, limits, overview, bff)?;
+        let (launch, token) = Self::new(address, code, overview, bff)?;
         let link = launch.link(&token);
         Some((Arc::new(launch), link))
     }
@@ -206,6 +206,23 @@ impl ConsoleLaunch {
     }
 }
 
+impl LaunchCode {
+    /// Draws the token; its lifetime starts now and again when `ConsoleLaunch::start_expiry`
+    /// shows it.
+    pub fn new(limits: &ServerRestLimits) -> Option<Self> {
+        let mut raw = Zeroizing::new([0; TOKEN_BYTES]);
+        fill_random(raw.as_mut()).ok()?;
+        let token = Zeroizing::new(encode_lower_hex(raw.as_ref()));
+        let lifetime = Duration::from_secs(limits.console_launch_secs);
+        let access = LaunchToken {
+            digest: sha256_digest(token.as_bytes()),
+            lifetime,
+            expires_at: Instant::now().checked_add(lifetime)?,
+        };
+        Some(Self { token, access })
+    }
+}
+
 fn launch_account() -> Account {
     Account {
         id: LAUNCH_PRINCIPAL_ID.into(),
@@ -214,10 +231,21 @@ fn launch_account() -> Account {
     }
 }
 
-fn new_token() -> Option<Zeroizing<String>> {
-    let mut raw = Zeroizing::new([0; TOKEN_BYTES]);
-    fill_random(raw.as_mut()).ok()?;
-    Some(Zeroizing::new(encode_lower_hex(raw.as_ref())))
+/// Whether a launch link on `origin` reaches the Console listening on `address`: plain HTTP
+/// to `localhost` or the listen's own loopback IP, on its port. Port 0 is never reachable.
+pub(crate) fn launch_reaches(origin: &url::Url, address: SocketAddr) -> bool {
+    let local_host = match origin.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => address.ip() == ip,
+        Some(url::Host::Ipv6(ip)) => address.ip() == ip,
+        _ => false,
+    };
+    address.ip().is_loopback()
+        && local_host
+        && origin.scheme() == "http"
+        && origin
+            .port_or_known_default()
+            .is_some_and(|port| port != 0 && port == address.port())
 }
 
 async fn launch_page(State(launch): State<Arc<ConsoleLaunch>>, request: Request) -> Response {

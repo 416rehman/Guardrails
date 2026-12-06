@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use cedar_policy::{
-    Authorizer, Context, Decision, Entities, EntityUid, PolicySet, Request, Schema,
+    ActionConstraint, Authorizer, Context, Decision, Entities, EntityUid, PolicySet, Request,
+    Schema,
 };
 use grdr_schema::access::{Catalogue, Permission, Realm};
 use grdr_schema::cedar::CedarPlane;
@@ -40,6 +41,9 @@ struct RealmCedar {
     namespace: &'static str,
     schema: Schema,
     policies: PolicySet,
+    /// Actions whose base forbid inspects `author` or `requester` on a record and therefore must
+    /// not be decided on `Target::Collection` or `Target::Named`.
+    requires_record_actions: BTreeSet<String>,
 }
 
 static CONSOLE: LazyLock<Option<RealmCedar>> =
@@ -51,10 +55,27 @@ impl RealmCedar {
     fn load(plane: CedarPlane, namespace: &'static str) -> Option<Self> {
         let schema = grdr_schema::cedar::parse_schema(plane).ok()?;
         let policies = grdr_schema::access_cedar::realm_policy_set(plane).ok()?;
+        let mut requires_record_actions = BTreeSet::new();
+        for policy in policies.policies() {
+            if policy.annotation("requires_record").is_some() {
+                match policy.action_constraint() {
+                    ActionConstraint::Eq(uid) => {
+                        requires_record_actions.insert(uid.id().unescaped().to_owned());
+                    }
+                    ActionConstraint::In(uids) => {
+                        for uid in uids {
+                            requires_record_actions.insert(uid.id().unescaped().to_owned());
+                        }
+                    }
+                    ActionConstraint::Any => {}
+                }
+            }
+        }
         Some(Self {
             namespace,
             schema,
             policies,
+            requires_record_actions,
         })
     }
 
@@ -106,6 +127,11 @@ pub(crate) fn preflight() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn requires_record(realm: Realm, permission: &str) -> bool {
+    RealmCedar::of(realm).is_some_and(|c| c.requires_record_actions.contains(permission))
+}
+
 pub(super) fn evaluate(
     catalogue: &Catalogue,
     entry: &Permission,
@@ -115,6 +141,52 @@ pub(super) fn evaluate(
     proof_age_s: i64,
 ) -> Result<(), Denial> {
     let cedar = RealmCedar::of(entry.realm).ok_or(Denial::Unavailable)?;
+    if cedar.requires_record_actions.contains(&entry.id)
+        && matches!(target, Target::Collection | Target::Named { .. })
+    {
+        return Err(Denial::Forbidden {
+            reason: "RECORD_OWNER_REQUIRED".into(),
+            message: format!(
+                "`{}` acts on one record whose owner must be checked; collection targets are refused.",
+                entry.id
+            ),
+            fix:
+                "Decide this permission on the specific record target with its author or requester."
+                    .into(),
+        });
+    }
+    evaluate_with(cedar, catalogue, entry, auth, granted, target, proof_age_s)
+}
+
+/// Edge route-middleware precheck before a handler loads a record and decides with `require_on`.
+pub(super) fn evaluate_route_capability(
+    catalogue: &Catalogue,
+    entry: &Permission,
+    auth: &AuthContext,
+    granted: &[GrantedRole],
+    proof_age_s: i64,
+) -> Result<(), Denial> {
+    let cedar = RealmCedar::of(entry.realm).ok_or(Denial::Unavailable)?;
+    evaluate_with(
+        cedar,
+        catalogue,
+        entry,
+        auth,
+        granted,
+        Target::Collection,
+        proof_age_s,
+    )
+}
+
+fn evaluate_with(
+    cedar: &RealmCedar,
+    catalogue: &Catalogue,
+    entry: &Permission,
+    auth: &AuthContext,
+    granted: &[GrantedRole],
+    target: Target<'_>,
+    proof_age_s: i64,
+) -> Result<(), Denial> {
     let principal_type = cedar
         .principal_type(entry.realm, auth.kind)
         .ok_or(Denial::Missing)?;

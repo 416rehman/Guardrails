@@ -355,13 +355,43 @@ fn every_permission_reaches_a_cedar_decision() {
             ..caller
         };
         for permission in catalogue.realm_permissions(realm) {
-            for target in [Target::Collection, Target::Named { id: "rec_1" }] {
+            if cedar::requires_record(realm, &permission.id) {
+                for target in [Target::Collection, Target::Named { id: "rec_1" }] {
+                    assert_eq!(
+                        forbidden_reason(decide(&kv, &caller, &permission.id, target)),
+                        "RECORD_OWNER_REQUIRED",
+                        "{} must refuse collection/named target",
+                        permission.id
+                    );
+                }
+                let record_target = if permission.resource == "PolicyChange" {
+                    Target::PolicyChange {
+                        id: "rec_1",
+                        author: "acc_author",
+                        author_sponsor: None,
+                    }
+                } else {
+                    Target::Requested {
+                        id: "rec_1",
+                        requester: "ses_1",
+                        requester_sponsor: Some("acc_requester"),
+                    }
+                };
                 assert_eq!(
-                    decide(&kv, &caller, &permission.id, target),
+                    decide(&kv, &caller, &permission.id, record_target),
                     Ok(()),
                     "{}",
                     permission.id
                 );
+            } else {
+                for target in [Target::Collection, Target::Named { id: "rec_1" }] {
+                    assert_eq!(
+                        decide(&kv, &caller, &permission.id, target),
+                        Ok(()),
+                        "{}",
+                        permission.id
+                    );
+                }
             }
         }
     }
@@ -594,21 +624,104 @@ fn scan_for_permission_literals(
     }
 }
 
+#[test]
+fn route_capability_precheck_is_confined_to_edge_middleware() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut callers = Vec::new();
+    collect_symbol_callers(&src, "require_route_capability", &mut callers);
+    callers.sort();
+    assert_eq!(callers, vec!["access/mod.rs", "rest/mod.rs", "rpc/mod.rs",]);
+}
+
+fn collect_symbol_callers(dir: &std::path::Path, symbol: &str, out: &mut Vec<String>) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name != "tests" {
+                collect_symbol_callers(&path, symbol, out);
+            }
+            continue;
+        }
+        if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
+        let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap_or("");
+        if code.contains(symbol) {
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_person_an_agent_session_runs_for_never_approves_its_exception() {
     let app = AppState::init(StorageBackend::Memory, true).unwrap();
-    let approval_id = app.inner.read().await.approvals[0].id.clone();
-    let person = app
-        .approval_requester(&approval_id)
-        .await
-        .and_then(|r| r.person)
-        .unwrap();
+    let (approval_id, session_id) = {
+        let guard = app.inner.read().await;
+        let approval = &guard.approvals[0];
+        let has_reported_user = guard
+            .attempts
+            .iter()
+            .filter(|a| a.session_id == approval.session_id)
+            .any(|a| a.user_id.is_some())
+            || guard
+                .devices
+                .iter()
+                .find(|d| d.id == approval.device_id)
+                .is_some_and(|d| d.user_id.is_some());
+        assert!(
+            has_reported_user,
+            "seeded approval carries endpoint-reported user_id"
+        );
+        (approval.id.clone(), approval.session_id.clone())
+    };
+
+    // Endpoint-reported `attempts.user_id` and `device.user_id` never bind the Console sponsor.
+    assert_eq!(
+        app.approval_requester(&approval_id)
+            .await
+            .and_then(|r| r.person),
+        None
+    );
+
+    // An authoritative OAuth/federation session lease binds the sponsor in the `acc_...` space.
+    let fed = crate::federation::FederationState::from_app(app.clone());
+    let _tok = fed
+        .mint_test_token(
+            DEFAULT_TENANT,
+            "agent:spiffe",
+            "mcp:invoke",
+            "https://grdr.example.internal",
+            300,
+        )
+        .await;
+    assert_eq!(
+        app.session_sponsor(DEFAULT_TENANT, "ses_test"),
+        Some(crate::federation::TEST_SPONSOR.into())
+    );
+    app.bind_session_sponsor(DEFAULT_TENANT, &session_id, "acc_maya");
+    assert_eq!(
+        app.approval_requester(&approval_id)
+            .await
+            .and_then(|r| r.person),
+        Some("acc_maya".into())
+    );
+
     let mut approver = ctx(
         AuthPlane::Console,
         PrincipalKind::Person,
         &["policy-approver"],
     );
-    approver.principal_id = person;
+    approver.principal_id = "acc_maya".into();
     let refused = app
         .require_approval_decider(&approver, &approval_id)
         .await
