@@ -471,10 +471,6 @@ async fn an_organisation_reads_only_its_own_activity() {
             "AggregateEvents",
             json!({ "lens": window(), "group_by": ["session_id"] }),
         ),
-        (
-            "GetFacetCounts",
-            json!({ "lens": window(), "facets": ["session_id"] }),
-        ),
         ("ListEventPatterns", json!({ "lens": window() })),
         ("TailEvents", json!({ "lens": window() })),
     ];
@@ -507,6 +503,22 @@ async fn an_organisation_reads_only_its_own_activity() {
         Some(8),
         "{totals}"
     );
+    let (_, facets) = post_as(
+        &app,
+        OTHER_ORG,
+        &format!("{ACTIVITY}GetFacetCounts"),
+        &json!({ "lens": window(), "facets": ["verdict"] }),
+    )
+    .await;
+    let facet = &facets["facets"][0];
+    let counted: u64 = facet["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["count"].as_u64())
+        .sum::<u64>()
+        + facet["otherCount"].as_u64().unwrap_or(0);
+    assert_eq!(counted, 8, "{facets}");
 
     for (method, req) in [
         ("GetEvent", json!({ "id": "att_000" })),

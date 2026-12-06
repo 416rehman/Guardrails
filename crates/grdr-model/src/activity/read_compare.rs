@@ -21,6 +21,9 @@ use super::source::{ActivityContext, Capability, sample_weight};
 
 const PPM: u64 = 1_000_000;
 
+/// One value with its weighted and raw event counts in the selection and the baseline.
+type ValueCounts<'a> = (&'a String, (u64, u64), (u64, u64));
+
 fn read(
     ctx: &ActivityContext<'_>,
     lens: &ResolvedLens,
@@ -177,7 +180,7 @@ pub fn compare_events(
                 base.get(value).copied().unwrap_or_default(),
             )
         };
-        let mut ranked: Vec<(&String, (u64, u64), (u64, u64))> = values
+        let mut ranked: Vec<ValueCounts<'_>> = values
             .into_iter()
             .map(|value| {
                 let (s, b) = pair(value);
@@ -185,7 +188,7 @@ pub fn compare_events(
             })
             .collect();
         ranked.sort_by(|a, b| {
-            let diff = |(_, (s, _), (b, _)): &(&String, (u64, u64), (u64, u64))| {
+            let diff = |(_, (s, _), (b, _)): &ValueCounts<'_>| {
                 share(*s, sel_total).abs_diff(share(*b, base_total))
             };
             diff(b).cmp(&diff(a)).then_with(|| a.0.cmp(b.0))
