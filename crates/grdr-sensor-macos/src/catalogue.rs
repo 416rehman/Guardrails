@@ -45,8 +45,12 @@ pub struct HarnessEntry {
     pub model_hosts: Vec<String>,
     pub state_dirs: Vec<String>,
     pub config_paths: Vec<String>,
+    /// Files the agent reads MCP server definitions from; `$WORKSPACE/` names one in the workspace.
+    pub mcp_config_paths: Vec<String>,
     pub admin_config_path_macos: Option<String>,
     pub transcript_dirs: Vec<String>,
+    /// The file the agent reads its hooks from, relative to the home and to the workspace.
+    pub hook_config_rel: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -349,8 +353,10 @@ fn static_spec_to_entry(spec: &StaticHarnessSpec) -> HarnessEntry {
         model_hosts: to_vec(spec.model_hosts),
         state_dirs: to_vec(spec.state_dirs),
         config_paths: to_vec(spec.config_paths),
+        mcp_config_paths: to_vec(spec.mcp_config_paths),
         admin_config_path_macos: spec.admin_config_path_macos.map(str::to_string),
         transcript_dirs: to_vec(spec.transcript_dirs),
+        hook_config_rel: spec.hook_config_rel.map(str::to_string),
     }
 }
 
@@ -425,8 +431,10 @@ mod tests {
             model_hosts: vec!["models.example.internal".into()],
             state_dirs: vec![],
             config_paths: vec![],
+            mcp_config_paths: vec![],
             admin_config_path_macos: None,
             transcript_dirs: vec![],
+            hook_config_rel: None,
         }])
         .expect("custom catalogue");
         assert!(custom.should_delegate_seatbelt("custom-native-agent", true));

@@ -120,18 +120,33 @@ impl VerifiedBinary {
     }
 
     /// Checks that the started process runs the checked file. A process that already exited runs
-    /// nothing, and supervision sees the exit.
+    /// nothing, and supervision sees the exit. A contained macOS child first runs the Seatbelt
+    /// helper, which execs the checked file once it has entered the profile; the check waits for
+    /// that exec for at most `endpoint.sandbox.helper_exec_wait_ms`.
     #[cfg(unix)]
     fn confirm_running_image(&self, child: &mut Child) -> Result<(), String> {
         let held = self.held_metadata()?;
-        match running_image(child.id()) {
-            Ok(running) if same_file(&held, &running) => Ok(()),
-            Ok(_) => Err(self.replaced()),
-            Err(_) if matches!(child.try_wait(), Ok(Some(_))) => Ok(()),
-            Err(e) => Err(format!(
-                "GRDR-DAEM-0015: cannot read the image of started {}: {e}",
-                redact_path_label(&self.path)
-            )),
+        let wait = grdr_sandbox_engine::limits::helper_exec_wait();
+        let poll = wait
+            .checked_div(100)
+            .unwrap_or_default()
+            .max(std::time::Duration::from_millis(1));
+        let started = std::time::Instant::now();
+        loop {
+            match running_image(child.id()) {
+                Ok(running) if same_file(&held, &running) => return Ok(()),
+                Ok(running) if is_launch_helper(&running) && started.elapsed() < wait => {
+                    std::thread::sleep(poll);
+                }
+                Ok(_) => return Err(self.replaced()),
+                Err(_) if matches!(child.try_wait(), Ok(Some(_))) => return Ok(()),
+                Err(e) => {
+                    return Err(format!(
+                        "GRDR-DAEM-0015: cannot read the image of started {}: {e}",
+                        redact_path_label(&self.path)
+                    ));
+                }
+            }
         }
     }
 
@@ -167,6 +182,19 @@ impl VerifiedBinary {
 fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Whether `image` is the system Seatbelt helper a contained macOS child starts through.
+#[cfg(target_os = "macos")]
+fn is_launch_helper(image: &std::fs::Metadata) -> bool {
+    std::fs::metadata(grdr_sandbox_engine::macos::SEATBELT_EXEC_HELPER)
+        .is_ok_and(|helper| same_file(&helper, image))
+}
+
+/// Linux applies containment in the child before exec, so no helper image runs first.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_launch_helper(_image: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
