@@ -7,7 +7,8 @@ use std::sync::Mutex;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
-    OrgId, OutboxDeliveryKey, OutboxDeliverySigner, OutboxImportPort, OutboxSnapshot, SingleCtx,
+    OrgId, OutboxDeliveryKey, OutboxDeliverySigner, OutboxImportPort, OutboxRowCount,
+    OutboxSnapshot, SingleCtx,
 };
 
 const DEFAULT_KEY_LABEL: &str = "memory";
@@ -67,10 +68,6 @@ impl OutboxImportPort for MemoryOutboxImport {
         Ok(orgs.get(ctx.organisation_id()).cloned().unwrap_or_default())
     }
 
-    fn count_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
-        Ok(self.export_outbox(ctx)?.row_count())
-    }
-
     fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
         let mut held = self.delivery_key_label.lock().map_err(|_| poisoned())?;
         let label = held.get_or_insert_with(|| self.key_label.clone());
@@ -81,6 +78,12 @@ impl OutboxImportPort for MemoryOutboxImport {
             key_id: format!("{label}-delivery"),
             public_key_b64: format!("{label}-public"),
         }))
+    }
+}
+
+impl OutboxRowCount for MemoryOutboxImport {
+    fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
+        Ok(self.export_outbox(ctx)?.row_count())
     }
 }
 

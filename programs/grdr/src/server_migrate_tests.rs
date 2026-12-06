@@ -843,6 +843,7 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
     pg.check_runtime_schema().unwrap();
     let targets = Targets {
         leases: pg.clone(),
+        outbox_rows: pg.clone(),
         relational: pg,
         bus: None,
         outbox: None,

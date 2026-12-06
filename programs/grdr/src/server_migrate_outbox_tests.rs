@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::{OutboxDeliveryKey, OutboxImportPort, OutboxSnapshot};
+use grdr_ports::{OutboxDeliveryKey, OutboxImportPort, OutboxRowCount, OutboxSnapshot};
 use grdr_ports_testkit::{MemoryOutboxImport, assert_outbox_import_port_contract};
 use serde_json::Value;
 
@@ -170,8 +170,7 @@ fn migrate_moves_destinations_dead_letters_and_egress_and_reports_the_new_signin
     assert_eq!(moved.dead_letters[0].dead_lettered_at_secs, 1_700_000_000);
     assert!(moved.egress_json.is_some());
 
-    let err =
-        crate::server_migrate::outbox::ensure_org_empty(Some(outbox.as_ref()), &ctx()).unwrap_err();
+    let err = crate::server_migrate::outbox::ensure_org_empty(outbox.as_ref(), &ctx()).unwrap_err();
     assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY);
 }
 
@@ -214,6 +213,84 @@ fn queued_exports_refuse_the_migration_before_any_write() {
     let err = refused(&fx, &opts, &Arc::default());
     assert_eq!(err.code, CODE_MIGRATE_OUTBOX_QUEUED, "{err:?}");
     assert!(err.message.contains(&format!("{ORG}: 1")), "{err:?}");
+}
+
+/// Subscribes the `splunk` destination to the event feed, paused, with its cursor at
+/// `cursor` and `records` feed records logged after the first.
+fn seed_feed(src: &Path, cursor: i64, records: usize) {
+    seed_outbox(src, "env");
+    let conn = outbox_file(src);
+    let mut spec = fixture("/destinations/splunk");
+    spec["paused"] = true.into();
+    spec["feed"] = fixture("/feed");
+    conn.execute(
+        "UPDATE outbox_destination SET spec_json = ?2 WHERE organisation_id = ?1 AND destination_id = 'splunk'",
+        rusqlite::params![ORG, spec.to_string()],
+    )
+    .unwrap();
+    for n in 0..=records {
+        conn.execute(
+            "INSERT INTO feed_log (organisation_id, stream, record_id, revision, occurred_at_ms, record_json)
+             VALUES (?1, 'finding', ?2, 1, 1700000000000, '{}')",
+            rusqlite::params![ORG, format!("finding-{n}")],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO feed_cursor VALUES (?1, 'splunk', ?2)",
+        rusqlite::params![ORG, cursor],
+    )
+    .unwrap();
+}
+
+#[test]
+fn feed_records_waiting_for_a_paused_destination_refuse_the_migration_before_any_write() {
+    let fx = Fixture::new("outbox-feed-backlog");
+    seed_feed(&fx.src, 1, 2);
+    let key = write_outbox_key(&fx);
+    let mut opts = fx.opts("ha");
+    opts.outbox_key_file = Some(&key);
+    let err = refused(&fx, &opts, &Arc::default());
+    assert_eq!(err.code, CODE_MIGRATE_OUTBOX_QUEUED, "{err:?}");
+    assert!(err.message.contains(&format!("{ORG}/splunk: 2")), "{err:?}");
+    assert!(
+        err.next_step.contains("resume any paused destination"),
+        "{err:?}"
+    );
+    opts.dry_run = true;
+    assert_eq!(plan(&opts).err().unwrap().code, CODE_MIGRATE_OUTBOX_QUEUED);
+}
+
+#[test]
+fn a_feed_subscription_the_cluster_cannot_serve_refuses_the_migration_before_any_write() {
+    let fx = Fixture::new("outbox-feed-subscribed");
+    seed_feed(&fx.src, 1, 0);
+    let key = write_outbox_key(&fx);
+    let mut opts = fx.opts("ha");
+    opts.outbox_key_file = Some(&key);
+    let err = refused(&fx, &opts, &Arc::default());
+    assert_eq!(err.code, CODE_MIGRATE_OUTBOX_FEED, "{err:?}");
+    assert!(err.message.contains(&format!("{ORG}/splunk")), "{err:?}");
+    assert!(!err.message.contains("hook"), "{err:?}");
+}
+
+#[test]
+fn a_target_outbox_holding_rows_is_refused_when_nothing_moves_into_it() {
+    let fx = Fixture::new("outbox-target-populated");
+    drop(outbox_file(&fx.src));
+    let populated = Arc::new(MemoryOutboxImport::default());
+    let mut held = OutboxSnapshot::default();
+    held.destinations.push(grdr_ports::OutboxDestinationRow {
+        destination_id: "hook".into(),
+        spec_json: fixture("/destinations/hook").to_string().into(),
+    });
+    populated.import_outbox(&ctx(), &held).unwrap();
+    let mut targets = targets_with(Arc::default());
+    targets.outbox = None;
+    targets.outbox_rows = populated;
+    let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY, "{err:?}");
+    assert!(!fx.bucket.exists(), "{err:?}");
 }
 
 #[test]
@@ -303,12 +380,14 @@ impl OutboxImportPort for UnwritableOutbox {
         Err(unwritable())
     }
 
-    fn count_rows(&self, _: &SingleCtx) -> Result<usize, CodedError> {
-        Ok(0)
-    }
-
     fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
         Err(unwritable())
+    }
+}
+
+impl OutboxRowCount for UnwritableOutbox {
+    fn count_outbox_rows(&self, _: &SingleCtx) -> Result<usize, CodedError> {
+        Ok(0)
     }
 }
 
@@ -381,7 +460,7 @@ fn a_resumed_run_removes_what_an_earlier_attempt_imported_and_the_source_no_long
     )
     .unwrap();
     outbox::copy_outbox(&earlier.outbox, Some(outbox.as_ref()), &[ctx()]).unwrap();
-    assert_eq!(outbox.count_rows(&ctx()).unwrap(), 4);
+    assert_eq!(outbox.count_outbox_rows(&ctx()).unwrap(), 4);
 
     empty_source_outbox(&fx.src);
     let mut resume = fx.opts("ha");
@@ -399,4 +478,59 @@ fn a_resumed_run_removes_what_an_earlier_attempt_imported_and_the_source_no_long
     assert!(outbox.export_outbox(&ctx()).unwrap().is_empty());
     assert!(report.delivery_signing.is_none());
     assert!(report.internal_egress.is_empty());
+}
+
+/// `migrate_embedded` end to end against PostgreSQL: the key file becomes the sealed import, a
+/// key that does not open the cluster's delivery signing key is refused before anything is
+/// written, and the cluster's own key moves every row under the signing key it already has.
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN (sslmode=verify-full) pointing to a disposable, schema-applied PostgreSQL database"]
+fn migrate_seals_the_outbox_into_live_postgres_under_the_cluster_key() {
+    use grdr_crypto::AeadKey;
+    use grdr_rel_postgres::{OutboxSeal, PostgresConfig, SealedOutboxImport};
+
+    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
+    let pg = Arc::new(
+        PostgresRelationalStore::connect(PostgresConfig::parse_dsn(&dsn).unwrap()).unwrap(),
+    );
+    let cluster_key = [4_u8; 32];
+    let cluster = SealedOutboxImport::new(pg, OutboxSeal::new(AeadKey::from_bytes(cluster_key)));
+    let OutboxDeliveryKey::Opened(signer) = cluster.delivery_signer().unwrap() else {
+        panic!("the database already holds a delivery signing key; use a fresh database");
+    };
+
+    let fx = Fixture::new("outbox-live");
+    seed_outbox(&fx.src, "env");
+    let wrong_key = write_outbox_key(&fx);
+    let mut opts = fx.opts("ha");
+    opts.postgres_dsn = Some(&dsn);
+    opts.outbox_key_file = Some(&wrong_key);
+    let err = migrate_embedded(&opts).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_OUTBOX_KEY, "{err:?}");
+    assert!(cluster.export_outbox(&ctx()).unwrap().is_empty());
+    assert!(!fx.bucket.exists());
+
+    let key = fx.base.join("cluster-outbox.key");
+    use std::io::Write as _;
+    crate::fs_safe::create_private_file(&key)
+        .unwrap()
+        .write_all(&cluster_key)
+        .unwrap();
+    opts.outbox_key_file = Some(&key);
+    let report = migrate_embedded(&opts).unwrap();
+    assert!(
+        report.verification.iter().all(ParityRecord::matches),
+        "{report:?}"
+    );
+    let signing = report.delivery_signing.unwrap();
+    assert_eq!(signing.key_id, Some(signer.key_id));
+    let moved = cluster.export_outbox(&ctx()).unwrap();
+    let ids: Vec<&str> = moved
+        .destinations
+        .iter()
+        .map(|d| d.destination_id.as_str())
+        .collect();
+    assert_eq!(ids, ["hook", "splunk"]);
+    assert_eq!(moved.dead_letters.len(), 1);
+    assert!(moved.egress_json.is_some());
 }

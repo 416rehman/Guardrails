@@ -3,8 +3,8 @@
 
 //! The export outbox moves into the cluster's shared PostgreSQL outbox. Destinations, dead
 //! letters and egress settings go through the outbox import port, which seals them under
-//! the cluster's outbox key. Queued exports and `keystore` secrets cannot move, so either
-//! refuses the migration before anything is written.
+//! the cluster's outbox key. Queued exports, event feed records and subscriptions, and
+//! `keystore` secrets cannot move, so each refuses the migration before anything is written.
 
 use std::collections::BTreeMap;
 
@@ -14,11 +14,14 @@ use grdr_integrations::manifest::SecretRef;
 use grdr_model::CodedError;
 use grdr_ports::{
     OUTBOX_EGRESS_TABLE, OrgId, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort,
+    OutboxRowCount,
 };
 use grdr_ports::{OutboxSnapshot, SingleCtx};
 use grdr_rel_postgres::OUTBOX_JOB_KIND;
 use grdr_server_config::outbox_keystore::KEYSTORE_REF_STORE;
-use grdr_server_config::outbox_sink::{SIGNED_WEBHOOK_SINK_KIND, SINK_KIND_POINTER};
+use grdr_server_config::outbox_sink::{
+    FEED_STREAMS_POINTER, SIGNED_WEBHOOK_SINK_KIND, SINK_KIND_POINTER,
+};
 use grdr_server_config::state_layout::OUTBOX_JOBS_FILE;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -31,8 +34,8 @@ use crate::server_migrate::source::{
 use crate::server_migrate::state::{ParityRecord, io_err, planned};
 use crate::server_migrate::target::Targets;
 use crate::server_migrate::{
-    CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_OUTBOX_QUEUED, CODE_MIGRATE_OUTBOX_SECRET,
-    CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT_EMPTY,
+    CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_OUTBOX_FEED, CODE_MIGRATE_OUTBOX_QUEUED,
+    CODE_MIGRATE_OUTBOX_SECRET, CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT_EMPTY,
 };
 
 const PARITY_KEY_BYTES: usize = 32;
@@ -95,8 +98,8 @@ impl SourceOutbox {
 }
 
 /// Reads destinations, dead letters and egress settings. Refuses queued exports, a row the
-/// import cannot take, egress settings a server cannot read, and a destination naming a
-/// `keystore` secret.
+/// import cannot take, egress settings a server cannot read, a destination naming a
+/// `keystore` secret, and event feed records or subscriptions.
 pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, CodedError> {
     let mut parity_key = Zeroizing::new([0_u8; PARITY_KEY_BYTES]);
     fill_random(parity_key.as_mut())
@@ -150,6 +153,7 @@ pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, C
         }
         refuse_keystore_refs(snapshot)?;
     }
+    refuse_feed(&conn, &orgs)?;
     Ok(SourceOutbox {
         present: true,
         orgs,
@@ -192,6 +196,74 @@ fn refuse_queued_exports(conn: &Connection) -> Result<(), CodedError> {
         ),
         "Start the embedded server and let it deliver them (resume any paused destination); exports that keep failing become dead letters, which move. Then stop it and retry.",
     ))
+}
+
+/// The cluster's shared outbox keeps no event feed: a subscribed destination would stop
+/// exporting its feed there, and records still waiting for it would be lost. Waiting records
+/// are refused first, so they are delivered before the subscription is removed.
+fn refuse_feed(
+    conn: &Connection,
+    orgs: &BTreeMap<OrgId, OutboxSnapshot>,
+) -> Result<(), CodedError> {
+    let mut subscribed = Vec::new();
+    let mut waiting = Vec::new();
+    for (org, snapshot) in orgs {
+        for row in &snapshot.destinations {
+            let spec: Value = serde_json::from_str(&row.spec_json)
+                .map_err(|_| source_row("outbox_destination", &row.destination_id))?;
+            let has_streams = spec
+                .pointer(FEED_STREAMS_POINTER)
+                .and_then(Value::as_array)
+                .is_some_and(|streams| !streams.is_empty());
+            if !has_streams {
+                continue;
+            }
+            let name = format!("{org}/{}", row.destination_id);
+            let backlog = feed_backlog(conn, org, &row.destination_id)?;
+            if backlog > 0 {
+                waiting.push(format!("{name}: {backlog}"));
+            }
+            subscribed.push(name);
+        }
+    }
+    if !waiting.is_empty() {
+        return Err(CodedError::new(
+            CODE_MIGRATE_OUTBOX_QUEUED,
+            format!(
+                "The embedded server still has event feed records waiting for export destinations ({}); the cluster cannot take them over.",
+                waiting.join(", ")
+            ),
+            "Start the embedded server, resume any paused destination and let it deliver them, then stop it and retry.",
+        ));
+    }
+    if subscribed.is_empty() {
+        return Ok(());
+    }
+    Err(CodedError::new(
+        CODE_MIGRATE_OUTBOX_FEED,
+        format!(
+            "Export destinations {} subscribe to the live event feed, which cluster servers do not serve.",
+            subscribed.join(", ")
+        ),
+        "On the embedded server, remove the feed streams from those destinations or delete them, then retry.",
+    ))
+}
+
+/// Feed records past the destination's cursor. A destination with no cursor starts at the
+/// end of the log, so nothing waits for it.
+fn feed_backlog(conn: &Connection, org: &OrgId, destination_id: &str) -> Result<i64, CodedError> {
+    if !table_exists(conn, "feed_log")? || !table_exists(conn, "feed_cursor")? {
+        return Ok(0);
+    }
+    conn.query_row(
+        "SELECT COUNT(*) FROM feed_log JOIN feed_cursor
+           ON feed_cursor.organisation_id = feed_log.organisation_id
+         WHERE feed_cursor.organisation_id = ?1 AND feed_cursor.destination_id = ?2
+           AND feed_log.seq > feed_cursor.high_water_seq",
+        rusqlite::params![org.as_str(), destination_id],
+        |row| row.get(0),
+    )
+    .map_err(migrate_sql_err)
 }
 
 /// A `keystore` secret is sealed to this host and account, so no cluster server can read
@@ -304,17 +376,14 @@ pub(super) fn target_port(
     }
 }
 
-/// Refuses a target that already holds outbox rows for `org`, counted without the key. The
-/// import makes every migrated organisation's outbox equal the source, so it would replace
-/// them.
+/// Refuses a target that already holds outbox rows for `org`. The import makes every
+/// migrated organisation's outbox equal the source, so it would replace them, and a run with
+/// nothing to import would hand the cluster destinations the embedded server never had.
 pub(super) fn ensure_org_empty(
-    port: Option<&dyn OutboxImportPort>,
+    rows: &dyn OutboxRowCount,
     org: &SingleCtx,
 ) -> Result<(), CodedError> {
-    let Some(port) = port else {
-        return Ok(());
-    };
-    if port.count_rows(org)? == 0 {
+    if rows.count_outbox_rows(org)? == 0 {
         return Ok(());
     }
     Err(CodedError::new(

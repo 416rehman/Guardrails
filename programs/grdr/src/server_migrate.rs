@@ -58,6 +58,7 @@ pub const CODE_MIGRATE_SOURCE_RUNNING: &str = "GRDR-MIGRATE-0011";
 pub const CODE_MIGRATE_OUTBOX_SECRET: &str = "GRDR-MIGRATE-0012";
 pub const CODE_MIGRATE_OUTBOX_QUEUED: &str = "GRDR-MIGRATE-0013";
 pub const CODE_MIGRATE_OUTBOX_KEY: &str = "GRDR-MIGRATE-0014";
+pub const CODE_MIGRATE_OUTBOX_FEED: &str = "GRDR-MIGRATE-0015";
 
 pub struct MigrateOptions<'a> {
     pub to_profile: Option<&'a str>,
@@ -352,7 +353,7 @@ fn admit(
             org,
             || {
                 copy::ensure_target_org_empty(&t.relational, rel_path, org)?;
-                outbox::ensure_org_empty(t.outbox.as_deref(), org)
+                outbox::ensure_org_empty(t.outbox_rows.as_ref(), org)
             },
         )?;
     }
@@ -472,11 +473,16 @@ fn offline_targets(
     bus: Option<grdr_bus_nats::NatsJetStreamBus>,
     outbox: Option<Arc<dyn OutboxImportPort>>,
 ) -> Targets {
+    let outbox_rows: Arc<dyn grdr_ports::OutboxRowCount> = match &outbox {
+        Some(port) => Arc::clone(port) as Arc<dyn grdr_ports::OutboxRowCount>,
+        None => Arc::new(grdr_ports_testkit::MemoryOutboxImport::default()),
+    };
     Targets {
         relational: Arc::new(relational),
         leases,
         bus,
         outbox,
+        outbox_rows,
     }
 }
 

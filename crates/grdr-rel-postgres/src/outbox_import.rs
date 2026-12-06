@@ -6,7 +6,8 @@ use std::sync::Arc;
 use grdr_model::CodedError;
 use grdr_ports::{
     InvalidOutboxRow, OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDeliverySigner,
-    OutboxDestinationRow, OutboxImportPort, OutboxSnapshot, SingleCtx, dead_letter_destination,
+    OutboxDestinationRow, OutboxImportPort, OutboxRowCount, OutboxSnapshot, SingleCtx,
+    dead_letter_destination,
 };
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -192,8 +193,29 @@ impl OutboxImportPort for SealedOutboxImport {
         Ok(snapshot)
     }
 
-    fn count_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
-        let rows = self.store.execute_wire_statements(
+    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
+        let sealed = self
+            .store
+            .outbox_signing_seed(&self.seal.seal_new_signer()?)?;
+        Ok(match self.seal.open_signer(&sealed) {
+            Ok(signer) => OutboxDeliveryKey::Opened(OutboxDeliverySigner {
+                key_id: signer.key_id().to_owned(),
+                public_key_b64: signer.public_key_b64(),
+            }),
+            Err(_) => OutboxDeliveryKey::SealedByAnotherKey,
+        })
+    }
+}
+
+impl OutboxRowCount for SealedOutboxImport {
+    fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
+        self.store.count_outbox_rows(ctx)
+    }
+}
+
+impl OutboxRowCount for PostgresRelationalStore {
+    fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
+        let rows = self.execute_wire_statements(
             &job_scope(ctx)?,
             &[WireStatement {
                 sql: COUNT_SQL,
@@ -207,19 +229,6 @@ impl OutboxImportPort for SealedOutboxImport {
             .map(columns::<1>)
             .ok_or_else(protected_data_error)??;
         count.parse().map_err(|_| protected_data_error())
-    }
-
-    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
-        let sealed = self
-            .store
-            .outbox_signing_seed(&self.seal.seal_new_signer()?)?;
-        Ok(match self.seal.open_signer(&sealed) {
-            Ok(signer) => OutboxDeliveryKey::Opened(OutboxDeliverySigner {
-                key_id: signer.key_id().to_owned(),
-                public_key_b64: signer.public_key_b64(),
-            }),
-            Err(_) => OutboxDeliveryKey::SealedByAnotherKey,
-        })
     }
 }
 

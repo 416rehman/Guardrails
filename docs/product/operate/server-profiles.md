@@ -52,7 +52,8 @@ Stop the embedded server first and run the migration as the account the cluster 
 
 Export destinations, dead letters and egress settings move too. The migration seals them with the cluster's shared outbox key (`storage.outbox.key_file` from `--config`, or `--outbox-key-file`) and refuses a key the cluster's servers do not share (`GRDR-MIGRATE-0014`). Before you migrate:
 
-- Let the embedded server deliver every queued export. The migration refuses while any are waiting (`GRDR-MIGRATE-0013`); exports that keep failing become dead letters, which move.
+- Let the embedded server deliver every queued export and every event feed record waiting for a destination, resuming paused destinations first. The migration refuses while any are waiting (`GRDR-MIGRATE-0013`); exports that keep failing become dead letters, which move.
+- Remove the event feed streams from every destination, or delete it. Cluster servers do not serve live event feed subscriptions, so the migration refuses a subscribed destination and names it (`GRDR-MIGRATE-0015`).
 - Point every destination secret at OpenBao (`openbao`) or the environment (`env`). A `keystore` secret is sealed to this host and user, so no cluster server can read it, and the migration refuses it, naming the destination and secret (`GRDR-MIGRATE-0012`). Give the cluster servers the same OpenBao settings or environment variables.
 
 Signed webhook destinations (`webhook_ed25519`) are signed with the cluster's delivery key from then on. The migration prints its key identifier and public key with the destinations it affects (`delivery_signing` in `--json`); add it to every receiver that pins the embedded server's key.

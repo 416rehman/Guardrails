@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (603 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (604 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -394,6 +394,7 @@ Generated automatically from `contracts/codes/registry.toml` (603 registered cod
 | `GRDR-MIGRATE-0012` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0013` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0014` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0015` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |

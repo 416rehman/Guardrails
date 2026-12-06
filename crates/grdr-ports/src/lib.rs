@@ -79,7 +79,7 @@ pub use keys::{
 pub use outbox::{
     InvalidOutboxRow, OUTBOX_DEAD_LETTER_TABLE, OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE,
     OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDeliverySigner, OutboxDestinationRow,
-    OutboxImportPort, OutboxSnapshot, dead_letter_destination,
+    OutboxImportPort, OutboxRowCount, OutboxSnapshot, dead_letter_destination,
 };
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, OperatorKvRepo,

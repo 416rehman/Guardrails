@@ -364,7 +364,7 @@ Organisations can migrate between hosted cells or export cleanly to self-hosted 
 - Billing reconciliation blocks invoice issuance (`GRDR-SAAS-0007`) whenever any billed metric deviates beyond policy tolerance (`0%` exact line check or `10 bps` drift tolerance) or fails price/subtotal validation.
 - Local endpoint enforcement remains active throughout `14`-day payment retry, past-due, and `60`-day suspended dunning states so endpoints never lose local protection while billing resolves.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:ea37d37f670bd1e58348b7933a761697b73c30bba8cf6841f092550b5a9c4a7b -->
+<!-- source: docs/product/operate/server-profiles.md sha256:4f61c49df6730d847cf880ca43523e120900da717688398567f4d02859feb013 -->
 ---
 id: server-profiles
 type: how-to
@@ -419,7 +419,8 @@ Stop the embedded server first and run the migration as the account the cluster 
 
 Export destinations, dead letters and egress settings move too. The migration seals them with the cluster's shared outbox key (`storage.outbox.key_file` from `--config`, or `--outbox-key-file`) and refuses a key the cluster's servers do not share (`GRDR-MIGRATE-0014`). Before you migrate:
 
-- Let the embedded server deliver every queued export. The migration refuses while any are waiting (`GRDR-MIGRATE-0013`); exports that keep failing become dead letters, which move.
+- Let the embedded server deliver every queued export and every event feed record waiting for a destination, resuming paused destinations first. The migration refuses while any are waiting (`GRDR-MIGRATE-0013`); exports that keep failing become dead letters, which move.
+- Remove the event feed streams from every destination, or delete it. Cluster servers do not serve live event feed subscriptions, so the migration refuses a subscribed destination and names it (`GRDR-MIGRATE-0015`).
 - Point every destination secret at OpenBao (`openbao`) or the environment (`env`). A `keystore` secret is sealed to this host and user, so no cluster server can read it, and the migration refuses it, naming the destination and secret (`GRDR-MIGRATE-0012`). Give the cluster servers the same OpenBao settings or environment variables.
 
 Signed webhook destinations (`webhook_ed25519`) are signed with the cluster's delivery key from then on. The migration prints its key identifier and public key with the destinations it affects (`delivery_signing` in `--json`); add it to every receiver that pins the embedded server's key.
@@ -1261,7 +1262,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:f56265dd70c962c117161098fe8a93e4c2dedb75474f3717aa97d344d3a4033d -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:a605f8478b371ee515f8734ed18fa224b76ed849ef7fad38a27c330d90748e69 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1283,7 +1284,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (603 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (604 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1658,6 +1659,7 @@ Generated automatically from `contracts/codes/registry.toml` (603 registered cod
 | `GRDR-MIGRATE-0012` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0013` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0014` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0015` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |

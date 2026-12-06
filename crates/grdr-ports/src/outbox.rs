@@ -159,7 +159,12 @@ impl std::fmt::Debug for OutboxSnapshot {
     }
 }
 
-pub trait OutboxImportPort: Send + Sync {
+/// Counts an organisation's shared outbox rows without opening them, so it needs no key.
+pub trait OutboxRowCount: Send + Sync {
+    fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError>;
+}
+
+pub trait OutboxImportPort: OutboxRowCount {
     /// Makes the organisation's outbox equal the snapshot in one transaction: rows are
     /// written, a row with the same identifier is replaced, and rows the snapshot does not
     /// hold are removed, so a resumed import converges on the snapshot.
@@ -168,9 +173,6 @@ pub trait OutboxImportPort: Send + Sync {
     /// Reads the organisation's rows back in plaintext, destinations ordered by identifier
     /// and dead letters by item.
     fn export_outbox(&self, ctx: &SingleCtx) -> Result<OutboxSnapshot, CodedError>;
-
-    /// Counts the organisation's rows without opening them, so it needs no key.
-    fn count_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError>;
 
     /// Opens the outbox's delivery signing key with this import's key, creating it when the
     /// outbox has none. A key this import's key cannot open is

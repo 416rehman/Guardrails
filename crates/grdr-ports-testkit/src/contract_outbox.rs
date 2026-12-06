@@ -65,7 +65,7 @@ pub fn assert_outbox_import_port_contract(
     if !export(&b)?.is_empty() {
         return Err("another organisation read the imported rows".into());
     }
-    let counted = port.count_rows(&a).map_err(|e| e.to_string())?;
+    let counted = port.count_outbox_rows(&a).map_err(|e| e.to_string())?;
     if counted != snapshot.row_count() {
         return Err(format!(
             "expected {} rows counted, counted {counted}",
@@ -94,7 +94,7 @@ pub fn assert_outbox_import_port_contract(
             return Err("a second import did not replace the destination's settings".into());
         }
     }
-    if port.count_rows(&b).map_err(|e| e.to_string())? != 0 {
+    if port.count_outbox_rows(&b).map_err(|e| e.to_string())? != 0 {
         return Err("another organisation counted the imported rows".into());
     }
     Ok(())

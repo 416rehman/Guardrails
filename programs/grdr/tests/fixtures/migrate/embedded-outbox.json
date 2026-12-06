@@ -34,5 +34,6 @@
       "attempts": 5
     }
   },
-  "egress": { "allowed_internal_ranges": ["10.20.0.0/16"] }
+  "egress": { "allowed_internal_ranges": ["10.20.0.0/16"] },
+  "feed": { "streams": ["finding"], "min_severity": "high" }
 }

@@ -47,7 +47,7 @@ pub fn read_outbox_key(mut file: impl Read) -> Result<AeadKey, OutboxKeyError> {
     {
         return Err(OutboxKeyError::WrongLength);
     }
-    Ok(AeadKey::from_bytes(*key))
+    AeadKey::try_from_slice(key.as_slice()).map_err(|_| OutboxKeyError::WrongLength)
 }
 
 #[cfg(test)]
