@@ -102,6 +102,7 @@ tray_menu_wrap_px = 360
 desktop_receipt_fetch_limit = 64
 desktop_cluster_cap = 25
 desktop_chip_max_chars = 84
+console_quoted_max_chars = 512
 
 [packs]
 essentials_max_kb = 512
@@ -305,6 +306,8 @@ rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
 boot_file_max_bytes = 65536
+bootstrap_ttl_s = 86400
+bootstrap_holder_lease_s = 90
 max_config_revisions = 32
 max_backup_drills = 64
 max_operator_note_chars = 512

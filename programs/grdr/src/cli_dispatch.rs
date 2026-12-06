@@ -95,14 +95,12 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             json,
             profile,
             endpoint,
-            daemon,
         } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
             match check::resolve_requested_profile(
                 profile.map(to_wire_profile),
                 check::active_default_profile(),
             ) {
-                Ok(resolved) => status::run_status(json, resolved, eff),
+                Ok(resolved) => status::run_status(json, resolved, endpoint.as_deref()),
                 Err(err) => {
                     eprintln!("{err}");
                     ExitCode::from(4)
@@ -116,18 +114,14 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             json,
             profile,
             endpoint,
-            daemon,
-        } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
-            check::run_check(
-                &action,
-                &target,
-                &agent,
-                json,
-                profile.map(to_wire_profile),
-                eff,
-            )
-        }
+        } => check::run_check(
+            &action,
+            &target,
+            &agent,
+            json,
+            profile.map(to_wire_profile),
+            endpoint.as_deref(),
+        ),
         Command::Hook { action } => dispatch_hooks::hook(action),
         Command::Audit { action } => match action {
             AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
@@ -144,25 +138,21 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             session_id,
             profile,
             endpoint,
-            daemon,
             command,
-        } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
-            mcp_proxy::run_mcp_proxy(
-                &server_name,
-                &agent,
-                &session_id,
-                profile.map(to_wire_profile),
-                eff,
-                &command,
-            )
-        }
+        } => mcp_proxy::run_mcp_proxy(
+            &server_name,
+            &agent,
+            &session_id,
+            profile.map(to_wire_profile),
+            endpoint.as_deref(),
+            &command,
+        ),
         Command::Run {
             contain,
             workdir,
             agent,
             session_id,
-            daemon,
+            endpoint,
             allow_env,
             command,
         } => runner::run_contained_command(
@@ -170,7 +160,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             workdir,
             &agent,
             &session_id,
-            &daemon,
+            endpoint.as_deref(),
             &allow_env,
             &command,
         ),

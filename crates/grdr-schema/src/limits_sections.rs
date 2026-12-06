@@ -120,6 +120,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "desktop_receipt_fetch_limit",
             "desktop_cluster_cap",
             "desktop_chip_max_chars",
+            "console_quoted_max_chars",
         ],
     ),
     (
@@ -395,6 +396,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "rto_events_hours",
             "rollback_circuit_breaker_pct",
             "boot_file_max_bytes",
+            "bootstrap_ttl_s",
+            "bootstrap_holder_lease_s",
             "max_config_revisions",
             "max_backup_drills",
             "max_operator_note_chars",
