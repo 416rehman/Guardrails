@@ -90,6 +90,7 @@ impl OutboxStore {
         })))
     }
 
+    #[cfg(test)]
     pub fn shared(
         postgres: Arc<PostgresRelationalStore>,
         key: AeadKey,

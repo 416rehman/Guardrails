@@ -186,6 +186,7 @@ impl OutboxWorker {
         Ok(worker)
     }
 
+    #[cfg(test)]
     pub fn new(
         storage_key: String,
         journal: Arc<dyn JobPort + Send + Sync>,
