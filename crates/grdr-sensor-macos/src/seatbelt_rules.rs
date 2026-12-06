@@ -36,8 +36,9 @@ struct PackPath {
     any_depth: bool,
 }
 
-/// The `(allow file-read* ...)` rules: the system roots and home runtime folders of the pack, then
-/// `extra_roots` (the workspace, the writable folders and the agent's configuration files).
+/// The `(allow file-read* ...)` and `(allow file-read-data (literal ...))` rules: the system
+/// roots, root symlinks and home runtime folders of the pack, then `extra_roots` (the workspace,
+/// the writable folders and the agent's configuration files).
 pub(crate) fn read_allow_rules(home: &str, extra_roots: &[&str]) -> Vec<String> {
     let mut roots: Vec<String> = Vec::new();
     visit_policy_list(MACOS_PATHS_YAML, "system_read_roots", &mut |item| {
@@ -54,6 +55,20 @@ pub(crate) fn read_allow_rules(home: &str, extra_roots: &[&str]) -> Vec<String> 
             rules.push(rule);
         }
     }
+    visit_policy_list(MACOS_PATHS_YAML, "system_read_data_literals", &mut |item| {
+        let literal = if item == "/" {
+            "/"
+        } else {
+            item.trim_end_matches('/')
+        };
+        let rule = format!(
+            "(allow file-read-data (literal \"{}\"))",
+            sbpl_string(literal)
+        );
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    });
     rules
 }
 
@@ -342,12 +357,15 @@ mod tests {
             "/System/Library",
             "/System/Cryptexes",
             "/usr",
+            "/private/var/select",
             "/Users/dev/.nvm",
             "/Users/dev/.local/bin",
             "/Users/dev/src/app",
         ] {
             assert!(rules.contains(&allow(root)), "{root}");
         }
+        assert!(rules.contains(&"(allow file-read-data (literal \"/\"))".to_string()));
+        assert!(rules.contains(&"(allow file-read-data (literal \"/var\"))".to_string()));
         for root in ["/System", "/Users/dev", "/"] {
             assert!(!rules.contains(&allow(root)), "{root}");
         }

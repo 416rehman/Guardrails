@@ -6,6 +6,7 @@ pub mod account;
 pub mod assurance;
 pub mod brand;
 pub mod catalogue;
+pub mod dns_cache;
 pub mod es_clients;
 pub mod es_eval;
 mod es_eval_self;
@@ -17,6 +18,7 @@ pub mod ffi_types;
 #[cfg(any(target_os = "macos", test))]
 mod fsevents_queue;
 mod fsevents_walk;
+pub mod macos_host_probes;
 pub mod macos_probes;
 pub mod network_ext;
 pub mod seatbelt;
@@ -49,6 +51,7 @@ pub use assurance::{
 };
 pub use brand::{MacOsBrandConfig, MacOsLimitsSnapshot, is_valid_apple_team_id};
 pub use catalogue::{DelegationPolicy, HarnessCatalogue, HarnessEntry, NativeSandboxKind};
+pub use dns_cache::{DnsDomainIpCache, DnsFlowScope};
 pub use es_clients::{
     EsClientRoleSpec, EsClientSetState, EsMutingStrategy, EsSubscribedEventKind,
     all_client_concerns, check_full_client_budget, role_spec_for_concern,
@@ -82,6 +85,7 @@ pub use ffi_types::{
     GrdrMacSeatbeltRequestC, GrdrMacStrSliceC, GrdrMacTlsSniOutC, GrdrMacTlsSniStatusCode,
     GrdrMacTokenLookupOutC, GrdrMacVerdictCode,
 };
+pub use macos_host_probes::{parse_scutil_nc_list, parse_systemextensionsctl_list};
 pub use macos_probes::{
     DeveloperSigningStatus, FseventsBackendKind, FseventsDirectoryWatch, MacOsExtensionEntry,
     MacOsExtensionState, MacOsExternalProbeInputs, MacOsLiveCapabilities, MacOsProcessIdentity,
@@ -103,10 +107,7 @@ pub use seatbelt::{
 pub use tier1_source::{
     LiveProcessProbe, MacOsTier1Config, MacOsTier1EventSource, ProcessDiscoveryProbe,
 };
-pub use tls_dns::{
-    DnsDomainIpCache, DnsParsedPacket, TlsSniPeekResult, parse_dns_packet,
-    peek_tls_client_hello_sni,
-};
+pub use tls_dns::{DnsParsedPacket, TlsSniPeekResult, parse_dns_packet, peek_tls_client_hello_sni};
 pub use transcript_tail::{
     TranscriptCanaryOutcome, TranscriptDeltaParser, TranscriptFdHandoff, TranscriptRawDelta,
     TranscriptTailer, TranscriptToolUseEntry,

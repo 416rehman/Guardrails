@@ -10,11 +10,14 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::child_loop::{UplinkArgSpec, build_uplink_args};
 use crate::dir_guard::{DirTrust, ensure_dir_secure};
+use crate::engine_bundle::ENGINE_UPDATE_PENDING;
 use crate::enrolment_record::{
     CODE_ENROLMENT, EnrolledLink, FleetLink, UplinkOverrides, check_overrides_allowed,
     resolve_fleet_link,
 };
-use crate::fleet_trust::reconcile_trusted_keys;
+use crate::fleet_trust::{
+    TrustReconcileOutcome, reconcile_trusted_keys, try_reconcile_trusted_keys_queued,
+};
 use crate::pinned_keys::pin_at_start;
 use crate::server_pins::{ServerPinState, with_published_pins};
 use crate::state::{DaemonState, FleetEnrollment, UplinkState, now_wall};
@@ -36,6 +39,12 @@ pub(crate) struct UplinkLauncher {
     isolated: bool,
     overrides: UplinkOverrides,
     applied: Option<FleetLink>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrustSyncMode {
+    Sync,
+    QueueAsync,
 }
 
 impl UplinkLauncher {
@@ -113,7 +122,7 @@ impl UplinkLauncher {
         } else {
             pin_at_start(state, cli_pins, needs_cli_anchor)?;
         }
-        self.apply(state, &paths, link, cli_pins);
+        self.apply(state, &paths, link, cli_pins, TrustSyncMode::Sync);
         Ok(())
     }
 
@@ -127,7 +136,7 @@ impl UplinkLauncher {
                     with_published_pins(&paths.state_dir, link, &self.overrides.spki_pins);
                 record_server_pins(state, pins);
                 if self.applied.as_ref() != Some(&link) {
-                    self.apply(state, &paths, link, &[]);
+                    self.apply(state, &paths, link, &[], TrustSyncMode::QueueAsync);
                 }
             }
             Err(err) => publish_degraded(state, err),
@@ -140,15 +149,28 @@ impl UplinkLauncher {
         paths: &LaunchPaths,
         link: FleetLink,
         cli_pins: &[TrustedKeyInfo],
+        sync_mode: TrustSyncMode,
     ) {
-        retire_uplink(state);
         if let Some(recovery_reason) = state
             .inner
             .lock()
             .ok()
             .and_then(|guard| guard.lifecycle.recovery_reason_string())
         {
-            let _ = reconcile_trusted_keys(state, None, &[]);
+            match sync_mode {
+                TrustSyncMode::Sync => {
+                    let _ = reconcile_trusted_keys(state, None, &[]);
+                }
+                TrustSyncMode::QueueAsync => {
+                    if matches!(
+                        try_reconcile_trusted_keys_queued(state, None, &[]),
+                        Ok(TrustReconcileOutcome::Deferred)
+                    ) {
+                        return;
+                    }
+                }
+            }
+            retire_uplink(state);
             match &link {
                 FleetLink::NotEnrolled => {
                     publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
@@ -163,10 +185,32 @@ impl UplinkLauncher {
             FleetLink::Enrolled(fleet) => Some(fleet),
             FleetLink::NotEnrolled | FleetLink::Refused(_) => None,
         };
-        if let Err(err) = reconcile_trusted_keys(state, fleet, cli_pins) {
-            publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
-            return;
-        }
+        let reconcile_outcome = match sync_mode {
+            TrustSyncMode::Sync => match reconcile_trusted_keys(state, fleet, cli_pins) {
+                Ok(()) => TrustReconcileOutcome::Applied,
+                Err(err) if err.starts_with(ENGINE_UPDATE_PENDING) => {
+                    tracing::warn!(error = %err, "trusted keys saved; engine confirmation pending");
+                    TrustReconcileOutcome::Applied
+                }
+                Err(err) => {
+                    retire_uplink(state);
+                    publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                    return;
+                }
+            },
+            TrustSyncMode::QueueAsync => {
+                match try_reconcile_trusted_keys_queued(state, fleet, cli_pins) {
+                    Ok(TrustReconcileOutcome::Deferred) => return,
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        retire_uplink(state);
+                        publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                        return;
+                    }
+                }
+            }
+        };
+        retire_uplink(state);
         match &link {
             FleetLink::NotEnrolled => {
                 if let Err(err) = remove_stale_tls_anchors(&paths.state_dir) {
@@ -182,6 +226,9 @@ impl UplinkLauncher {
             FleetLink::Enrolled(fleet) => self.launch(state, paths, fleet),
         }
         self.applied = Some(link);
+        if reconcile_outcome == TrustReconcileOutcome::QueuedEngineSync {
+            state.resend_bundle_in_background();
+        }
     }
 
     fn launch(&self, state: &DaemonState, paths: &LaunchPaths, link: &EnrolledLink) {

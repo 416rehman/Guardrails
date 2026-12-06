@@ -18,7 +18,14 @@ lists:
     - "/opt"
     - "/private/etc"
     - "/private/var/db/timezone"
+    - "/private/var/select"
     - "/dev"
+  # Single entries (not their subtrees) whose directory names or symlink targets programs read at startup.
+  system_read_data_literals:
+    - "/"
+    - "/var"
+    - "/etc"
+    - "/tmp"
   # What a Guardrails worker such as the engine reads besides its own folders: the system
   # libraries and frameworks dyld loads, time zone data and the random devices.
   worker_system_read_roots:

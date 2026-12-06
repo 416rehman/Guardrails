@@ -164,10 +164,21 @@ impl DaemonState {
                 now,
             )
             .or(pre_kill_reason);
+            let engine_epoch = engine_outcome
+                .as_ref()
+                .ok()
+                .map(|result| result.epoch)
+                .filter(|engine_epoch| *engine_epoch != epoch);
+            if let Some(engine_epoch) = engine_epoch {
+                tracing::warn!(
+                    engine_epoch,
+                    decision_epoch = epoch,
+                    daemon_epoch = guard.epoch,
+                    "engine answered a decision at another policy epoch; refusing it"
+                );
+            }
             if guard.epoch != epoch
-                || engine_outcome
-                    .as_ref()
-                    .is_ok_and(|result| result.epoch != epoch)
+                || engine_epoch.is_some()
                 || (approval_retry && engine_outcome.is_err() && live_ks.is_none() && !pre_frozen)
             {
                 return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
@@ -191,8 +202,10 @@ impl DaemonState {
             );
             commit_outcome_and_queue(&mut guard, &attempt_id, req, out, now, principal, origin)?
         };
-        if spent_grants {
-            self.push_bundle_to_engine_slot()?;
+        // The verdict, receipt and spend are committed; the engine is only offered spent grants
+        // the daemon still holds, and supervision sends a missed bundle again.
+        if spent_grants && let Err(err) = self.push_bundle_to_engine_slot() {
+            tracing::warn!(error = %err, "grant spend saved; engine update pending");
         }
         Ok(frame)
     }

@@ -95,6 +95,6 @@ mod tests {
     #[test]
     fn the_effective_user_has_a_home_folder() {
         let home = account_home_dir().unwrap();
-        assert!(home.starts_with('/') && home != "/", "{home}");
+        assert!(home.starts_with('/') && home != "/");
     }
 }

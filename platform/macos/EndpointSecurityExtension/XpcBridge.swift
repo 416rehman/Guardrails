@@ -5,6 +5,7 @@
 import Darwin.bsm
 import Foundation
 import GrdrSensorMacOSBridge
+import Security
 
 @objc public protocol GrdrSensorXpcProtocol {
     func ping(reply: @escaping @Sendable (Bool) -> Void)
@@ -27,16 +28,27 @@ import GrdrSensorMacOSBridge
     func applyTreeDeltas(recordsBin: [Data], reply: @escaping @Sendable (Bool) -> Void)
 }
 
+/// Read-only methods (ping, ABI version, client statuses) answer every signed peer,
+/// including the unprivileged container app. Everything that changes enforcement,
+/// reveals session data or drains telemetry answers only root peers signed with our
+/// Team ID as the daemon or one of our system extensions.
 public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrSensorXpcProtocol, @unchecked Sendable {
     private let listener: NSXPCListener
     private let expectedTeamId: String
     private let allowedSigningIds: [String]
+    private let privilegedRequirement: String?
+    private let privilegeLock = NSLock()
+    private var privilegedConnections: Set<ObjectIdentifier> = []
     private weak var coordinator: GrdrEsTreeCoordinator?
 
     public init(machServiceName: String, expectedTeamId: String, coordinator: GrdrEsTreeCoordinator? = nil) {
         self.listener = NSXPCListener(machServiceName: machServiceName)
         self.expectedTeamId = expectedTeamId
         self.allowedSigningIds = Self.loadAllowedSigningIdentifiers()
+        self.privilegedRequirement = Self.buildExactPeerRequirement(
+            teamId: expectedTeamId,
+            allowedIdentifiers: Self.loadPrivilegedSigningIdentifiers()
+        )
         self.coordinator = coordinator
         super.init()
         self.listener.delegate = self
@@ -65,10 +77,53 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
             return false
         }
         newConnection.setCodeSigningRequirement(requirement)
+        let connectionId = ObjectIdentifier(newConnection)
+        if newConnection.effectiveUserIdentifier == 0,
+           let privileged = privilegedRequirement,
+           Self.peer(auditToken: newConnection.auditToken, satisfies: privileged) {
+            privilegeLock.lock()
+            privilegedConnections.insert(connectionId)
+            privilegeLock.unlock()
+        }
+        newConnection.invalidationHandler = { [weak self] in
+            guard let self = self else {
+                return
+            }
+            self.privilegeLock.lock()
+            self.privilegedConnections.remove(connectionId)
+            self.privilegeLock.unlock()
+        }
         newConnection.exportedInterface = NSXPCInterface(with: GrdrSensorXpcProtocol.self)
         newConnection.exportedObject = self
         newConnection.resume()
         return true
+    }
+
+    /// The peer of the XPC call being served was verified as privileged when it connected.
+    private func callerIsPrivileged() -> Bool {
+        guard let current = NSXPCConnection.current(), current.effectiveUserIdentifier == 0 else {
+            return false
+        }
+        privilegeLock.lock()
+        defer { privilegeLock.unlock() }
+        return privilegedConnections.contains(ObjectIdentifier(current))
+    }
+
+    static func peer(auditToken: audit_token_t, satisfies requirementText: String) -> Bool {
+        var token = auditToken
+        let tokenData = Data(bytes: &token, count: MemoryLayout<audit_token_t>.size)
+        let attributes = [kSecGuestAttributeAudit as String: tokenData] as CFDictionary
+        var guest: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess,
+              let code = guest else {
+            return false
+        }
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(requirementText as CFString, [], &requirement) == errSecSuccess,
+              let req = requirement else {
+            return false
+        }
+        return SecCodeCheckValidity(code, [], req) == errSecSuccess
     }
 
     public func ping(reply: @escaping @Sendable (Bool) -> Void) {
@@ -84,7 +139,7 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
     }
 
     public func fetchPolicySnapshot(reply: @escaping @Sendable (Data, UInt64, Bool, UInt16, [String], String, [Data]) -> Void) {
-        guard let snap = coordinator?.currentPolicySnapshot() else {
+        guard callerIsPrivileged(), let snap = coordinator?.currentPolicySnapshot() else {
             reply(Data(), 0, true, 0, [], "", [])
             return
         }
@@ -104,7 +159,7 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
         pidversion: UInt32,
         reply: @escaping @Sendable (Bool, String, String) -> Void
     ) {
-        guard let hit = coordinator?.lookupAuditToken(pid: pid, pidversion: pidversion) else {
+        guard callerIsPrivileged(), let hit = coordinator?.lookupAuditToken(pid: pid, pidversion: pidversion) else {
             reply(false, "", "")
             return
         }
@@ -117,7 +172,7 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
         defaultDeny: Bool,
         reply: @escaping @Sendable (Bool, UInt64) -> Void
     ) {
-        guard let coord = coordinator else {
+        guard callerIsPrivileged(), let coord = coordinator else {
             reply(false, 0)
             return
         }
@@ -131,7 +186,7 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
         proxyToken: String,
         reply: @escaping @Sendable (Bool) -> Void
     ) {
-        guard let coord = coordinator else {
+        guard callerIsPrivileged(), let coord = coordinator else {
             reply(false)
             return
         }
@@ -151,6 +206,10 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
         agentName: String,
         reply: @escaping @Sendable (Bool) -> Void
     ) {
+        guard callerIsPrivileged() else {
+            reply(false)
+            return
+        }
         let ok = coordinator?.registerAgentRoot(
             pid: pid,
             pidversion: pidversion,
@@ -162,22 +221,26 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
     }
 
     public func registerSelfPid(pid: UInt32, reply: @escaping @Sendable (Bool) -> Void) {
-        reply(coordinator?.registerSelfPid(pid) ?? false)
+        reply(callerIsPrivileged() && (coordinator?.registerSelfPid(pid) ?? false))
     }
 
     public func addProtectedPath(path: String, reply: @escaping @Sendable (Bool) -> Void) {
-        reply(coordinator?.addProtectedPath(path) ?? false)
+        reply(callerIsPrivileged() && (coordinator?.addProtectedPath(path) ?? false))
     }
 
     public func addSelfPath(path: String, reply: @escaping @Sendable (Bool) -> Void) {
-        reply(coordinator?.addSelfPath(path) ?? false)
+        reply(callerIsPrivileged() && (coordinator?.addSelfPath(path) ?? false))
     }
 
     public func muteIncumbentTeam(teamId: String, reply: @escaping @Sendable (Bool) -> Void) {
-        reply(coordinator?.muteIncumbentTeam(teamId) ?? false)
+        reply(callerIsPrivileged() && (coordinator?.muteIncumbentTeam(teamId) ?? false))
     }
 
     public func drainTelemetry(maxEvents: UInt32, reply: @escaping @Sendable ([Data]) -> Void) {
+        guard callerIsPrivileged() else {
+            reply([])
+            return
+        }
         reply(coordinator?.drainTelemetry(maxEvents: Int(maxEvents)) ?? [])
     }
 
@@ -216,6 +279,21 @@ public final class GrdrSensorXpcListener: NSObject, NSXPCListenerDelegate, GrdrS
             decodeFixedUtf8(brand.esext_bundle_id, len: brand.esext_bundle_id_len),
             decodeFixedUtf8(brand.daemon_label, len: brand.daemon_label_len)
         ].filter { isSafeSigningIdentifier($0) }
+        return Array(Set(ids)).sorted()
+    }
+
+    /// The daemon and our system extensions run as root; the container app does not.
+    public static func loadPrivilegedSigningIdentifiers() -> [String] {
+        var brand = GrdrMacBrandInfoC()
+        guard grdr_macos_get_brand_info(&brand) == GRDR_MAC_FFI_OK.rawValue else {
+            return []
+        }
+        let containerApp = decodeFixedUtf8(brand.bundle_id, len: brand.bundle_id_len)
+        let ids = [
+            decodeFixedUtf8(brand.netext_bundle_id, len: brand.netext_bundle_id_len),
+            decodeFixedUtf8(brand.esext_bundle_id, len: brand.esext_bundle_id_len),
+            decodeFixedUtf8(brand.daemon_label, len: brand.daemon_label_len)
+        ].filter { isSafeSigningIdentifier($0) && $0 != containerApp }
         return Array(Set(ids)).sorted()
     }
 

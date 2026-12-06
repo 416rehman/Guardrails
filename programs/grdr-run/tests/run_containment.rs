@@ -930,7 +930,7 @@ fn execute_prepared_launch_enforces_real_os_containment_and_clears_secrets() {
     let (_cmd, plan) = build_launch_plan(&req, &env).unwrap();
     let env_vec: Vec<(String, String)> = env.into_iter().collect();
     let report = execute_prepared_launch(&req, &plan, &env_vec).unwrap();
-    assert!(report.success);
+    assert!(report.success, "contained launch failed: {report:?}");
     assert_eq!(report.exit_code, 0);
     assert!(
         report
