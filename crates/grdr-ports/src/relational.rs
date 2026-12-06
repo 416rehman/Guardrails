@@ -152,6 +152,14 @@ pub trait OperatorKvRepo {
     fn get_operator_kv(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError>;
     fn list_operator_kv(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError>;
     fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError>;
+    /// Deletes the entry only while it still holds `expected`, the exact text
+    /// `get_operator_kv` returned. Returns whether it was deleted.
+    fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError>;
 }
 
 pub trait RelationalStorePort:
@@ -171,6 +179,12 @@ pub trait RelationalStorePort:
         limit: usize,
     ) -> Result<Vec<EntitySearchHit>, CodedError>;
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError>;
+
+    /// Current UTC time in milliseconds from a shared database clock, or `None` when the store is
+    /// local to this process and shares its clock.
+    fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
+        Ok(None)
+    }
 }
 
 impl StoredPolicyPack {

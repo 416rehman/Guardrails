@@ -89,7 +89,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
-        let ceiling = guard.operator_ceiling;
+        let ceiling = guard.operator_ceiling();
 
         let directory_clone = guard.user_directory.clone();
         let comp = guard.surfaces.compliance.as_mut().ok_or_else(|| {

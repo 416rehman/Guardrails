@@ -377,20 +377,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     (LOCAL_IDENTITY_SECTION, LOCAL_IDENTITY_KEYS),
     (KEYS_SECTION, KEYS_KEYS),
     (
-        "server.operator",
-        &[
-            "settings_apply_timeout_s",
-            "rto_relational_minutes",
-            "rto_events_hours",
-            "rollback_circuit_breaker_pct",
-            "boot_file_max_bytes",
-            "bootstrap_ttl_s",
-            "bootstrap_holder_lease_s",
-            "max_config_revisions",
-            "max_backup_drills",
-            "max_operator_note_chars",
-            "max_audit_entries",
-        ],
+        crate::limits_types_ops::OPERATOR_SECTION,
+        crate::limits_types_ops::OPERATOR_KEYS,
     ),
     (
         "server.rest",

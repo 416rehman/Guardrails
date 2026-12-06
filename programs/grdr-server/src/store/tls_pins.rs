@@ -29,6 +29,10 @@ use super::AppState;
 use super::device_credentials::CredentialStatus;
 use super::kv::{Expect, KvError, Versioned};
 
+#[path = "tls_pins_gate.rs"]
+mod gate;
+pub(crate) use gate::run_server_certificate_gate;
+
 const DEVICE_PINS: &str = "server_tls_device_pins";
 const SWITCH: &str = "switch";
 
@@ -245,66 +249,16 @@ impl AppState {
             .collect())
     }
 
-    /// Brings this replica in line with the shared switch: withdraws a switch whose staged key
-    /// was removed, and opens the gate once enough devices confirmed the staged key.
-    pub(crate) fn refresh_server_certificate_gate(&self) -> Result<(), CodedError> {
-        let mut record = self.switch_record()?;
-        if let Some(withdrawn) = self.tls_rotation.take_withdrawn()
-            && record
-                .as_ref()
-                .is_some_and(|record| record.opens() == withdrawn)
-        {
-            self.operator_kv
-                .delete(SERVER_TLS_ROTATION, SWITCH)
-                .map_err(coded)?;
-            record = None;
-        }
-        match (self.tls_rotation.keys(), &record) {
-            (Some(ServedKeys::Single(serving)), Some(record)) if record.from == serving.pin => {
-                self.operator_kv
-                    .delete(SERVER_TLS_ROTATION, SWITCH)
-                    .map_err(coded)?;
-                self.tls_rotation.set_open(None);
-                return Ok(());
-            }
-            (Some(ServedKeys::Staged { serving, next }), _)
-                if !record
-                    .as_ref()
-                    .is_some_and(|record| record.is_for(&serving.pin, &next.pin)) =>
-            {
-                let progress = self.count_rotation(record.as_ref())?;
-                self.tls_rotation.cache_progress(&progress);
-                if progress.confirmed_enough() {
-                    let opened = SwitchRecord {
-                        from: serving.pin,
-                        to: next.pin,
-                        reason: SwitchReason::Confirmed,
-                        actor: None,
-                        at: Timestamp::now(),
-                    };
-                    self.operator_kv
-                        .put(SERVER_TLS_ROTATION, SWITCH, Expect::Any, &opened)
-                        .map_err(coded)?;
-                    self.tls_rotation.set_open(Some(opened.opens()));
-                    return Ok(());
-                }
-            }
-            _ => {}
-        }
-        self.tls_rotation
-            .set_open(record.as_ref().map(SwitchRecord::opens));
-        Ok(())
-    }
-
     /// Switches to the staged key without waiting for the remaining devices. The operator audit
     /// entry is chained before the switch, so the switch never takes effect unaudited. `If-Match`
     /// is checked against the rotation revision, and the switch is written under compare-and-swap.
+    /// Returns the progress with its new revision, so a client can chain the next `If-Match`.
     pub(crate) async fn approve_server_certificate_switch(
         &self,
         next_pin: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<RotationProgress, ApiError> {
+    ) -> Result<(RotationProgress, RevisionMeta), ApiError> {
         if !auth.confirmation.is_step_up() {
             return Err(ApiError::from(CodedError::new(
                 CODE_POLICY_STEP_UP,
@@ -348,17 +302,21 @@ impl AppState {
             actor: Some(auth.principal_id.clone()),
             at: Timestamp::now(),
         };
-        if let Err(err) = self
+        let version = match self
             .operator_kv
             .put(SERVER_TLS_ROTATION, SWITCH, expect, &record)
         {
-            self.record_operator_abort(&intent).await;
-            return Err(coded(err).into());
-        }
+            Ok(version) => version,
+            Err(err) => {
+                self.record_operator_abort(&intent).await;
+                return Err(coded(err).into());
+            }
+        };
         self.tls_rotation.set_open(Some(record.opens()));
         let progress = self.count_rotation(Some(&record))?;
         self.tls_rotation.cache_progress(&progress);
-        Ok(progress)
+        let revision = rotation_revision(&auth.tenant_id, version, &progress)?;
+        Ok((progress, revision))
     }
 
     fn switch_record(&self) -> Result<Option<SwitchRecord>, CodedError> {
@@ -393,24 +351,6 @@ impl KeysetItem for UnconfirmedDevice {
                 self.reported_at.map_or(i128::MIN, Timestamp::as_nanosecond),
             ),
             _ => SortKeyValue::Text(self.device_id.clone()),
-        }
-    }
-}
-
-/// Re-checks the gate on every replica while a key is staged or a switch may need withdrawing.
-pub(crate) async fn run_server_certificate_gate(state: AppState) {
-    let interval_ms = state.limits.server.tls.rotation_check_interval_ms;
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        interval.tick().await;
-        let gate = state.clone();
-        let result = tokio::task::spawn_blocking(move || gate.refresh_server_certificate_gate())
-            .await
-            .map_err(|err| CodedError::new(CODE_STORE_IO, err.to_string(), "Retry."))
-            .and_then(|result| result);
-        if let Err(err) = result {
-            tracing::warn!(code = %err.code, message = %err.message, "Server certificate rotation check failed");
         }
     }
 }

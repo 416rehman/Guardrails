@@ -129,10 +129,28 @@ pub const STEP_OPERATOR_KV: MigrationStep = MigrationStep {
     requires: 0,
 };
 
+/// Seals `operator_kv` behind the operator realm (`D-70`). Row-level security is a PostgreSQL
+/// feature; embedded SQLite records the step without a statement.
+///
+/// Not N-compatible: a binary built before this step does not declare the realm, so once it is
+/// applied such a replica can no longer read or write `operator_kv`. Upgrade every replica before
+/// or with it; a mixed rolling update (`D-58`) across this step is unsupported.
+pub const STEP_OPERATOR_KV_REALM: MigrationStep = MigrationStep {
+    version: 6,
+    name: "0006_expand_operator_kv_realm",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
+/// The SQLite form of steps that only change PostgreSQL.
+pub const SQLITE_NO_OP_SQL: &str = "SELECT 1; -- PostgreSQL-only step";
+
 pub const RELATIONAL_SCHEMA_STEPS: &[MigrationStep] = &[
     STEP_CORE_TABLES,
     STEP_ENTITY_SEARCH,
     STEP_DEVICE_LAST_SEEN_INDEX,
     STEP_JOBS_AND_OUTBOX,
     STEP_OPERATOR_KV,
+    STEP_OPERATOR_KV_REALM,
 ];

@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use grdr_model::CodedError;
 use grdr_ports::{EntityKind, EntitySearchHit, MigrationRecord, TenantCtx};
 
-use crate::dialect::{PostgresSqlRegistry, PostgresStatementId};
+use crate::dialect::{PostgresSqlRegistry, PostgresStatementId, operator_realm_statements};
 use crate::store::{PostgresRelationalStore, decode_json};
 use crate::wire::WireStatement;
 use crate::wire_codec::format_pg_text_array;
@@ -107,7 +107,7 @@ pub(crate) fn wire_list_operator_kv(
 ) -> Result<Vec<(String, String)>, CodedError> {
     wire_list_kv_rows(
         store,
-        &[],
+        &operator_realm_statements(),
         PostgresStatementId::ListOperatorKv,
         vec![Some(namespace.to_string())],
     )
@@ -196,4 +196,31 @@ pub(crate) fn wire_applied_migrations(
         }
     }
     Ok(out)
+}
+
+pub(crate) fn wire_trusted_clock_ms(store: &PostgresRelationalStore) -> Result<i64, CodedError> {
+    let stmts = [WireStatement {
+        sql: PostgresSqlRegistry::sql_for(PostgresStatementId::ClockNowMs),
+        params: Vec::new(),
+    }];
+    let res = store.execute_wire_statements(&[], &stmts)?;
+    let raw = res
+        .first()
+        .and_then(|rows| rows.first())
+        .and_then(|cols| cols.first())
+        .and_then(|val| val.as_deref())
+        .ok_or_else(|| {
+            CodedError::new(
+                crate::CODE_PG_IO,
+                "PostgreSQL did not return a clock timestamp.",
+                "Verify PostgreSQL connectivity and retry.",
+            )
+        })?;
+    raw.parse::<i64>().map_err(|err| {
+        CodedError::new(
+            crate::CODE_PG_CODEC,
+            format!("Invalid PostgreSQL clock timestamp `{raw}`: {err}"),
+            "Verify PostgreSQL server version and retry.",
+        )
+    })
 }

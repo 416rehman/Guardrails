@@ -161,17 +161,19 @@ impl GitopsStore {
     }
 
     /// The signed policy bundle for Git or Terraform. A console (tenant) export of the tenant's
-    /// own enforced policy; the operator plane has no route to it.
+    /// own enforced policy; the operator plane has no route to it. The repository, commit and
+    /// branch are operator configuration (`D-70`), so they stay empty: the pipeline that signs
+    /// the bundle for reconcile fills them in.
     pub async fn export_bundle(&self, app_state: &AppState) -> Result<GitopsBundle, ApiError> {
         let packs = app_state.inner.read().await.packs.clone();
-        let binding = self.load_binding()?.map(|v| v.value).unwrap_or_default();
+        let bundle_version = self.load_binding()?.map_or(0, |v| v.value.bundle_version);
         let mut bundle = GitopsBundle {
             schema: BUNDLE_SCHEMA.into(),
-            version: binding.bundle_version.saturating_add(1),
-            repo_url: binding.repo_url.clone(),
-            commit: binding.commit.clone(),
+            version: bundle_version.saturating_add(1),
+            repo_url: String::new(),
+            commit: String::new(),
             effective_hash: compute_effective_hash(&packs)?,
-            source_ref: binding.branch,
+            source_ref: String::new(),
             key_id: app_state.signing_key.key_id().to_owned(),
             signature_b64: String::new(),
             packs,
@@ -250,8 +252,8 @@ impl GitopsStore {
                     bundle.repo_url, bundle.commit
                 ),
                 tenant_summary: &format!(
-                    "Policy packs reconciled from the GitOps source {}@{}",
-                    bundle.repo_url, bundle.commit
+                    "Policy packs reconciled from GitOps bundle version {}",
+                    bundle.version
                 ),
                 bypass: false,
             },

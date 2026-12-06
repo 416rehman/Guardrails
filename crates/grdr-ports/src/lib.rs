@@ -87,9 +87,9 @@ pub use schema_migration::{
     SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema, validate_catalogue,
 };
 pub use schema_steps::{
-    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL,
+    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL,
     SQLITE_OPERATOR_KV_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
-    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
+    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM,
 };
 pub use seal::{HpkeSuite, SealKeyBroker, SealRecipient, SealedField};
 pub use tenant::{

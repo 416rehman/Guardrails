@@ -21,7 +21,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
-mod operator_ceiling;
+pub(crate) mod operator_ceiling;
 mod operator_realm;
 mod overview;
 mod persistence;
@@ -145,7 +145,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
-pub(crate) use operator_realm::OperatorAuditRecord;
+pub(crate) use operator_realm::{AuditHistory, OperatorAuditRecord, SERVER_ACTOR};
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
@@ -333,11 +333,10 @@ impl AppState {
         let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
             &operator_kv,
             &signing_key,
-            limits.server.operator.max_audit_entries,
+            &limits.server.operator,
         )?);
-        let (_, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.operator_ceiling =
-            operator_ceiling::OperatorCeiling::from_snapshot(&governance.current);
+        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }

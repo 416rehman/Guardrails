@@ -23,13 +23,47 @@ const OPERATOR_TOKEN: &str = "ha-operator-token";
 const STATE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
 const STAGE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision";
 
+/// Applies the schema first when `GRDR_TEST_POSTGRES_OWNER_DSN` names the migration owner, so
+/// the tests also run against an empty database.
+fn ensure_schema(dsn: &str) {
+    if let Ok(owner) = std::env::var("GRDR_TEST_POSTGRES_OWNER_DSN") {
+        grdr_rel_postgres::PostgresRelationalStore::apply_schema_for_runtime_with_ca(
+            dsn,
+            &owner,
+            None,
+            grdr_ports::SchemaApply::Additive,
+        )
+        .unwrap();
+    }
+}
+
+/// One replica of a cluster. Replicas share the cluster's `signing.key`, as every replica's state
+/// directory does in a deployment; the operator audit ledger is signed with a key derived from it.
 fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
+    ensure_schema(dsn);
+    let cluster_key = dir.join("cluster-signing.key");
+    let key_file = dir
+        .join(name)
+        .join(grdr_server_config::state_layout::SIGNING_KEY_FILE);
+    if let Ok(key) = std::fs::read(&cluster_key) {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        grdr_crypto::write_private_key_bytes(
+            &key_file,
+            &key,
+            grdr_crypto::KeyFileScope::User,
+            false,
+        )
+        .unwrap();
+    }
     let backend = StorageBackend::Ha {
         postgres_dsn: dsn.to_owned().into(),
         object_store_dir: dir.join("objects"),
         state_dir: dir.join(name),
     };
     let state = AppState::init_with_profile(ProfileKind::Ha, backend, false).unwrap();
+    if !cluster_key.exists() {
+        std::fs::write(&cluster_key, std::fs::read(&key_file).unwrap()).unwrap();
+    }
     let security = ServerSecurityConfig {
         operator_token: Some(OPERATOR_TOKEN.into()),
         ..Default::default()
@@ -92,7 +126,7 @@ fn stage(summary: &str) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
 async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let dir = std::env::temp_dir().join(format!("grdr-operator-ha-{}", uuid::Uuid::now_v7()));
@@ -140,5 +174,44 @@ async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
     }
     let (status, _) = call(&app_a, STAGE_RPC, Some(&fresh), stage("Stale on a")).await;
     assert_ne!(status, StatusCode::OK, "the former writer's view is stale");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
+async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+    use grdr_model::IdentityMode;
+
+    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
+    let dir = std::env::temp_dir().join(format!("grdr-ceiling-ha-{}", uuid::Uuid::now_v7()));
+    let (writer, _) = replica(&dsn, &dir, "a");
+    let (other, _) = replica(&dsn, &dir, "b");
+    other.inner.write().await.privacy.identity_mode = IdentityMode::Named;
+    let operator = AuthContext {
+        principal_id: "op-admin".into(),
+        tenant_id: "operator-realm".into(),
+        plane: AuthPlane::Operator,
+        scopes: vec!["operator:write".into()],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+    let mut works_council: StageConfigRevisionRequest =
+        serde_json::from_value(stage("Works council ceiling")).unwrap();
+    works_council.privacy_profile = "works-council".into();
+    let (staged, _) = writer
+        .stage_config_revision(works_council, &operator, None)
+        .await
+        .unwrap();
+    writer
+        .apply_config_revision(&staged.revision_id, &operator, None)
+        .await
+        .unwrap();
+
+    other.sync_operator_ceiling().await.unwrap();
+    assert_eq!(
+        other.inner.read().await.effective_privacy().identity_mode,
+        IdentityMode::Pseudonymous,
+        "the replica that did not serve the apply enforces the ceiling"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

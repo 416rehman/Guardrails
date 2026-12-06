@@ -318,7 +318,17 @@ bootstrap_holder_lease_s = 90
 max_config_revisions = 32
 max_backup_drills = 64
 max_operator_note_chars = 512
+# The operator audit ledger keeps its newest max_audit_entries in one signed row. Past that, the
+# oldest audit_archive_segment_entries move to a chained archive segment; archived entries are
+# pruned only once older than the applied configuration's audit_days.
 max_audit_entries = 500
+audit_archive_segment_entries = 250
+# Every replica re-reads the applied operator configuration this often, so a privacy ceiling
+# applied on one server is enforced on all of them.
+ceiling_refresh_interval_ms = 2000
+# A replica that cannot read the applied configuration for this long enforces the most private
+# ceiling until a read succeeds again, so a cut-off standby never keeps a wider one.
+ceiling_stale_after_ms = 10000
 
 [server.rest]
 rate_limit_default_per_min = 120

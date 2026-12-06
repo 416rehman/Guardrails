@@ -9,6 +9,7 @@ pub const GITOPS_OPERATIONS: &str = "gitops.operations";
 pub const OPERATOR_GOVERNANCE: &str = "operator.governance";
 pub const OPERATOR_AUDIT: &str = "operator.audit";
 pub const OPERATOR_AUDIT_HWM: &str = "operator.audit_hwm";
+pub const OPERATOR_AUDIT_ARCHIVE: &str = "operator.audit_archive";
 pub const OPERATOR_HEALTH: &str = "operator.health";
 pub const BFF_OPERATOR_REALM: &str = "bff.operator.v1";
 pub const SERVER_TLS_ROTATION: &str = "operator.server_tls_rotation";
@@ -19,6 +20,7 @@ pub const OPERATOR_ONLY_NAMESPACES: &[&str] = &[
     OPERATOR_GOVERNANCE,
     OPERATOR_AUDIT,
     OPERATOR_AUDIT_HWM,
+    OPERATOR_AUDIT_ARCHIVE,
     OPERATOR_HEALTH,
     BFF_OPERATOR_REALM,
     SERVER_TLS_ROTATION,
@@ -35,6 +37,7 @@ mod tests {
     #[test]
     fn catalogue_covers_operator_state_and_not_tenant_state() {
         assert!(is_operator_only_namespace("operator.audit"));
+        assert!(is_operator_only_namespace("operator.audit_archive"));
         assert!(is_operator_only_namespace("gitops.binding"));
         assert!(is_operator_only_namespace("bff.operator.v1"));
         assert!(is_operator_only_namespace("operator.server_tls_rotation"));

@@ -61,10 +61,24 @@ pub(crate) fn verify_bundle_envelope(
     signers: &[TrustedKeyInfo],
     bundle: &GitopsBundle,
 ) -> Result<(), ApiError> {
-    if bundle.repo_url != binding.repo_url || bundle.commit.trim().is_empty() {
+    let missing: Vec<&str> = [("repoUrl", &bundle.repo_url), ("commit", &bundle.commit)]
+        .into_iter()
+        .filter(|(_, value)| value.trim().is_empty())
+        .map(|(field, _)| field)
+        .collect();
+    if !missing.is_empty() {
+        return Err(failed_precondition(
+            "BUNDLE_SOURCE_MISSING",
+            &format!(
+                "The bundle does not name its {}. The Console export leaves them empty: the pipeline that signs the bundle sets the bound repository and the commit it built from.",
+                missing.join(" and ")
+            ),
+        ));
+    }
+    if bundle.repo_url != binding.repo_url {
         return Err(failed_precondition(
             "BUNDLE_BINDING_MISMATCH",
-            "Bundle repository or commit does not match the GitOps binding.",
+            "Bundle repository does not match the GitOps binding.",
         ));
     }
     if bundle.version <= binding.bundle_version {
@@ -324,4 +338,44 @@ pub(crate) fn invalid_arg(reason: &str, message: &str) -> ApiError {
         message,
         "Check request fields and try again.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle(repo_url: &str, commit: &str) -> GitopsBundle {
+        GitopsBundle {
+            schema: "grdr.gitops.bundle".into(),
+            version: 2,
+            repo_url: repo_url.into(),
+            commit: commit.into(),
+            effective_hash: String::new(),
+            source_ref: String::new(),
+            key_id: String::new(),
+            signature_b64: String::new(),
+            packs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_unfilled_console_export_is_refused_with_the_fields_it_lacks() {
+        let binding = GitopsBinding {
+            repo_url: "https://git.example/security-policy".into(),
+            ..GitopsBinding::default()
+        };
+        let err = verify_bundle_envelope(&binding, &[], &bundle("", "")).unwrap_err();
+        assert_eq!(err.reason(), "BUNDLE_SOURCE_MISSING");
+        let debug = format!("{err:?}");
+        assert!(debug.contains("repoUrl and commit"), "{debug}");
+        assert!(!debug.contains("  "), "no stray whitespace: {debug}");
+
+        let err = verify_bundle_envelope(
+            &binding,
+            &[],
+            &bundle("https://git.example/other", "c0ffee"),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), "BUNDLE_BINDING_MISMATCH");
+    }
 }

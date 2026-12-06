@@ -34,7 +34,8 @@ pub use config::{
     PostgresConfig, PostgresSslMode, PostgresTransport,
 };
 pub use dialect::{
-    PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
+    PostgresSqlRegistry, PostgresStatementId, operator_realm_statements, rls_session_statements,
+    rls_write_statements,
 };
 pub use migrations::POSTGRES_MIGRATIONS;
 pub use outbox::{
@@ -546,7 +547,7 @@ mod tests {
             .apply_schema(grdr_ports::SchemaApply::Additive)
             .unwrap();
         assert!(report.applied_now.is_empty());
-        assert_eq!(report.status.database_version, 5);
+        assert_eq!(report.status.database_version, 6);
         drop(store);
         let seen = srv.join().unwrap();
         assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
@@ -622,7 +623,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(status.database_version, 5);
+        assert_eq!(status.database_version, 6);
 
         let err = inspect_postgres_runtime_schema(|sql| {
             if sql.contains("to_regclass('schema_migrations')") {
@@ -651,6 +652,64 @@ mod tests {
         })
         .unwrap();
         assert!(!checked_role_before_expand);
-        assert_eq!(empty.pending.len(), 5);
+        assert_eq!(empty.pending.len(), 6);
+    }
+
+    #[test]
+    fn postgres_wire_trusted_clock_reads_database_clock_ms() {
+        let offline = PostgresRelationalStore::open_offline().unwrap();
+        assert_eq!(offline.trusted_clock_ms().unwrap(), None);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut rest = vec![0u8; len.saturating_sub(4)];
+            sock.read_exact(&mut rest).unwrap();
+            send_auth_ok(&mut sock);
+            loop {
+                let (tag, body) = read_pg_frame(&mut sock);
+                match tag {
+                    b'Q' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        if sql.contains("SELECT 1") {
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("COMMIT") {
+                            send_cmd_complete(&mut sock, b"COMMIT\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                    }
+                    b'P' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        let (b_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(b_tag, b'B');
+                        let (e_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(e_tag, b'E');
+                        let (s_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(s_tag, b'S');
+                        sock.write_all(&[b'1', 0, 0, 0, 4]).unwrap();
+                        sock.write_all(&[b'2', 0, 0, 0, 4]).unwrap();
+                        assert!(sql.contains("clock_timestamp()"), "{sql}");
+                        send_single_row(&mut sock, "1796563200123");
+                        send_cmd_complete(&mut sock, b"SELECT 1\0");
+                    }
+                    b'X' => break,
+                    other => panic!("unexpected frame tag {other}"),
+                }
+            }
+        });
+
+        let cfg = PostgresConfig::parse_dsn(&format!(
+            "postgres://grdr@{addr}/guardrails?sslmode=disable"
+        ))
+        .unwrap();
+        let store = PostgresRelationalStore::connect(cfg).unwrap();
+        assert_eq!(store.trusted_clock_ms().unwrap(), Some(1_796_563_200_123));
+        drop(store);
+        server.join().unwrap();
     }
 }

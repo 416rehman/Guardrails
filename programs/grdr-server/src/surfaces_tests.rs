@@ -1544,7 +1544,8 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(listed.entries.len(), 2);
     assert_eq!(
-        listed.entries[0].entry_id, op_audit[0].id,
+        listed.entries[0].entry_id,
+        op_audit.first().unwrap().id,
         "newest entry first"
     );
     assert!(!listed.entries[0].chain_digest.is_empty());
@@ -1565,6 +1566,22 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         st,
         StatusCode::OK,
         "the console realm has no route to the operator ledger"
+    );
+    let (st_con_on_op, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        Some(CONSOLE_TOK),
+        false,
+        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+            page_size: 2,
+            page_token: String::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        st_con_on_op,
+        StatusCode::UNAUTHORIZED,
+        "the operator audit route must reject a console principal"
     );
 
     // Empty/unseeded customer store must not break operator preflight or backup drill.
@@ -2488,7 +2505,11 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         state.limits.server.operator.max_backup_drills
     );
 
-    // Exceed max_audit_entries so rotation checkpoint signing activates and verifies cleanly.
+    // Exceed max_audit_entries so entries move to the archive and the whole history verifies.
+    let recorded_before = state
+        .operator_audit_entries()
+        .expect("verified ledger")
+        .len();
     for i in 0..420_usize {
         let (st, _): (_, StageConfigRevisionResponse) = post_json(
             &operator_app,
@@ -2509,8 +2530,13 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     }
     let rotated = state
         .operator_audit_entries()
-        .expect("rotated ledger still verifies");
-    assert!(rotated.len() <= state.limits.server.operator.max_audit_entries);
+        .expect("archived ledger still verifies");
+    assert_eq!(
+        rotated.len(),
+        recorded_before + 420,
+        "no operator audit entry is dropped"
+    );
+    assert!(rotated.len() > state.limits.server.operator.max_audit_entries);
 
     // Drive operator GitOps binding, operator step-up challenge, and console state on disk.
     let bind_resp = operator_app

@@ -5,6 +5,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::limits_types::LIMITS_SCHEMA_V1ALPHA1;
 
+pub(crate) const OPERATOR_SECTION: &str = "server.operator";
+pub(crate) const OPERATOR_KEYS: &[&str] = &[
+    "settings_apply_timeout_s",
+    "rto_relational_minutes",
+    "rto_events_hours",
+    "rollback_circuit_breaker_pct",
+    "boot_file_max_bytes",
+    "bootstrap_ttl_s",
+    "bootstrap_holder_lease_s",
+    "max_config_revisions",
+    "max_backup_drills",
+    "max_operator_note_chars",
+    "max_audit_entries",
+    "audit_archive_segment_entries",
+    "ceiling_refresh_interval_ms",
+    "ceiling_stale_after_ms",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerEnrolmentLimits {
     pub default_rate_per_hour: u32,
@@ -64,6 +82,9 @@ pub struct ServerOperatorLimits {
     pub max_backup_drills: usize,
     pub max_operator_note_chars: usize,
     pub max_audit_entries: usize,
+    pub audit_archive_segment_entries: usize,
+    pub ceiling_refresh_interval_ms: u64,
+    pub ceiling_stale_after_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
