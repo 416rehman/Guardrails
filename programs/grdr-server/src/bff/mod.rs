@@ -302,20 +302,21 @@ impl Bff {
         &self.origin
     }
 
-    /// This realm on `address`. A realm origin is an http(s) URL with a host, which always
-    /// takes an IP host and a port.
-    pub(super) fn on_address(&self, address: std::net::SocketAddr) -> Self {
+    /// This realm on `address`, refused when its origin cannot take an IP host and a port.
+    pub(super) fn on_address(&self, address: std::net::SocketAddr) -> Result<Self, Error> {
         let mut moved = self.clone();
-        if moved.origin.set_ip_host(address.ip()).is_ok()
-            && moved.origin.set_port(Some(address.port())).is_ok()
-        {
-            moved.origin_text = moved.origin.origin().ascii_serialization();
-            moved.authority = moved
-                .origin_text
-                .split_once("://")
-                .map_or_else(String::new, |(_, authority)| authority.to_owned());
-        }
         moved
+            .origin
+            .set_ip_host(address.ip())
+            .map_err(|()| Error::Invalid)?;
+        moved
+            .origin
+            .set_port(Some(address.port()))
+            .map_err(|()| Error::Invalid)?;
+        moved.origin_text = moved.origin.origin().ascii_serialization();
+        let (_, authority) = moved.origin_text.split_once("://").ok_or(Error::Invalid)?;
+        moved.authority = authority.to_owned();
+        Ok(moved)
     }
 
     fn cookie_header(

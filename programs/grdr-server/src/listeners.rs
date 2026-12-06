@@ -117,7 +117,7 @@ impl BindFailure {
 }
 
 impl ListenAddress {
-    fn new(text: &str, resolved: Vec<SocketAddr>) -> io::Result<Self> {
+    pub(crate) fn new(text: &str, resolved: Vec<SocketAddr>) -> io::Result<Self> {
         let mut resolved = resolved.into_iter();
         let first = resolved.next().ok_or_else(|| {
             io::Error::new(

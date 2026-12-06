@@ -398,10 +398,9 @@ async fn main() -> ExitCode {
         Ok(origin) => origin,
         Err(code) => return code,
     };
-    let origin_follows_listen = public_origin == format!("http://{}", planned.console.addr());
     let federation =
         match federation::load_limits(args.federation_limits_file.as_deref()).and_then(|limits| {
-            federation::FederationState::try_new(state.clone(), public_origin, limits)
+            federation::FederationState::try_new(state.clone(), public_origin.url, limits)
         }) {
             Ok(federation) => federation,
             Err(err) => return federation_failure(&err),
@@ -432,10 +431,16 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     // A port-0 listen learns its port once bound, and a listen name may bind a later address.
-    // The checks judged every such address, so nothing refuses here.
+    // The checks judged every such address, and the launch realm was proved movable.
     if console_address != planned.console.addr() {
-        browser.move_local_console(console_address);
-        if origin_follows_listen {
+        if browser.move_local_console(console_address).is_err() {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed moving the Console launch realm to the bound address"
+            );
+            return ExitCode::FAILURE;
+        }
+        if public_origin.follows_listen {
             federation
                 .set_issuer(format!("http://{console_address}"))
                 .await;

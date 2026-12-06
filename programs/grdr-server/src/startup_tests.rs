@@ -6,9 +6,10 @@ use std::net::SocketAddr;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::listeners::ListenAddress;
 use crate::store::{AppState, StorageBackend};
 
-use super::{SignIn, check_credentials, has_credential};
+use super::{SignIn, check_credentials, console_origin, has_credential};
 
 const LOOPBACK: &str = "127.0.0.1:8443";
 const NETWORK: &str = "192.0.2.1:8443";
@@ -124,5 +125,74 @@ fn a_shared_server_reads_its_outbox_key_before_any_port_opens() {
     assert!(missing.message.contains("key file"), "{}", missing.message);
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&key_file, &[7; 32]).unwrap();
     assert!(state.outbox_inputs(false).unwrap().is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_an_origin_taken_from_the_listen_follows_the_bound_address() {
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-origin-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(&auth_path, r#"{"console":{"origin":"http://[::1]:8787"}}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let boot = |public_url: Option<&str>| {
+        let mut settings = grdr_server_config::BootSettings::load(
+            None,
+            &|_| None,
+            &crate::boot_config::verify_boot_file_trust,
+        )
+        .unwrap();
+        if let Some(url) = public_url {
+            settings.set("server.public_url", url).unwrap();
+        }
+        settings.resolve().unwrap()
+    };
+    let listen = |addrs: &[&str]| {
+        ListenAddress::new(
+            "localhost:8787",
+            addrs.iter().map(|addr| addr.parse().unwrap()).collect(),
+        )
+        .unwrap()
+    };
+    let app = AppState::init(StorageBackend::Memory, false).unwrap();
+    let operator: SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let both = listen(&["[::1]:8787", "127.0.0.1:8787"]);
+    let realms = |file: Option<&std::path::Path>, listen: &ListenAddress| {
+        crate::bff::config::load(
+            &app,
+            file,
+            grdr_ports::ProfileKind::Embedded,
+            listen.addr(),
+            operator,
+            true,
+        )
+        .unwrap()
+    };
+
+    let configured = realms(Some(&auth_path), &both);
+    for public_url in [None, Some("http://[::1]:8787")] {
+        let origin = console_origin(&configured, &boot(public_url), &both).unwrap();
+        assert_eq!(origin.url, "http://[::1]:8787");
+        assert!(!origin.follows_listen);
+    }
+
+    let origin = console_origin(
+        &realms(None, &both),
+        &boot(Some("http://[::1]:8787")),
+        &both,
+    )
+    .unwrap();
+    assert!(!origin.follows_listen);
+    let loopback = listen(&["127.0.0.1:8787"]);
+    let origin = console_origin(&realms(None, &loopback), &boot(None), &loopback).unwrap();
+    assert_eq!(origin.url, "http://127.0.0.1:8787");
+    assert!(origin.follows_listen);
     std::fs::remove_dir_all(&dir).unwrap();
 }

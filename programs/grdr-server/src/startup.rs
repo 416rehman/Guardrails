@@ -36,6 +36,13 @@ pub(crate) struct SignIn {
     pub operator: bool,
 }
 
+/// The Console public origin, and whether it came from the listen address and so follows the
+/// address the listen binds. A configured origin never moves.
+pub(crate) struct ConsoleOrigin {
+    pub url: String,
+    pub follows_listen: bool,
+}
+
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
     if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
         let serve = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
@@ -169,16 +176,20 @@ pub(crate) fn console_origin(
     browser: &Listeners,
     boot: &BootConfig,
     listen: &ListenAddress,
-) -> Result<String, ExitCode> {
+) -> Result<ConsoleOrigin, ExitCode> {
     let refuse = |err: CodedError| {
         error!(code = %err.code, message = %err.message, "Invalid Console origin");
         ExitCode::FAILURE
     };
-    let origin = console_public_url(browser, boot, listen.addr()).map_err(refuse)?;
+    let url = console_public_url(browser, boot, listen.addr()).map_err(refuse)?;
     for addr in listen.all().skip(1) {
         console_public_url(browser, boot, addr).map_err(refuse)?;
     }
-    Ok(origin)
+    Ok(ConsoleOrigin {
+        url,
+        follows_listen: boot.configured_public_url().is_none()
+            && !browser.has_configured_console_origin(),
+    })
 }
 
 /// Gates the Console listener's key on the devices that pin it, after reading the switch the

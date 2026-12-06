@@ -52,11 +52,7 @@ pub(crate) fn console_public_url(
     boot: &BootConfig,
     listen: SocketAddr,
 ) -> Result<String, grdr_model::CodedError> {
-    let browser_origin = listeners
-        .console
-        .as_deref()
-        .filter(|bff| bff.configured_origin)
-        .map(Bff::origin);
+    let browser_origin = listeners.configured_console().map(Bff::origin);
     let origin = match (boot.configured_public_url(), browser_origin) {
         (Some(_), _) | (None, None) => boot.public_origin(listen)?,
         (None, Some(browser)) => browser.origin().ascii_serialization(),
@@ -152,6 +148,16 @@ impl ParsedConfig {
 }
 
 impl Listeners {
+    fn configured_console(&self) -> Option<&Bff> {
+        self.console.as_deref().filter(|bff| bff.configured_origin)
+    }
+
+    /// Whether the Console realm's origin comes from the browser sign-in file rather than
+    /// from the listen address.
+    pub(crate) fn has_configured_console_origin(&self) -> bool {
+        self.configured_console().is_some()
+    }
+
     /// Sets the embedded launch realm for `console_address` unless a Console realm is
     /// configured. Called again once bound when a port-0 listen learns its real port.
     pub(crate) fn attach_local_console(
@@ -160,11 +166,7 @@ impl Listeners {
         profile: ProfileKind,
         console_address: SocketAddr,
     ) -> Result<(), Error> {
-        if self
-            .console
-            .as_deref()
-            .is_some_and(|bff| bff.configured_origin)
-        {
+        if self.has_configured_console_origin() {
             return Ok(());
         }
         let realm = Realm::local(console_address)?;
@@ -176,20 +178,22 @@ impl Listeners {
         {
             return Err(Error::Invalid);
         }
-        self.console =
-            Some(realm.build(state, AuthPlane::Console, profile, console_address, false)?);
+        let bff = realm.build(state, AuthPlane::Console, profile, console_address, false)?;
+        // Proves before bind that `move_local_console` can move it once bound.
+        bff.on_address(console_address)?;
+        self.console = Some(bff);
         Ok(())
     }
 
     /// Moves the embedded launch realm to the address its listen bound: the real port of a
-    /// port-0 listen, or another loopback address of a listen name. The checks before bind
-    /// judged every such address, so nothing can refuse.
-    pub(crate) fn move_local_console(&mut self, address: SocketAddr) {
+    /// port-0 listen, or another loopback address of a listen name.
+    pub(crate) fn move_local_console(&mut self, address: SocketAddr) -> Result<(), Error> {
         if let Some(bff) = self.console.as_mut()
             && !bff.configured_origin
         {
-            *bff = Arc::new(bff.on_address(address));
+            *bff = Arc::new(bff.on_address(address)?);
         }
+        Ok(())
     }
 
     /// Whether a one-time launch link opens the Console realm on `console_address`: the

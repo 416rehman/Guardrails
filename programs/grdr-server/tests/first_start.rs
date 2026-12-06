@@ -20,6 +20,11 @@ const UNBINDABLE_NETWORK_ADDRESS: &str = "192.0.2.1:0";
 const PLAIN_HTTP_CONSOLE_URL: &str = "http://console.example.invalid";
 
 fn server_command() -> Command {
+    server_command_on(&["--memory"])
+}
+
+/// A server on `storage`: `--memory`, or `--data-dir` and its directory.
+fn server_command_on(storage: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_grdr-server"));
     for key in [
         "GRDR_CONFIG",
@@ -63,7 +68,8 @@ fn server_command() -> Command {
     }
     command
         .env("RUST_LOG", "warn")
-        .args(["--profile", "embedded", "--memory"])
+        .args(["--profile", "embedded"])
+        .args(storage)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -199,17 +205,11 @@ async fn console_link(
     Some((link, lines))
 }
 
-#[tokio::test]
-async fn a_port_zero_start_issues_and_links_on_the_bound_port() {
-    let mut child = server("127.0.0.1:0", "127.0.0.1:0")
-        .env("RUST_LOG", "grdr_server=info")
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut logs = BufReader::new(child.stdout.take().unwrap()).lines();
-    let (link, _lines) = console_link(&mut child).await.unwrap();
-    let bound = tokio::time::timeout(Duration::from_secs(15), async {
+/// The Console address the server logs once its listeners are ready, from `RUST_LOG=info`
+/// stdout.
+async fn bound_console_address(stdout: tokio::process::ChildStdout) -> Option<String> {
+    let mut logs = BufReader::new(stdout).lines();
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Ok(Some(line)) = logs.next_line().await {
             if line.contains("listeners ready") {
                 return line
@@ -221,8 +221,20 @@ async fn a_port_zero_start_issues_and_links_on_the_bound_port() {
         None
     })
     .await
-    .unwrap()
-    .unwrap();
+    .ok()?
+}
+
+#[tokio::test]
+async fn a_port_zero_start_issues_and_links_on_the_bound_port() {
+    let mut child = server("127.0.0.1:0", "127.0.0.1:0")
+        .env("RUST_LOG", "grdr_server=info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (link, _lines) = console_link(&mut child).await.unwrap();
+    let bound = bound_console_address(stdout).await.unwrap();
     assert!(!bound.ends_with(":0"), "bound={bound}");
     assert_eq!(
         format!("{}:{}", link.host_str().unwrap(), link.port().unwrap()),
@@ -533,6 +545,90 @@ async fn integration_files_are_checked_before_binding() {
         }
     }
     drop(held_listener);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_start_refused_at_bind_leaves_no_enrolment_key_or_destination() {
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    let data_dir = dir.join("data");
+    grdr_peer_os::fs_open::create_private_dir_all(&data_dir).unwrap();
+    let destinations = dir.join("destinations.json");
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &destinations,
+        br#"{"destinations": [{"organisation_id": "org-default", "destination_id": "siem",
+            "endpoint_url": "https://siem.example.invalid/hook", "host_constraints": [],
+            "sink_kind": {"kind": "webhook_ed25519"}, "paused": true}]}"#,
+    )
+    .unwrap();
+    let storage = ["--data-dir", data_dir.to_str().unwrap()];
+    let held_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_listen = held_listener.local_addr().unwrap().to_string();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        server_command_on(&storage)
+            .args(["--bind", &held_listen, "--operator-bind", "127.0.0.1:0"])
+            .args(["--enroll-token", "enrol-token-878"])
+            .env("GRDR_OUTBOX_DESTINATIONS_FILE", &destinations)
+            .env("RUST_LOG", "error")
+            .stdout(Stdio::piped())
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(held_listener);
+    assert!(!output.status.success());
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(logs.contains("Failed binding a listener"), "logs={logs}");
+
+    let outbox = data_dir.join(grdr_server_config::state_layout::OUTBOX_JOBS_FILE);
+    if outbox.exists() {
+        let saved: i64 = rusqlite::Connection::open_with_flags(
+            &outbox,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM outbox_destination", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+        assert_eq!(saved, 0);
+    }
+
+    let mut child = server_command_on(&storage)
+        .args(["--bind", "127.0.0.1:0", "--operator-bind", "127.0.0.1:0"])
+        .args(["--api-token", "api-token-878"])
+        .env("RUST_LOG", "grdr_server=info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bound = bound_console_address(child.stdout.take().unwrap())
+        .await
+        .unwrap();
+    let keys = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .get(format!("http://{bound}/v1/deployment-keys"))
+        .header(AUTHORIZATION, "Bearer api-token-878")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(keys["keys"], Value::Array(Vec::new()), "keys={keys}");
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

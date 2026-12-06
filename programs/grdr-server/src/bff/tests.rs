@@ -415,7 +415,7 @@ fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once
     )
     .unwrap();
     assert!(local.console_takes_launch(planned));
-    local.move_local_console(bound);
+    local.move_local_console(bound).unwrap();
     let console = local.console.as_deref().unwrap();
     assert_eq!(console.origin().as_str(), "http://127.0.0.1:41234/");
     assert_eq!(console.authority, "127.0.0.1:41234");
@@ -425,7 +425,7 @@ fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once
     ));
 
     let fallback: std::net::SocketAddr = "[::1]:41234".parse().unwrap();
-    local.move_local_console(fallback);
+    local.move_local_console(fallback).unwrap();
     let console = local.console.as_deref().unwrap();
     assert_eq!(console.origin().as_str(), "http://[::1]:41234/");
     assert_eq!(console.authority, "[::1]:41234");
@@ -433,6 +433,60 @@ fn a_port_zero_listen_takes_no_configured_origin_and_moves_its_launch_realm_once
         console.origin(),
         fallback
     ));
+}
+
+#[test]
+fn a_listen_name_gives_one_realm_verdict_for_every_address_it_resolves_to() {
+    let app = app();
+    let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
+    let listen = |addrs: &[&str]| {
+        crate::listeners::ListenAddress::new(
+            "console.test:8787",
+            addrs.iter().map(|addr| addr.parse().unwrap()).collect(),
+        )
+        .unwrap()
+    };
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-bff-listen-name-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(
+        &auth_path,
+        r#"{"console":{"origin":"http://localhost:8787"}}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let verdicts = |listen: &crate::listeners::ListenAddress| -> Vec<bool> {
+        listen
+            .all()
+            .map(|addr| {
+                super::config::load(
+                    &app,
+                    Some(&auth_path),
+                    grdr_ports::ProfileKind::Embedded,
+                    addr,
+                    op_addr,
+                    true,
+                )
+                .is_ok_and(|realms| realms.console_takes_launch(addr))
+            })
+            .collect()
+    };
+    assert_eq!(
+        verdicts(&listen(&["[::1]:8787", "127.0.0.1:8787"])),
+        [true, true]
+    );
+    assert_eq!(
+        verdicts(&listen(&["192.0.2.1:8787", "192.0.2.2:8787"])),
+        [false, false]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
