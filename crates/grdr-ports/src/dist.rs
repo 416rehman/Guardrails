@@ -29,13 +29,17 @@ pub struct DistManifest {
     pub signing: DistSigning,
 }
 
-/// Release signing identity and DSSE payload types pinned in `[signing]` in `dist.toml`.
+/// Release signing identity, SLSA builder and DSSE payload types pinned in `[signing]` in `dist.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DistSigning {
     pub oidc_issuer: String,
     pub repository: String,
     pub workflow_path: String,
     pub source_ref: String,
+    /// `runDetails.builder.id` the release's SLSA v1 provenance must name.
+    pub slsa_builder_id: String,
+    /// `buildDefinition.buildType` the release's SLSA v1 provenance must name.
+    pub slsa_build_type: String,
     pub dsse_payload_type: String,
     pub pack_manifest_payload_type: String,
     pub binary_manifest_payload_type: String,
