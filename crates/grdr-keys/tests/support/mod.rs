@@ -6,13 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64;
 use jiff::{SignedDuration, Timestamp};
-use serde_json::{Value, json};
 
-use grdr_crypto::{AeadKey, open_token, seal_token};
-use grdr_keys::{TransitMethod, TransitReply, TransitTransport};
+#[allow(unused_imports)]
+pub use grdr_keys::testkit::TransitServer;
 use grdr_ports::{Clock, KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
 
 /// Writes an owner-only file, as an OpenBao agent writes its token sink.
@@ -174,113 +171,5 @@ impl<P: KeyPort> KeyPort for Stalled<P> {
 
     fn rotate_root(&self) -> Result<u32, KeyError> {
         self.inner.rotate_root()
-    }
-}
-
-/// In-process stand-in for the OpenBao Transit HTTP API, answering as OpenBao does
-/// (`vault:vN:` envelopes, `errors` arrays, 400 on authentication failure).
-pub struct TransitServer {
-    keys: Mutex<Vec<AeadKey>>,
-    /// Answer for `GET transit/keys/grdr-root` besides `latest_version`.
-    pub key_info: Mutex<Value>,
-    /// Models a server or key type that drops `associated_data`.
-    pub ignore_aad: bool,
-}
-
-impl TransitServer {
-    pub fn new() -> Self {
-        Self {
-            keys: Mutex::new(vec![AeadKey::generate().unwrap()]),
-            key_info: Mutex::new(json!({
-                "type": "aes256-gcm96",
-                "exportable": false,
-                "allow_plaintext_backup": false,
-                "deletion_allowed": false,
-            })),
-            ignore_aad: false,
-        }
-    }
-
-    pub fn ignoring_aad() -> Self {
-        Self {
-            ignore_aad: true,
-            ..Self::new()
-        }
-    }
-}
-
-fn err(status: u16, msg: &str) -> TransitReply {
-    TransitReply {
-        status,
-        body: json!({ "errors": [msg] }),
-    }
-}
-
-fn ok(data: Value) -> TransitReply {
-    TransitReply {
-        status: 200,
-        body: json!({ "data": data }),
-    }
-}
-
-impl TransitTransport for TransitServer {
-    fn call(
-        &self,
-        method: TransitMethod,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<TransitReply, KeyError> {
-        let mut keys = self.keys.lock().unwrap();
-        let field = |name: &str| {
-            body.and_then(|b| b.get(name))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let aad = if self.ignore_aad {
-            Vec::new()
-        } else {
-            B64.decode(field("associated_data")).unwrap_or_default()
-        };
-        Ok(match (method, path) {
-            (TransitMethod::Post, "transit/encrypt/grdr-root") => {
-                let plain = B64.decode(field("plaintext")).unwrap();
-                let version = keys.len();
-                let token = seal_token(keys.last().unwrap(), "t", &aad, &plain).unwrap();
-                ok(json!({ "ciphertext": format!("vault:v{version}:{token}") }))
-            }
-            (TransitMethod::Post, "transit/decrypt/grdr-root") => {
-                let ct = field("ciphertext");
-                let Some((version, token)) = ct
-                    .strip_prefix("vault:v")
-                    .and_then(|r| r.split_once(':'))
-                    .and_then(|(v, t)| v.parse::<usize>().ok().map(|v| (v, t.to_owned())))
-                else {
-                    return Ok(err(400, "invalid ciphertext: no prefix"));
-                };
-                let Some(key) = version.checked_sub(1).and_then(|i| keys.get(i)) else {
-                    return Ok(err(400, "invalid version"));
-                };
-                match open_token(key, "t", &aad, &token) {
-                    Ok(plain) => ok(json!({ "plaintext": B64.encode(plain) })),
-                    Err(_) => err(400, "cipher: message authentication failed"),
-                }
-            }
-            (TransitMethod::Post, "transit/keys/grdr-root/rotate") => {
-                keys.push(AeadKey::generate().unwrap());
-                TransitReply {
-                    status: 204,
-                    body: Value::Null,
-                }
-            }
-            (TransitMethod::Get, "transit/keys/grdr-root") => {
-                let mut info = self.key_info.lock().unwrap().clone();
-                info.as_object_mut()
-                    .unwrap()
-                    .insert("latest_version".into(), json!(keys.len()));
-                ok(info)
-            }
-            _ => err(404, "no handler for route"),
-        })
     }
 }

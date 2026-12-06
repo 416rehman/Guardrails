@@ -36,12 +36,12 @@ pub struct CeremonyContribution {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootDraft {
     pub ceremony_id: String,
     pub root: RootMetadata,
     pub contributions: Vec<CeremonyContribution>,
     /// Online deployment keys the root certifies, one per online role, in role order.
-    #[serde(default)]
     pub online_keys: Vec<OnlineKeyContribution>,
     pub created_at: Timestamp,
 }

@@ -58,7 +58,7 @@ pub(super) fn inspect_source(dir: &Path) -> Result<SourceInventory, CodedError> 
             .map_err(|e| invalid(format!("Failed inspecting `{name}`: {e}")))?;
         let expected = match entry.kind {
             EntryKind::Dir => file_type.is_dir(),
-            EntryKind::File | EntryKind::Sqlite => file_type.is_file(),
+            EntryKind::File | EntryKind::KeyFile | EntryKind::Sqlite => file_type.is_file(),
         };
         if file_type.is_symlink() || !expected {
             return Err(invalid(format!(

@@ -26,7 +26,11 @@ use crate::airgap_bundle::{
 use crate::egress::NetworkMode;
 use crate::enrol::{JoinOptions, execute_join};
 
-fn request<'a>(packs_dir: &'a Path, out: &'a Path, version: &'a str) -> AirgapFullBuildRequest<'a> {
+pub(crate) fn request<'a>(
+    packs_dir: &'a Path,
+    out: &'a Path,
+    version: &'a str,
+) -> AirgapFullBuildRequest<'a> {
     AirgapFullBuildRequest {
         base: AirgapBuildRequest {
             packs_dir,
@@ -65,7 +69,7 @@ fn request<'a>(packs_dir: &'a Path, out: &'a Path, version: &'a str) -> AirgapFu
     }
 }
 
-fn setup_packs(base: &Path) -> std::path::PathBuf {
+pub(crate) fn setup_packs(base: &Path) -> std::path::PathBuf {
     let packs_dir = base.join("src-packs");
     crate::airgap::airgap_s31_extended::write_s31_packs(&packs_dir).unwrap();
     packs_dir
@@ -491,6 +495,7 @@ fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
             yanks_file: None,
             deployment_root: Some(rogue_dep_dir.join("out/1.root.json")),
             deployment_key_dir: Some(rogue_dep_keys),
+            keys: Default::default(),
             deployment_keys: Vec::new(),
             valid_hours: None,
             resume_session: None,
@@ -764,6 +769,7 @@ fn deployment_vouch_rejects_half_flags_and_shared_dir_accepts_separate_keys() {
         yanks_file: None,
         deployment_root,
         deployment_key_dir,
+        keys: Default::default(),
         deployment_keys,
         valid_hours: None,
         resume_session: None,

@@ -2288,6 +2288,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
+ "grdr-keys",
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-schema",
@@ -2804,6 +2805,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "grdr-wire",
  "libc",
  "rustls-pki-types",
  "serde",

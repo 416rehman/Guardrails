@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Keys back end selection from server settings. With nothing configured the server uses a
-//! `local` root key file in its data directory, created on first start.
+//! `local` root key file at the path its state layout names, created on first start.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +17,6 @@ use crate::local::{LocalRootKeys, LocalRootSource};
 use crate::openbao::OpenBaoTransit;
 use crate::openbao_http::{HttpTransit, OpenBaoEndpoint};
 
-const DEFAULT_ROOT_KEY_FILE: &str = "root.key";
 const DEFAULT_TRANSIT_MOUNT: &str = "transit";
 const CREDENTIALS_DIRECTORY_ENV: &str = "CREDENTIALS_DIRECTORY";
 
@@ -25,7 +24,8 @@ const CREDENTIALS_DIRECTORY_ENV: &str = "CREDENTIALS_DIRECTORY";
 #[serde(tag = "backend", rename_all = "snake_case", deny_unknown_fields)]
 pub enum KeyBackendConfig {
     Local {
-        /// Root key file; defaults to `root.key` in the server data directory.
+        /// Root key file; defaults to the file the caller names (`root.key` in the server's
+        /// state directory).
         #[serde(default)]
         key_file: Option<PathBuf>,
         /// Name of a systemd credential holding the root key file instead (TPM-sealed).
@@ -57,9 +57,11 @@ impl Default for KeyBackendConfig {
     }
 }
 
+/// Opens the configured back end. `default_root_key_file` is the `local` root key file used
+/// when the settings name none.
 pub fn open_key_port(
     config: &KeyBackendConfig,
-    data_dir: &Path,
+    default_root_key_file: &Path,
     limits: &ServerKeysLimits,
 ) -> Result<Arc<dyn KeyPort>, KeyError> {
     match config {
@@ -76,7 +78,7 @@ pub fn open_key_port(
                 }
                 (_, Some(name)) => LocalRootSource::Credential(credential_path(name)?),
                 (Some(path), None) => LocalRootSource::File(path.clone()),
-                (None, None) => LocalRootSource::File(data_dir.join(DEFAULT_ROOT_KEY_FILE)),
+                (None, None) => LocalRootSource::File(default_root_key_file.to_path_buf()),
             };
             Ok(Arc::new(LocalRootKeys::open(
                 source,

@@ -16,7 +16,6 @@ use grdr_update::{
 };
 use jiff::Timestamp;
 
-use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
 use crate::airgap::airgap_cli_args::print_json_pretty;
 use crate::airgap::airgap_import_ops::{
     BlobStagingPlan, ServerImportAuditEntry, append_audit_entry, promote_staged_bundle_blobs,
@@ -29,6 +28,8 @@ use crate::airgap::airgap_state::{
 };
 use crate::airgap::airgap_update_import::refuse_halted_release;
 use crate::airgap::airgap_verify_flow::inspect_bundle_root;
+use crate::airgap::server_keys::KeysBackendArgs;
+use crate::airgap::server_keys_cli::FleetSource;
 use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
 use crate::airgap_limits::resolve_vouch_hours;
@@ -86,10 +87,13 @@ pub struct ImportOptions {
     pub yanks_file: Option<PathBuf>,
     #[arg(long)]
     pub deployment_root: Option<PathBuf>,
-    #[arg(long)]
+    /// Vouch for freshness with the fleet key the server holds in its Keys back end.
+    #[command(flatten)]
+    pub keys: KeysBackendArgs,
+    #[arg(long, conflicts_with_all = ["data_dir", "object_store_dir"])]
     pub deployment_key_dir: Option<PathBuf>,
     /// Separate per-custodian deployment key file(s) (required when deployment threshold >= 2).
-    #[arg(long = "deployment-key")]
+    #[arg(long = "deployment-key", conflicts_with_all = ["data_dir", "object_store_dir"])]
     pub deployment_keys: Vec<PathBuf>,
     /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
     #[arg(long)]
@@ -105,6 +109,7 @@ pub struct ImportOptions {
 
 struct PreparedDeploymentVouch {
     dep_root: RootMetadata,
+    deployment_id: String,
     fleet_keys: Vec<SigningKeypair>,
 }
 
@@ -369,19 +374,31 @@ fn prepare_deployment_signer(
     args: &ServerAirgapImportArgs,
     now: Timestamp,
 ) -> Result<Option<PreparedDeploymentVouch>, AirgapCliError> {
-    let has_keys = args.deployment_key_dir.is_some() || !args.deployment_keys.is_empty();
-    let dep_root_path = match (&args.deployment_root, has_keys) {
-        (None, false) => return Ok(None),
-        (Some(path), true) => path,
-        (Some(_), false) => {
+    let store = if args.keys.is_set() {
+        Some(args.keys.open()?)
+    } else {
+        None
+    };
+    // Key files sign for the site's org id; the server's keys for the deployment they hold.
+    let key_file_deployment = store.is_none().then_some(args.org_id.as_str());
+    let source = FleetSource::select(
+        store.as_ref(),
+        args.deployment_key_dir.as_deref(),
+        &args.deployment_keys,
+        key_file_deployment,
+    )?;
+    let (dep_root_path, source) = match (&args.deployment_root, source) {
+        (None, None) => return Ok(None),
+        (Some(path), Some(source)) => (path, source),
+        (Some(_), None) => {
             return Err(AirgapCliError::InvalidInput(
-                "--deployment-root requires --deployment-key or --deployment-key-dir for freshness vouching"
+                "--deployment-root requires --data-dir or --deployment-key for freshness vouching"
                     .into(),
             ));
         }
-        (None, true) => {
+        (None, Some(_)) => {
             return Err(AirgapCliError::InvalidInput(
-                "--deployment-key / --deployment-key-dir requires --deployment-root".into(),
+                "--data-dir or --deployment-key requires --deployment-root".into(),
             ));
         }
     };
@@ -398,13 +415,10 @@ fn prepare_deployment_signer(
             .into());
         }
     }
-    let fleet_keys = load_deployment_signers(
-        args.deployment_key_dir.as_deref(),
-        &args.deployment_keys,
-        &dep_root.signed,
-    )?;
+    let (deployment_id, fleet_keys) = source.signers(&dep_root.signed)?;
     Ok(Some(PreparedDeploymentVouch {
         dep_root: dep_root.signed,
+        deployment_id,
         fleet_keys,
     }))
 }
@@ -429,7 +443,7 @@ fn issue_prepared_freshness_vouch(
     let vouch = issue_freshness_vouch(&FreshnessVouchRequest {
         deployment_root: &prepared.dep_root,
         fleet_signers: &key_refs,
-        deployment_id: &args.org_id,
+        deployment_id: &prepared.deployment_id,
         project_root_version: root_version,
         project_snapshot: &snap.signed,
         imported_at: now,

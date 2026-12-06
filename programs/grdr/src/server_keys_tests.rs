@@ -2,14 +2,22 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! End to end: the server places its online keys in the Keys back end, two custodians certify
 //! them in a deployment root, and a device verifies a policy bundle and a freshness statement
-//! signed with them.
+//! signed with them, for each back end and each server storage profile.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
-use grdr_keys::DEPLOYMENT_KEYS_FILE;
+use grdr_keys::OpenBaoTransit;
+use grdr_keys::testkit::TransitServer;
 use grdr_model::TrustedKeyInfo;
+use grdr_ports::KeyPort;
+use grdr_server_config::identity::{adopt_or_create_deployment_id, new_deployment_id};
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE, embedded_entry_for,
+    resolve_cluster_dirs,
+};
 use grdr_update::{
     FreshnessStatement, OnlineKeyContribution, PackKind, RootKeyRole, RootMetadata, SignedMetadata,
     SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetArtifact, TargetDescriptor,
@@ -18,14 +26,12 @@ use grdr_update::{
 };
 use jiff::Timestamp;
 
-use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_ceremony::{
-    CeremonyKindCli, CeremonyPhase, KeysCeremonyArgs, MirrorVouchArgs, run_keys_ceremony,
-    run_mirror_vouch,
+    CeremonyKindCli, CeremonyOutcome, CeremonyPhase, KeysCeremonyArgs, MirrorVouchArgs,
+    run_keys_ceremony, run_mirror_vouch, run_mirror_vouch_with, run_place,
 };
-use crate::airgap::server_keys::{
-    KeysBackendArgs, KeysRotateRootArgs, open_online_signers, rotate_root,
-};
+use crate::airgap::server_keys::{KeyStore, KeysBackendArgs, ServerProfileArg};
+use crate::airgap::{AirgapCliError, CODE_ONLINE_KEYS};
 
 const CEREMONY: &str = "dep-ceremony-1";
 const DEPLOYMENT: &str = "dep-e2e";
@@ -33,20 +39,62 @@ const DAY: i64 = 86_400;
 const CUSTODIANS: [(&str, &str); 2] = [("custodian-1", "vault-a"), ("custodian-2", "vault-b")];
 const POLICY_PATH: &str = "policy/org/layer-1";
 const POLICY: &[u8] = br#"{"layer":"org","mode":"block"}"#;
+const MAX_ID: u64 = 256;
 
 struct Site {
     base: PathBuf,
     keys: KeysBackendArgs,
+    /// A back end opened in process (the test Transit API); `None` opens it from `keys`.
+    port: Option<Arc<dyn KeyPort>>,
 }
 
-fn new_site() -> Site {
-    let base =
-        std::env::temp_dir().join(format!("grdr-keys-e2e-{}", uuid::Uuid::now_v7().simple()));
-    let keys = KeysBackendArgs {
-        data_dir: Some(base.join("server")),
-        keys_config: None,
-    };
-    Site { base, keys }
+impl Site {
+    fn embedded() -> Self {
+        let base =
+            std::env::temp_dir().join(format!("grdr-keys-e2e-{}", uuid::Uuid::now_v7().simple()));
+        let keys = KeysBackendArgs {
+            data_dir: Some(base.join("server")),
+            ..KeysBackendArgs::default()
+        };
+        Self {
+            base,
+            keys,
+            port: None,
+        }
+    }
+
+    fn transit() -> Self {
+        let port = OpenBaoTransit::new(TransitServer::new().unwrap(), None, "transit", "grdr-root")
+            .unwrap();
+        port.verify().unwrap();
+        let mut site = Self::embedded();
+        site.port = Some(Arc::new(port));
+        site
+    }
+
+    /// An `ha` server given only its data directory, which keeps state in `<data>/state`.
+    fn ha() -> Self {
+        let mut site = Self::embedded();
+        site.keys.profile = ServerProfileArg::Ha;
+        site
+    }
+
+    fn store(&self) -> KeyStore {
+        match &self.port {
+            Some(port) => KeyStore::new(self.identity(), port.clone()).unwrap(),
+            None => self.keys.open().unwrap(),
+        }
+    }
+
+    fn identity(&self) -> PathBuf {
+        self.keys.identity_dir().unwrap()
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
 }
 
 fn args(site: &Site, phase: CeremonyPhase) -> KeysCeremonyArgs {
@@ -71,18 +119,34 @@ fn args(site: &Site, phase: CeremonyPhase) -> KeysCeremonyArgs {
     }
 }
 
-fn place(site: &Site) -> Result<PathBuf, AirgapCliError> {
-    let out = site.base.join("online-keys.json");
-    run_keys_ceremony(&KeysCeremonyArgs {
-        deployment_id: Some(DEPLOYMENT.into()),
-        out: Some(out.clone()),
-        ..args(site, CeremonyPhase::Place)
-    })?;
-    Ok(out)
+fn place_as(
+    site: &Site,
+    ceremony_id: &str,
+    deployment_id: Option<&str>,
+) -> Result<(PathBuf, CeremonyOutcome), AirgapCliError> {
+    let out = site.base.join(format!("online-keys-{ceremony_id}.json"));
+    let outcome = run_place(
+        &KeysCeremonyArgs {
+            ceremony_id: ceremony_id.into(),
+            deployment_id: deployment_id.map(Into::into),
+            out: Some(out.clone()),
+            ..args(site, CeremonyPhase::Place)
+        },
+        &site.store(),
+    )?;
+    Ok((out, outcome))
 }
 
-/// Runs contribute, draft, sign and combine; returns the root and the draft file.
-fn ceremony(site: &Site, online: &Path) -> (SignedMetadata<RootMetadata>, PathBuf) {
+fn place(site: &Site) -> Result<PathBuf, AirgapCliError> {
+    place_as(site, CEREMONY, Some(DEPLOYMENT)).map(|(out, _)| out)
+}
+
+/// Runs contribute, draft, sign and combine; returns the root, the draft file and the outcome
+/// of the custodian's sign phase.
+fn ceremony(
+    site: &Site,
+    online: &Path,
+) -> (SignedMetadata<RootMetadata>, PathBuf, CeremonyOutcome) {
     let mut contributions = Vec::new();
     for (role, env) in CUSTODIANS {
         let out = site.base.join(format!("{role}.contribution.json"));
@@ -105,7 +169,7 @@ fn ceremony(site: &Site, online: &Path) -> (SignedMetadata<RootMetadata>, PathBu
     })
     .unwrap();
     let signature = site.base.join("custodian-1.signature.json");
-    run_keys_ceremony(&sign_args(site, &draft, Some(online), &signature)).unwrap();
+    let signed = run_keys_ceremony(&sign_args(site, &draft, Some(online), &signature)).unwrap();
     let out_dir = site.base.join("root");
     run_keys_ceremony(&KeysCeremonyArgs {
         draft: Some(draft.clone()),
@@ -115,7 +179,7 @@ fn ceremony(site: &Site, online: &Path) -> (SignedMetadata<RootMetadata>, PathBu
     })
     .unwrap();
     let raw = std::fs::read(out_dir.join("1.root.json")).unwrap();
-    (serde_json::from_slice(&raw).unwrap(), draft)
+    (serde_json::from_slice(&raw).unwrap(), draft, signed)
 }
 
 fn sign_args(site: &Site, draft: &Path, online: Option<&Path>, out: &Path) -> KeysCeremonyArgs {
@@ -202,7 +266,7 @@ fn vouch(
     deployment_id: Option<&str>,
 ) -> Result<SignedMetadata<FreshnessStatement>, AirgapCliError> {
     let out = site.base.join("freshness.json");
-    run_mirror_vouch(&MirrorVouchArgs {
+    let args = MirrorVouchArgs {
         deployment_root: root.to_path_buf(),
         keys: site.keys.clone(),
         deployment_key_dir: None,
@@ -213,7 +277,11 @@ fn vouch(
         valid_hours: None,
         out: out.clone(),
         json: false,
-    })?;
+    };
+    match &site.port {
+        Some(_) => run_mirror_vouch_with(&args, Some(&site.store()))?,
+        None => run_mirror_vouch(&args)?,
+    }
     Ok(serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap())
 }
 
@@ -225,7 +293,7 @@ type DeploymentChain = (
 
 /// Signs a policy bundle as the deployment's `content` target does, with the online keys.
 fn sign_policy(site: &Site) -> (DeploymentChain, grdr_update::DsseEnvelope) {
-    let (_, signers) = open_online_signers(&site.keys).unwrap();
+    let (_, signers) = site.store().open_signers().unwrap();
     let key = |role| signers.signer(role).unwrap();
     let targets = sign_metadata(
         TargetsMetadata {
@@ -289,20 +357,36 @@ fn sign_policy(site: &Site) -> (DeploymentChain, grdr_update::DsseEnvelope) {
 }
 
 fn write_json<T: serde::Serialize>(path: &Path, value: &T) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
 }
 
+fn write_root(site: &Site, root: &SignedMetadata<RootMetadata>) -> PathBuf {
+    let path = site.base.join("1.root.json");
+    write_json(&path, root);
+    path
+}
+
 #[test]
-fn placed_keys_sign_a_policy_bundle_and_freshness_statement_a_device_accepts() {
-    device_accepts_what_the_placed_keys_sign(&new_site());
+fn local_held_keys_sign_what_a_device_accepts() {
+    let site = Site::embedded();
+    place(&site).unwrap();
+    device_accepts_what_the_placed_keys_sign(&site, DEPLOYMENT);
+}
+
+#[test]
+fn openbao_transit_held_keys_sign_what_a_device_accepts() {
+    let site = Site::transit();
+    place(&site).unwrap();
+    device_accepts_what_the_placed_keys_sign(&site, DEPLOYMENT);
+    assert!(!site.identity().join(ROOT_KEY_FILE).exists());
 }
 
 #[test]
 #[ignore = "needs an OpenBao dev server"]
-fn openbao_held_keys_sign_what_a_device_accepts() {
-    let mut site = new_site();
+fn openbao_dev_server_held_keys_sign_what_a_device_accepts() {
+    let mut site = Site::embedded();
     let config = site.base.join("keys.json");
-    std::fs::create_dir_all(&site.base).unwrap();
     write_json(
         &config,
         &serde_json::json!({
@@ -313,15 +397,50 @@ fn openbao_held_keys_sign_what_a_device_accepts() {
         }),
     );
     site.keys.keys_config = Some(config);
-    device_accepts_what_the_placed_keys_sign(&site);
-    assert!(!site.keys.data_dir.unwrap().join("root.key").exists());
+    place(&site).unwrap();
+    device_accepts_what_the_placed_keys_sign(&site, DEPLOYMENT);
+    assert!(!site.identity().join(ROOT_KEY_FILE).exists());
 }
 
-fn device_accepts_what_the_placed_keys_sign(site: &Site) {
-    let online = place(site).unwrap();
+/// An `ha` server keeps its deployment id in its state directory. Keys placed before its first
+/// start bind the id it then adopts, and statements signed later carry the id it pins.
+#[test]
+fn ha_keys_bind_the_deployment_id_the_server_adopts() {
+    let site = Site::ha();
     let data_dir = site.keys.data_dir.clone().unwrap();
-    let held = std::fs::read_to_string(data_dir.join(DEPLOYMENT_KEYS_FILE)).unwrap();
-    let (_, signers) = open_online_signers(&site.keys).unwrap();
+    let state_dir = resolve_cluster_dirs(Some(data_dir.clone()), None, "ha", CODE_ONLINE_KEYS)
+        .unwrap()
+        .state_dir;
+    assert_eq!(site.identity(), state_dir);
+
+    let (_, outcome) = place_as(&site, CEREMONY, None).unwrap();
+    assert_eq!(outcome.online_keys.len(), 4);
+    let server_id =
+        adopt_or_create_deployment_id(&state_dir, &new_deployment_id().unwrap(), MAX_ID).unwrap();
+    assert!(state_dir.join(DEPLOYMENT_KEYS_FILE).is_file());
+    assert!(!data_dir.join(DEPLOYMENT_ID_FILE).exists());
+    assert!(!data_dir.join(DEPLOYMENT_KEYS_FILE).exists());
+    device_accepts_what_the_placed_keys_sign(&site, &server_id);
+}
+
+/// A server that started first keeps its id; placing adopts it without --deployment-id.
+#[test]
+fn placing_after_the_server_started_adopts_its_deployment_id() {
+    let site = Site::ha();
+    let state_dir = site.identity();
+    let server_id = adopt_or_create_deployment_id(&state_dir, "dep-running", MAX_ID).unwrap();
+    let (online, _) = place_as(&site, CEREMONY, None).unwrap();
+    let keys: Vec<OnlineKeyContribution> =
+        serde_json::from_slice(&std::fs::read(online).unwrap()).unwrap();
+    assert!(keys.iter().all(|k| k.deployment_id == server_id));
+    let err = place_as(&site, "dep-ceremony-2", Some("dep-other")).unwrap_err();
+    assert!(err.to_string().contains("dep-running"), "{err}");
+}
+
+fn device_accepts_what_the_placed_keys_sign(site: &Site, deployment_id: &str) {
+    let online = site.base.join(format!("online-keys-{CEREMONY}.json"));
+    let held = std::fs::read_to_string(site.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap();
+    let (_, signers) = site.store().open_signers().unwrap();
     for role in ["targets", "snapshot", "timestamp", "fleet"] {
         assert!(
             !held.contains(&signers.signer(role).unwrap().seed_b64()),
@@ -329,13 +448,12 @@ fn device_accepts_what_the_placed_keys_sign(site: &Site) {
         );
     }
     assert_eq!(
-        std::fs::read_to_string(data_dir.join("deployment.id")).unwrap(),
-        DEPLOYMENT
+        std::fs::read_to_string(site.identity().join(DEPLOYMENT_ID_FILE)).unwrap(),
+        deployment_id
     );
 
-    let (dep_root, _) = ceremony(site, &online);
-    let root_file = site.base.join("1.root.json");
-    write_json(&root_file, &dep_root);
+    let (dep_root, _, _) = ceremony(site, &online);
+    let root_file = write_root(site, &dep_root);
     let (project_root, project_ts, project_snap, project_targets) = project();
     let snap_file = site.base.join("project-snapshot.json");
     write_json(&snap_file, &project_snap);
@@ -344,7 +462,7 @@ fn device_accepts_what_the_placed_keys_sign(site: &Site) {
         .unwrap()
         .with_deployment_root(dep_root, Timestamp::now())
         .unwrap()
-        .with_deployment_id(DEPLOYMENT)
+        .with_deployment_id(deployment_id)
         .unwrap();
 
     let ((timestamp, snapshot, targets), dsse) = sign_policy(site);
@@ -367,17 +485,20 @@ fn device_accepts_what_the_placed_keys_sign(site: &Site) {
         )
         .unwrap();
 
+    let evaluate = |statement: &SignedMetadata<FreshnessStatement>| {
+        device
+            .evaluate_freshness(
+                &project_ts,
+                &project_snap.signed,
+                &project_targets,
+                None,
+                Some(statement),
+                Timestamp::now(),
+            )
+            .unwrap()
+    };
     let statement = vouch(site, &root_file, &snap_file, None).unwrap();
-    let fresh = device
-        .evaluate_freshness(
-            &project_ts,
-            &project_snap.signed,
-            &project_targets,
-            None,
-            Some(&statement),
-            Timestamp::now(),
-        )
-        .unwrap();
+    let fresh = evaluate(&statement);
     assert_eq!(
         fresh.freshness,
         UpdateFreshness::Current,
@@ -385,36 +506,22 @@ fn device_accepts_what_the_placed_keys_sign(site: &Site) {
         fresh.reason
     );
 
-    let rotated = rotate_root(&KeysRotateRootArgs {
-        keys: site.keys.clone(),
-        json: false,
-    })
-    .unwrap();
+    let rotated = site.store().rotate_root().unwrap();
     assert!(rotated.root_version >= 2);
     assert!(rotated.deployment_keys_rewrapped);
     assert_ne!(
-        std::fs::read_to_string(data_dir.join(DEPLOYMENT_KEYS_FILE)).unwrap(),
+        std::fs::read_to_string(site.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap(),
         held
     );
-    let again = vouch(site, &root_file, &snap_file, Some(DEPLOYMENT)).unwrap();
-    let fresh = device
-        .evaluate_freshness(
-            &project_ts,
-            &project_snap.signed,
-            &project_targets,
-            None,
-            Some(&again),
-            Timestamp::now(),
-        )
-        .unwrap();
-    assert_eq!(fresh.freshness, UpdateFreshness::Current);
+    let again = vouch(site, &root_file, &snap_file, Some(deployment_id)).unwrap();
+    assert_eq!(evaluate(&again).freshness, UpdateFreshness::Current);
 }
 
 #[test]
 fn a_statement_signed_by_another_key_leaves_the_device_stale() {
-    let site = new_site();
+    let site = Site::embedded();
     let online = place(&site).unwrap();
-    let (dep_root, _) = ceremony(&site, &online);
+    let (dep_root, _, _) = ceremony(&site, &online);
     let (project_root, project_ts, project_snap, project_targets) = project();
     let device = UpdateTrust::new(project_root, Timestamp::now())
         .unwrap()
@@ -423,10 +530,12 @@ fn a_statement_signed_by_another_key_leaves_the_device_stale() {
         .with_deployment_id(DEPLOYMENT)
         .unwrap();
 
-    let other = site_with_root(&dep_root);
+    let other = Site::embedded();
+    place(&other).unwrap();
+    let other_root = write_root(&other, &dep_root);
     let snap_file = other.base.join("project-snapshot.json");
     write_json(&snap_file, &project_snap);
-    let foreign = vouch(&other, &other.base.join("1.root.json"), &snap_file, None);
+    let foreign = vouch(&other, &other_root, &snap_file, None);
     assert!(
         foreign.is_err(),
         "another server's fleet key is not in this root"
@@ -447,57 +556,80 @@ fn a_statement_signed_by_another_key_leaves_the_device_stale() {
     assert_eq!(fresh.freshness, UpdateFreshness::Stale);
 }
 
-fn write_root(site: &Site, root: &SignedMetadata<RootMetadata>) -> PathBuf {
-    let path = site.base.join("1.root.json");
-    write_json(&path, root);
-    path
-}
-
-/// A second server with its own online keys, holding the first deployment's root.
-fn site_with_root(root: &SignedMetadata<RootMetadata>) -> Site {
-    let other = new_site();
-    run_keys_ceremony(&KeysCeremonyArgs {
-        deployment_id: Some(DEPLOYMENT.into()),
-        out: Some(other.base.join("online-keys.json")),
-        ..args(&other, CeremonyPhase::Place)
-    })
-    .unwrap();
-    write_root(&other, root);
-    other
+/// Placing again re-exports the set the server holds, for a restarted ceremony or a lost
+/// export, and never makes a second set.
+#[test]
+fn placing_again_re_exports_the_held_keys_for_the_new_ceremony() {
+    let site = Site::embedded();
+    let (first, placed) = place_as(&site, CEREMONY, Some(DEPLOYMENT)).unwrap();
+    let held = std::fs::read(site.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    let (second, again) = place_as(&site, "dep-ceremony-2", None).unwrap();
+    assert_eq!(again.online_keys, placed.online_keys);
+    assert_ne!(again.online_keys_sha256, placed.online_keys_sha256);
+    let keys: Vec<OnlineKeyContribution> =
+        serde_json::from_slice(&std::fs::read(&second).unwrap()).unwrap();
+    assert!(keys.iter().all(|k| k.ceremony_id == "dep-ceremony-2"));
+    assert_eq!(
+        keys.iter().map(|k| k.role).collect::<Vec<_>>(),
+        vec![
+            TufRole::Targets,
+            TufRole::Snapshot,
+            TufRole::Timestamp,
+            TufRole::Fleet
+        ]
+    );
+    assert_eq!(
+        std::fs::read(site.identity().join(DEPLOYMENT_KEYS_FILE)).unwrap(),
+        held
+    );
+    let other = place_as(&site, "dep-ceremony-3", Some("dep-other")).unwrap_err();
+    assert!(other.to_string().contains(DEPLOYMENT), "{other}");
 }
 
 #[test]
-fn a_second_placement_and_a_foreign_deployment_id_are_refused() {
-    let site = new_site();
-    place(&site).unwrap();
-    let again = place(&site).unwrap_err();
-    assert!(again.to_string().contains("already holds"), "{again}");
-
-    let other = new_site();
-    std::fs::create_dir_all(other.keys.data_dir.as_ref().unwrap()).unwrap();
-    std::fs::write(
-        other.keys.data_dir.as_ref().unwrap().join("deployment.id"),
-        "dep-other",
-    )
-    .unwrap();
-    let err = place(&other).unwrap_err();
-    assert!(err.to_string().contains("dep-other"), "{err}");
-    assert!(
-        !other
-            .keys
-            .data_dir
-            .as_ref()
-            .unwrap()
-            .join(DEPLOYMENT_KEYS_FILE)
-            .exists()
+fn custodians_see_the_digest_of_the_export_they_certify() {
+    let site = Site::embedded();
+    let (online, placed) = place_as(&site, CEREMONY, Some(DEPLOYMENT)).unwrap();
+    let digest = placed.online_keys_sha256.clone().unwrap();
+    assert_eq!(
+        digest,
+        grdr_crypto::sha256_hex(&std::fs::read(&online).unwrap())
     );
+    let roles: Vec<&str> = placed.online_keys.iter().map(|k| k.role.as_str()).collect();
+    assert_eq!(roles, ["targets", "snapshot", "timestamp", "fleet"]);
+    let (_, _, signed) = ceremony(&site, &online);
+    assert_eq!(signed.online_keys_sha256, Some(digest));
+    assert_eq!(signed.online_keys, placed.online_keys);
+}
+
+#[test]
+fn a_foreign_deployment_id_is_refused() {
+    let site = Site::embedded();
+    let dir = site.identity();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(DEPLOYMENT_ID_FILE), "dep-other").unwrap();
+    let err = place(&site).unwrap_err();
+    assert!(err.to_string().contains("dep-other"), "{err}");
+    assert!(err.to_string().starts_with("GRDR-AIRGAP-0008"), "{err}");
+    assert!(!dir.join(DEPLOYMENT_KEYS_FILE).exists());
+}
+
+/// Keys bound to one deployment never sign for another, even if `deployment.id` is replaced.
+#[test]
+fn keys_bound_to_another_deployment_than_the_server_pins_do_not_sign() {
+    let site = Site::embedded();
+    place(&site).unwrap();
+    std::fs::write(site.identity().join(DEPLOYMENT_ID_FILE), "dep-replaced").unwrap();
+    let err = site.store().open_signers().unwrap_err();
+    assert!(err.to_string().contains("dep-replaced"), "{err}");
 }
 
 #[test]
 fn a_custodian_signs_only_the_online_keys_it_was_given() {
-    let site = new_site();
+    let site = Site::embedded();
     let online = place(&site).unwrap();
-    let (_, draft) = ceremony(&site, &online);
+    let (_, draft, _) = ceremony(&site, &online);
     let out = site.base.join("again.signature.json");
     let missing = run_keys_ceremony(&sign_args(&site, &draft, None, &out)).unwrap_err();
     assert!(missing.to_string().contains("--online-keys"), "{missing}");
@@ -515,20 +647,18 @@ fn a_custodian_signs_only_the_online_keys_it_was_given() {
 
 #[test]
 fn vouching_needs_placed_keys_for_the_named_deployment() {
-    let site = new_site();
+    let site = Site::embedded();
     let (_, _, project_snap, _) = project();
-    std::fs::create_dir_all(&site.base).unwrap();
     let snap_file = site.base.join("project-snapshot.json");
     write_json(&snap_file, &project_snap);
-    let root_file = site.base.join("1.root.json");
     let online = place(&site).unwrap();
-    let (dep_root, _) = ceremony(&site, &online);
-    write_json(&root_file, &dep_root);
+    let (dep_root, _, _) = ceremony(&site, &online);
+    let root_file = write_root(&site, &dep_root);
     let wrong = vouch(&site, &root_file, &snap_file, Some("dep-other")).unwrap_err();
     assert!(wrong.to_string().contains(DEPLOYMENT), "{wrong}");
 
-    let empty = new_site();
-    std::fs::create_dir_all(empty.keys.data_dir.as_ref().unwrap()).unwrap();
+    let empty = Site::embedded();
+    std::fs::create_dir_all(empty.identity()).unwrap();
     let none = vouch(&empty, &root_file, &snap_file, None).unwrap_err();
     assert!(none.to_string().contains("holds no online keys"), "{none}");
 }
@@ -536,22 +666,88 @@ fn vouching_needs_placed_keys_for_the_named_deployment() {
 #[test]
 fn an_unusable_deployment_id_is_refused_before_anything_is_written() {
     for id in ["dep \"x\"", r"dep\x", "déploiement"] {
-        let site = new_site();
-        let err = run_keys_ceremony(&KeysCeremonyArgs {
-            deployment_id: Some(id.into()),
-            out: Some(site.base.join("online-keys.json")),
-            ..args(&site, CeremonyPhase::Place)
-        })
-        .unwrap_err();
+        let site = Site::embedded();
+        let err = place_as(&site, CEREMONY, Some(id)).unwrap_err();
         assert!(
-            matches!(
-                err,
-                AirgapCliError::InvalidInput(_) | AirgapCliError::Update(_)
-            ),
+            matches!(err, AirgapCliError::Update(_) | AirgapCliError::Coded(_)),
             "{id}: {err}"
         );
-        let data_dir = site.keys.data_dir.unwrap();
-        assert!(!data_dir.join("deployment.id").exists(), "{id}");
-        assert!(!data_dir.join(DEPLOYMENT_KEYS_FILE).exists(), "{id}");
+        let dir = site.identity();
+        assert!(!dir.join(DEPLOYMENT_ID_FILE).exists(), "{id}");
+        assert!(!dir.join(DEPLOYMENT_KEYS_FILE).exists(), "{id}");
     }
+}
+
+/// Everything placing and rotating leave in an embedded data directory is something the
+/// server owns, so `grdr server migrate` can move it.
+#[test]
+fn placing_and_rotating_leave_only_layout_entries() {
+    let site = Site::embedded();
+    place(&site).unwrap();
+    site.store().rotate_root().unwrap();
+    for entry in std::fs::read_dir(site.identity()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            embedded_entry_for(&name).is_some(),
+            "`{name}` is not in the layout"
+        );
+    }
+}
+
+/// `server airgap import --data-dir` vouches with the fleet key the server holds, for the
+/// deployment it pins, and refuses custodian key files beside it.
+#[test]
+fn airgap_import_vouches_with_the_server_held_fleet_key() {
+    use crate::airgap::airgap_import::{
+        ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
+    };
+    use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
+    use crate::airgap::airgap_verify_flow::tests::{request, setup_packs};
+
+    let site = Site::embedded();
+    let online = place(&site).unwrap();
+    let (dep_root, _, _) = ceremony(&site, &online);
+    let root_file = write_root(&site, &dep_root);
+    let packs = setup_packs(&site.base);
+    let authority = create_authority(&site.base.join("authority"), "ceremony-import").unwrap();
+    let tar = site.base.join("bundle.tar");
+    let summary = build_with_authority(&request(&packs, &tar, "1.0.0"), &authority).unwrap();
+    let import = |name: &str, deployment_keys: Vec<PathBuf>| {
+        run_server_airgap_import(&ServerAirgapImportArgs {
+            bundle: tar.clone(),
+            options: ImportOptions {
+                root: Some(authority.root_path.clone()),
+                expected_fingerprint: Some(authority.fingerprint.clone()),
+                state_dir: site.base.join(format!("state-{name}")),
+                blob_store_dir: site.base.join(format!("blobs-{name}")),
+                mirror_dir: None,
+                org_id: "site-org".into(),
+                registry_out: None,
+                installed_base_sha256: None,
+                print_root: false,
+                accept_terms: Some(summary.manifest_sha256.clone()),
+                operator_id: "op".into(),
+                yanks_file: None,
+                deployment_root: Some(root_file.clone()),
+                keys: site.keys.clone(),
+                deployment_key_dir: None,
+                deployment_keys,
+                valid_hours: None,
+                resume_session: None,
+                pause_after_blobs: None,
+                json: false,
+            },
+        })
+    };
+    let audit = import("held", Vec::new()).unwrap();
+    assert!(audit.freshness_vouch_issued);
+    let raw = std::fs::read(site.base.join("state-held").join("freshness-vouch.json")).unwrap();
+    let statement: SignedMetadata<FreshnessStatement> = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(statement.signed.deployment_id, DEPLOYMENT);
+
+    let both = import(
+        "both",
+        vec![site.base.join("keys-custodian-1/custodian-1.key")],
+    );
+    assert!(both.is_err());
 }

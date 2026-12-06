@@ -16,6 +16,12 @@ pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The online deployment keys, sealed under a KEK the Keys back end wraps.
+pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
+/// The `local` Keys back end's root key file when no other is configured.
+pub const ROOT_KEY_FILE: &str = "root.key";
+/// Locked by the `local` Keys back end while it rotates [`ROOT_KEY_FILE`].
+pub const ROOT_KEY_LOCK_FILE: &str = "root.key.lock";
 pub const FEDERATION_FILE: &str = "federation.json";
 pub const RESPOND_FILE: &str = "respond-ops.json";
 pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
@@ -45,6 +51,8 @@ const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     File,
+    /// Owner-only key material, read and written only with the key-file permission checks.
+    KeyFile,
     Sqlite,
     Dir,
 }
@@ -103,6 +111,17 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
         EntryKind::File,
         state(ClusterHome::StateDir),
     ),
+    entry(
+        DEPLOYMENT_KEYS_FILE,
+        EntryKind::KeyFile,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        ROOT_KEY_FILE,
+        EntryKind::KeyFile,
+        state(ClusterHome::StateDir),
+    ),
+    entry(ROOT_KEY_LOCK_FILE, EntryKind::File, Migration::Runtime),
     entry(
         FEDERATION_FILE,
         EntryKind::File,

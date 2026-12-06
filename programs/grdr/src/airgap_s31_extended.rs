@@ -78,6 +78,7 @@ pub fn s31_server_import_resumable_and_audit(
             yanks_file: None,
             deployment_root: Some(ceremony_out.join("out/1.root.json")),
             deployment_key_dir: Some(dep_keys.clone()),
+            keys: Default::default(),
             deployment_keys: Vec::new(),
             valid_hours: None,
             resume_session: Some("sess-1".into()),

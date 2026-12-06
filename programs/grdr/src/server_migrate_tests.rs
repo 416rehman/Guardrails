@@ -474,6 +474,42 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
     assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
 }
 
+/// Online deployment keys placed on an embedded server move with it and still open, bound
+/// to the same deployment, from the cluster's state directory.
+#[test]
+fn placed_online_keys_open_after_migrating_to_ha() {
+    use crate::airgap::server_keys::{KeysBackendArgs, ServerProfileArg};
+
+    let fx = Fixture::new("online-keys");
+    let embedded = KeysBackendArgs {
+        data_dir: Some(fx.src.clone()),
+        ..KeysBackendArgs::default()
+    };
+    let placed = embedded
+        .open()
+        .unwrap()
+        .place("dep-ceremony", None)
+        .unwrap();
+    assert_eq!(placed.deployment_id, "dep-0001");
+    embedded.open().unwrap().rotate_root().unwrap();
+
+    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
+    let cluster = KeysBackendArgs {
+        profile: ServerProfileArg::Ha,
+        object_store_dir: Some(fx.bucket.clone()),
+        ..KeysBackendArgs::default()
+    };
+    assert_eq!(cluster.identity_dir().unwrap(), fx.state());
+    let (deployment_id, fleet) = cluster.open().unwrap().fleet_signer().unwrap();
+    assert_eq!(deployment_id, "dep-0001");
+    let placed_fleet = placed
+        .keys
+        .iter()
+        .find(|k| k.role == grdr_update::TufRole::Fleet)
+        .unwrap();
+    assert_eq!(fleet.key_id(), placed_fleet.key_id);
+}
+
 #[test]
 fn a_migrated_cluster_writes_past_every_fence_the_embedded_install_issued() {
     let fx = Fixture::new("fences");

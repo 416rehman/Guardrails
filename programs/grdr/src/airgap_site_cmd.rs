@@ -158,13 +158,23 @@ fn run_keys_command(cmd: KeysCommand) -> Result<ExitCode, AirgapCliError> {
             outcome.output,
             outcome
                 .key_id
+                .as_ref()
                 .map(|k| format!(" (key {k})"))
                 .unwrap_or_default(),
             outcome
                 .root_fingerprint
+                .as_ref()
                 .map(|fp| format!(" root fingerprint {fp}"))
                 .unwrap_or_default()
         );
+        for key in &outcome.online_keys {
+            println!("  online {} key {}", key.role, key.key_id);
+        }
+        if let Some(digest) = &outcome.online_keys_sha256 {
+            println!(
+                "  online keys SHA-256 {digest}; every custodian must see this same value before signing"
+            );
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

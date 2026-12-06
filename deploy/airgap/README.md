@@ -102,18 +102,40 @@ its own key directory in its custodian's environment; `draft` and `combine` read
 
 ## Creating a deployment root and its online keys
 
-A deployment root certifies the keys the server signs with every day: the fleet key (freshness
-statements, check-in replies) and the deployment `targets`, `snapshot` and `timestamp` keys (policy
-bundles and their metadata). Those four keys live in the server's Keys back end and never exist as
-key files: each is sealed under a deployment key-encryption key that only the root key in the back
-end can unwrap. The custodians hold only the root role, offline.
+A deployment root certifies the online keys of the deployment: the fleet key, which signs the
+freshness statements `grdr server mirror vouch` and `grdr server airgap import` issue, and the
+deployment `targets`, `snapshot` and `timestamp` keys (policy bundles and their metadata). Check-in
+replies are still signed with the server's own `signing.key` until #882 moves them onto the certified
+fleet key. The four online keys live in the server's Keys back end and never exist as key files:
+each is sealed under a deployment key-encryption key that only the root key in the back end can
+unwrap. The custodians hold only the root role, offline.
 
-1. On the server, with the Keys back end it uses: `grdr server keys init --ceremony --phase place --data-dir <server data dir> --out online-keys.json`. Add `--keys-config <file>` when the root key is not the default `root.key` in the data directory (for example an OpenBao Transit key, in the JSON form the `grdr-keys` README shows), and `--deployment-id <id>` before the server's first start. It writes `deployment-keys.json` to the data directory and refuses to place a second set.
+Every command below that touches the online keys finds them where the server keeps its state, so
+pass the same storage settings the server runs with: `--data-dir <server.data_dir>` for an
+`embedded` server, plus `--profile ha` or `--profile distributed` and
+`--object-store-dir <storage.object_store.dir>` for a cluster, whose state lives in the cluster state
+directory. `--keys-config <file>` names the Keys back end (the JSON form the `grdr-keys` README
+shows) when it is not the default `local` `root.key` in that directory.
+
+With the default `local` back end, `root.key` sits in the same directory as `deployment-keys.json`,
+so one copy or backup of that directory holds everything needed to sign as the deployment. Keep the
+root key elsewhere for production: a TPM-sealed systemd credential or an OpenBao Transit key.
+
+1. On the server: `grdr server keys init --ceremony --phase place --ceremony-id <id> --data-dir <dir> --out online-keys.json`. It binds the keys to the deployment id the server pins, creating it when the server has not started yet (or taking `--deployment-id <id>`), writes `deployment-keys.json` next to it, and prints each role's key id and the SHA-256 of `online-keys.json`. Running it again never makes a second set: it checks the set the server holds and exports it again for the given `--ceremony-id`, so a lost export or a restarted ceremony needs nothing else.
 2. Each custodian, on its own offline machine: `grdr server keys init --ceremony --phase contribute --kind deployment --ceremony-id <id> --role custodian-1 --environment <where> --key-dir <private dir> --out custodian-1.json`.
 3. `grdr server keys init --ceremony --phase draft --kind deployment --ceremony-id <id> --threshold <n> --contribution custodian-1.json --contribution custodian-2.json --online-keys online-keys.json --out root.draft.json`. Threshold 1 of 2 is the default shape and 2 of 3 is recommended.
-4. Each custodian checks and signs: `grdr server keys init --ceremony --phase sign --kind deployment --ceremony-id <id> --threshold <n> --role custodian-1 --environment <where> --key-dir <private dir> --draft root.draft.json --online-keys online-keys.json --out custodian-1.sig.json`. It refuses a draft that certifies other online keys than the `online-keys.json` it was given.
+4. Each custodian checks and signs: `grdr server keys init --ceremony --phase sign --kind deployment --ceremony-id <id> --threshold <n> --role custodian-1 --environment <where> --key-dir <private dir> --draft root.draft.json --online-keys online-keys.json --out custodian-1.sig.json`. It refuses a draft that certifies other online keys than the `online-keys.json` it was given, and prints that file's SHA-256: compare it with the value `place` printed over a channel other than the one that carried the files before signing.
 5. `grdr server keys init --ceremony --phase combine --draft root.draft.json --signature custodian-1.sig.json --out-dir out` writes `1.root.json` and a transcript naming each online key and the back end that holds it, and prints the fingerprint enrolment files pin.
 
-`grdr server keys rotate-root --data-dir <server data dir> [--keys-config <file>]` starts a new root
-key version in the back end and rewraps `deployment-keys.json` under it; earlier versions keep
-unwrapping, so nothing else changes.
+Sign freshness statements with the fleet key by passing the same storage settings:
+`grdr server mirror vouch --deployment-root 1.root.json --data-dir <dir> ...`, or
+`grdr server airgap import ... --deployment-root 1.root.json --data-dir <dir>`. Both sign for the
+deployment the server pins and refuse custodian key files given beside the storage settings.
+
+`grdr server keys rotate-root --data-dir <dir> [--keys-config <file>]` starts a new root key version in
+the back end and rewraps `deployment-keys.json` under it; earlier versions keep unwrapping, so nothing
+else changes. `grdr server migrate` moves `deployment-keys.json` and the `local` `root.key` into the
+cluster state directory with the rest of the server's state.
+
+The set holds one key per role and is kept on the server that placed it. Rotating the online keys
+themselves (#883) and sharing one set across cells and replicas (#884) are still to come.

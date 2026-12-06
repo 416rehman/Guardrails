@@ -35,6 +35,7 @@ fn options(work: &Path, name: &str, mirror: Option<PathBuf>) -> ImportOptions {
         yanks_file: None,
         deployment_root: None,
         deployment_key_dir: None,
+        keys: Default::default(),
         deployment_keys: Vec::new(),
         valid_hours: None,
         resume_session: None,

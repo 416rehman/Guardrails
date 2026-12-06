@@ -11,6 +11,10 @@ privilege = "none"
 surface = "internal"
 renders = "none"
 
+[features]
+# An in-process OpenBao Transit API (`testkit::TransitServer`), for tests only.
+testkit = []
+
 [dependencies]
 base64 = { workspace = true }
 grdr-crypto = { workspace = true }
@@ -25,6 +29,7 @@ url = { workspace = true, features = ["serde"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+grdr-keys = { path = ".", features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
 uuid = { workspace = true }
 

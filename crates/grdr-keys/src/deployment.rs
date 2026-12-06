@@ -14,9 +14,6 @@ use grdr_ports::{KeyError, KeyPort, WrappedRootSecret};
 
 use crate::cipher::{AesKey, KEY_LEN, bound_aad};
 
-/// File name of the online key set in the server data directory.
-pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
-
 const KEK_AAD_DOMAIN: &[u8] = b"grdr.keys.deployment-kek.v1";
 const SEED_AAD_DOMAIN: &[u8] = b"grdr.keys.deployment-key.v1";
 const SEED_LEN: usize = 32;
@@ -95,8 +92,9 @@ impl OnlineKeySet {
     }
 
     /// Unwraps the KEK once through `port` and unseals every key, checking each against the
-    /// public key recorded beside it.
-    pub fn open(&self, port: &dyn KeyPort) -> Result<OnlineSigners, KeyError> {
+    /// public key recorded beside it. The set must hold exactly one key for each of `roles`.
+    pub fn open(&self, port: &dyn KeyPort, roles: &[&str]) -> Result<OnlineSigners, KeyError> {
+        self.check_roles(roles)?;
         let kek = self.unwrap_kek(port)?;
         let mut signers = Vec::with_capacity(self.keys.len());
         for record in &self.keys {
@@ -126,6 +124,20 @@ impl OnlineKeySet {
             signers.push((record.role.clone(), keypair));
         }
         Ok(OnlineSigners { signers })
+    }
+
+    /// Refuses a set that does not hold exactly one key for each of `roles` and nothing else,
+    /// such as a file with a record dropped or a role repeated.
+    pub fn check_roles(&self, roles: &[&str]) -> Result<(), KeyError> {
+        let exactly_once =
+            |role: &&str| self.keys.iter().filter(|k| k.role == *role).take(2).count() == 1;
+        if self.keys.len() != roles.len() || !roles.iter().all(exactly_once) {
+            return Err(KeyError::integrity(
+                "The deployment key file does not hold exactly one key for each online role.",
+                "Restore the deployment key file this deployment placed.",
+            ));
+        }
+        Ok(())
     }
 
     /// Wraps the KEK again under the root back end's current version, after `rotate_root`.

@@ -184,4 +184,4 @@ pub fn verify_airgap_tar(
 
 #[cfg(test)]
 #[path = "airgap_verify_flow_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -5,7 +5,10 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{Sha256Hasher, Zeroizing};
+use grdr_crypto::{
+    KeyFileScope, Sha256Hasher, Zeroizing, read_verified_key_bytes, sha256_hex,
+    write_private_key_bytes_no_clobber,
+};
 use grdr_model::CodedError;
 use grdr_server_config::state_layout::{EntryKind, LayoutEntry};
 use rusqlite::Connection;
@@ -40,6 +43,7 @@ pub(super) fn copy_entry(
 ) -> Result<ParityRecord, CodedError> {
     match entry.kind {
         EntryKind::File => copy_file(src, dst, entry.name, chunk_bytes),
+        EntryKind::KeyFile => copy_key_file(src, dst, entry.name),
         EntryKind::Sqlite => copy_sqlite(src, dst, entry.name),
         EntryKind::Dir => copy_tree(src, dst, entry.name, chunk_bytes),
     }
@@ -64,6 +68,40 @@ fn copy_file(
         target_count,
         source_digest,
         target_digest,
+    })
+}
+
+/// Copies key material through the key-file permission checks, so the cluster reads it back
+/// under the same owner-only rule the embedded server wrote it with.
+fn copy_key_file(src: &Path, dst: Option<&Path>, name: &str) -> Result<ParityRecord, CodedError> {
+    let read = |path: &Path| -> Result<Zeroizing<Vec<u8>>, CodedError> {
+        let len = fs::metadata(path).map_err(|e| source_err(path, &e))?.len();
+        read_verified_key_bytes(
+            path,
+            usize::try_from(len).unwrap_or(usize::MAX),
+            KeyFileScope::User,
+        )
+        .map_err(|e| io_err(format!("Failed reading `{}`: {e}", path.display())))?
+        .ok_or_else(|| io_err(format!("`{}` disappeared during the copy.", path.display())))
+    };
+    let bytes = read(src)?;
+    let source_count = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let source_digest = sha256_hex(&bytes);
+    let Some(dst) = dst else {
+        return Ok(planned(name, source_count, source_digest));
+    };
+    if !write_private_key_bytes_no_clobber(dst, &bytes, KeyFileScope::User)
+        .map_err(|e| io_err(format!("Failed writing `{}`: {e}", dst.display())))?
+    {
+        return Err(io_err(format!("`{}` already exists.", dst.display())));
+    }
+    let copied = read(dst)?;
+    Ok(ParityRecord {
+        item: name.to_string(),
+        source_count,
+        target_count: u64::try_from(copied.len()).unwrap_or(u64::MAX),
+        source_digest,
+        target_digest: sha256_hex(&copied),
     })
 }
 

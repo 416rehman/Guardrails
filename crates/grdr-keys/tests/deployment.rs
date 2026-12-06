@@ -23,7 +23,8 @@ fn local_port() -> LocalRootKeys {
 }
 
 fn transit_port() -> OpenBaoTransit<TransitServer> {
-    let port = OpenBaoTransit::new(TransitServer::new(), None, "transit", "grdr-root").unwrap();
+    let port =
+        OpenBaoTransit::new(TransitServer::new().unwrap(), None, "transit", "grdr-root").unwrap();
     port.verify().unwrap();
     port
 }
@@ -34,7 +35,7 @@ fn places_opens_and_signs(port: &dyn KeyPort) {
     let ids: std::collections::BTreeSet<_> = set.keys.iter().map(|k| &k.key_id).collect();
     assert_eq!(ids.len(), ROLES.len(), "each role gets its own key");
     let json = serde_json::to_string(&set).unwrap();
-    let signers = OnlineKeySet::open(&serde_json::from_str(&json).unwrap(), port).unwrap();
+    let signers = OnlineKeySet::open(&serde_json::from_str(&json).unwrap(), port, &ROLES).unwrap();
     for record in &set.keys {
         let signer = signers.signer(&record.role).unwrap();
         assert_eq!(signer.key_id(), record.key_id);
@@ -68,7 +69,7 @@ fn openbao_dev_server_places_and_opens_online_keys() {
         .unwrap()
         .server
         .keys;
-    let port = grdr_keys::open_key_port(&config, &temp_dir(), &limits).unwrap();
+    let port = grdr_keys::open_key_port(&config, &temp_dir().join("root.key"), &limits).unwrap();
     places_opens_and_signs(port.as_ref());
 }
 
@@ -76,7 +77,7 @@ fn openbao_dev_server_places_and_opens_online_keys() {
 fn the_file_holds_no_seed_in_the_clear() {
     let port = local_port();
     let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
-    let signers = set.open(&port).unwrap();
+    let signers = set.open(&port, &ROLES).unwrap();
     let json = serde_json::to_string(&set).unwrap();
     for role in ROLES {
         let seed = signers.signer(role).unwrap().seed_b64();
@@ -100,14 +101,14 @@ fn a_key_moved_to_another_role_or_deployment_does_not_open() {
         .unwrap();
     swapped.keys[targets].role = "fleet".into();
     assert_eq!(
-        swapped.open(&port).unwrap_err().failure,
+        swapped.open(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
     );
 
     let mut renamed = set.clone();
     renamed.deployment_id = "dep-2".into();
     assert_eq!(
-        renamed.open(&port).unwrap_err().failure,
+        renamed.open(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
     );
 
@@ -115,9 +116,38 @@ fn a_key_moved_to_another_role_or_deployment_does_not_open() {
     let mut mixed = set.clone();
     mixed.keys[0].sealed_seed = other.keys[0].sealed_seed.clone();
     assert_eq!(
-        mixed.open(&port).unwrap_err().failure,
+        mixed.open(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
     );
+}
+
+#[test]
+fn a_set_missing_a_role_or_repeating_one_does_not_open() {
+    let port = local_port();
+    let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+
+    let mut dropped = set.clone();
+    dropped.keys.retain(|k| k.role != "timestamp");
+    assert_eq!(
+        dropped.open(&port, &ROLES).unwrap_err().failure,
+        KeyFailure::Integrity
+    );
+
+    let mut repeated = set.clone();
+    let fleet = repeated
+        .keys
+        .iter()
+        .find(|k| k.role == "fleet")
+        .unwrap()
+        .clone();
+    repeated.keys.retain(|k| k.role != "timestamp");
+    repeated.keys.push(fleet);
+    assert_eq!(
+        repeated.open(&port, &ROLES).unwrap_err().failure,
+        KeyFailure::Integrity
+    );
+
+    assert!(set.open(&port, &ROLES[..3]).is_err(), "an extra role");
 }
 
 #[test]
@@ -128,7 +158,7 @@ fn a_replaced_public_key_is_refused() {
     let mut forged = set.clone();
     forged.keys[0].public_key_b64 = other.keys[0].public_key_b64.clone();
     assert_eq!(
-        forged.open(&port).unwrap_err().failure,
+        forged.open(&port, &ROLES).unwrap_err().failure,
         KeyFailure::Integrity
     );
 }
@@ -137,10 +167,10 @@ fn a_replaced_public_key_is_refused() {
 fn another_root_key_cannot_open_the_set() {
     let set = OnlineKeySet::place(&local_port(), "dep-1", &ROLES, now()).unwrap();
     assert_eq!(
-        set.open(&local_port()).unwrap_err().failure,
+        set.open(&local_port(), &ROLES).unwrap_err().failure,
         KeyFailure::Invalid
     );
-    assert!(set.open(&transit_port()).is_err());
+    assert!(set.open(&transit_port(), &ROLES).is_err());
 }
 
 #[test]
@@ -154,13 +184,13 @@ fn rotating_the_root_rewraps_and_keeps_the_same_keys() {
         let rewrapped = set.rewrap(port.as_ref()).unwrap();
         assert_ne!(rewrapped.kek, set.kek);
         assert_eq!(rewrapped.keys, set.keys);
-        let signers = rewrapped.open(port.as_ref()).unwrap();
+        let signers = rewrapped.open(port.as_ref(), &ROLES).unwrap();
         assert_eq!(
             signers.signer("fleet").unwrap().key_id(),
             set.keys[3].key_id
         );
         assert!(
-            set.open(port.as_ref()).is_ok(),
+            set.open(port.as_ref(), &ROLES).is_ok(),
             "version {before} still opens"
         );
     }

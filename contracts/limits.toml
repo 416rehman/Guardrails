@@ -281,6 +281,10 @@ kms_client_threads = 2
 kms_connect_timeout_ms = 2000
 kms_request_timeout_ms = 5000
 kms_max_response_bytes = 65536
+# Deployment identity files in the server state directory: the deployment id devices pin and
+# the online key set (`deployment-keys.json`) the deployment root certifies.
+max_deployment_id_bytes = 256
+max_deployment_key_set_bytes = 65536
 
 [server.operator]
 settings_apply_timeout_s = 30

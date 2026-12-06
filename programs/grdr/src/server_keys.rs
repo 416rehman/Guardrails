@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! The deployment's online keys through the server's Keys back end: `keys init --ceremony
-//! --phase place` creates them, `mirror vouch --data-dir` signs with the fleet key, and
-//! `keys rotate-root` starts a new root key version and rewraps the deployment KEK under it.
+//! --phase place` creates them, `mirror vouch` and `airgap import` sign freshness statements with
+//! the fleet key, and `keys rotate-root` starts a new root key version and rewraps the
+//! deployment KEK under it. Everything lives in the server's identity directory, the same one
+//! the server adopts its deployment id from.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::Args;
-use grdr_crypto::{KeyFileScope, write_private_key_bytes, write_private_key_bytes_no_clobber};
-use grdr_keys::{
-    DEPLOYMENT_KEYS_FILE, KeyBackendConfig, OnlineKeySet, OnlineSigners, open_key_port,
+use clap::{Args, ValueEnum};
+use grdr_crypto::{
+    KeyFileScope, SigningKeypair, read_verified_key_bytes, write_private_key_bytes,
+    write_private_key_bytes_no_clobber,
 };
-use grdr_ports::KeyPort;
-use grdr_schema::limits::load_embedded_limits;
-use grdr_server_config::state_layout::DEPLOYMENT_ID_FILE;
+use grdr_keys::{KeyBackendConfig, OnlineKeyRecord, OnlineKeySet, OnlineSigners, open_key_port};
+use grdr_ports::{KeyPort, ProfileKind};
+use grdr_schema::limits::{ServerKeysLimits, load_embedded_limits};
+use grdr_server_config::identity::{
+    adopt_or_create_deployment_id, identity_dir, new_deployment_id, read_deployment_id,
+};
+use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE};
 use grdr_update::{
     DEPLOYMENT_ONLINE_ROLES, OnlineKeyContribution, SignatureAlgorithm, TufRole, tuf_role_name,
     validate_deployment_id,
@@ -22,20 +28,34 @@ use grdr_update::{
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::airgap::AirgapCliError;
+use crate::airgap::{AirgapCliError, CODE_ONLINE_KEYS};
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::read_bounded_regular;
+
+/// The server storage profile, as `server.profile` names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ServerProfileArg {
+    #[default]
+    Embedded,
+    Ha,
+    Distributed,
+}
 
 /// Where the server keeps its state and which Keys back end holds its root key.
 #[derive(Debug, Clone, Default, Args)]
 pub struct KeysBackendArgs {
-    /// The server data directory (`server.data_dir`), which holds the deployment id and the
-    /// wrapped deployment keys, and the `local` root key unless --keys-config names another.
+    /// The server's storage profile (`server.profile`).
+    #[arg(long, value_enum, default_value_t = ServerProfileArg::Embedded)]
+    pub profile: ServerProfileArg,
+    /// The server data directory (`server.data_dir`).
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Keys back end settings (JSON, as in the grdr-keys README); defaults to a `local` root key
-    /// file in --data-dir.
-    #[arg(long, requires = "data_dir")]
+    /// The `ha` or `distributed` server's object-store directory (`storage.object_store.dir`).
+    #[arg(long)]
+    pub object_store_dir: Option<PathBuf>,
+    /// Keys back end settings (JSON, as in the grdr-keys README); defaults to a `local`
+    /// `root.key` in the server's state directory.
+    #[arg(long)]
     pub keys_config: Option<PathBuf>,
 }
 
@@ -54,27 +74,53 @@ pub struct RotateRootOutcome {
     pub deployment_keys_rewrapped: bool,
 }
 
-/// The configured Keys back end, opened over `data_dir`.
-struct KeyStore {
-    data_dir: PathBuf,
+/// The public halves `place` exports for the root ceremony.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedKeys {
+    pub deployment_id: String,
+    pub keys: Vec<OnlineKeyContribution>,
+}
+
+/// The configured Keys back end, opened over the server's identity directory.
+pub struct KeyStore {
+    dir: PathBuf,
     port: Arc<dyn KeyPort>,
+    limits: ServerKeysLimits,
+}
+
+impl From<ServerProfileArg> for ProfileKind {
+    fn from(arg: ServerProfileArg) -> Self {
+        match arg {
+            ServerProfileArg::Embedded => Self::Embedded,
+            ServerProfileArg::Ha => Self::Ha,
+            ServerProfileArg::Distributed => Self::Distributed,
+        }
+    }
 }
 
 impl KeysBackendArgs {
     pub fn is_set(&self) -> bool {
-        self.data_dir.is_some()
+        self.data_dir.is_some() || self.object_store_dir.is_some()
     }
 
-    fn open(&self) -> Result<KeyStore, AirgapCliError> {
-        let data_dir = self.data_dir.clone().ok_or_else(|| {
-            AirgapCliError::InvalidInput("pass --data-dir, the server data directory".into())
-        })?;
+    /// The directory the server keeps its deployment id in for this profile.
+    pub fn identity_dir(&self) -> Result<PathBuf, AirgapCliError> {
+        Ok(identity_dir(
+            self.profile.into(),
+            self.data_dir.clone(),
+            self.object_store_dir.clone(),
+            CODE_ONLINE_KEYS,
+        )?)
+    }
+
+    pub fn open(&self) -> Result<KeyStore, AirgapCliError> {
+        let dir = self.identity_dir()?;
         let config = match &self.keys_config {
             Some(path) => {
                 let raw = read_bounded_regular(path, airgap_limits()?.max_ceremony_json_bytes)
                     .map_err(|e| io_err(path, &e.to_string()))?;
                 serde_json::from_slice::<KeyBackendConfig>(&raw).map_err(|e| {
-                    AirgapCliError::InvalidInput(format!(
+                    refused(format!(
                         "`{}` is not a Keys back end setting: {e}",
                         path.display()
                     ))
@@ -82,158 +128,226 @@ impl KeysBackendArgs {
             }
             None => KeyBackendConfig::default(),
         };
-        let limits = load_embedded_limits()
-            .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
-            .server
-            .keys;
-        let port = open_key_port(&config, &data_dir, &limits)?;
-        Ok(KeyStore { data_dir, port })
+        let limits = keys_limits()?;
+        let port = open_key_port(&config, &dir.join(ROOT_KEY_FILE), &limits)?;
+        Ok(KeyStore { dir, port, limits })
     }
 }
 
 impl KeyStore {
+    /// A store over `dir` with an already opened back end.
+    #[cfg(test)]
+    pub(crate) fn new(dir: PathBuf, port: Arc<dyn KeyPort>) -> Result<Self, AirgapCliError> {
+        Ok(Self {
+            dir,
+            port,
+            limits: keys_limits()?,
+        })
+    }
+
     fn keys_file(&self) -> PathBuf {
-        self.data_dir.join(DEPLOYMENT_KEYS_FILE)
+        self.dir.join(DEPLOYMENT_KEYS_FILE)
     }
 
     fn load(&self) -> Result<Option<OnlineKeySet>, AirgapCliError> {
         let path = self.keys_file();
-        if !path.exists() {
+        let max = usize::try_from(self.limits.max_deployment_key_set_bytes).unwrap_or(usize::MAX);
+        let Some(raw) = read_verified_key_bytes(&path, max, KeyFileScope::User)
+            .map_err(|e| io_err(&path, &e.to_string()))?
+        else {
             return Ok(None);
+        };
+        serde_json::from_slice(&raw)
+            .map(Some)
+            .map_err(|e| refused(format!("`{}` is unreadable: {e}", path.display())))
+    }
+
+    fn stored_deployment_id(&self) -> Result<Option<String>, AirgapCliError> {
+        Ok(read_deployment_id(
+            &self.dir,
+            self.limits.max_deployment_id_bytes,
+        )?)
+    }
+
+    fn adopt_deployment_id(&self, candidate: &str) -> Result<String, AirgapCliError> {
+        Ok(adopt_or_create_deployment_id(
+            &self.dir,
+            candidate,
+            self.limits.max_deployment_id_bytes,
+        )?)
+    }
+
+    /// The deployment id the keys are bound to: the server's own, else `requested`, else a new
+    /// one, written where the server adopts it on its first start.
+    fn deployment_id(&self, requested: Option<&str>) -> Result<String, AirgapCliError> {
+        if let Some(id) = requested {
+            validate_deployment_id(id)?;
         }
-        let raw = read_bounded_regular(&path, airgap_limits()?.max_ceremony_json_bytes)
-            .map_err(|e| io_err(&path, &e.to_string()))?;
-        serde_json::from_slice(&raw).map(Some).map_err(|e| {
-            AirgapCliError::InvalidInput(format!("`{}` is unreadable: {e}", path.display()))
+        let candidate = match (self.stored_deployment_id()?, requested) {
+            (Some(stored), Some(id)) if stored != id => return Err(other_deployment(&stored)),
+            (Some(stored), _) => return Ok(stored),
+            (None, Some(id)) => id.to_owned(),
+            (None, None) => new_deployment_id()?,
+        };
+        let adopted = self.adopt_deployment_id(&candidate)?;
+        if adopted != candidate {
+            return Err(other_deployment(&adopted));
+        }
+        Ok(adopted)
+    }
+
+    /// Creates the online keys and returns their public halves for the ceremony. When this
+    /// server already holds a set it is checked and exported again for `ceremony_id`.
+    pub fn place(
+        &self,
+        ceremony_id: &str,
+        requested: Option<&str>,
+    ) -> Result<PlacedKeys, AirgapCliError> {
+        let roles = online_roles()?;
+        let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
+        if let Some(set) = self.load()? {
+            set.open(self.port.as_ref(), &names)?;
+            let pinned = match self.stored_deployment_id()? {
+                Some(id) => id,
+                None => self.adopt_deployment_id(&set.deployment_id)?,
+            };
+            self.check_pinned(&set, Some(&pinned))?;
+            if requested.is_some_and(|r| r != pinned) {
+                return Err(other_deployment(&pinned));
+            }
+            return self.export(&set, &roles, ceremony_id);
+        }
+        let deployment_id = self.deployment_id(requested)?;
+        let set =
+            OnlineKeySet::place(self.port.as_ref(), &deployment_id, &names, Timestamp::now())?;
+        let path = self.keys_file();
+        let bytes = serde_json::to_vec_pretty(&set).map_err(|e| refused(e.to_string()))?;
+        if !write_private_key_bytes_no_clobber(&path, &bytes, KeyFileScope::User)
+            .map_err(|e| io_err(&path, &e.to_string()))?
+        {
+            return Err(refused(format!(
+                "`{}` was placed by another run at the same time; run place again to export it",
+                path.display()
+            )));
+        }
+        self.export(&set, &roles, ceremony_id)
+    }
+
+    fn export(
+        &self,
+        set: &OnlineKeySet,
+        roles: &[(TufRole, String)],
+        ceremony_id: &str,
+    ) -> Result<PlacedKeys, AirgapCliError> {
+        let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
+        set.check_roles(&names)?;
+        let custody = self.port.backend().as_str();
+        let keys = set
+            .keys
+            .iter()
+            .map(|record| {
+                let role = roles
+                    .iter()
+                    .find(|(_, name)| *name == record.role)
+                    .map(|(role, _)| *role)
+                    .ok_or_else(|| {
+                        refused(format!(
+                            "the key file names an unknown role `{}`",
+                            record.role
+                        ))
+                    })?;
+                Ok(contribution(
+                    ceremony_id,
+                    &set.deployment_id,
+                    role,
+                    custody,
+                    record,
+                ))
+            })
+            .collect::<Result<Vec<_>, AirgapCliError>>()?;
+        Ok(PlacedKeys {
+            deployment_id: set.deployment_id.clone(),
+            keys,
         })
     }
 
-    /// The deployment id devices pin: the server's own when it has one, else `requested`,
-    /// written so the server adopts it on its first start.
-    fn deployment_id(&self, requested: Option<&str>) -> Result<String, AirgapCliError> {
-        let path = self.data_dir.join(DEPLOYMENT_ID_FILE);
-        if path.exists() {
-            let raw = read_bounded_regular(&path, airgap_limits()?.max_key_file_bytes)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
-            let stored = String::from_utf8_lossy(&raw).trim().to_owned();
-            validate_deployment_id(&stored)?;
-            if requested.is_some_and(|r| r != stored) {
-                return Err(AirgapCliError::InvalidInput(format!(
-                    "this server is deployment `{stored}`; drop --deployment-id or pass `{stored}`"
-                )));
-            }
-            return Ok(stored);
-        }
-        let id = requested.ok_or_else(|| {
-            AirgapCliError::InvalidInput(format!(
-                "`{}` has no deployment id yet; pass --deployment-id",
-                self.data_dir.display()
+    /// Opens the online keys this server holds, for signing; refuses keys bound to another
+    /// deployment than the one the server pins.
+    pub fn open_signers(&self) -> Result<(String, OnlineSigners), AirgapCliError> {
+        let set = self.load()?.ok_or_else(|| {
+            refused(format!(
+                "`{}` holds no online keys; run `grdr server keys init --ceremony --phase place`",
+                self.dir.display()
             ))
         })?;
-        validate_deployment_id(id)?;
-        if !grdr_wire::fleet_response::is_valid_rfc9421_token(id) {
-            return Err(AirgapCliError::InvalidInput(format!(
-                "deployment id `{id}` must be printable ASCII without quotes or backslashes"
-            )));
+        self.check_pinned(&set, self.stored_deployment_id()?.as_deref())?;
+        let roles = online_roles()?;
+        let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
+        let signers = set.open(self.port.as_ref(), &names)?;
+        Ok((set.deployment_id, signers))
+    }
+
+    fn check_pinned(&self, set: &OnlineKeySet, pinned: Option<&str>) -> Result<(), AirgapCliError> {
+        if pinned == Some(set.deployment_id.as_str()) {
+            return Ok(());
         }
-        std::fs::create_dir_all(&self.data_dir)
-            .map_err(|e| io_err(&self.data_dir, &e.to_string()))?;
-        let created = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, id.as_bytes()));
-        match created {
-            Ok(()) => Ok(id.to_owned()),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.deployment_id(Some(id))
+        Err(refused(format!(
+            "the online keys in `{}` are for deployment `{}`, but the server pins `{}`",
+            self.dir.display(),
+            set.deployment_id,
+            pinned.unwrap_or("none")
+        )))
+    }
+
+    /// The fleet key and the deployment id it signs for.
+    pub fn fleet_signer(&self) -> Result<(String, SigningKeypair), AirgapCliError> {
+        let (deployment_id, signers) = self.open_signers()?;
+        let fleet = signers
+            .signer(&tuf_role_name(TufRole::Fleet)?)
+            .cloned()
+            .ok_or_else(|| refused("this server holds no fleet key".into()))?;
+        Ok((deployment_id, fleet))
+    }
+
+    pub fn rotate_root(&self) -> Result<RotateRootOutcome, AirgapCliError> {
+        let current = self.load()?;
+        let root_version = self.port.rotate_root()?;
+        let rewrapped = match current {
+            Some(set) => {
+                let next = set.rewrap(self.port.as_ref())?;
+                let bytes = serde_json::to_vec_pretty(&next).map_err(|e| refused(e.to_string()))?;
+                let path = self.keys_file();
+                write_private_key_bytes(&path, &bytes, KeyFileScope::User, true)
+                    .map_err(|e| io_err(&path, &e.to_string()))?;
+                true
             }
-            Err(err) => Err(io_err(&path, &err.to_string())),
-        }
+            None => false,
+        };
+        Ok(RotateRootOutcome {
+            backend: self.port.backend().as_str().to_owned(),
+            root_version,
+            deployment_keys_rewrapped: rewrapped,
+        })
     }
-}
-
-/// Creates the online deployment keys in the Keys back end and returns their public halves
-/// for the root ceremony. Refuses when this server already holds a set.
-pub fn place_online_keys(
-    keys: &KeysBackendArgs,
-    ceremony_id: &str,
-    requested_deployment_id: Option<&str>,
-) -> Result<Vec<OnlineKeyContribution>, AirgapCliError> {
-    let store = keys.open()?;
-    let path = store.keys_file();
-    if path.exists() {
-        return Err(AirgapCliError::InvalidInput(format!(
-            "`{}` already holds the online keys the deployment root certifies; a second placement would replace them",
-            path.display()
-        )));
-    }
-    let deployment_id = store.deployment_id(requested_deployment_id)?;
-    let names: Vec<String> = DEPLOYMENT_ONLINE_ROLES
-        .iter()
-        .map(|r| tuf_role_name(*r))
-        .collect::<Result<_, _>>()?;
-    let roles: Vec<&str> = names.iter().map(String::as_str).collect();
-    let set = OnlineKeySet::place(
-        store.port.as_ref(),
-        &deployment_id,
-        &roles,
-        Timestamp::now(),
-    )?;
-    let bytes =
-        serde_json::to_vec_pretty(&set).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    if !write_private_key_bytes_no_clobber(&path, &bytes, KeyFileScope::User)
-        .map_err(|e| io_err(&path, &e.to_string()))?
-    {
-        return Err(AirgapCliError::InvalidInput(format!(
-            "`{}` was placed by another run at the same time; keep that one",
-            path.display()
-        )));
-    }
-    let custody = store.port.backend().as_str();
-    Ok(DEPLOYMENT_ONLINE_ROLES
-        .iter()
-        .zip(&set.keys)
-        .map(|(role, record)| contribution(ceremony_id, &deployment_id, *role, custody, record))
-        .collect())
-}
-
-/// Opens the online keys this server holds, for signing.
-pub fn open_online_signers(
-    keys: &KeysBackendArgs,
-) -> Result<(String, OnlineSigners), AirgapCliError> {
-    let store = keys.open()?;
-    let set = store.load()?.ok_or_else(|| {
-        AirgapCliError::InvalidInput(format!(
-            "`{}` holds no online keys; run `grdr server keys init --ceremony --phase place`",
-            store.data_dir.display()
-        ))
-    })?;
-    let signers = set.open(store.port.as_ref())?;
-    Ok((set.deployment_id, signers))
 }
 
 pub fn rotate_root(args: &KeysRotateRootArgs) -> Result<RotateRootOutcome, AirgapCliError> {
-    let store = args.keys.open()?;
-    let current = store.load()?;
-    let root_version = store.port.rotate_root()?;
-    let rewrapped = match current {
-        Some(set) => {
-            let next = set.rewrap(store.port.as_ref())?;
-            let bytes = serde_json::to_vec_pretty(&next)
-                .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-            let path = store.keys_file();
-            write_private_key_bytes(&path, &bytes, KeyFileScope::User, true)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
-            true
-        }
-        None => false,
-    };
-    Ok(RotateRootOutcome {
-        backend: store.port.backend().as_str().to_owned(),
-        root_version,
-        deployment_keys_rewrapped: rewrapped,
-    })
+    args.keys.open()?.rotate_root()
+}
+
+/// Each online role and the name it is written with.
+fn online_roles() -> Result<Vec<(TufRole, String)>, AirgapCliError> {
+    DEPLOYMENT_ONLINE_ROLES
+        .iter()
+        .map(|role| Ok((*role, tuf_role_name(*role)?)))
+        .collect()
+}
+
+fn keys_limits() -> Result<ServerKeysLimits, AirgapCliError> {
+    Ok(load_embedded_limits()
+        .map_err(|e| refused(e.to_string()))?
+        .server
+        .keys)
 }
 
 fn contribution(
@@ -241,7 +355,7 @@ fn contribution(
     deployment_id: &str,
     role: TufRole,
     custody: &str,
-    record: &grdr_keys::OnlineKeyRecord,
+    record: &OnlineKeyRecord,
 ) -> OnlineKeyContribution {
     OnlineKeyContribution {
         ceremony_id: ceremony_id.trim().to_owned(),
@@ -252,6 +366,16 @@ fn contribution(
         public_key_b64: record.public_key_b64.clone(),
         algorithm: SignatureAlgorithm::Ed25519,
     }
+}
+
+fn other_deployment(stored: &str) -> AirgapCliError {
+    refused(format!(
+        "this server is deployment `{stored}`; drop --deployment-id or pass `{stored}`"
+    ))
+}
+
+pub(crate) fn refused(detail: String) -> AirgapCliError {
+    AirgapCliError::OnlineKeys(detail)
 }
 
 fn io_err(path: &Path, detail: &str) -> AirgapCliError {

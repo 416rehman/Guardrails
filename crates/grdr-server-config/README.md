@@ -10,6 +10,12 @@ opens its files by these names and `grdr server migrate` moves them by the
 same list, so a new kind of state is declared once. A cluster server refuses
 a database an embedded import has not finished (`GRDR-STORE-0004`).
 
+`identity` resolves the deployment identity directory (the data directory for
+`embedded`, the cluster state directory for `ha` and `distributed`) and reads or
+creates the deployment id in it. The server adopts its id there and
+`grdr server keys` binds the online deployment keys to the same id, so the two
+never disagree.
+
 The boot file holds paths to credentials. Keep credential values in protected
 files or use the documented environment overrides.
 

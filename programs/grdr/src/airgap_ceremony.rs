@@ -11,18 +11,18 @@ use clap::{Args, ValueEnum};
 use grdr_crypto::SigningKeypair;
 use grdr_update::{
     CeremonyContribution, DraftSignature, FreshnessVouchRequest, OnlineKeyContribution, RootDraft,
-    RootMetadata, SignedMetadata, SnapshotMetadata, TufRole, TufRootKind, UpdateError,
-    combine_draft, contribute, draft_deployment_root, draft_project_root, issue_freshness_vouch,
-    sign_draft, tuf_role_name, verify_root_self,
+    RootMetadata, SignedMetadata, SnapshotMetadata, TufRootKind, UpdateError, combine_draft,
+    contribute, draft_deployment_root, draft_project_root, issue_freshness_vouch, sign_draft,
+    verify_root_self,
 };
 use jiff::Timestamp;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::refuse_shared_key_directory;
-use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
 use crate::airgap::airgap_state::validate_safe_path_segment;
-use crate::airgap::server_keys::{KeysBackendArgs, open_online_signers, place_online_keys};
+use crate::airgap::server_keys::{KeyStore, KeysBackendArgs};
+use crate::airgap::server_keys_cli::{FleetSource, OnlineKeySummary, OnlineKeysFile};
 use crate::airgap_limits::{airgap_limits, resolve_vouch_hours};
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, load_or_create_private_keypair, read_bounded_regular,
@@ -60,12 +60,13 @@ pub struct MirrorVouchArgs {
     /// Sign with the fleet key the server holds in its Keys back end.
     #[command(flatten)]
     pub keys: KeysBackendArgs,
-    #[arg(long, conflicts_with = "data_dir")]
+    #[arg(long, conflicts_with_all = ["data_dir", "object_store_dir"])]
     pub deployment_key_dir: Option<PathBuf>,
     /// Separate per-custodian deployment key file(s) (required when threshold >= 2).
-    #[arg(long = "deployment-key", conflicts_with = "data_dir")]
+    #[arg(long = "deployment-key", conflicts_with_all = ["data_dir", "object_store_dir"])]
     pub deployment_keys: Vec<PathBuf>,
-    /// The deployment the statement is for; read from --data-dir when that is given.
+    /// The deployment the statement is for; read from the server's state when --data-dir or
+    /// --object-store-dir names it.
     #[arg(long)]
     pub deployment_id: Option<String>,
     #[arg(long)]
@@ -114,7 +115,7 @@ pub struct KeysCeremonyArgs {
     /// that certifies other online keys).
     #[arg(long)]
     pub online_keys: Option<PathBuf>,
-    /// Deployment id for `place` when the server has none yet.
+    /// Deployment id for `place` when the server has none yet; a new one is made otherwise.
     #[arg(long)]
     pub deployment_id: Option<String>,
     #[command(flatten)]
@@ -141,6 +142,12 @@ pub struct CeremonyOutcome {
     pub output: String,
     pub key_id: Option<String>,
     pub root_fingerprint: Option<String>,
+    /// The online keys placed, or certified by the draft (`place`, `draft`, `sign`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub online_keys: Vec<OnlineKeySummary>,
+    /// SHA-256 of the online key export, for custodians to compare out of band.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_keys_sha256: Option<String>,
 }
 
 impl CeremonyPhase {
@@ -175,6 +182,19 @@ impl KeysCeremonyArgs {
 }
 
 pub fn run_mirror_vouch(args: &MirrorVouchArgs) -> Result<(), AirgapCliError> {
+    let store = if args.keys.is_set() {
+        Some(args.keys.open()?)
+    } else {
+        None
+    };
+    run_mirror_vouch_with(args, store.as_ref())
+}
+
+/// `mirror vouch` with the server's Keys back end already opened, when the flags name one.
+pub fn run_mirror_vouch_with(
+    args: &MirrorVouchArgs,
+    store: Option<&KeyStore>,
+) -> Result<(), AirgapCliError> {
     let limits = airgap_limits()?;
     let now = Timestamp::now();
     let dep_raw = read_bounded_regular(&args.deployment_root, limits.max_ceremony_json_bytes)
@@ -188,7 +208,18 @@ pub fn run_mirror_vouch(args: &MirrorVouchArgs) -> Result<(), AirgapCliError> {
     let snap: SignedMetadata<SnapshotMetadata> = serde_json::from_slice(&snap_raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid snapshot: {e}")))?;
 
-    let (deployment_id, signers) = vouch_signers(args, &dep_root.signed)?;
+    let source = FleetSource::select(
+        store,
+        args.deployment_key_dir.as_deref(),
+        &args.deployment_keys,
+        args.deployment_id.as_deref(),
+    )?
+    .ok_or_else(|| {
+        AirgapCliError::InvalidInput(
+            "pass --data-dir for the server's fleet key, or --deployment-key".into(),
+        )
+    })?;
+    let (deployment_id, signers) = source.signers(&dep_root.signed)?;
     let key_refs: Vec<&SigningKeypair> = signers.iter().collect();
     let valid_hours = resolve_vouch_hours(args.valid_hours)?;
     let expires = Timestamp::from_second(
@@ -209,39 +240,9 @@ pub fn run_mirror_vouch(args: &MirrorVouchArgs) -> Result<(), AirgapCliError> {
     write_json_pretty(&args.out, &vouch)
 }
 
-/// The fleet signers and deployment id a vouch uses: the server's Keys back end with
-/// --data-dir, otherwise the custodian key files.
-fn vouch_signers(
-    args: &MirrorVouchArgs,
-    dep_root: &RootMetadata,
-) -> Result<(String, Vec<SigningKeypair>), AirgapCliError> {
-    if !args.keys.is_set() {
-        let id = args.deployment_id.clone().ok_or_else(|| {
-            AirgapCliError::InvalidInput("pass --deployment-id or --data-dir".into())
-        })?;
-        let keys = load_deployment_signers(
-            args.deployment_key_dir.as_deref(),
-            &args.deployment_keys,
-            dep_root,
-        )?;
-        return Ok((id, keys));
-    }
-    let (held_id, signers) = open_online_signers(&args.keys)?;
-    if args.deployment_id.as_ref().is_some_and(|id| *id != held_id) {
-        return Err(AirgapCliError::InvalidInput(format!(
-            "this server's online keys are for deployment `{held_id}`"
-        )));
-    }
-    let fleet = signers
-        .signer(&tuf_role_name(TufRole::Fleet)?)
-        .cloned()
-        .ok_or_else(|| AirgapCliError::InvalidInput("this server holds no fleet key".into()))?;
-    Ok((held_id, vec![fleet]))
-}
-
 pub fn run_keys_ceremony(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> {
     match args.phase {
-        CeremonyPhase::Place => run_place(args),
+        CeremonyPhase::Place => run_place(args, &args.keys.open()?),
         CeremonyPhase::Contribute => run_contribute(args),
         CeremonyPhase::Draft => run_draft(args),
         CeremonyPhase::Sign => run_sign(args),
@@ -249,7 +250,11 @@ pub fn run_keys_ceremony(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, Air
     }
 }
 
-fn run_place(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> {
+/// `place` against an opened Keys back end.
+pub fn run_place(
+    args: &KeysCeremonyArgs,
+    store: &KeyStore,
+) -> Result<CeremonyOutcome, AirgapCliError> {
     let phase = CeremonyPhase::Place;
     if args.kind.is_some_and(|k| k != CeremonyKindCli::Deployment) {
         return Err(AirgapCliError::InvalidInput(
@@ -257,17 +262,9 @@ fn run_place(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError>
         ));
     }
     let out = KeysCeremonyArgs::required(&args.out, "--out", phase)?;
-    let online = place_online_keys(&args.keys, &args.ceremony_id, args.deployment_id.as_deref())?;
-    write_json_pretty(out, &online)?;
-    Ok(CeremonyOutcome {
-        phase,
-        output: out.display().to_string(),
-        key_id: online
-            .iter()
-            .find(|k| k.role == TufRole::Fleet)
-            .map(|k| k.key_id.clone()),
-        root_fingerprint: None,
-    })
+    let placed = store.place(&args.ceremony_id, args.deployment_id.as_deref())?;
+    let export = OnlineKeysFile::write(out, placed.keys)?;
+    online_outcome(phase, out, None, Some(&export))
 }
 
 fn run_contribute(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> {
@@ -289,6 +286,8 @@ fn run_contribute(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliE
         output: out.display().to_string(),
         key_id: Some(contribution.key_id),
         root_fingerprint: None,
+        online_keys: Vec::new(),
+        online_keys_sha256: None,
     })
 }
 
@@ -303,24 +302,18 @@ fn run_draft(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError>
         .map(|p| read_json(p, limits.max_ceremony_json_bytes))
         .collect::<Result<_, _>>()?;
     let online = match &args.online_keys {
-        Some(path) if kind == CeremonyKindCli::Deployment => {
-            read_json::<Vec<OnlineKeyContribution>>(path, limits.max_ceremony_json_bytes)?
-        }
+        Some(path) if kind == CeremonyKindCli::Deployment => Some(OnlineKeysFile::read(path)?),
         Some(_) => {
             return Err(AirgapCliError::InvalidInput(
                 "--online-keys applies to a deployment root only".into(),
             ));
         }
-        None => Vec::new(),
+        None => None,
     };
-    let draft = draft_from_terms(args, kind, &contributions, &online, Timestamp::now())?;
+    let keys = online.as_ref().map_or(&[][..], |f| f.keys.as_slice());
+    let draft = draft_from_terms(args, kind, &contributions, keys, Timestamp::now())?;
     write_json_pretty(out, &draft)?;
-    Ok(CeremonyOutcome {
-        phase,
-        output: out.display().to_string(),
-        key_id: None,
-        root_fingerprint: None,
-    })
+    online_outcome(phase, out, None, online.as_ref())
 }
 
 /// The root draft these ceremony terms (id, kind, threshold, expiry) make from `contributions`
@@ -368,16 +361,31 @@ fn run_sign(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> 
         ));
     }
     let online = agreed_online_keys(args, &draft)?;
-    let expected = draft_from_terms(args, kind, &draft.contributions, &online, draft.created_at)?;
+    let keys = online.as_ref().map_or(&[][..], |f| f.keys.as_slice());
+    let expected = draft_from_terms(args, kind, &draft.contributions, keys, draft.created_at)?;
     let keypair =
         crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&key_file(key_dir, role))?;
     let signature = sign_draft(&draft, &expected, role, environment, &keypair)?;
     write_json_pretty(out, &signature)?;
+    online_outcome(phase, out, Some(signature.signature.keyid), online.as_ref())
+}
+
+fn online_outcome(
+    phase: CeremonyPhase,
+    out: &Path,
+    key_id: Option<String>,
+    online: Option<&OnlineKeysFile>,
+) -> Result<CeremonyOutcome, AirgapCliError> {
     Ok(CeremonyOutcome {
         phase,
         output: out.display().to_string(),
-        key_id: Some(signature.signature.keyid),
+        key_id,
         root_fingerprint: None,
+        online_keys: online
+            .map(OnlineKeysFile::summary)
+            .transpose()?
+            .unwrap_or_default(),
+        online_keys_sha256: online.map(|f| f.sha256.clone()),
     })
 }
 
@@ -386,11 +394,11 @@ fn run_sign(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> 
 fn agreed_online_keys(
     args: &KeysCeremonyArgs,
     draft: &RootDraft,
-) -> Result<Vec<OnlineKeyContribution>, AirgapCliError> {
+) -> Result<Option<OnlineKeysFile>, AirgapCliError> {
     match &args.online_keys {
-        Some(path) => read_json(path, airgap_limits()?.max_ceremony_json_bytes),
-        None if draft.online_keys.is_empty() => Ok(Vec::new()),
-        None => Err(AirgapCliError::InvalidInput(
+        Some(path) => OnlineKeysFile::read(path).map(Some),
+        None if draft.online_keys.is_empty() => Ok(None),
+        None => Err(AirgapCliError::OnlineKeys(
             "the draft certifies online keys; pass the --online-keys file the server exported"
                 .into(),
         )),
@@ -420,6 +428,8 @@ fn run_combine(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliErro
         output: out_dir.display().to_string(),
         key_id: None,
         root_fingerprint: Some(bundle.transcript.root_fingerprint),
+        online_keys: Vec::new(),
+        online_keys_sha256: None,
     })
 }
 

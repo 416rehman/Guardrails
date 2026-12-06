@@ -326,6 +326,7 @@ impl AppState {
         };
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
+            limits.server.keys.max_deployment_id_bytes,
         )?));
         Ok(Self {
             limits: Arc::new(limits),

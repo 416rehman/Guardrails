@@ -216,3 +216,17 @@ fn role_names_match_metadata() {
     assert_eq!(tuf_role_name(TufRole::Fleet).unwrap(), "fleet");
     assert_eq!(tuf_role_name(TufRole::Targets).unwrap(), "targets");
 }
+
+#[test]
+fn a_draft_must_state_its_online_keys_and_nothing_unknown() {
+    let f = fixture();
+    let d = draft(&f, &f.online_keys).unwrap();
+    let mut value = serde_json::to_value(&d).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.insert("extra".into(), serde_json::json!(true));
+    assert!(serde_json::from_value::<RootDraft>(value.clone()).is_err());
+    let object = value.as_object_mut().unwrap();
+    object.remove("extra");
+    object.remove("online_keys");
+    assert!(serde_json::from_value::<RootDraft>(value).is_err());
+}
