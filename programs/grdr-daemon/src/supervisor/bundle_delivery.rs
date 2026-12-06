@@ -58,6 +58,7 @@ impl BundleDelivery {
         self.record().missed = true;
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn queued_epoch(&self) -> u64 {
         self.record().queued_epoch
