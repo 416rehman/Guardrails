@@ -43,11 +43,11 @@ fn assert_refuses_without_engine(
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.success()
-        || !stderr.contains("GRDR-DAEM-0017")
+        || !stderr.contains("GRDR-DAEM-0020")
         || !stderr.contains(expected_reason)
     {
         return Err(format!(
-            "expected a GRDR-DAEM-0017 refusal naming `{expected_reason}`, got: {stderr}"
+            "expected a GRDR-DAEM-0020 refusal naming `{expected_reason}`, got: {stderr}"
         )
         .into());
     }

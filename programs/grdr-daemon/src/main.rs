@@ -108,7 +108,7 @@ pub(crate) enum DaemonError {
     #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
     RuntimeFailed(String),
     #[error(
-        "GRDR-DAEM-0017: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
+        "GRDR-DAEM-0020: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
     )]
     EngineMissing(String),
 }
@@ -478,7 +478,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .map_err(|err| DaemonError::RuntimeFailed(err.to_string()));
     proxy_slot.kill_and_wait();
     kill_slot(&state.engine);
+    state.finish_bundle_resend();
     kill_slot(&state.uplink_child);
+    scheduler.finish_checkin();
     kill_slot(&state.updater_child);
     let listener_result = join_listeners(listeners);
     if let Some(err) = loop_err {

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (606 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (624 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -49,6 +49,15 @@ Generated automatically from `contracts/codes/registry.toml` (606 registered cod
 | `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0006` | `grdr` | `programs/grdr/src/airgap_limits.rs` |
 | `GRDR-AIRGAP-0007` | `grdr` | `programs/grdr/src/airgap_state.rs` |
+| `GRDR-AIRGAP-0008` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0009` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0010` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0011` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0012` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0013` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0014` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0015` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
+| `GRDR-AIRGAP-0016` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
@@ -81,6 +90,9 @@ Generated automatically from `contracts/codes/registry.toml` (606 registered cod
 | `GRDR-AUTH-0001` | `grdr-server` | `programs/grdr-server/src/console_launch.rs` |
 | `GRDR-AUTH-0002` | `grdr-server` | `programs/grdr-server/src/main.rs` |
 | `GRDR-AUTH-0003` | `grdr-server` | `programs/grdr-server/src/step_up.rs` |
+| `GRDR-AUTH-0004` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap.rs` |
+| `GRDR-AUTH-0005` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
+| `GRDR-AUTH-0006` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -167,9 +179,10 @@ Generated automatically from `contracts/codes/registry.toml` (606 registered cod
 | `GRDR-DAEM-0014` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0015` | `grdr-daemon` | `programs/grdr-daemon/src/child_loop/pinned_binary.rs` |
 | `GRDR-DAEM-0016` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
-| `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
+| `GRDR-DAEM-0017` | `grdr-daemon` | `programs/grdr-daemon/src/engine_bundle.rs` |
 | `GRDR-DAEM-0018` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0019` | `grdr-daemon` | `programs/grdr-daemon/src/floor_compiler.rs` |
+| `GRDR-DAEM-0020` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -535,6 +548,11 @@ Generated automatically from `contracts/codes/registry.toml` (606 registered cod
 | `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
+| `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0004` | `grdr` | `programs/grdr/src/uninstall.rs` |
+| `GRDR-UNINSTALL-0005` | `grdr` | `programs/grdr/src/uninstall_plan.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0002` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0003` | `grdr-update` | `crates/grdr-update/src/lib.rs` |

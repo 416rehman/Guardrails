@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+# What `grdr uninstall` removes on each system besides the agent settings it restores and the
+# data directories the brand manifest names (docs/design/24 section 3, docs/design/11 section 11).
+# The package scripts do not repeat these lists: they call `grdr uninstall --package-removal`.
+schema = "grdr.uninstall.v1alpha1"
+
+[linux]
+# Stopped and disabled, in this order.
+units = ["grdr-daemon.service", "grdr-decide.socket", "grdr-local.socket"]
+state_dirs = ["/etc/grdr", "/var/lib/grdr", "/var/lib/grdr-engine", "/run/guardrails"]
+users = ["grdr", "grdr-engine"]
+groups = ["grdr", "grdr-engine"]
+home_roots = ["/home"]
+# The first manager whose `query` succeeds removes the package. `purge` also drops its settings.
+[[linux.package]]
+query = ["dpkg", "-s", "grdr"]
+remove = ["apt-get", "remove", "--purge", "-y", "grdr"]
+[[linux.package]]
+query = ["rpm", "-q", "grdr"]
+remove = ["rpm", "-e", "grdr"]
+
+[macos]
+launch_daemons = ["com.guardrailshq.grdr.daemon"]
+plists = ["/Library/LaunchDaemons/com.guardrailshq.grdr.daemon.plist"]
+# Always removed: the programs. The rest is data, kept with --keep-data.
+binary_dirs = ["/Library/Application Support/grdr/bin"]
+state_dirs = ["/Library/Application Support/grdr", "/Library/Logs/grdr"]
+users = ["_grdr-server"]
+groups = ["_grdr-server"]
+home_roots = ["/Users"]
+package_ids = ["com.guardrailshq.grdr.core", "com.guardrailshq.grdr.desktop"]
+
+[windows]
+services = ["grdr-daemon", "grdr-proxy"]
+home_roots = ['C:\Users']
+# The installer writes its product code here; `msiexec /x` removes the package.
+product_code_key = 'HKLM\SOFTWARE\GuardrailsADR'
+product_code_value = "ProductCode"

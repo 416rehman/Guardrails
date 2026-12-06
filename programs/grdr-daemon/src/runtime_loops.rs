@@ -70,6 +70,7 @@ pub(crate) struct SchedulerCadence {
     next_updater_tick: u64,
     next_hook_spool_tick: u64,
     pub(crate) handover_requested: bool,
+    checkin_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ProxyProcessSlot {
@@ -141,6 +142,7 @@ impl SchedulerCadence {
             next_updater_tick: 10u64.saturating_add(jitter),
             next_hook_spool_tick: 1,
             handover_requested: false,
+            checkin_worker: None,
         }
     }
 
@@ -153,7 +155,7 @@ impl SchedulerCadence {
             self.next_checkin_tick = seq
                 .saturating_add(CHECKIN_BASE_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            run_uplink_checkin_tick(seq, state);
+            self.start_checkin_tick(seq, state);
         }
         if seq >= self.next_flush_tick {
             self.next_flush_tick = seq
@@ -172,6 +174,33 @@ impl SchedulerCadence {
             if run_updater_tick(seq, state, state_dir) {
                 self.handover_requested = true;
             }
+        }
+    }
+
+    pub(crate) fn finish_checkin(&mut self) {
+        if let Some(handle) = self.checkin_worker.take()
+            && handle.join().is_err()
+        {
+            tracing::warn!("scheduled check-in worker ended abnormally");
+        }
+    }
+
+    fn start_checkin_tick(&mut self, seq: u64, state: &DaemonState) {
+        if self
+            .checkin_worker
+            .as_ref()
+            .is_some_and(|running| !running.is_finished())
+        {
+            return;
+        }
+        self.finish_checkin();
+        let state = state.clone();
+        match std::thread::Builder::new()
+            .name("uplink-checkin".into())
+            .spawn(move || run_uplink_checkin_tick(seq, &state))
+        {
+            Ok(handle) => self.checkin_worker = Some(handle),
+            Err(err) => tracing::warn!(error = %err, "could not start scheduled check-in"),
         }
     }
 }

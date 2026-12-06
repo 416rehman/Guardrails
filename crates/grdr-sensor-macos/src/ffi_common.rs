@@ -48,7 +48,7 @@ pub(crate) unsafe fn eval_es_event_inner(
     #[allow(unsafe_code, reason = "Copy caller GrdrMacEsEventC by value.")]
     let ev = unsafe { *event_ptr };
     let concern = decode_es_concern(ev.concern_code)?;
-    let kind = decode_es_kind(ev.kind_code)?;
+    let kind = GrdrMacEsEventKind::try_from(ev.kind_code)?;
     // SAFETY: Bounded pointer/length checks performed by read_utf8_arg.
     #[allow(unsafe_code, reason = "Read UTF-8 strings from GrdrMacEsEventC.")]
     let (actor_tok, target_tok, path, secondary_path, session_id, agent_name) = unsafe {
@@ -155,7 +155,9 @@ pub(crate) unsafe fn eval_es_event_inner(
         | GrdrMacEsEventKind::AuthTruncate
         | GrdrMacEsEventKind::AuthLink
         | GrdrMacEsEventKind::AuthClone
-        | GrdrMacEsEventKind::AuthUipcConnect) => {
+        | GrdrMacEsEventKind::AuthUipcConnect
+        | GrdrMacEsEventKind::AuthSetMode
+        | GrdrMacEsEventKind::AuthExchangeData) => {
             if concern == EsClientConcern::Recorder {
                 return Err(GrdrMacFfiStatus::ErrInvalidArg);
             }
@@ -182,6 +184,11 @@ pub(crate) unsafe fn eval_es_event_inner(
                     dest_path: secondary_path,
                 },
                 GrdrMacEsEventKind::AuthUnlink => EsAuthAction::FileUnlink { target_path: path },
+                GrdrMacEsEventKind::AuthSetMode => EsAuthAction::FileSetMode { target_path: path },
+                GrdrMacEsEventKind::AuthExchangeData => EsAuthAction::FileExchange {
+                    source_path: path,
+                    dest_path: secondary_path,
+                },
                 GrdrMacEsEventKind::AuthRename => EsAuthAction::FileRename {
                     source_path: path,
                     dest_path: secondary_path,
@@ -250,7 +257,9 @@ pub(crate) unsafe fn eval_es_event_inner(
         | GrdrMacEsEventKind::NotifyCreate
         | GrdrMacEsEventKind::NotifyRename
         | GrdrMacEsEventKind::NotifyUnlink
-        | GrdrMacEsEventKind::NotifyBootstrapLookup) => {
+        | GrdrMacEsEventKind::NotifyBootstrapLookup
+        | GrdrMacEsEventKind::NotifyCsInvalidated
+        | GrdrMacEsEventKind::NotifyMmap) => {
             let nkind = match notify_kind {
                 GrdrMacEsEventKind::NotifyUipcConnect => EsNotifyEventKind::UipcConnect,
                 GrdrMacEsEventKind::NotifyXpcConnect => EsNotifyEventKind::XpcConnect,
@@ -266,6 +275,10 @@ pub(crate) unsafe fn eval_es_event_inner(
                 GrdrMacEsEventKind::NotifyRename => EsNotifyEventKind::Rename,
                 GrdrMacEsEventKind::NotifyUnlink => EsNotifyEventKind::Unlink,
                 GrdrMacEsEventKind::NotifyBootstrapLookup => EsNotifyEventKind::BootstrapLookup,
+                GrdrMacEsEventKind::NotifyCsInvalidated => {
+                    EsNotifyEventKind::CodeSignatureInvalidated
+                }
+                GrdrMacEsEventKind::NotifyMmap => EsNotifyEventKind::Mmap,
                 _ => return Err(GrdrMacFfiStatus::ErrInvalidArg),
             };
             let rec = rt.normalize_notify_event(actor_tok.key, nkind, path);
@@ -441,40 +454,6 @@ fn decode_es_concern(raw: u8) -> Result<EsClientConcern, GrdrMacFfiStatus> {
         1 => Ok(EsClientConcern::ExecAuthorizer),
         2 => Ok(EsClientConcern::ProtectedPathGuard),
         3 => Ok(EsClientConcern::SelfProtection),
-        _ => Err(GrdrMacFfiStatus::ErrInvalidArg),
-    }
-}
-
-fn decode_es_kind(raw: u8) -> Result<GrdrMacEsEventKind, GrdrMacFfiStatus> {
-    match raw {
-        1 => Ok(GrdrMacEsEventKind::RegisterRoot),
-        2 => Ok(GrdrMacEsEventKind::NotifyFork),
-        3 => Ok(GrdrMacEsEventKind::AuthExec),
-        4 => Ok(GrdrMacEsEventKind::NotifyExec),
-        5 => Ok(GrdrMacEsEventKind::NotifyExit),
-        6 => Ok(GrdrMacEsEventKind::AuthOpen),
-        7 => Ok(GrdrMacEsEventKind::AuthUnlink),
-        8 => Ok(GrdrMacEsEventKind::AuthRename),
-        9 => Ok(GrdrMacEsEventKind::AuthSignal),
-        10 => Ok(GrdrMacEsEventKind::AuthGetTask),
-        11 => Ok(GrdrMacEsEventKind::AuthProcSuspendResume),
-        12 => Ok(GrdrMacEsEventKind::NotifyUipcConnect),
-        13 => Ok(GrdrMacEsEventKind::NotifyXpcConnect),
-        14 => Ok(GrdrMacEsEventKind::NotifySudo),
-        15 => Ok(GrdrMacEsEventKind::NotifySu),
-        16 => Ok(GrdrMacEsEventKind::NotifyAuthPetition),
-        17 => Ok(GrdrMacEsEventKind::NotifyAuthJudgement),
-        18 => Ok(GrdrMacEsEventKind::NotifyTccModify),
-        19 => Ok(GrdrMacEsEventKind::NotifyBtmLaunchItemAdd),
-        20 => Ok(GrdrMacEsEventKind::AuthCreate),
-        21 => Ok(GrdrMacEsEventKind::AuthTruncate),
-        22 => Ok(GrdrMacEsEventKind::AuthLink),
-        23 => Ok(GrdrMacEsEventKind::AuthClone),
-        24 => Ok(GrdrMacEsEventKind::AuthUipcConnect),
-        25 => Ok(GrdrMacEsEventKind::NotifyCreate),
-        26 => Ok(GrdrMacEsEventKind::NotifyRename),
-        27 => Ok(GrdrMacEsEventKind::NotifyUnlink),
-        28 => Ok(GrdrMacEsEventKind::NotifyBootstrapLookup),
         _ => Err(GrdrMacFfiStatus::ErrInvalidArg),
     }
 }
