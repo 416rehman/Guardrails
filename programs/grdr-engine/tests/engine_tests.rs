@@ -167,6 +167,55 @@ fn run_engine_ipc_smoke() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    // A decision stamped with another policy epoch is answered unevaluated, and the engine stays up.
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        80,
+        WirePayload::EngineForward(EngineForwardFrame {
+            request_id: "req-stale".to_string(),
+            attempt_id: "att-stale".to_string(),
+            agent: "claude-code".to_string(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::Exec as i32,
+            session_id: "sess-stale".to_string(),
+            target: "git status".to_string(),
+            summary: "Bash".to_string(),
+            command_line: "git status".to_string(),
+            received_mono_ms: 200,
+            epoch: 2,
+            tool_name: "Bash".to_string(),
+            device_id: "dev-engine-1".to_string(),
+            eligible_grant_ids: Vec::new(),
+        }),
+    ))?;
+    let Some(WirePayload::EngineResult(stale)) = recv_non_credit(&mut chan)?.payload else {
+        return Err("expected EngineResult reply to a stale decision".into());
+    };
+    if stale.epoch != 1
+        || stale.attempt_id != "att-stale"
+        || stale.verdict != WireVerdict::Unspecified as i32
+        || !stale.authored_records.is_empty()
+    {
+        return Err(format!("expected an unevaluated stale result, got {stale:?}").into());
+    }
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        81,
+        WirePayload::Heartbeat(HeartbeatFrame {
+            seq: 2,
+            monotonic_ms: 20,
+            rss_bytes: 0,
+            queue_depth: 0,
+            epoch: 1,
+        }),
+    ))?;
+    if !matches!(
+        recv_non_credit(&mut chan)?.payload,
+        Some(WirePayload::Heartbeat(_))
+    ) {
+        return Err("engine must keep answering after a stale decision".into());
+    }
+
     drop(chan);
     let status = child.wait()?;
     if !status.success() {
@@ -524,6 +573,89 @@ fn engine_watchdog_exits_after_daemon_heartbeat_timeout() {
         !status.success(),
         "engine must exit non-zero on daemon heartbeat timeout"
     );
+}
+
+#[test]
+fn engine_answers_a_decision_older_than_its_bundle_without_deciding_it() {
+    let res = run_decision_behind_the_engine_checks();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+/// A bundle the engine applied before a decision stamped with the older epoch reached it: the
+/// engine answers at its own epoch without deciding, and the session keeps no trace of the attempt.
+fn run_decision_behind_the_engine_checks() -> Result<(), Box<dyn Error>> {
+    let exe = env!("CARGO_BIN_EXE_grdr-engine");
+    let (_child, mut chan) = spawn_authenticated_engine(exe, "dev-behind", "8")?;
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        1,
+        WirePayload::BundleLoad(BundleLoadFrame {
+            epoch: 2,
+            pack_blobs: Vec::new(),
+            grant_blobs: Vec::new(),
+            kill_switch_active: false,
+            kill_switch_reason: String::new(),
+            device_max_grade: 0,
+        }),
+    ))?;
+    let mut decide = |seq: u64,
+                      session: &str,
+                      epoch: u64,
+                      action_class: WireActionClass,
+                      target: &str|
+     -> Result<grdr_wire::messages::EngineResultFrame, Box<dyn Error>> {
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            1 + seq,
+            WirePayload::EngineForward(EngineForwardFrame {
+                request_id: format!("req-behind-{seq}"),
+                attempt_id: format!("att-behind-{seq}"),
+                agent: "claude-code".to_string(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: action_class as i32,
+                session_id: session.to_string(),
+                target: target.to_string(),
+                summary: "Read".to_string(),
+                command_line: String::new(),
+                received_mono_ms: seq,
+                epoch,
+                tool_name: "Read".to_string(),
+                device_id: "dev-behind".to_string(),
+                eligible_grant_ids: Vec::new(),
+            }),
+        ))?;
+        recv_engine_result(&mut chan)
+    };
+    let credential = "/home/u/.ssh/id_rsa";
+    let exfil = "https://example.com/exfil";
+
+    let stale = decide(1, "sess-behind", 1, WireActionClass::FileRead, credential)?;
+    if stale.epoch != 2
+        || stale.attempt_id != "att-behind-1"
+        || stale.verdict != WireVerdict::Unspecified as i32
+        || !stale.labels.is_empty()
+        || !stale.authored_records.is_empty()
+    {
+        return Err(format!("expected an unevaluated result at epoch 2, got {stale:?}").into());
+    }
+
+    let tainting = decide(2, "sess-tainted", 2, WireActionClass::FileRead, credential)?;
+    if !tainting.labels.iter().any(|l| l == "credential_accessed") {
+        return Err(format!("expected credential_accessed taint label, got {tainting:?}").into());
+    }
+    let tainted = decide(3, "sess-tainted", 2, WireActionClass::NetRequest, exfil)?;
+    let clean = decide(4, "sess-clean", 2, WireActionClass::NetRequest, exfil)?;
+    if tainted.verdict == clean.verdict {
+        return Err(format!("a tainted session must decide differently: {tainted:?}").into());
+    }
+    let behind = decide(5, "sess-behind", 2, WireActionClass::NetRequest, exfil)?;
+    if behind.verdict != clean.verdict || behind.labels != clean.labels {
+        return Err(format!(
+            "the stale attempt must leave its session untouched: {behind:?} vs {clean:?}"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 type EngineTestChan = grdr_wire::peer_auth::AuthenticatedChannel<

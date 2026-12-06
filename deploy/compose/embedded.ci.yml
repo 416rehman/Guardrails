@@ -1,0 +1,9 @@
+# Adds the status listener (/livez, /readyz) on host loopback to embedded.yml, for the images
+# workflow. It is not part of the customer setup.
+
+services:
+  grdr-server:
+    environment:
+      GRDR_MANAGEMENT_BIND: 0.0.0.0:9091
+    ports:
+      - "127.0.0.1:9091:9091"

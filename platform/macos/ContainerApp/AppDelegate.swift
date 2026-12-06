@@ -13,6 +13,9 @@ public enum GrdrExtensionActivationState: Equatable, Sendable {
     case submitting
     case needsUserApproval
     case replacing
+    /// A newer Network Extension is waiting for the next sleep, wake or restart,
+    /// because replacing it now would drop every open connection.
+    case replacementDeferred
     case active
     case requiresReboot
     case failed(String)
@@ -55,6 +58,9 @@ public struct GrdrBrandRuntimeInfo: Sendable {
 public final class GrdrContainerAppDelegate: NSObject, NSApplicationDelegate, OSSystemExtensionRequestDelegate {
     private let brand: GrdrBrandRuntimeInfo? = GrdrBrandRuntimeInfo.load()
     private var activationStates: [String: GrdrExtensionActivationState] = [:]
+    /// Extensions whose replacement may run now because a quiet window opened.
+    private var replacementWindowOpen: Set<String> = []
+    private var quietWindowObservers: [NSObjectProtocol] = []
     public var onActivationStateChanged: ((String, GrdrExtensionActivationState) -> Void)?
     public var onUserApprovalRequired: ((String, URL?) -> Void)?
 
@@ -80,6 +86,8 @@ public final class GrdrContainerAppDelegate: NSObject, NSApplicationDelegate, OS
         }
 
         if !brand.networkExtensionId.isEmpty {
+            // A first install has no connections to drop; an upgrade is deferred in
+            // actionForReplacingExtension until a quiet window opens.
             activateSystemExtension(identifier: brand.networkExtensionId)
         }
         if !brand.endpointSecurityExtensionId.isEmpty,
@@ -168,8 +176,47 @@ public final class GrdrContainerAppDelegate: NSObject, NSApplicationDelegate, OS
             updateState(identifier: request.identifier, state: .active)
             return .cancel
         }
+        if request.identifier == brand?.networkExtensionId,
+           !replacementWindowOpen.contains(request.identifier) {
+            deferReplacement(identifier: request.identifier)
+            return .cancel
+        }
+        replacementWindowOpen.remove(request.identifier)
         updateState(identifier: request.identifier, state: .replacing)
         return .replace
+    }
+
+    /// Waits for the screen to sleep, the Mac to wake or the session to restart
+    /// before replacing the content filter, so no open connection is cut mid-use.
+    private func deferReplacement(identifier: String) {
+        updateState(identifier: identifier, state: .replacementDeferred)
+        guard quietWindowObservers.isEmpty else {
+            return
+        }
+        let center = NSWorkspace.shared.notificationCenter
+        let quietWindows: [Notification.Name] = [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.sessionDidResignActiveNotification
+        ]
+        quietWindowObservers = quietWindows.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.openReplacementWindow()
+                }
+            }
+        }
+    }
+
+    private func openReplacementWindow() {
+        let center = NSWorkspace.shared.notificationCenter
+        quietWindowObservers.forEach { center.removeObserver($0) }
+        quietWindowObservers.removeAll()
+        let deferred = activationStates.filter { $0.value == .replacementDeferred }.map(\.key)
+        for identifier in deferred {
+            replacementWindowOpen.insert(identifier)
+            activateSystemExtension(identifier: identifier)
+        }
     }
 
     public func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
@@ -202,6 +249,12 @@ public final class GrdrContainerAppDelegate: NSObject, NSApplicationDelegate, OS
         _ request: OSSystemExtensionRequest,
         didFailWithError error: Error
     ) {
+        // Cancelling a deferred replacement reports requestCanceled; the old
+        // extension keeps running and the deferred state stands.
+        if currentActivationState(for: request.identifier) == .replacementDeferred,
+           (error as NSError).code == OSSystemExtensionError.Code.requestCanceled.rawValue {
+            return
+        }
         let message = error.localizedDescription
         updateState(identifier: request.identifier, state: .failed(message))
     }

@@ -103,33 +103,7 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     ] {
         ensure_le(k, u64::from(low), u64::from(high))?;
     }
-    if ep.ipc.max_frame_bytes < 1024 || ep.ipc.max_frame_bytes > 64 * 1024 * 1024 {
-        return Err(bound_err(
-            "endpoint.ipc.max_frame_bytes",
-            "must be in [1024, 67108864]",
-        ));
-    }
-    ensure_positive_u64("endpoint.ipc.connect_timeout_ms", ep.ipc.connect_timeout_ms)?;
-    ensure_positive_u64("endpoint.ipc.read_timeout_ms", ep.ipc.read_timeout_ms)?;
-    ensure_positive_u64(
-        "endpoint.ipc.command_hold_max_ms",
-        ep.ipc.command_hold_max_ms,
-    )?;
-    for (k, v) in [
-        ("endpoint.ipc.child_queue_max", ep.ipc.child_queue_max),
-        (
-            "endpoint.ipc.child_credit_skip_max",
-            ep.ipc.child_credit_skip_max,
-        ),
-    ] {
-        ensure_positive_u64(k, u64::from(v))?;
-    }
-    if ep.ipc.child_hang_factor < 2 {
-        return Err(bound_err(
-            "endpoint.ipc.child_hang_factor",
-            "must be >= 2 so one write and one read fit before a request counts as hung",
-        ));
-    }
+    crate::limits_ipc::validate_ipc(&ep.ipc)?;
     for (k, v) in [
         ("endpoint.prompts.arm_default_ms", ep.prompts.arm_default_ms),
         (

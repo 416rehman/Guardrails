@@ -92,8 +92,15 @@ pub(super) fn probe_postgres(
                     checks.push(check_postgres_schema(&mut tls_stream, thresholds));
                 }
                 (Ok(()), PgClockProbe::Enforce) => {
-                    let clock = query_pg_epoch(&mut tls_stream, thresholds)
-                        .and_then(|db_time| current_unix_s().map(|host_time| (db_time, host_time)));
+                    let clock = current_unix_s().and_then(|host_before| {
+                        let db_time = query_pg_epoch(&mut tls_stream, thresholds)?;
+                        let host_after = current_unix_s()?;
+                        Ok(PgClockSample {
+                            db_time,
+                            host_before,
+                            host_after,
+                        })
+                    });
                     let result = evaluate_pg_epoch_result(clock, thresholds);
                     let clock_passed = result.kind == ProbeOutcomeKind::Pass;
                     checks.push(raw_to_check(result));
@@ -180,13 +187,35 @@ fn pg_res(
     }
 }
 
+/// Database time with the host clock read just before the query and just after
+/// the reply. The database time is correct when it falls inside that window, so
+/// a slow round trip is never reported as clock skew.
+#[derive(Clone, Copy)]
+struct PgClockSample {
+    db_time: i64,
+    host_before: i64,
+    host_after: i64,
+}
+
+impl PgClockSample {
+    fn skew_s(self) -> u64 {
+        if self.db_time < self.host_before {
+            self.host_before.saturating_sub(self.db_time).unsigned_abs()
+        } else if self.db_time > self.host_after {
+            self.db_time.saturating_sub(self.host_after).unsigned_abs()
+        } else {
+            0
+        }
+    }
+}
+
 fn evaluate_pg_epoch_result(
-    res: Result<(i64, i64), String>,
+    res: Result<PgClockSample, String>,
     thresholds: &PreflightThresholds,
 ) -> RawProbeResult {
     match res {
-        Ok((pg_s, now_unix_s)) => {
-            let skew_s = now_unix_s.saturating_sub(pg_s).unsigned_abs();
+        Ok(sample) => {
+            let skew_s = sample.skew_s();
             if skew_s > thresholds.clock_skew_pg_fail_s {
                 pg_res(
                     "PF-06",
@@ -364,5 +393,30 @@ mod tests {
         let check = check_postgres_schema(&mut io, &thresholds);
         assert_eq!(check.outcome, CheckOutcome::Fail);
         assert_eq!(check.code.as_deref(), Some(CODE_PG_RLS));
+    }
+}
+
+#[cfg(test)]
+mod clock_sample_tests {
+    use super::PgClockSample;
+
+    fn sample(db_time: i64, host_before: i64, host_after: i64) -> PgClockSample {
+        PgClockSample {
+            db_time,
+            host_before,
+            host_after,
+        }
+    }
+
+    #[test]
+    fn slow_round_trip_is_not_skew() {
+        assert_eq!(sample(100, 100, 103).skew_s(), 0);
+        assert_eq!(sample(101, 100, 103).skew_s(), 0);
+    }
+
+    #[test]
+    fn database_outside_the_window_is_skew() {
+        assert_eq!(sample(97, 100, 103).skew_s(), 3);
+        assert_eq!(sample(110, 100, 103).skew_s(), 7);
     }
 }
