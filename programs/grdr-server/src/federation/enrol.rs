@@ -8,13 +8,14 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{AuditEntry, CodedError, Device, InstallProfile};
+use grdr_model::{AuditEntry, CodedError, DeploymentKey, Device, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::device_auth::require_device_administrator;
+use crate::store::device_credentials::initial_admission;
 
 use super::enrol_json::{
     MAX_HARDWARE_ATTESTATION_BYTES, has_forbidden_control_bytes, parse_hardware_attestation_payload,
@@ -122,17 +123,12 @@ pub async fn admit_deployment_key(
         grdr_model::TrustedKeyInfo::device_key(dev_key_id.clone(), req.public_key_b64.clone());
     let (deployment_key, rollback) = st
         .app
-        .admit_endpoint(&req.deployment_key_id, &req.device_id, &trusted_key, |dk| {
-            let profile = deployment_profile_from_str(&dk.install_profile)?;
-            // The key's policy decides admission; a user-profile machine always waits.
-            Ok(
-                if dk.requires_approval || profile != InstallProfile::Protected {
-                    DeviceAdmission::Pending
-                } else {
-                    DeviceAdmission::Admitted
-                },
-            )
-        })
+        .admit_endpoint(
+            &req.deployment_key_id,
+            &req.device_id,
+            &trusted_key,
+            boot_key_admission,
+        )
         .map_err(|err| {
             if err.code == grdr_model::error::CODE_NOT_FOUND {
                 api_not_found(&err.message)
@@ -149,12 +145,11 @@ pub async fn admit_deployment_key(
     let profile = deployment_profile_from_str(&deployment_key.install_profile)
         .map_err(|err| api_bad_request(&err.message))?;
     let essentials_locked = profile == InstallProfile::Protected;
-    let initial_state = if !deployment_key.requires_approval && profile == InstallProfile::Protected
-    {
-        ServerEnrolmentState::Admitted
-    } else {
-        ServerEnrolmentState::Pending
-    };
+    let initial_state =
+        match boot_key_admission(&deployment_key).map_err(|err| api_bad_request(&err.message))? {
+            DeviceAdmission::Admitted => ServerEnrolmentState::Admitted,
+            DeviceAdmission::Pending | DeviceAdmission::Released => ServerEnrolmentState::Pending,
+        };
     let cert = (initial_state == ServerEnrolmentState::Admitted).then(|| BootKeyCertificate {
         device_id: req.device_id.clone(),
         boot_id: req.boot_id.clone(),
@@ -374,6 +369,16 @@ pub async fn enrol_attested_hardware(
         cert: Some(cert),
         workload_spiffe_id: None,
     }))
+}
+
+/// The key's approval policy decides, as for every join, except that a machine on a User-profile
+/// key always waits: a boot key certificate vouches for the Essentials floor only a Protected
+/// install holds.
+pub(super) fn boot_key_admission(key: &DeploymentKey) -> Result<DeviceAdmission, CodedError> {
+    Ok(match deployment_profile_from_str(&key.install_profile)? {
+        InstallProfile::Protected => initial_admission(key),
+        InstallProfile::User => DeviceAdmission::Pending,
+    })
 }
 
 fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> {

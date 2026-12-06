@@ -182,7 +182,7 @@ pub(super) fn read_ca(path: &Path, max_pem_bytes: u64) -> Result<(String, RootCe
     Ok((anchors, roots))
 }
 
-fn read_mounted_pem(
+pub(super) fn read_mounted_pem(
     path: &Path,
     max_pem_bytes: u64,
     require_private: bool,

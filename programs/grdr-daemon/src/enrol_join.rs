@@ -15,13 +15,14 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{LocalRequestFrame, LocalResponseFrame};
 use jiff::{SignedDuration, Timestamp};
 
-use crate::dir_guard::scrub_p8_text;
+use crate::dir_guard::DirTrust;
 use crate::enrol_files::{
     current_record, remove_enrolment_key, rollback_join, write_enrolment_key, write_record,
 };
 use crate::enrol_settle::{apply_server_terms, fail_join};
 use crate::enrolment_record::CODE_ENROLMENT;
 use crate::local_dispatch::{local_err, local_ok};
+use crate::p8_scrub::scrub_p8_text;
 use crate::runtime_loops::check_in_now;
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::types::ServerEnrolment;
@@ -51,6 +52,7 @@ struct Reservation {
     prior: Option<JoinAttempt>,
     state_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
+    dir_trust: DirTrust,
     profile: grdr_model::InstallProfile,
     history_preserved_entries: usize,
 }
@@ -82,7 +84,7 @@ pub(crate) fn handle_leave(req: &LocalRequestFrame, state: &DaemonState) -> Loca
 /// Picks up a join a restart interrupted: one still inside its deadline resumes, one past it is
 /// rolled back. Outside a join no enrolment key is kept.
 pub(crate) fn resume_at_boot(state: &DaemonState) {
-    let Some((state_dir, data_dir)) = dirs(state) else {
+    let Some((state_dir, data_dir, _)) = dirs(state) else {
         return;
     };
     let now = now_wall();
@@ -212,6 +214,7 @@ fn reserve(
         prior,
         state_dir: guard.state_dir.clone(),
         data_dir: guard.data_dir.clone(),
+        dir_trust: guard.dir_trust,
         profile: guard.install_profile,
         history_preserved_entries: usize::try_from(guard.last_recorder_head_seq)
             .unwrap_or(usize::MAX),
@@ -259,8 +262,9 @@ fn write_joining_record(
     record
         .validate()
         .map_err(|e| (CODE_ENROLMENT, e.to_string()))?;
-    write_enrolment_key(&reservation.data_dir, auth).map_err(|e| (CODE_STATE, e))?;
-    if let Err(err) = write_record(&reservation.state_dir, &record) {
+    write_enrolment_key(&reservation.data_dir, reservation.dir_trust, auth)
+        .map_err(|e| (CODE_STATE, e))?;
+    if let Err(err) = write_record(&reservation.state_dir, reservation.dir_trust, &record) {
         let _ = remove_enrolment_key(&reservation.data_dir);
         return Err((CODE_STATE, err));
     }
@@ -268,13 +272,13 @@ fn write_joining_record(
 }
 
 fn leave(state: &DaemonState) -> Result<DeviceLifecycleState, Refusal> {
-    let (state_dir, data_dir) =
+    let (state_dir, data_dir, dir_trust) =
         dirs(state).ok_or_else(|| (CODE_STATE, "daemon state lock poisoned".to_owned()))?;
     match current_record(&state_dir) {
         Some(DeviceLifecycleState::Enrolled { .. }) => {}
         Some(DeviceLifecycleState::Enrolling { started_at, .. }) => {
             cancel_join(state, started_at);
-            rollback_join(&state_dir, started_at).map_err(|e| (CODE_STATE, e))?;
+            rollback_join(&state_dir, dir_trust, started_at).map_err(|e| (CODE_STATE, e))?;
             remove_enrolment_key(&data_dir).map_err(|e| (CODE_STATE, e))?;
             return Ok(current_record(&state_dir).unwrap_or_else(|| standalone(state)));
         }
@@ -344,9 +348,15 @@ fn standalone(state: &DaemonState) -> DeviceLifecycleState {
     }
 }
 
-pub(crate) fn dirs(state: &DaemonState) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+pub(crate) fn dirs(
+    state: &DaemonState,
+) -> Option<(std::path::PathBuf, std::path::PathBuf, DirTrust)> {
     let guard = state.inner.lock().ok()?;
-    Some((guard.state_dir.clone(), guard.data_dir.clone()))
+    Some((
+        guard.state_dir.clone(),
+        guard.data_dir.clone(),
+        guard.dir_trust,
+    ))
 }
 
 pub(crate) fn as_i64(ms: u64) -> i64 {

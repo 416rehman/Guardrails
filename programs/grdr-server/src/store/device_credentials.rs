@@ -52,7 +52,7 @@ pub(super) struct DeviceCredential {
 }
 
 /// The admission a deployment key gives a machine that joins with it.
-pub(super) fn initial_admission(key: &DeploymentKey) -> DeviceAdmission {
+pub(crate) fn initial_admission(key: &DeploymentKey) -> DeviceAdmission {
     if key.requires_approval {
         DeviceAdmission::Pending
     } else {

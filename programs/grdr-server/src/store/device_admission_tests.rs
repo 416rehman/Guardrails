@@ -7,15 +7,26 @@ use axum::http::{Request, StatusCode, header};
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::{CreateDeploymentKeyRequest, DeviceCheckinResponse, SigningKeypairExt as _};
 use grdr_wire::checkin_reply::decode_checkin_reply;
-use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
+use grdr_wire::device_request::{
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{DEFAULT_TENANT, ServerSecurityConfig};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, ServerSecurityConfig};
+use crate::bff::OPERATOR_TENANT;
+use crate::device_auth::{require_device_administrator, require_tenant_console};
 use crate::device_auth_tests::{TestEndpoint, post};
+use crate::store::device_admission::CODE_ADMISSION_STATE;
 use crate::store::{AppState, StorageBackend};
 
 const CONSOLE_TOKEN: &str = "admission-console-token";
+const OPERATOR_TOKEN: &str = "admission-operator-token";
+const ADMISSION_METHODS: [&str; 3] = [
+    "ListDeviceAdmissions",
+    "ApproveDeviceAdmission",
+    "ReleaseDevice",
+];
 const INVENTORY: &str = "/grdr.api.inventory.v1alpha1.InventoryService";
 
 struct Fleet {
@@ -25,12 +36,17 @@ struct Fleet {
 
 impl Fleet {
     fn new() -> Self {
-        let state = AppState::init(StorageBackend::Memory, false).expect("state");
+        Self::with_backend(StorageBackend::Memory)
+    }
+
+    fn with_backend(backend: StorageBackend) -> Self {
+        let state = AppState::init(backend, false).expect("state");
         let app = crate::routes::build_router_with_security(
             state.clone(),
             None,
             ServerSecurityConfig {
                 api_token: Some(CONSOLE_TOKEN.into()),
+                operator_token: Some(OPERATOR_TOKEN.into()),
                 ..Default::default()
             },
         );
@@ -77,12 +93,16 @@ impl Fleet {
     }
 
     async fn console(&self, method: &str, body: Value) -> (StatusCode, Value) {
+        self.call_as(CONSOLE_TOKEN, method, body).await
+    }
+
+    async fn call_as(&self, bearer: &str, method: &str, body: Value) -> (StatusCode, Value) {
         let response = self
             .app
             .clone()
             .oneshot(
                 Request::post(format!("{INVENTORY}/{method}"))
-                    .header(header::AUTHORIZATION, format!("Bearer {CONSOLE_TOKEN}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                     .header("x-grdr-confirm", "confirmed")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header("connect-protocol-version", "1")
@@ -342,4 +362,233 @@ async fn leaving_releases_a_waiting_device_but_an_admitted_one_needs_an_administ
         admission(&rejoined.expect("reply")),
         DeviceAdmission::Admitted
     );
+}
+
+async fn ingest(fleet: &Fleet, device: &TestEndpoint) -> (StatusCode, String) {
+    let request = device.request(INGEST_PATH, &json!({ "verdicts": [] }), None);
+    let (status, body) = post(&fleet.app, request).await;
+    (status, body.to_string())
+}
+
+#[tokio::test]
+async fn a_waiting_or_released_device_writes_nothing_into_the_organisation() {
+    let fleet = Fleet::new();
+    let token = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "not-admitted");
+    fleet.device_call(&device, Some(&token), false).await;
+
+    let (status, body) = ingest(&fleet, &device).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(body.contains(CODE_ADMISSION_STATE), "{body}");
+
+    fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    let (_, body) = ingest(&fleet, &device).await;
+    assert!(!body.contains(CODE_ADMISSION_STATE), "{body}");
+
+    let (status, _) = fleet
+        .console("ReleaseDevice", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = ingest(&fleet, &device).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(body.contains(CODE_ADMISSION_STATE), "{body}");
+    let rotation = device.request(ROTATE_DEVICE_KEY_PATH, &json!({}), None);
+    let (status, body) = post(&fleet.app, rotation).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(body.to_string().contains(CODE_ADMISSION_STATE), "{body}");
+
+    let (status, reply) = fleet.device_call(&device, None, false).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a released device still learns it was released"
+    );
+    assert_eq!(admission(&reply.expect("reply")), DeviceAdmission::Released);
+}
+
+#[tokio::test]
+async fn the_console_cannot_approve_or_release_a_device_of_another_organisation() {
+    let fleet = Fleet::new();
+    let token = fleet.key("org-b", true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "org-b-waiting");
+    let (status, _) = fleet.device_call(&device, Some(&token), false).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, listed) = fleet.console("ListDeviceAdmissions", json!({})).await;
+    assert!(
+        listed["admissions"].as_array().is_none_or(Vec::is_empty),
+        "{listed}"
+    );
+    for method in ["ApproveDeviceAdmission", "ReleaseDevice"] {
+        let (status, _) = fleet
+            .console(method, json!({ "deviceId": device.id }))
+            .await;
+        assert_ne!(status, StatusCode::OK, "{method} crossed organisations");
+    }
+    assert!(
+        fleet
+            .state
+            .approve_device_admission(DEFAULT_TENANT, &device.id, "admin")
+            .await
+            .is_err()
+    );
+    assert!(
+        fleet
+            .state
+            .release_device(DEFAULT_TENANT, &device.id, "admin")
+            .await
+            .is_err()
+    );
+    let (_, devices) = fleet.console("ListDevices", json!({})).await;
+    assert!(
+        devices["devices"]
+            .as_array()
+            .is_none_or(|all| all.iter().all(|d| d["id"] != json!(device.id))),
+        "a device of another organisation is listed: {devices}"
+    );
+    let waiting = fleet.state.waiting_devices("org-b").await.expect("org-b");
+    assert_eq!(
+        waiting.len(),
+        1,
+        "the device still waits in its own organisation"
+    );
+}
+
+#[tokio::test]
+async fn neither_a_device_nor_the_operator_realm_reaches_the_admission_queue() {
+    let fleet = Fleet::new();
+    let token = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "realm-probe");
+    fleet.device_call(&device, Some(&token), false).await;
+
+    for method in ADMISSION_METHODS {
+        let body = json!({ "deviceId": device.id });
+        let (status, _) = fleet.call_as(OPERATOR_TOKEN, method, body.clone()).await;
+        assert_ne!(status, StatusCode::OK, "operator token reached {method}");
+        let signed = device.request(&format!("{INVENTORY}/{method}"), &body, None);
+        let (status, _) = post(&fleet.app, signed).await;
+        assert_ne!(status, StatusCode::OK, "a device reached {method}");
+    }
+    for plane in [AuthPlane::Operator, AuthPlane::Device] {
+        let auth = AuthContext {
+            principal_id: "probe".into(),
+            tenant_id: DEFAULT_TENANT.into(),
+            plane,
+            scopes: Vec::new(),
+            confirmation: ConfirmAssertion::None,
+        };
+        assert!(require_tenant_console(&auth).is_err());
+        assert!(require_device_administrator(&auth).is_err());
+    }
+    assert_eq!(
+        fleet
+            .state
+            .waiting_devices(DEFAULT_TENANT)
+            .await
+            .expect("list")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_device_never_acts_in_the_operator_realm() {
+    let fleet = Fleet::new();
+    let token = fleet.key(OPERATOR_TENANT, false, 5).await;
+    assert!(
+        fleet
+            .state
+            .endpoint_tenant("any-device", Some(&token))
+            .is_err()
+    );
+    let device = TestEndpoint::named(&fleet.state, "operator-probe");
+    let (status, _) = fleet.device_call(&device, Some(&token), false).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(fleet.state.endpoint_tenant(&device.id, None).is_err());
+}
+
+fn break_audit(fleet: &Fleet) {
+    fleet
+        .state
+        .kv
+        .delete("server_state", "audit")
+        .expect("clear audit");
+    fleet
+        .state
+        .kv
+        .put(
+            "server_state",
+            "audit",
+            crate::store::kv::Expect::Any,
+            &"corrupt-audit-payload",
+        )
+        .expect("corrupt audit");
+}
+
+async fn audited(fleet: &Fleet, kind: &str, device: &TestEndpoint) -> bool {
+    fleet
+        .state
+        .inner
+        .read()
+        .await
+        .audit
+        .iter()
+        .any(|entry| entry.kind == kind && entry.target == device.id)
+}
+
+#[tokio::test]
+async fn an_admission_change_stands_only_with_its_audit_record() {
+    let dir = std::env::temp_dir().join(format!("grdr-admission-audit-{}", uuid::Uuid::now_v7()));
+    let fleet = Fleet::with_backend(StorageBackend::Disk(dir.clone()));
+    let token = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let leaving = TestEndpoint::named(&fleet.state, "leaves-unaudited");
+    let held = TestEndpoint::named(&fleet.state, "release-unaudited");
+    fleet.device_call(&leaving, Some(&token), false).await;
+    fleet.device_call(&held, Some(&token), false).await;
+
+    break_audit(&fleet);
+    let (status, _) = fleet.device_call(&leaving, None, true).await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, _) = fleet
+        .console("ReleaseDevice", json!({ "deviceId": held.id }))
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    let waiting = fleet
+        .state
+        .waiting_devices(DEFAULT_TENANT)
+        .await
+        .expect("list");
+    assert_eq!(waiting.len(), 2, "neither unaudited release stands");
+
+    fleet
+        .state
+        .kv
+        .delete("server_state", "audit")
+        .expect("repair audit");
+    let (_, left) = fleet.device_call(&leaving, None, true).await;
+    assert_eq!(admission(&left.expect("reply")), DeviceAdmission::Released);
+    assert!(audited(&fleet, "device.released", &leaving).await);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn replacing_the_fleet_key_ends_every_outstanding_deployment_key() {
+    let dir = std::env::temp_dir().join(format!("grdr-fleet-key-{}", uuid::Uuid::now_v7()));
+    let token = Fleet::with_backend(StorageBackend::Disk(dir.clone()))
+        .key(DEFAULT_TENANT, false, 5)
+        .await;
+    let kept = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("restart");
+    assert!(
+        kept.enrolment_offer(&token).await.is_ok(),
+        "a restart keeps the key"
+    );
+    drop(kept);
+
+    std::fs::remove_file(dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE))
+        .expect("drop the fleet key");
+    let replaced = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("new fleet key");
+    assert!(replaced.enrolment_offer(&token).await.is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }

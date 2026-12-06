@@ -13,7 +13,8 @@ use uuid::Uuid;
 use crate::device_auth::EndpointRequest;
 
 use super::AppState;
-use super::device_credentials::{forbidden, invalid_proof};
+use super::device_admission::unaudited_change;
+use super::device_credentials::{EnrolRollback, forbidden, invalid_proof};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
 const ERROR_CODE_MAX_LEN: usize = 32;
@@ -31,6 +32,25 @@ fn is_error_code(code: &str) -> bool {
 }
 
 impl AppState {
+    /// Undoes what a failed check-in changed in the credentials, and returns the error to
+    /// report. Reverting a fresh enrolment restores the record as it was, release included.
+    fn undo_checkin(
+        &self,
+        device_id: &str,
+        rollback: Option<&EnrolRollback>,
+        released_on_leave: bool,
+        err: CodedError,
+    ) -> CodedError {
+        if let Some(rollback) = rollback {
+            let _ = self.revert_endpoint_enrolment(device_id, rollback);
+        } else if released_on_leave
+            && let Err(undo) = self.restore_admission(device_id, DeviceAdmission::Pending)
+        {
+            return unaudited_change(&err, &undo);
+        }
+        err
+    }
+
     pub async fn checkin_device(
         &self,
         endpoint: &EndpointRequest,
@@ -114,25 +134,19 @@ impl AppState {
             last_refusal,
         };
 
-        let enrolment = match self.device_enrolment(&guard, &device_id, req.leaving) {
-            Ok(enrolment) => enrolment,
-            Err(err) => {
-                if let Some(rollback) = &rollback {
-                    let _ = self.revert_endpoint_enrolment(&device_id, rollback);
-                }
-                return Err(err);
-            }
+        let terms = match self.device_enrolment(&guard, &device_id, req.leaving) {
+            Ok(terms) => terms,
+            Err(err) => return Err(self.undo_checkin(&device_id, rollback.as_ref(), false, err)),
         };
+        let released_on_leave = terms.released_on_leave;
+        let enrolment = terms.enrolment;
         let admitted = enrolment.admission == DeviceAdmission::Admitted;
         let trusted_keys = self.trusted_keys();
         let server_tls = req.server_tls;
         if let Some(storage) = &self.storage
             && let Err(err) = storage.persist_inventory_device(&device)
         {
-            if let Some(rollback) = &rollback {
-                let _ = self.revert_endpoint_enrolment(&device_id, rollback);
-            }
-            return Err(err);
+            return Err(self.undo_checkin(&device_id, rollback.as_ref(), released_on_leave, err));
         }
         let (packs, grants, kill_switch) = {
             let code_before = previous
@@ -172,6 +186,16 @@ impl AppState {
                     },
                 );
             }
+            if released_on_leave {
+                audit.push(AuditEntry {
+                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    timestamp: now,
+                    kind: "device.released".into(),
+                    actor: device.id.clone(),
+                    summary: format!("Released endpoint {} when it left", device.id),
+                    target: device.id.clone(),
+                });
+            }
             if let Err(err) = self.append_endpoint_audit(&mut guard, &audit) {
                 if let Some(storage) = &self.storage {
                     let _ = match &previous {
@@ -179,10 +203,12 @@ impl AppState {
                         None => storage.delete_inventory_device(&device_id),
                     };
                 }
-                if let Some(rollback) = &rollback {
-                    let _ = self.revert_endpoint_enrolment(&device_id, rollback);
-                }
-                return Err(err);
+                return Err(self.undo_checkin(
+                    &device_id,
+                    rollback.as_ref(),
+                    released_on_leave,
+                    err,
+                ));
             }
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();

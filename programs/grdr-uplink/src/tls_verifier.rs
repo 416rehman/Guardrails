@@ -14,7 +14,9 @@ use grdr_crypto::{
 use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::{
+    CryptoProvider, WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
+};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, ServerName, UnixTime};
 use rustls::{
@@ -36,7 +38,9 @@ pub(crate) struct DerTlv<'a> {
 
 #[derive(Debug)]
 struct SpkiPinVerifier {
-    chain: Arc<WebPkiServerVerifier>,
+    /// `None` when no root certificate is available; only a server pinned by key is reachable then.
+    chain: Option<Arc<WebPkiServerVerifier>>,
+    signatures: WebPkiSupportedAlgorithms,
     policy: TlsPinPolicy,
     proxy_host: Option<String>,
 }
@@ -62,14 +66,14 @@ impl ServerCertVerifier for SpkiPinVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
-        self.chain.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        )?;
-        if self.pin_applies_to(server_name) {
+        let pinned = self.pin_applies_to(server_name);
+        if !(pinned && self.policy.pins_key_only()) {
+            let chain = self.chain.as_ref().ok_or_else(|| {
+                TlsError::General("no trusted root certificate is available".to_owned())
+            })?;
+            chain.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        }
+        if pinned {
             verify_peer_spki_pin(&self.policy, Some(end_entity.as_ref()))
                 .map_err(|err| TlsError::General(err.to_string()))?;
         }
@@ -82,7 +86,7 @@ impl ServerCertVerifier for SpkiPinVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.chain.verify_tls12_signature(message, cert, dss)
+        verify_tls12_signature(message, cert, dss, &self.signatures)
     }
 
     fn verify_tls13_signature(
@@ -91,11 +95,11 @@ impl ServerCertVerifier for SpkiPinVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.chain.verify_tls13_signature(message, cert, dss)
+        verify_tls13_signature(message, cert, dss, &self.signatures)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.chain.supported_verify_schemes()
+        self.signatures.supported_schemes()
     }
 }
 
@@ -172,22 +176,29 @@ pub(crate) fn build_tls_client_config(
     policy.validate()?;
     options.validate()?;
     let provider = build_tls_crypto_provider(options.fips_mode)?;
-    let roots = Arc::new(trust_roots(policy)?);
+    let roots = trust_roots(policy)?;
     let crls = parse_offline_crls(&options.offline_crls_der)?;
-    let mut chain_builder =
-        WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider));
-    if !crls.is_empty() {
-        chain_builder = chain_builder
-            .with_crls(crls)
-            .allow_unknown_revocation_status();
-    }
-    let chain = chain_builder
-        .build()
-        .map_err(|e| UplinkError::CertificateInvalid {
-            reason: format!("cannot build TLS certificate verifier: {e}"),
-        })?;
+    let chain = if roots.is_empty() {
+        None
+    } else {
+        let mut chain_builder =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider));
+        if !crls.is_empty() {
+            chain_builder = chain_builder
+                .with_crls(crls)
+                .allow_unknown_revocation_status();
+        }
+        Some(
+            chain_builder
+                .build()
+                .map_err(|e| UplinkError::CertificateInvalid {
+                    reason: format!("cannot build TLS certificate verifier: {e}"),
+                })?,
+        )
+    };
     let verifier = Arc::new(SpkiPinVerifier {
         chain,
+        signatures: provider.signature_verification_algorithms,
         policy: policy.clone(),
         proxy_host: proxy_host.map(str::to_owned),
     });
@@ -281,7 +292,7 @@ fn trust_roots(policy: &TlsPinPolicy) -> Result<RootCertStore, UplinkError> {
             })?;
         }
     }
-    if roots.is_empty() {
+    if roots.is_empty() && !policy.pins_key_only() {
         return Err(UplinkError::CertificateInvalid {
             reason: "no trusted root certificates available for TLS pin verification".to_string(),
         });
@@ -629,6 +640,49 @@ mod tests {
         let status = post(&url, None, vec![leaf_pin()], None).expect("pinned request succeeds");
         assert!(status.is_success());
         assert!(server.join().expect("server thread") > 0);
+    }
+
+    /// No CA certificate is handed over, so the test root is unknown to the client and only the
+    /// pinned key can vouch for the server.
+    fn post_key_pinned(url: &str, pin: String) -> Result<reqwest::StatusCode, reqwest::Error> {
+        let policy = TlsPinPolicy {
+            pinned_spki_sha256: vec![pin],
+            pinned_certs_der: Vec::new(),
+        };
+        let client =
+            apply_tls_pins_to_builder(reqwest::Client::builder().no_proxy(), &policy, None)
+                .expect("key-pinned builder")
+                .build()
+                .expect("client");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            client
+                .post(url)
+                .body(SECRET_REQUEST)
+                .send()
+                .await
+                .map(|r| r.status())
+        })
+    }
+
+    #[test]
+    fn a_key_pin_alone_trusts_a_server_whose_root_the_client_does_not_know() {
+        let (port, server) = spawn_tls_server();
+        let status = post_key_pinned(&format!("https://127.0.0.1:{port}/rpc"), leaf_pin())
+            .expect("the pinned key is the trust anchor");
+        assert!(status.is_success());
+        assert!(server.join().expect("server thread") > 0);
+    }
+
+    #[test]
+    fn a_key_pin_alone_refuses_any_other_key_before_a_request_byte_is_sent() {
+        let (port, server) = spawn_tls_server();
+        let result = post_key_pinned(&format!("https://127.0.0.1:{port}/rpc"), "0".repeat(64));
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(server.join().expect("server thread"), 0);
     }
 
     #[test]

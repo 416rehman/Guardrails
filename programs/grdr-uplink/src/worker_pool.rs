@@ -97,7 +97,7 @@ impl WorkerHttpPool {
         let mut dialer = Dialer::new(network_mode.clone(), proxy.clone())
             .with_tls_pins(tls_pins.clone())
             .with_tls_options(tls_options.clone());
-        if !tls_pins.pinned_certs_der.is_empty() {
+        if tls_pins.pins_server() {
             dialer = dialer.with_pinned_server_origin(&parsed);
         }
         // Enforce Isolated allowlist BEFORE any DNS resolution leaks hostnames (P16).
@@ -444,5 +444,27 @@ mod tests {
         let k_fb = client_pool_cache_key(&NetworkMode::Standard, &plan, &pins, &opts_fb);
         assert_ne!(k_std, k_iso);
         assert_ne!(k_std, k_fb);
+    }
+    #[test]
+    fn a_server_pinned_by_key_alone_is_reachable_on_loopback_and_an_unpinned_one_is_not() {
+        let mut pool = WorkerHttpPool::new().expect("pool");
+        let dial = |pool: &mut WorkerHttpPool, pins: &TlsPinPolicy| {
+            pool.client_for_target(
+                &NetworkMode::Standard,
+                &ProxySelection::Direct,
+                "https://127.0.0.1:8443/",
+                &[],
+                DialPurpose::FleetControl,
+                pins,
+                &TlsTransportOptions::default(),
+                0,
+            )
+        };
+        let key_only = TlsPinPolicy {
+            pinned_spki_sha256: vec!["a".repeat(64)],
+            pinned_certs_der: Vec::new(),
+        };
+        assert!(dial(&mut pool, &key_only).is_ok());
+        assert!(dial(&mut pool, &TlsPinPolicy::default()).is_err());
     }
 }

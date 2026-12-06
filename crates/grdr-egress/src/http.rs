@@ -112,7 +112,8 @@ fn pinned_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
 /// The client for an enrolment request: HTTPS only, no redirects, and the machine's configured
 /// proxy (environment or system settings) when there is one, because a machine joining from a
 /// managed network reaches its server only through it. Without a proxy it dials the vetted
-/// addresses.
+/// addresses; through one, the proxy resolves the name, so only the TLS check decides which
+/// server receives the key.
 pub(crate) fn enrolment_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
     let mut builder = Client::builder()
         .https_only(true)

@@ -2524,3 +2524,41 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_console_admitted_boot_key_follows_the_key_policy_and_a_user_profile_key_always_waits() {
+    use grdr_model::enrolment::DeviceAdmission;
+    let key = |install_profile: &str, requires_approval: bool| grdr_model::DeploymentKey {
+        id: "key-1".into(),
+        label: "Wave".into(),
+        token_preview: "grdr_wk_x".into(),
+        install_profile: install_profile.into(),
+        wave: String::new(),
+        max_uses: 1,
+        used_count: 0,
+        status: grdr_model::DeploymentKeyStatus::Active,
+        created_at: String::new(),
+        expires_at: String::new(),
+        created_by: String::new(),
+        requires_approval,
+        readers: Vec::new(),
+    };
+    for (profile, approval, expected) in [
+        ("protected", false, DeviceAdmission::Admitted),
+        ("protected", true, DeviceAdmission::Pending),
+        ("user", false, DeviceAdmission::Pending),
+    ] {
+        let key = key(profile, approval);
+        assert_eq!(
+            super::enrol::boot_key_admission(&key).expect("profile"),
+            expected
+        );
+        if profile == "protected" {
+            assert_eq!(
+                crate::store::device_credentials::initial_admission(&key),
+                expected,
+                "a check-in join and a console admission agree on a Protected key"
+            );
+        }
+    }
+}

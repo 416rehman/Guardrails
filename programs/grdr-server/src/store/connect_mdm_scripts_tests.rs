@@ -120,3 +120,39 @@ fn posix_scripts_remove_the_enrolment_file_and_keep_it_private() {
     assert!(script.starts_with("#!/bin/sh\nset -eu\numask 077\n"));
     assert!(script.contains("trap 'rm -rf \"$work\"' EXIT"));
 }
+
+/// The packages decide where the CLI lands, and a script that names another path runs nothing.
+#[test]
+fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
+    let cli = InstalledCli::from_brand().expect("brand");
+    let brand = load_embedded_brand_display().expect("brand");
+    let packaging = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/packaging");
+    let read = |file: &str| std::fs::read_to_string(packaging.join(file)).expect(file);
+    for nfpm in ["deb/nfpm.yaml", "rpm/nfpm.yaml"] {
+        assert!(
+            read(nfpm).contains(&format!("dst: \"{}\"", cli.linux)),
+            "{nfpm} does not install the CLI at {}",
+            cli.linux
+        );
+    }
+    let macos_bin = cli
+        .macos
+        .strip_suffix(&format!("/{}", brand.namespace))
+        .expect("macOS CLI path ends with the program");
+    assert!(
+        read("launchd/com.guardrailshq.grdr.daemon.plist.in")
+            .contains(&format!("{macos_bin}/{}-daemon", brand.namespace)),
+        "the macOS package installs its programs outside {macos_bin}"
+    );
+    let wix = read("wix/Package.wxs");
+    assert!(
+        wix.contains(&format!(
+            "<Directory Id=\"INSTALLDIR\" Name=\"{}\">",
+            brand.windows_program_dir
+        )) && wix.contains(&format!(
+            "<Directory Id=\"BinDir\" Name=\"{PACKAGE_BIN_DIR}\" />"
+        )),
+        "the MSI installs its programs outside {}",
+        cli.windows
+    );
+}

@@ -14,7 +14,7 @@ use grdr_wire::limits::embedded_limits;
 use jiff::Timestamp;
 use zeroize::Zeroizing;
 
-use crate::dir_guard::ensure_dir_secure;
+use crate::dir_guard::{DirTrust, ensure_dir_secure};
 use crate::enrolment_record::read_trusted_file;
 use crate::uplink_transport::{EnrolmentAuth, UPLINK_CONFIG_FILE};
 
@@ -32,7 +32,11 @@ pub(crate) fn current_record(state_dir: &Path) -> Option<DeviceLifecycleState> {
     serde_json::from_str(&raw).ok()
 }
 
-pub(crate) fn write_record(state_dir: &Path, record: &DeviceLifecycleState) -> Result<(), String> {
+pub(crate) fn write_record(
+    state_dir: &Path,
+    trust: DirTrust,
+    record: &DeviceLifecycleState,
+) -> Result<(), String> {
     record.validate().map_err(|e| e.to_string())?;
     let max_bytes = embedded_limits()
         .map_err(|e| format!("limits unavailable: {e}"))?
@@ -41,38 +45,46 @@ pub(crate) fn write_record(state_dir: &Path, record: &DeviceLifecycleState) -> R
     if u64::try_from(json.len()).map_or(true, |len| len > max_bytes) {
         return Err("the enrolment record exceeds its size limit".to_owned());
     }
-    write_private(state_dir, ENROLMENT_RECORD_FILE, &json)
+    write_private(state_dir, trust, ENROLMENT_RECORD_FILE, &json)
 }
 
 /// Puts the record back as it was before the join that started at `started_at`: the record that
 /// join replaced, or none. A record that has moved on since, such as one a later join or a leave
 /// wrote, stays as it is.
-pub(crate) fn rollback_join(state_dir: &Path, started_at: Timestamp) -> Result<(), String> {
+pub(crate) fn rollback_join(
+    state_dir: &Path,
+    trust: DirTrust,
+    started_at: Timestamp,
+) -> Result<(), String> {
     match current_record(state_dir) {
         Some(DeviceLifecycleState::Enrolling {
             started_at: written,
             previous,
             ..
         }) if written == started_at => match previous {
-            Some(record) => write_record(state_dir, &record),
+            Some(record) => write_record(state_dir, trust, &record),
             None => remove_private(state_dir, ENROLMENT_RECORD_FILE),
         },
         _ => Ok(()),
     }
 }
 
-pub(crate) fn write_enrolment_key(data_dir: &Path, auth: &EnrolmentAuth) -> Result<(), String> {
+pub(crate) fn write_enrolment_key(
+    data_dir: &Path,
+    trust: DirTrust,
+    auth: &EnrolmentAuth,
+) -> Result<(), String> {
     let json = Zeroizing::new(serde_json::to_vec(auth).map_err(|e| e.to_string())?);
-    write_private(data_dir, UPLINK_CONFIG_FILE, &json)
+    write_private(data_dir, trust, UPLINK_CONFIG_FILE, &json)
 }
 
 pub(crate) fn remove_enrolment_key(data_dir: &Path) -> Result<(), String> {
     remove_private(data_dir, UPLINK_CONFIG_FILE)
 }
 
-fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+fn write_private(dir: &Path, trust: DirTrust, name: &str, bytes: &[u8]) -> Result<(), String> {
     reject_traversal(dir)?;
-    ensure_dir_secure(dir, false)?;
+    ensure_dir_secure(dir, false, trust)?;
     atomic_write_private_in_verified_dir(&dir.join(name), bytes)
 }
 

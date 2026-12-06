@@ -62,7 +62,12 @@ impl Fixture {
     }
 
     fn seed(&self, record: &DeviceLifecycleState) {
-        write_record(&self.state_dir(), record).expect("seed record");
+        write_record(
+            &self.state_dir(),
+            crate::dir_guard::DirTrust::UserOwned,
+            record,
+        )
+        .expect("seed record");
     }
 
     fn send(
@@ -444,6 +449,7 @@ fn outside_a_join_a_restart_removes_a_leftover_key() {
     std::fs::create_dir_all(fixture.base.join("data")).expect("data dir");
     crate::enrol_files::write_enrolment_key(
         &fixture.base.join("data"),
+        crate::dir_guard::DirTrust::UserOwned,
         &crate::uplink_transport::EnrolmentAuth {
             server_url: Some(SERVER.into()),
             deployment_id: Some("dep-test".into()),

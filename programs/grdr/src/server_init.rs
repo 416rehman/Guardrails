@@ -25,10 +25,13 @@ use grdr_server_config::{
     check_distinct_tls_hosts, check_listeners_distinct,
 };
 use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
+use grdr_wire::x509_ca::x509_spki_sha256_hex;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose,
 };
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject as _;
 use time::{Duration, OffsetDateTime};
 use url::{Host, Url};
 use zeroize::Zeroizing;
@@ -84,6 +87,14 @@ pub struct InitArgs {
     leaf_valid_days: u16,
 }
 
+/// What `grdr server init` wrote, and the fingerprint a machine pins to join by it.
+#[derive(Debug)]
+struct Initialised {
+    config: PathBuf,
+    enrolment: PathBuf,
+    fingerprint: String,
+}
+
 struct LocalCaKeys(PathBuf);
 
 impl TlsCaKeys for LocalCaKeys {
@@ -94,9 +105,14 @@ impl TlsCaKeys for LocalCaKeys {
 
 pub fn run(args: &InitArgs) -> ExitCode {
     match initialise(args) {
-        Ok((config, enrolment)) => {
+        Ok(Initialised {
+            config,
+            enrolment,
+            fingerprint,
+        }) => {
             println!("Server configuration written to {}", config.display());
             println!("Enrolment file written to {}", enrolment.display());
+            println!("Server certificate fingerprint: sha256:{fingerprint}");
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -106,7 +122,7 @@ pub fn run(args: &InitArgs) -> ExitCode {
     }
 }
 
-fn initialise(args: &InitArgs) -> Result<(PathBuf, PathBuf), String> {
+fn initialise(args: &InitArgs) -> Result<Initialised, String> {
     let trust = match (args.tls, args.ca_file.as_ref()) {
         (TlsMode::PrivateCa, _) | (TlsMode::Mounted, Some(_)) => OriginTrust::PinnedRoots,
         (TlsMode::Mounted, None) => OriginTrust::PublicRoots,
@@ -175,9 +191,13 @@ fn initialise(args: &InitArgs) -> Result<(PathBuf, PathBuf), String> {
     let material = data.join(format!("bootstrap-{}", uuid::Uuid::now_v7()));
     ensure_private_target_dir(&material).map_err(|err| err.to_string())?;
     match write_installation(args, origin, &config, &data, &material, &installed) {
-        Ok(enrolment) => {
+        Ok((enrolment, fingerprint)) => {
             sync_parent_dir(config_dir).map_err(|err| err.to_string())?;
-            Ok((config, enrolment))
+            Ok(Initialised {
+                config,
+                enrolment,
+                fingerprint,
+            })
         }
         Err(err) => {
             secure_remove_dir_tree_nofollow(&material).map_err(|cleanup| {
@@ -227,7 +247,7 @@ fn write_installation(
     data: &Path,
     material: &Path,
     installed: &InstalledDefaults,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, String), String> {
     let limits = crate::brand::cli_limits()?;
     let max_pem_bytes = limits.server_tls_max_pem_bytes;
     let host = origin.host().ok_or("missing console host")?.to_owned();
@@ -276,6 +296,7 @@ fn write_installation(
             (console, operator, ca.map(|(pem, _)| pem))
         }
     };
+    let fingerprint = leaf_spki_fingerprint(&console_tls.cert_file, max_pem_bytes)?;
     let client_ca_file = args
         .operator_client_ca_file
         .as_deref()
@@ -339,7 +360,17 @@ fn write_installation(
     sync_parent_dir(material).map_err(|err| err.to_string())?;
     sync_parent_dir(data).map_err(|err| err.to_string())?;
     write(config, text.as_bytes(), true)?;
-    Ok(enrol_path)
+    Ok((enrol_path, fingerprint))
+}
+
+/// The SPKI pin of the console certificate, the value `grdr join --server-fingerprint` takes.
+fn leaf_spki_fingerprint(cert_file: &Path, max_pem_bytes: u64) -> Result<String, String> {
+    let pem = certs::read_mounted_pem(cert_file, max_pem_bytes, false)?;
+    let leaf = CertificateDer::pem_slice_iter(&pem)
+        .next()
+        .ok_or("the console certificate file holds no certificate")?
+        .map_err(|err| err.to_string())?;
+    x509_spki_sha256_hex(leaf.as_ref()).map_err(str::to_owned)
 }
 
 /// `enrol.toml`: the enrolment key and the server's identity, signed with the fleet key the
@@ -457,7 +488,7 @@ mod tests {
     use super::*;
     use clap::Parser as _;
     use rustls::RootCertStore;
-    use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _};
+    use rustls_pki_types::PrivateKeyDer;
 
     #[derive(clap::Parser)]
     struct InitCommand {
@@ -477,7 +508,12 @@ mod tests {
             "https://guardrails.example:8443",
         ])
         .expect("init args");
-        let (config, enrollment) = initialise(&command.args).expect("first install");
+        let Initialised {
+            config,
+            enrolment: enrollment,
+            fingerprint,
+        } = initialise(&command.args).expect("first install");
+        assert!(grdr_model::enrolment::is_spki_pin(&fingerprint));
         #[cfg(windows)]
         {
             let material = enrollment.parent().expect("bootstrap directory");
@@ -807,7 +843,7 @@ mod tests {
             "https://guardrails.example:8443",
         ])
         .expect("init args");
-        let (written_cfg, _) = initialise(&command.args).expect("install");
+        let written_cfg = initialise(&command.args).expect("install").config;
         let cfg_file = open_nofollow_file(&written_cfg, OpenNofollowAccess::ReadOnly, 0o600)
             .expect("open server.toml");
         grdr_peer_os::fs_open::verify_open_private_file(&cfg_file)

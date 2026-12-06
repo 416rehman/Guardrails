@@ -106,7 +106,7 @@ pub fn load_join_material(
         .transpose()
         .map_err(|e| {
             invalid(&format!(
-                "the enrolment file is not signed by its server: {e}"
+                "the enrolment file is damaged or was altered: {e}"
             ))
         })?;
     let mut spki_pins: Vec<String> = identity

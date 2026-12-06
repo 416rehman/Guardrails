@@ -50,7 +50,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         request,
         |state, auth, req: ListDevicesRequest| async move {
             require_tenant_console(&auth)?;
-            let devices = state.inner.read().await.devices.clone();
+            let devices = state.devices_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,

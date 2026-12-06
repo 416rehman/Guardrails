@@ -327,6 +327,13 @@ pub(crate) async fn require_device_proof(
         Ok(tenant_id) => tenant_id,
         Err(err) => return encode_connect_error(encoding, &request_id, &ApiError::from(err)),
     };
+    if endpoint.enrol_token.is_none()
+        && let Err(err) = state
+            .app
+            .require_admission_for(&endpoint.proof.device_id, uri.path())
+    {
+        return encode_connect_error(encoding, &request_id, &ApiError::from(err));
+    }
     parts.headers.remove(ENROL_TOKEN_HEADER);
     parts.extensions.insert(AuthContext {
         principal_id: endpoint.proof.device_id.clone(),

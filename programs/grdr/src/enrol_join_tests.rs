@@ -125,3 +125,12 @@ fn the_terms_name_the_readers_rules_and_approval() {
         assert!(terms.contains(expected), "{expected} missing from {terms}");
     }
 }
+
+#[test]
+fn a_join_the_server_already_enrolled_names_who_can_clear_it() {
+    let plain = failure_message("GRDR-ENROL-0007", "timed out", false);
+    assert_eq!(plain, "GRDR-ENROL-0007: timed out");
+    let enrolled = failure_message("GRDR-ENROL-0007", "timed out", true);
+    assert!(enrolled.starts_with("GRDR-ENROL-0007: timed out."));
+    assert!(enrolled.contains("administrator releases it"));
+}

@@ -51,7 +51,8 @@ pub enum JoinProgress {
     /// The server admitted the machine and its first check-in verified.
     Joined { attempt: u64, server_url: String },
     /// The join did not complete; the machine stayed as it was. `server_admitted` says the server
-    /// enrolled it before the join failed here, so its device credential is kept for the next try.
+    /// enrolled it before the join failed here: the server keeps that device credential and
+    /// refuses another join until an administrator releases the machine or allows re-enrolment.
     Failed {
         attempt: u64,
         server_url: String,

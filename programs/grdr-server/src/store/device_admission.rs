@@ -7,17 +7,28 @@
 
 use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, MAX_ENROLMENT_LIST_ITEMS};
 use grdr_model::{
-    AuditEntry, CodedError, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND, verify_pack,
+    AuditEntry, CodedError, Device, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND,
+    verify_pack,
 };
+use grdr_wire::device_request::{INGEST_PATH, ROTATE_DEVICE_KEY_PATH};
 use grdr_wire::enrolment_file::{EnrolmentOffer, SignedEnrolmentOffer};
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::device_credentials::{forbidden, not_enrolled};
 use super::{AppState, StoreData};
+use crate::bff::OPERATOR_TENANT;
+use crate::device_auth::REST_INGEST_PATH;
 
 pub(crate) const CODE_ADMISSION_STATE: &str = "GRDR-ENROL-0010";
 const CAPTURE_METADATA_ONLY: &str = "metadata-only";
+
+/// The terms of a check-in reply, and whether this check-in released a waiting device that asked
+/// to leave: the caller audits that release, or undoes it when the check-in fails.
+pub(super) struct CheckinTerms {
+    pub(super) enrolment: DeviceEnrolment,
+    pub(super) released_on_leave: bool,
+}
 
 /// A machine that joined with a key that needs approval and waits for an administrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +64,24 @@ fn capture_level(data: &StoreData) -> CaptureLevel {
         }
         _ => CaptureLevel::Metadata,
     }
+}
+
+/// The audit record of an admission change failed and so did undoing the change: it stands
+/// without a record, which the caller must hear rather than a plain storage error.
+pub(super) fn unaudited_change(audit: &CodedError, undo: &CodedError) -> CodedError {
+    tracing::error!(
+        audit = %audit.code,
+        undo = %undo.code,
+        "an admission change could not be audited or undone"
+    );
+    CodedError::new(
+        audit.code.clone(),
+        format!(
+            "{} The admission change could not be undone ({}), so it stands without an audit record.",
+            audit.message, undo.message
+        ),
+        "Check the server storage, then review the device in the console's device list.",
+    )
 }
 
 fn wrong_state(message: &str) -> CodedError {
@@ -92,20 +121,61 @@ impl AppState {
     }
 
     /// The organisation a device request acts in: the enrolled device's, or for a machine that
-    /// is joining, the organisation of the deployment key it presents.
+    /// is joining, the organisation of the deployment key it presents. Never the Operator Plane:
+    /// a device has no route into it.
     pub(crate) fn endpoint_tenant(
         &self,
         device_id: &str,
         enrol_token: Option<&str>,
     ) -> Result<String, CodedError> {
-        if let Some(token) = enrol_token {
-            return Ok(self.active_deployment_key(token, Timestamp::now())?.org_id);
+        let org_id = match enrol_token {
+            Some(token) => self.active_deployment_key(token, Timestamp::now())?.org_id,
+            None => self
+                .credentials()?
+                .devices
+                .get(device_id)
+                .map(|device| device.org_id.clone())
+                .ok_or_else(not_enrolled)?,
+        };
+        if org_id == OPERATOR_TENANT {
+            return Err(forbidden("Devices cannot act in the Operator Plane."));
         }
-        self.credentials()?
+        Ok(org_id)
+    }
+
+    /// Refuses a device call its admission does not allow. A waiting machine checks in and
+    /// rotates its key but writes nothing into the organisation; a released one only checks in,
+    /// which is how it learns it was released.
+    pub(crate) fn require_admission_for(
+        &self,
+        device_id: &str,
+        path: &str,
+    ) -> Result<(), CodedError> {
+        let allowed: &[DeviceAdmission] = match path {
+            INGEST_PATH | REST_INGEST_PATH => &[DeviceAdmission::Admitted],
+            ROTATE_DEVICE_KEY_PATH => &[DeviceAdmission::Pending, DeviceAdmission::Admitted],
+            _ => return Ok(()),
+        };
+        let admission = self
+            .credentials()?
             .devices
             .get(device_id)
-            .map(|device| device.org_id.clone())
-            .ok_or_else(not_enrolled)
+            .map(|device| device.admission)
+            .ok_or_else(not_enrolled)?;
+        if allowed.contains(&admission) {
+            return Ok(());
+        }
+        let message = match admission {
+            DeviceAdmission::Pending => "This device waits for an administrator's approval.",
+            DeviceAdmission::Released | DeviceAdmission::Admitted => {
+                "This device was released from the organisation."
+            }
+        };
+        Err(CodedError::new(
+            CODE_ADMISSION_STATE,
+            message,
+            "An administrator approves the device, or it joins again, from the console's device list.",
+        ))
     }
 
     /// The terms the device's next signed check-in reply carries. A Pending device that says it
@@ -115,29 +185,71 @@ impl AppState {
         data: &StoreData,
         device_id: &str,
         leaving: bool,
-    ) -> Result<DeviceEnrolment, CodedError> {
-        let (org_id, admission, readers) = self.update_credentials(|credentials| {
-            let device = credentials
-                .devices
-                .get_mut(device_id)
-                .ok_or_else(not_enrolled)?;
-            if leaving && device.admission == DeviceAdmission::Pending {
-                device.admission = DeviceAdmission::Released;
-            }
-            let readers = credentials
-                .deployment_keys
-                .get(&device.deployment_key_id)
-                .map(|entry| entry.key.readers.clone())
-                .unwrap_or_default();
-            Ok((device.org_id.clone(), device.admission, readers))
-        })?;
+    ) -> Result<CheckinTerms, CodedError> {
+        let (org_id, admission, readers, released_on_leave) =
+            self.update_credentials(|credentials| {
+                let device = credentials
+                    .devices
+                    .get_mut(device_id)
+                    .ok_or_else(not_enrolled)?;
+                let released_on_leave = leaving && device.admission == DeviceAdmission::Pending;
+                if released_on_leave {
+                    device.admission = DeviceAdmission::Released;
+                }
+                let readers = credentials
+                    .deployment_keys
+                    .get(&device.deployment_key_id)
+                    .map(|entry| entry.key.readers.clone())
+                    .unwrap_or_default();
+                Ok((
+                    device.org_id.clone(),
+                    device.admission,
+                    readers,
+                    released_on_leave,
+                ))
+            })?;
         let locked_rules = locked_rules(data, &self.trusted_keys());
-        Ok(DeviceEnrolment {
-            org_id,
-            admission,
-            readers,
-            locked_rules,
+        Ok(CheckinTerms {
+            enrolment: DeviceEnrolment {
+                org_id,
+                admission,
+                readers,
+                locked_rules,
+            },
+            released_on_leave,
         })
+    }
+
+    /// Puts a device's admission back after a change whose audit record could not be written.
+    pub(super) fn restore_admission(
+        &self,
+        device_id: &str,
+        admission: DeviceAdmission,
+    ) -> Result<(), CodedError> {
+        self.update_credentials(|credentials| {
+            if let Some(device) = credentials.devices.get_mut(device_id) {
+                device.admission = admission;
+            }
+            Ok(())
+        })
+    }
+
+    /// The inventory a console of `org_id` sees: every device except those enrolled in another
+    /// organisation.
+    pub(crate) async fn devices_in(&self, org_id: &str) -> Result<Vec<Device>, CodedError> {
+        let credentials = self.credentials()?;
+        let guard = self.inner.read().await;
+        Ok(guard
+            .devices
+            .iter()
+            .filter(|device| {
+                credentials
+                    .devices
+                    .get(&device.id)
+                    .is_none_or(|enrolled| enrolled.org_id == org_id)
+            })
+            .cloned()
+            .collect())
     }
 
     /// Devices in `org_id` that wait for an administrator's approval.
@@ -267,13 +379,10 @@ impl AppState {
             timestamp: Timestamp::now(),
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            let _ = self.update_credentials(|credentials| {
-                if let Some(device) = credentials.devices.get_mut(device_id) {
-                    device.admission = previous;
-                }
-                Ok(())
+            return Err(match self.restore_admission(device_id, previous) {
+                Ok(()) => err,
+                Err(undo) => unaudited_change(&err, &undo),
             });
-            return Err(err);
         }
         Ok(())
     }

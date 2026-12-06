@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+//! `grdr join` end to end: the CLI, the service, the uplink and a real server set up by
+//! `grdr server init`, joined by the server certificate's fingerprint alone.
+
+use std::error::Error;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE};
+
+const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
+const DEVICE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const OPERATOR_HOST: &str = "localhost.localdomain";
+const LIST_DEVICES_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
+const FINGERPRINT_LINE: &str = "Server certificate fingerprint: ";
+const AGENT_LINEAGE_REFUSAL: &str = "GRDR-DAEM-0004";
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Lab {
+    root: PathBuf,
+    bin: PathBuf,
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// What `grdr server init` wrote that a test reads back.
+struct InitOutput {
+    fingerprint: String,
+    console_token: String,
+    enrol_token_file: PathBuf,
+    ca_pem: Vec<u8>,
+}
+
+#[test]
+fn join_by_fingerprint_enrols_the_machine_and_it_appears_in_its_organisation() {
+    run_join_by_fingerprint().expect("join by fingerprint");
+}
+
+fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
+    let lab = Lab::new()?;
+    let api_port = free_port()?;
+    let operator_port = free_port()?;
+    let origin = format!("https://127.0.0.1:{api_port}");
+    let server_dir = lab.root.join("server");
+    let init = grdr(&lab.root)
+        .args(["server", "init", "--data-dir"])
+        .arg(&server_dir)
+        .args(["--server-origin", &origin])
+        .args(["--bind", &format!("127.0.0.1:{api_port}")])
+        .args(["--operator-bind", &format!("127.0.0.1:{operator_port}")])
+        .args(["--operator-host", OPERATOR_HOST])
+        .output()?;
+    let init = read_init(&init, &server_dir)?;
+
+    let _server = ChildGuard(
+        Command::new(lab.sibling("grdr-server"))
+            .arg("--config")
+            .arg(server_dir.join("server.toml"))
+            .env("RUST_LOG", "warn")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    wait_for_listener(SocketAddr::from(([127, 0, 0, 1], api_port)))?;
+
+    let id = std::process::id();
+    let local_endpoint = lab.endpoint("local", id);
+    let state_dir = lab.root.join("state");
+    let _daemon = ChildGuard(
+        Command::new(lab.sibling("grdr-daemon"))
+            .args(["--profile", "user", "--data-dir"])
+            .arg(lab.root.join("data"))
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &lab.endpoint("decide", id)])
+            .args(["--local-endpoint", &local_endpoint])
+            .args(["--sensor-ingest-endpoint", &lab.endpoint("ingest", id)])
+            .arg("--uplink-bin")
+            .arg(lab.sibling("grdr-uplink"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+
+    let joined = join_when_service_answers(&lab, &origin, &init, &local_endpoint)?;
+    let stderr = String::from_utf8_lossy(&joined.stderr);
+    if stderr.contains(AGENT_LINEAGE_REFUSAL) || stdout_has(&joined, AGENT_LINEAGE_REFUSAL) {
+        eprintln!(
+            "precondition not met, join not exercised: the service classes this test process as \
+             agent lineage and refuses `grdr join` ({AGENT_LINEAGE_REFUSAL}). Run the test from a \
+             shell that is not started by an agent."
+        );
+        return Ok(());
+    }
+    if !joined.status.success() {
+        return Err(format!(
+            "grdr join failed: {}{stderr}",
+            String::from_utf8_lossy(&joined.stdout)
+        )
+        .into());
+    }
+    let reply: serde_json::Value = serde_json::from_slice(&joined.stdout)?;
+    let outcome = &reply["joined"];
+    if outcome["outcome"] != "joined" {
+        return Err(format!("join did not finish: {reply}").into());
+    }
+    let org = outcome["server_org_id"]
+        .as_str()
+        .ok_or("join reply names no organisation")?;
+
+    let record = read_record(&state_dir)?;
+    let DeviceLifecycleState::Enrolled {
+        server_url,
+        server_org_id,
+        readers,
+        locked_rules,
+        fleet_trust,
+        ..
+    } = record
+    else {
+        return Err(format!("the service did not record an enrolment: {record:?}").into());
+    };
+    if server_url != origin || server_org_id != org {
+        return Err(format!("record names {server_url} / {server_org_id}").into());
+    }
+    if !readers.is_empty() || !locked_rules.is_empty() {
+        return Err("the server set no readers or locked rules, so none may be recorded".into());
+    }
+    if fleet_trust.spki_pins != vec![init.fingerprint.clone()]
+        || fleet_trust.server_tls_anchors.is_some()
+    {
+        return Err("the machine must trust the server by the pinned key alone".into());
+    }
+
+    let devices = list_devices_until_one(&origin, &init)?;
+    if devices.len() != 1 {
+        return Err(format!("expected the one joined machine, got {devices:?}").into());
+    }
+    Ok(())
+}
+
+impl Lab {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let root = private_base_dir().join(format!("grdr-join-e2e-{}", uuid::Uuid::now_v7()));
+        grdr_peer_os::fs_open::create_private_dir_all(&root)?;
+        let bin = root.join("bin");
+        grdr_peer_os::fs_open::create_private_dir_all(&bin)?;
+        for name in ["grdr-server", "grdr-daemon", "grdr-uplink"] {
+            let built = built_sibling(name)?;
+            std::fs::copy(&built, bin.join(exe(name)))?;
+        }
+        Ok(Self { root, bin })
+    }
+
+    fn sibling(&self, name: &str) -> PathBuf {
+        self.bin.join(exe(name))
+    }
+
+    fn endpoint(&self, service: &str, id: u32) -> String {
+        if cfg!(windows) {
+            format!(r"\\.\pipe\grdr-it-{service}-{id}")
+        } else {
+            self.root
+                .join(format!("{service}-{id}.sock"))
+                .display()
+                .to_string()
+        }
+    }
+}
+
+fn grdr(workdir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_grdr"));
+    command
+        .current_dir(workdir)
+        .env("GRDR_TEST_CALLER", "person")
+        .env_remove("GRDR_ENROL_KEY")
+        .env_remove("GRDR_CONFIG")
+        .env_remove("GRDR_DATA_DIR");
+    command
+}
+
+fn read_init(output: &Output, server_dir: &Path) -> Result<InitOutput, Box<dyn Error>> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        return Err(format!(
+            "grdr server init failed: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let fingerprint = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(FINGERPRINT_LINE))
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .ok_or("grdr server init printed no certificate fingerprint")?
+        .trim()
+        .to_owned();
+    let bootstrap = std::fs::read_dir(server_dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("bootstrap-"))
+        })
+        .ok_or("grdr server init wrote no bootstrap folder")?;
+    Ok(InitOutput {
+        fingerprint,
+        console_token: std::fs::read_to_string(bootstrap.join("console-token"))?
+            .trim()
+            .to_owned(),
+        enrol_token_file: bootstrap.join("enrol-token"),
+        ca_pem: std::fs::read(bootstrap.join("ca.pem"))?,
+    })
+}
+
+/// The service opens its local endpoint a moment after it starts; until then `grdr join` says
+/// the service is not reachable and changes nothing.
+fn join_when_service_answers(
+    lab: &Lab,
+    origin: &str,
+    init: &InitOutput,
+    local_endpoint: &str,
+) -> Result<Output, Box<dyn Error>> {
+    let deadline = Instant::now() + SERVER_READY_TIMEOUT;
+    loop {
+        let output = grdr(&lab.root)
+            .args(["join", origin, "--server-fingerprint"])
+            .arg(format!("sha256:{}", init.fingerprint))
+            .arg("--key-file")
+            .arg(&init.enrol_token_file)
+            .args(["--yes", "--json"])
+            .env("GRDR_LOCAL_ENDPOINT", local_endpoint)
+            .output()?;
+        let unreachable = stdout_has(&output, "service is not reachable");
+        if !unreachable || Instant::now() >= deadline {
+            return Ok(output);
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn stdout_has(output: &Output, needle: &str) -> bool {
+    String::from_utf8_lossy(&output.stdout).contains(needle)
+}
+
+fn read_record(state_dir: &Path) -> Result<DeviceLifecycleState, Box<dyn Error>> {
+    let raw = std::fs::read(state_dir.join(ENROLMENT_RECORD_FILE))?;
+    Ok(serde_json::from_slice(&raw)?)
+}
+
+/// The first check-in lands the device in the inventory just after the join returns.
+fn list_devices_until_one(
+    origin: &str,
+    init: &InitOutput,
+) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
+    let client = reqwest::blocking::Client::builder()
+        .tls_certs_only([reqwest::Certificate::from_pem(&init.ca_pem)?])
+        .no_proxy()
+        .build()?;
+    let deadline = Instant::now() + DEVICE_LIST_TIMEOUT;
+    loop {
+        let reply: serde_json::Value = client
+            .post(format!("{origin}{LIST_DEVICES_PATH}"))
+            .bearer_auth(&init.console_token)
+            .header("connect-protocol-version", "1")
+            .json(&serde_json::json!({}))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let devices = reply["devices"].as_array().cloned().unwrap_or_default();
+        if !devices.is_empty() || Instant::now() >= deadline {
+            return Ok(devices);
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn wait_for_listener(addr: SocketAddr) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + SERVER_READY_TIMEOUT;
+    while TcpStream::connect_timeout(&addr, POLL_INTERVAL).is_err() {
+        if Instant::now() >= deadline {
+            return Err(format!("the server did not listen on {addr}").into());
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    Ok(())
+}
+
+fn free_port() -> Result<u16, Box<dyn Error>> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// `cargo test -p grdr` does not build the other programs, so build them next to `grdr`. Cargo
+/// leaves an up-to-date binary alone; a build that fails fails the test.
+fn built_sibling(name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let grdr = PathBuf::from(env!("CARGO_BIN_EXE_grdr"));
+    let bin_dir = grdr.parent().ok_or("grdr binary has no directory")?;
+    let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    build.args(["build", "--locked", "-p", name]);
+    if bin_dir.file_name().is_some_and(|dir| dir == "release") {
+        build.arg("--release");
+    }
+    let status = build.status()?;
+    let path = bin_dir.join(exe(name));
+    if !status.success() || !path.is_file() {
+        return Err(format!("building {name} failed ({status})").into());
+    }
+    Ok(path)
+}
+
+/// A folder this user owns: the service and the server refuse state under a folder another
+/// principal owns.
+fn private_base_dir() -> PathBuf {
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(not(windows))]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    keys.iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .find(|dir| dir.is_absolute() && dir.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}

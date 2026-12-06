@@ -70,8 +70,10 @@ fn is_deployment_key_usable(key: &DeploymentKey, now: Timestamp) -> bool {
 }
 
 impl AppState {
-    /// The stored form of an enrolment key: a digest keyed by the server's signing key, so a copy
-    /// of the credential store does not let anyone test guesses offline.
+    /// The stored form of an enrolment key: a digest keyed by the server's fleet signing key under
+    /// its own domain, so a copy of the credential store does not let anyone test guesses
+    /// offline. Replacing the fleet key ends every outstanding deployment key with the enrolment
+    /// files that pin the old key: both are issued again from the new key.
     pub(super) fn enrolment_key_digest(&self, token: &str) -> String {
         self.signing_key
             .keyed_digest_hex(ENROLMENT_KEY_DIGEST_DOMAIN, token.as_bytes())

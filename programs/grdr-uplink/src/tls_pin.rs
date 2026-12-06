@@ -218,6 +218,19 @@ impl TlsTransportOptions {
 }
 
 impl TlsPinPolicy {
+    /// Pins with no CA certificate: the pinned key is the trust anchor, as `grdr join
+    /// --server-fingerprint` verified it, and no certificate chain is checked for the server.
+    #[must_use]
+    pub fn pins_key_only(&self) -> bool {
+        !self.pinned_spki_sha256.is_empty() && self.pinned_certs_der.is_empty()
+    }
+
+    /// Whether an administrator pinned this server, by CA certificate or by key.
+    #[must_use]
+    pub fn pins_server(&self) -> bool {
+        !self.pinned_spki_sha256.is_empty() || !self.pinned_certs_der.is_empty()
+    }
+
     /// Validate pin hex strings and certificate DER inputs before building an HTTP client.
     pub fn validate(&self) -> Result<(), UplinkError> {
         for raw in &self.pinned_spki_sha256 {

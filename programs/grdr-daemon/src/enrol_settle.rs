@@ -12,9 +12,9 @@ use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, DeviceLifecycleState}
 use grdr_model::enrolment_join::JoinProgress;
 use grdr_wire::limits::embedded_limits;
 
-use crate::dir_guard::scrub_p8_text;
 use crate::enrol_files::{current_record, remove_enrolment_key, rollback_join, write_record};
 use crate::enrol_join::{CODE_JOIN_REFUSED, CODE_JOIN_TIMEOUT, CODE_STATE, TIMEOUT_REASON, as_i64};
+use crate::p8_scrub::scrub_p8_text;
 use crate::runtime_loops::check_in_now;
 use crate::state::{DaemonState, now_wall};
 use crate::types::ServerEnrolment;
@@ -97,7 +97,7 @@ fn next_step(state: &DaemonState, now_ms: i64) -> Step {
 pub(crate) fn apply_server_terms(
     state: &DaemonState,
 ) -> Result<Option<DeviceLifecycleState>, String> {
-    let (terms, state_dir, data_dir, history) = {
+    let (terms, state_dir, data_dir, dir_trust, history) = {
         let guard = state
             .inner
             .lock()
@@ -109,6 +109,7 @@ pub(crate) fn apply_server_terms(
             terms.clone(),
             guard.state_dir.clone(),
             guard.data_dir.clone(),
+            guard.dir_trust,
             usize::try_from(guard.last_recorder_head_seq).unwrap_or(usize::MAX),
         )
     };
@@ -138,7 +139,7 @@ pub(crate) fn apply_server_terms(
             return Ok(None);
         }
     };
-    if let Err(err) = write_record(&state_dir, &next) {
+    if let Err(err) = write_record(&state_dir, dir_trust, &next) {
         if joining.is_some()
             && let Some(attempt) = joining_attempt(state)
         {
@@ -310,8 +311,8 @@ fn advance_join(state: &DaemonState, admission: DeviceAdmission) {
 }
 
 /// Ends join `attempt` as failed: the record goes back to the one the join replaced and the
-/// enrolment key is removed. `server_admitted` says the server enrolled the machine first; its
-/// device credential stays for the next try.
+/// enrolment key is removed. `server_admitted` says the server enrolled the machine first; the
+/// server keeps that credential, so the next join waits for an administrator's release.
 pub(crate) fn fail_join(
     state: &DaemonState,
     attempt: u64,
@@ -319,22 +320,24 @@ pub(crate) fn fail_join(
     reason: &str,
     server_admitted: bool,
 ) {
-    let Some((state_dir, data_dir, started_at)) = state.inner.lock().ok().and_then(|guard| {
-        let join = guard.join.as_ref()?;
-        matches!(join.progress, JoinProgress::Joining { attempt: id, .. } if id == attempt).then(
-            || {
-                (
-                    guard.state_dir.clone(),
-                    guard.data_dir.clone(),
-                    join.started_at,
-                )
-            },
-        )
-    }) else {
+    let Some((state_dir, data_dir, dir_trust, started_at)) =
+        state.inner.lock().ok().and_then(|guard| {
+            let join = guard.join.as_ref()?;
+            matches!(join.progress, JoinProgress::Joining { attempt: id, .. } if id == attempt)
+                .then(|| {
+                    (
+                        guard.state_dir.clone(),
+                        guard.data_dir.clone(),
+                        guard.dir_trust,
+                        join.started_at,
+                    )
+                })
+        })
+    else {
         return;
     };
-    if let Err(err) =
-        rollback_join(&state_dir, started_at).and_then(|()| remove_enrolment_key(&data_dir))
+    if let Err(err) = rollback_join(&state_dir, dir_trust, started_at)
+        .and_then(|()| remove_enrolment_key(&data_dir))
     {
         tracing::warn!(error = %err, "restoring the record after a failed join failed");
     }

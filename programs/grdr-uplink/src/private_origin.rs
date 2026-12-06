@@ -15,8 +15,8 @@ pub fn is_rfc1918_ipv4(ip: IpAddr) -> bool {
 }
 
 /// The private server origins a dialer admits in `NetworkMode::Standard`. Configured origins name
-/// RFC 1918 ranges or DNS names; only the one origin of a server whose TLS chains to an
-/// administrator-pinned root may sit on a loopback address.
+/// RFC 1918 ranges or DNS names; only the one origin of a server pinned by an administrator,
+/// by CA certificate or by key, may sit on a loopback address.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrivateServerOrigins {
     entries: Vec<AllowEntry>,
@@ -62,7 +62,7 @@ impl PrivateServerOrigins {
     }
 }
 
-/// The one origin a server whose TLS chains to an administrator-pinned root may use on a private
+/// The one origin a server pinned by CA certificate or by key may use on a private
 /// or loopback address: exactly its own host, nothing wider.
 fn pinned_server_origin(target: &ParsedHttpsTarget) -> AllowEntry {
     match target.host_ip {

@@ -96,7 +96,9 @@ impl ServerIdentity {
 
 impl EnrolmentFile {
     /// The server identity, once the file is a known version, well formed and signed by the
-    /// fleet key it names. An unsigned file or one signed by any other key is refused.
+    /// fleet key it names. An unsigned file or one signed by any other key is refused. The file
+    /// itself is the trust root, delivered over a channel the administrator trusts: its signature
+    /// shows it is whole, not who wrote it.
     pub fn verified_identity(&self) -> Result<&ServerIdentity, WireError> {
         if self.version != ENROLMENT_FILE_VERSION {
             return Err(refused("unsupported enrolment file version"));

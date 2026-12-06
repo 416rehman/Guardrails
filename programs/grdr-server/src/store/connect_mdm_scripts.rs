@@ -13,9 +13,10 @@ use grdr_schema::brand::load_embedded_brand_display;
 
 use super::connect_mdm::CODE_CONNECT_INVALID;
 
-/// Where the packages install the CLI (`deploy/packaging`): the deb and rpm packages put it in
-/// `/usr/bin`, the macOS package under `/Library/Application Support/<namespace>/bin`, and the MSI
-/// under `%ProgramFiles%\<windows_program_dir>\bin`.
+/// Where the packages install the CLI (`deploy/packaging`, which a test holds these to): the deb
+/// and rpm packages put it in `/usr/bin`, the macOS package under
+/// `/Library/Application Support/<namespace>/bin`, and the MSI under
+/// `%ProgramFiles%\<windows_program_dir>\bin`.
 const LINUX_BIN_DIR: &str = "/usr/bin";
 const MACOS_SUPPORT_DIR: &str = "/Library/Application Support";
 const PACKAGE_BIN_DIR: &str = "bin";

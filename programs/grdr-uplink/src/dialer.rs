@@ -142,7 +142,7 @@ impl Dialer {
         Ok(self)
     }
 
-    /// Permit exactly the origin of a server whose TLS chains to an administrator-pinned root,
+    /// Permit exactly the origin of a server pinned by CA certificate or by key,
     /// loopback included, so a pinned self-hosted server on the same machine stays reachable.
     #[must_use]
     pub fn with_pinned_server_origin(mut self, target: &ParsedHttpsTarget) -> Self {

@@ -263,8 +263,17 @@ fn run_join(request: &JoinRequest) -> Result<JoinOutcome, EnrolCliError> {
         match join_progress(accepted.attempt)? {
             Some(JoinProgress::Joined { .. }) => return Ok(JoinOutcome::Joined),
             Some(JoinProgress::Pending { .. }) => return Ok(JoinOutcome::WaitingForApproval),
-            Some(JoinProgress::Failed { code, reason, .. }) => {
-                return Err(EnrolCliError::Service(format!("{code}: {reason}")));
+            Some(JoinProgress::Failed {
+                code,
+                reason,
+                server_admitted,
+                ..
+            }) => {
+                return Err(EnrolCliError::Service(failure_message(
+                    &code,
+                    &reason,
+                    server_admitted,
+                )));
             }
             Some(JoinProgress::Joining { .. }) | None if started.elapsed() < wait => {
                 std::thread::sleep(POLL_INTERVAL);
@@ -275,6 +284,19 @@ fn run_join(request: &JoinRequest) -> Result<JoinOutcome, EnrolCliError> {
                 ));
             }
         }
+    }
+}
+
+/// What a failed join tells the person. When the server enrolled the machine before the join
+/// failed here, the server keeps that enrolment and refuses a second one, so only an
+/// administrator can clear the way.
+fn failure_message(code: &str, reason: &str, server_admitted: bool) -> String {
+    if server_admitted {
+        format!(
+            "{code}: {reason}. The server already enrolled this machine, so it cannot join again              until an administrator releases it or allows its re-enrolment from the console's              device list"
+        )
+    } else {
+        format!("{code}: {reason}")
     }
 }
 

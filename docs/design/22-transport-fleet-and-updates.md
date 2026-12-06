@@ -243,7 +243,7 @@ Credentials never appear on a command line (D-59). An enrolment file (server ori
 
 #### 4.2 Flow
 
-The enrolment call is the device's first `DeviceCheckin` carrying the enrolment key ([ADR-0058](../decisions/ADR-0058-device-checkin-with-an-enrolment-key-is-the-enrolment-call.md)); `EnrolService` in `grdr.fleet.v1alpha1` is not served.
+The enrolment call is `EnrolDevice`, the check-in that carries the enrolment key, sent once a signed check-in reply says the server does not know the device ([ADR-0058](../decisions/ADR-0058-device-checkin-with-an-enrolment-key-is-the-enrolment-call.md)); `EnrolService` in `grdr.fleet.v1alpha1` is not served.
 
 ```mermaid
 sequenceDiagram
@@ -257,7 +257,9 @@ sequenceDiagram
   U->>D: JoinRequest (origin, key, TLS anchors, SPKI pins, offered fleet keys)
   D->>D: create device key in best store; record key_protection
   D->>L: start the uplink with the key
-  L->>S: DeviceCheckin signed by the device key, carrying the key
+  L->>S: DeviceCheckin signed by the device key, without the key
+  S-->>L: signed 404 not_found: the server does not know the device
+  L->>S: EnrolDevice signed by the device key, carrying the key
   S->>S: keyed digest lookup; consume one use and write the device record in one CAS; organisation from the key; admission from the key's policy
   S-->>L: reply signed by a fleet-certified response key, with DeviceEnrolment (organisation, admission, readers, locked rules)
   L->>D: daemon verifies the reply against the pinned fleet key and settles as Joined or Pending
