@@ -17,11 +17,13 @@ use uuid::Uuid;
 
 use super::StoreData;
 
-const MAX_NAME_BYTES: usize = 128;
 pub(crate) const CODE_ORGANISATION_SHRED_EARLY: &str = "GRDR-ORG-0001";
 pub(crate) const CODE_ORGANISATION_HELD: &str = "GRDR-ORG-0002";
 pub(crate) const CODE_ORGANISATION_CONFIRMATION: &str = "GRDR-ORG-0003";
 pub(crate) const CODE_ORGANISATION_SECOND_OPERATOR: &str = "GRDR-ORG-0004";
+/// What deleting an organisation leaves behind, told to the operator who deletes it.
+pub(crate) const BACKUP_LIMITATION: &str = "Rows are deleted, not crypto-shredded (#143): \
+     database backups, WAL archives and point-in-time recovery keep them until they expire.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,14 +65,33 @@ pub(crate) struct DeletionProposal {
     pub proposed_at: Timestamp,
 }
 
+/// `now` is the database clock, so every replica decides by the same time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LifecycleChange {
     Suspend,
     Resume,
-    ProposeDeletion,
-    RequestDeletion { shred_after: Timestamp },
-    CancelDeletion,
-    Shred { now: Timestamp },
+    ProposeDeletion {
+        now: Timestamp,
+    },
+    RequestDeletion {
+        shred_after: Timestamp,
+        quorum: DeletionQuorum,
+    },
+    CancelDeletion {
+        now: Timestamp,
+    },
+    Shred {
+        now: Timestamp,
+    },
+}
+
+/// How many operators a deletion needs. With `Two`, the request must confirm a proposal a
+/// different operator made after `proposed_since`; the directory's compare-and-set checks it
+/// against the record it replaces.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeletionQuorum {
+    One,
+    Two { proposed_since: Timestamp },
 }
 
 /// What a lifecycle change did: only a `Changed` organisation is audited and announced.
@@ -100,6 +121,9 @@ pub(crate) struct OrganisationDirectory {
     pub(super) generation: std::sync::atomic::AtomicU64,
     pub(super) copy_life: Duration,
     pub(super) confirm_interval: Duration,
+    pub(super) name_max_bytes: usize,
+    /// The database clock minus this replica's, measured at each confirm.
+    pub(super) clock_offset_ms: std::sync::atomic::AtomicI64,
 }
 
 pub(super) enum DirectoryBackend {
@@ -119,17 +143,9 @@ impl Organisation {
         owner: OwnerOfRecord,
         created_by: String,
     ) -> Result<Self, CodedError> {
-        let name = name.trim();
-        if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
-            return Err(CodedError::new(
-                CODE_TENANT_INVALID_ID,
-                "Organisation name must have 1 to 128 bytes and contain no control characters.",
-                "Supply the organisation name and retry.",
-            ));
-        }
         Ok(Self {
             id: OrgId::new(format!("org_{}", Uuid::now_v7().simple()))?,
-            name: name.into(),
+            name: name.trim().into(),
             owner,
             state: OrganisationState::Active,
             created_by,
@@ -183,78 +199,6 @@ impl Organisation {
                 .deletion
                 .as_ref()
                 .is_some_and(|pending| pending.shred_after <= now)
-    }
-
-    pub(super) fn apply(
-        &self,
-        change: LifecycleChange,
-        actor: &str,
-    ) -> Result<Option<Self>, CodedError> {
-        use OrganisationState::{Active, Deleted, Deleting, Suspended};
-        let mut next = self.clone();
-        match (change, self.state) {
-            (LifecycleChange::Suspend, Suspended)
-            | (LifecycleChange::Resume, Active)
-            | (LifecycleChange::RequestDeletion { .. }, Deleting)
-            | (LifecycleChange::Shred { .. }, Deleted) => return Ok(None),
-            (LifecycleChange::Suspend, Active) => next.state = Suspended,
-            (LifecycleChange::Resume, Suspended) => next.state = Active,
-            (LifecycleChange::ProposeDeletion, Active | Suspended) => {
-                next.deletion_proposal = Some(DeletionProposal {
-                    proposed_by: actor.into(),
-                    proposed_at: Timestamp::now(),
-                });
-            }
-            (LifecycleChange::CancelDeletion, Active | Suspended)
-                if self.deletion_proposal.is_some() =>
-            {
-                next.deletion_proposal = None;
-            }
-            (LifecycleChange::RequestDeletion { shred_after }, Active | Suspended) => {
-                next.state = Deleting;
-                next.deletion_proposal = None;
-                next.deletion = Some(PendingDeletion {
-                    requested_by: actor.into(),
-                    requested_at: Timestamp::now(),
-                    shred_after,
-                    resume_state: self.state,
-                });
-            }
-            (LifecycleChange::CancelDeletion, Deleting) => {
-                next.state = self
-                    .deletion
-                    .as_ref()
-                    .map_or(Suspended, |pending| pending.resume_state);
-                next.deletion = None;
-            }
-            (LifecycleChange::Shred { now }, Deleting) => {
-                if self
-                    .deletion
-                    .as_ref()
-                    .is_none_or(|pending| now < pending.shred_after)
-                {
-                    return Err(CodedError::new(
-                        CODE_ORGANISATION_SHRED_EARLY,
-                        "The organisation is still inside its deletion cancel window.",
-                        "Wait until the shred date shown on the organisation, or cancel the deletion.",
-                    ));
-                }
-                next.state = Deleted;
-            }
-            _ => {
-                return Err(CodedError::new(
-                    grdr_model::error::CODE_CONFLICT,
-                    "The requested organisation state transition is unavailable.",
-                    "Check the current organisation state before continuing.",
-                ));
-            }
-        }
-        next.lifecycle_audit.push(LifecycleAudit {
-            actor: actor.into(),
-            state: next.state,
-            time: Timestamp::now(),
-        });
-        Ok(Some(next))
     }
 }
 
@@ -329,6 +273,7 @@ impl OrganisationDirectory {
             return Ok(org);
         }
         let org = Organisation::bootstrap_record(name, naming)?;
+        self.check_name(&org.name)?;
         self.insert_initial(&org)?;
         self.initial()?
             .ok_or_else(|| storage_error("bootstrap record is missing"))

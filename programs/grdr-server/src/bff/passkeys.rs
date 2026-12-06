@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
+use crate::auth::{LifecycleClass, with_lifecycle};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::passkey_proof::{Action, StoredProof};
@@ -134,13 +135,18 @@ impl Bff {
 }
 
 pub(super) fn router(bff: Arc<Bff>) -> Router {
-    let mut router = Router::new()
-        .route("/auth/webauthn/credentials", get(list_credentials))
+    let mut changes = Router::new()
         .route("/auth/webauthn/credentials/{id}", delete(delete_credential))
         .route("/auth/webauthn/register/start", post(register_start))
-        .route("/auth/webauthn/register/finish", post(register_finish))
+        .route("/auth/webauthn/register/finish", post(register_finish));
+    if let Some(app) = bff.console.clone() {
+        changes = with_lifecycle(changes, app, LifecycleClass::Change);
+    }
+    let mut router = Router::new()
+        .route("/auth/webauthn/credentials", get(list_credentials))
         .route("/auth/webauthn/step-up/start", post(step_up_start))
-        .route("/auth/webauthn/step-up/finish", post(step_up_finish));
+        .route("/auth/webauthn/step-up/finish", post(step_up_finish))
+        .merge(changes);
     if bff.plane == BrowserPlane::Operator && bff.bootstrap_enabled {
         router = router.merge(super::bootstrap::router());
     }

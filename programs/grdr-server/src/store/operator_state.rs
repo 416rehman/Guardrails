@@ -6,7 +6,7 @@
 //! is reached only through the operator's own store.
 //!
 //! Never holds tenant `StoreData`, a tenant store or tenant `DurableKv`. Tenant work an
-//! organisation's deletion needs runs behind [`TenantPort`], which reports hold ids only.
+//! organisation's deletion needs runs behind [`TenantPort`], which reports hold counts only.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -53,10 +53,11 @@ pub(crate) enum ShredOutcome {
 }
 
 /// The narrow tenant-plane port the operator needs to delete an organisation. It reports hold
-/// ids and outcomes, never tenant content, and the tenant plane does the work with its own role.
+/// counts and outcomes, never tenant content, and the tenant plane does the work with its own
+/// role.
 pub(crate) trait TenantPort: Send + Sync {
-    /// Ids of the legal holds that pin the organisation's data.
-    fn hold_ids<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, Vec<String>>;
+    /// How many legal holds pin the organisation's data.
+    fn hold_count<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, usize>;
 
     /// Stops serving the organisation, destroys its credentials and key, and deletes its rows,
     /// files and blobs. Refuses while a hold pins it.

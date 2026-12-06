@@ -188,6 +188,22 @@ impl OutboxStore {
         Ok(())
     }
 
+    /// One organisation's stored destinations, served or not.
+    pub(crate) fn organisation_destinations(
+        &self,
+        org: &OrgId,
+    ) -> Result<Vec<OutboxDestinationSpec>, CodedError> {
+        if let OutboxStorage::Shared(shared) = &self.storage {
+            return shared.organisation_destinations(org);
+        }
+        Ok(self
+            .load_destinations()?
+            .into_iter()
+            .filter(|(owner, _)| owner == org)
+            .map(|(_, spec)| spec)
+            .collect())
+    }
+
     pub fn load_destinations(&self) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
         if let OutboxStorage::Shared(shared) = &self.storage {
             return shared.load_destinations();

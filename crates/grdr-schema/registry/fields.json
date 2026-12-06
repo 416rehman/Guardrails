@@ -20188,6 +20188,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.operator.v1alpha1.DeleteOrganisationResponse.retention_notice",
+      "package": "grdr.operator.v1alpha1",
+      "message": "DeleteOrganisationResponse",
+      "field": "retention_notice",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.operator.v1alpha1.GetDeploymentHealthResponse.health",
       "package": "grdr.operator.v1alpha1",
       "message": "GetDeploymentHealthResponse",

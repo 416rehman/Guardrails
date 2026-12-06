@@ -10,8 +10,8 @@ use grdr_ports::OrgId;
 use jiff::{SignedDuration, Timestamp};
 
 use super::organisation::{
-    DeletionProposal, LifecycleChange, Organisation, OrganisationDirectory, OrganisationState,
-    OwnerOfRecord,
+    DeletionProposal, DeletionQuorum, LifecycleChange, Organisation, OrganisationDirectory,
+    OrganisationState, OwnerOfRecord,
 };
 use super::{AppState, StorageBackend};
 use crate::auth::{DEVICE_INGEST, check_device_admission};
@@ -36,7 +36,10 @@ fn schedule(app: &AppState, shred_after: Timestamp) {
     app.organisation_directory
         .change(
             app.org_id(),
-            LifecycleChange::RequestDeletion { shred_after },
+            LifecycleChange::RequestDeletion {
+                shred_after,
+                quorum: DeletionQuorum::One,
+            },
             "opr_a",
         )
         .unwrap();
@@ -272,4 +275,95 @@ async fn a_suspended_organisation_serves_rest_reads_only() {
         .await
         .unwrap();
     assert_eq!(write.status(), StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn a_deletion_needs_a_standing_proposal_from_another_operator_at_the_directory() {
+    let record = Organisation::new("Quorum Co", OwnerOfRecord::Customer, "acc".into()).unwrap();
+    let quorum = DeletionQuorum::Two {
+        proposed_since: shifted(-3_600),
+    };
+    let request = LifecycleChange::RequestDeletion {
+        shred_after: shifted(86_400),
+        quorum,
+    };
+    assert!(record.apply(request, "opr_a").is_err(), "no proposal");
+
+    let proposed = record
+        .apply(
+            LifecycleChange::ProposeDeletion { now: shifted(0) },
+            "opr_a",
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        proposed.apply(request, "opr_a").is_err(),
+        "the proposer alone"
+    );
+    let mut lapsed = proposed.clone();
+    if let Some(proposal) = lapsed.deletion_proposal.as_mut() {
+        proposal.proposed_at = shifted(-7_200);
+    }
+    assert!(lapsed.apply(request, "opr_b").is_err(), "a lapsed proposal");
+    let deleting = proposed.apply(request, "opr_b").unwrap().unwrap();
+    assert_eq!(deleting.state, OrganisationState::Deleting);
+}
+
+#[test]
+fn a_cancellation_after_the_window_by_the_database_clock_is_refused() {
+    let record = Organisation::new("Late Co", OwnerOfRecord::Customer, "acc".into()).unwrap();
+    let shred_after = shifted(3_600);
+    let deleting = record
+        .apply(
+            LifecycleChange::RequestDeletion {
+                shred_after,
+                quorum: DeletionQuorum::One,
+            },
+            "opr_a",
+        )
+        .unwrap()
+        .unwrap();
+    let late = shred_after
+        .checked_add(SignedDuration::from_secs(1))
+        .unwrap();
+    assert!(
+        deleting
+            .apply(LifecycleChange::CancelDeletion { now: late }, "opr_a")
+            .is_err(),
+        "a replica whose own clock lags must not cancel after the window"
+    );
+    let restored = deleting
+        .apply(LifecycleChange::CancelDeletion { now: shifted(0) }, "opr_a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.state, OrganisationState::Active);
+}
+
+#[test]
+fn a_replica_releases_only_its_own_shred_claim() {
+    let app = tenant();
+    let org = app.org_id().clone();
+    let first = (*app.operator_plane).clone();
+    let mut second = first.clone();
+    second.replica_id = "grdr-server/other".into();
+    let now = shifted(0);
+
+    let version = first.claim_shred(&org, now).unwrap().unwrap();
+    assert_eq!(second.claim_shred(&org, now).unwrap(), None, "claim held");
+
+    // Released after a failed shred, the claim expires at once for the next replica.
+    first
+        .write_shred_claim(
+            &org,
+            super::kv::Expect::Version(version),
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+    let taken = second.claim_shred(&org, now).unwrap().unwrap();
+
+    // A replica that lost its claim cannot drop the one that replaced it.
+    first.drop_shred_claim(&org, version).unwrap();
+    assert_eq!(first.claim_shred(&org, now).unwrap(), None);
+    second.drop_shred_claim(&org, taken).unwrap();
+    assert!(first.claim_shred(&org, now).unwrap().is_some());
 }

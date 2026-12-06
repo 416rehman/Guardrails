@@ -220,6 +220,8 @@ deletion_proposal_hours = 72
 # After the cancel window ends every replica refuses the organisation's writes; the shred waits
 # this much longer so requests already admitted finish before rows are purged.
 shred_fence_s = 120
+# Longest organisation name, in UTF-8 bytes.
+organisation_name_max_bytes = 128
 payment_retry_days = 14
 suspended_grace_days = 60
 free_inactive_days = 90

@@ -29,6 +29,8 @@ pub(crate) mod organisation_delete_tests;
 #[cfg(test)]
 mod organisation_fence_tests;
 #[cfg(test)]
+mod organisation_ha_pg_tests;
+#[cfg(test)]
 mod organisation_isolation_tests;
 mod organisation_lifecycle;
 mod organisation_operator_kv;
@@ -130,7 +132,7 @@ pub(crate) mod users;
 pub(crate) use operator_state::OperatorPlaneState;
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
-pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
+pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage, LeaseStart};
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;

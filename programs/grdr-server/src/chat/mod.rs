@@ -21,6 +21,9 @@ use crate::store::outbox::bootstrap::read_trusted_file;
 use crate::store::outbox::tuning::tuning;
 
 const CALLBACKS_FILE_ENV: &str = "GRDR_CHAT_CALLBACKS_FILE";
+const CALLBACK_ROUTE: &str = "/v1/adapters/chat/{instance}/callback";
+/// The callback route, routed to the organisation that declared its `{instance}`.
+pub(crate) const INSTANCE_ROUTES: &[&str] = &[CALLBACK_ROUTE];
 
 /// One chat integration whose buttons may approve a pending Ask, declared by the operator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,8 +176,5 @@ pub(crate) fn parse_callbacks(
 /// The route a chat vendor calls when someone presses an approve button. The call carries no
 /// console token: the handler checks the vendor's signature before it reads anything.
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/v1/adapters/chat/{instance}/callback",
-        post(handler::callback),
-    )
+    Router::new().route(CALLBACK_ROUTE, post(handler::callback))
 }

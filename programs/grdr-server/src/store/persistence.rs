@@ -32,7 +32,7 @@ mod lease;
 #[path = "persistence_open.rs"]
 mod open;
 
-pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
+pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig, LeaseStart};
 use lease::{LeaseScope, WriterLease};
 
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";

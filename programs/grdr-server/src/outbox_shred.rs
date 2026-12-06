@@ -48,18 +48,20 @@ impl OutboxWorker {
         Ok(())
     }
 
-    async fn forget_organisation(&self, org_id: &OrgId) -> Result<(), CodedError> {
-        let refs: Vec<SecretRef> = self
-            .lock_engine()?
-            .orgs
-            .get(org_id)
-            .map(|org| {
-                org.destinations
-                    .values()
-                    .flat_map(|spec| secrets::secret_refs(spec).into_iter().cloned())
-                    .collect()
-            })
-            .unwrap_or_default();
+    /// Deletes the credentials named by the organisation's destinations, read from the store as
+    /// well as the engine: a fenced organisation has already left the engine, but its stored
+    /// destinations still name its secrets until the shred purges them.
+    pub(super) async fn forget_organisation(&self, org_id: &OrgId) -> Result<(), CodedError> {
+        let mut specs = self.store.organisation_destinations(org_id)?;
+        if let Some(org) = self.lock_engine()?.orgs.get(org_id) {
+            specs.extend(org.destinations.values().cloned());
+        }
+        let mut refs: Vec<SecretRef> = specs
+            .iter()
+            .flat_map(|spec| secrets::secret_refs(spec).into_iter().cloned())
+            .collect();
+        refs.sort_by(|a, b| (&a.store, &a.key).cmp(&(&b.store, &b.key)));
+        refs.dedup_by(|a, b| a.store == b.store && a.key == b.key);
         let stores = secrets::SecretStores {
             keystore: self.keystore.as_deref(),
             openbao: self.openbao.as_deref(),

@@ -473,6 +473,7 @@ pub struct ServerTenancyLimits {
     pub deletion_approvers: u32,
     pub deletion_proposal_hours: u32,
     pub shred_fence_s: u64,
+    pub organisation_name_max_bytes: usize,
     pub payment_retry_days: u32,
     pub suspended_grace_days: u32,
     pub free_inactive_days: u32,

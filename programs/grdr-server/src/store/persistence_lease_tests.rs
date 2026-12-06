@@ -41,6 +41,7 @@ fn quick(holder: &str) -> LeaseConfig {
         holder: holder.into(),
         ttl: Duration::from_millis(600),
         renew: Duration::from_millis(150),
+        start: LeaseStart::AwaitExpiry,
     }
 }
 

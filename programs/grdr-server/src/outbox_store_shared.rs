@@ -208,16 +208,29 @@ impl SharedOutbox {
     ) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
         let mut destinations = Vec::new();
         for org in (self.organisations)()? {
-            let ctx = SingleCtx::new(org.clone());
-            for json in self
-                .postgres
-                .outbox_metadata(&ctx, OutboxMetadataKind::Destination)?
-            {
-                match self.open_destination(&org, &json) {
-                    Ok(spec) => destinations.push((org.clone(), spec)),
-                    Err(err) => {
-                        tracing::error!(code = %err.code, organisation = %org, "Could not open shared destination")
-                    }
+            for spec in self.organisation_destinations(&org)? {
+                destinations.push((org.clone(), spec));
+            }
+        }
+        Ok(destinations)
+    }
+
+    /// One organisation's destinations, whether or not it is still served, so deleting it can
+    /// name every credential they hold.
+    pub(super) fn organisation_destinations(
+        &self,
+        org: &OrgId,
+    ) -> Result<Vec<OutboxDestinationSpec>, CodedError> {
+        let ctx = SingleCtx::new(org.clone());
+        let mut destinations = Vec::new();
+        for json in self
+            .postgres
+            .outbox_metadata(&ctx, OutboxMetadataKind::Destination)?
+        {
+            match self.open_destination(org, &json) {
+                Ok(spec) => destinations.push(spec),
+                Err(err) => {
+                    tracing::error!(code = %err.code, organisation = %org, "Could not open shared destination")
                 }
             }
         }

@@ -25,7 +25,7 @@ use crate::auth_principals::{resolve_console_principal, resolve_enrolment_princi
 use crate::bff::Bff;
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{WireEncoding, encode_connect_error};
-use crate::federation::FederationState;
+use crate::federation::{self, FederationState};
 use crate::routes::build_console_router_with_federation;
 use crate::store::AppState;
 
@@ -45,8 +45,9 @@ pub(super) struct TenantListener {
     pub(super) deployment_orgs: Mutex<BTreeMap<String, OrgId>>,
     /// `None` marks an instance id declared for two organisations: it is never routed.
     pub(super) webhook_orgs: Mutex<BTreeMap<String, Option<OrgId>>>,
-    /// Held while an organisation opens, so the routing maps above are never locked across it.
-    pub(super) opening: Mutex<()>,
+    /// One lock per organisation, held while it opens, so the routing maps above are never
+    /// locked across an open.
+    pub(super) opening: Mutex<BTreeMap<OrgId, Arc<Mutex<()>>>>,
     pub(super) web_dir: Option<PathBuf>,
     pub(super) security: ServerSecurityConfig,
 }
@@ -104,7 +105,7 @@ pub(crate) fn build_tenant_listener(
         federations: Mutex::new(fed_map),
         deployment_orgs: Mutex::new(deployment_map),
         webhook_orgs: Mutex::new(webhook_map),
-        opening: Mutex::new(()),
+        opening: Mutex::new(BTreeMap::new()),
         web_dir,
         security,
     });
@@ -173,10 +174,8 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
     } else if is_federation_route(&path) {
         match explicit_org_hint(request.headers(), request.uri().query()) {
             Some(id) => Some(Target::Hint(id)),
-            None if matches!(
-                path.as_str(),
-                "/oauth2/token" | "/oauth2/device_authorization"
-            ) =>
+            None if path == federation::TOKEN_ROUTE
+                || path == federation::DEVICE_AUTHORIZATION_ROUTE =>
             {
                 let (req, body_org) = resolve_federation_body_org(&listener, request).await;
                 request = req;
@@ -329,37 +328,42 @@ fn is_device_route(path: &str) -> bool {
 }
 
 fn is_federation_route(path: &str) -> bool {
-    path.starts_with("/.well-known/")
-        || path.starts_with("/oauth2/")
-        || path.starts_with("/scim/")
-        || path.starts_with("/ssf/")
-        || path == "/clients/mcp-broker"
-        || path == "/access/v1/evaluation"
+    federation::HINTED_ROUTES
+        .iter()
+        .chain([&crate::routes::mcp_server::PROTECTED_RESOURCE_METADATA_PATH])
+        .any(|template| route_params(template, path).is_some())
 }
 
+/// The `{instance}` of a vendor route, which the instance's declaring organisation serves.
 fn adapter_instance_id(path: &str) -> Option<String> {
-    if let Some(rest) = path.strip_prefix("/v1/adapters/anthropic/inference-hooks/") {
-        return rest
-            .split('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+    crate::vpa::INSTANCE_ROUTES
+        .iter()
+        .chain(crate::chat::INSTANCE_ROUTES)
+        .find_map(|template| {
+            route_params(template, path)?
+                .first()
+                .map(|id| (*id).to_owned())
+        })
+}
+
+/// Matches `path` against a route template as the router declares it, returning the values of
+/// its `{name}` segments in order.
+fn route_params<'a>(template: &str, path: &'a str) -> Option<Vec<&'a str>> {
+    let mut expected = template.split('/');
+    let mut given = path.split('/');
+    let mut params = Vec::new();
+    loop {
+        match (expected.next(), given.next()) {
+            (None, None) => return Some(params),
+            (Some(segment), Some(value))
+                if segment.starts_with('{') && segment.ends_with('}') && !value.is_empty() =>
+            {
+                params.push(value);
+            }
+            (Some(segment), Some(value)) if segment == value => {}
+            _ => return None,
+        }
     }
-    if let Some(rest) = path.strip_prefix("/v1/adapters/copilot-studio/") {
-        return rest
-            .split('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-    }
-    if let Some(rest) = path.strip_prefix("/v1/adapters/chat/") {
-        return rest
-            .split('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-    }
-    None
 }
 
 #[cfg(test)]
@@ -368,7 +372,30 @@ mod tests {
 
     use grdr_ports::OrgId;
 
-    use super::route_webhooks;
+    use super::{adapter_instance_id, is_federation_route, route_webhooks};
+
+    #[test]
+    fn routing_keys_come_from_the_declared_route_templates() {
+        assert_eq!(
+            adapter_instance_id("/v1/adapters/copilot-studio/hooks-1/validate").as_deref(),
+            Some("hooks-1")
+        );
+        assert_eq!(
+            adapter_instance_id("/v1/adapters/chat/chat-1/callback").as_deref(),
+            Some("chat-1")
+        );
+        assert_eq!(adapter_instance_id("/v1/adapters/chat//callback"), None);
+        assert_eq!(
+            adapter_instance_id("/v1/adapters/copilot-studio/hooks-1/undeclared"),
+            None
+        );
+        assert!(is_federation_route("/scim/v2/Users/u-1"));
+        assert!(is_federation_route(
+            "/.well-known/oauth-protected-resource/mcp"
+        ));
+        assert!(!is_federation_route("/scim/v2/Users/u-1/extra"));
+        assert!(!is_federation_route("/v1/findings"));
+    }
 
     #[test]
     fn an_instance_id_shared_by_a_vpa_instance_and_a_chat_callback_is_not_routed() {

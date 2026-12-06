@@ -23,7 +23,7 @@ use crate::connect_error::ApiError;
 use crate::routes::build_console_router_with_federation;
 use crate::rpc::permission_denied_err;
 use crate::store::organisation::Organisation;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, LeaseStart, StorageBackend};
 
 impl TenantListener {
     pub(super) async fn router_for(&self, target: Target) -> Result<Router, ApiError> {
@@ -109,9 +109,19 @@ impl TenantListener {
         Ok(())
     }
 
+    /// Opens one organisation. Requests for the same organisation wait for one open; others
+    /// open alongside it. Storage opens as a standby without waiting for a lease another
+    /// replica holds, so no request waits behind another organisation's lease.
     async fn open(&self, record: Organisation) -> Result<Router, ApiError> {
-        let _opening = self.opening.lock().await;
         let id = record.id.clone();
+        let flight = self
+            .opening
+            .lock()
+            .await
+            .entry(id.clone())
+            .or_default()
+            .clone();
+        let _opening = flight.lock().await;
         if let Some(router) = self.others.lock().await.get(&id).cloned() {
             return Ok(router);
         }
@@ -129,6 +139,7 @@ impl TenantListener {
                 false,
                 ca_pem.as_deref(),
                 bus_credentials.as_deref().map(|secret| secret.as_str()),
+                LeaseStart::Standby,
             )
         })
         .await
@@ -187,6 +198,7 @@ impl TenantListener {
     }
 
     async fn close(&self, id: &OrgId) {
+        self.opening.lock().await.remove(id);
         self.others.lock().await.remove(id);
         self.other_bffs.lock().await.remove(id);
         self.federations.lock().await.remove(id);

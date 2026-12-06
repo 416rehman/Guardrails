@@ -252,7 +252,7 @@ impl_known_field_tags!(
     operator_organisation::SuspendOrganisationRequest => [1],
     operator_organisation::SuspendOrganisationResponse => [1],
     operator_organisation::DeleteOrganisationRequest => [1, 2],
-    operator_organisation::DeleteOrganisationResponse => [1],
+    operator_organisation::DeleteOrganisationResponse => [1, 2],
     operator_organisation::ResumeOrganisationRequest => [1],
     operator_organisation::ResumeOrganisationResponse => [1],
     operator_organisation::CancelOrganisationDeletionRequest => [1],

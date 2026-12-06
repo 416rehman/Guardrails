@@ -52,6 +52,7 @@ async fn operations_stay_inside_their_organisation_on_postgres() {
         holder: format!("grdr-server/test/{}", uuid::Uuid::now_v7()),
         ttl: std::time::Duration::from_secs(15),
         renew: std::time::Duration::from_secs(5),
+        start: crate::store::LeaseStart::AwaitExpiry,
     };
     let storage = Arc::new(
         EmbeddedStorage::open_on_jobs(

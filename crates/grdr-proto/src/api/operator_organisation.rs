@@ -267,4 +267,6 @@ pub struct CancelOrganisationDeletionResponse {
 pub struct DeleteOrganisationResponse {
     #[prost(message, optional, tag = "1")]
     pub organisation: Option<OrganisationRecord>,
+    #[prost(string, tag = "2")]
+    pub retention_notice: String,
 }

@@ -36,12 +36,22 @@ pub(super) enum StoreWriter {
     Released,
 }
 
+/// Whether opening a store waits for a lease another process left to expire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeaseStart {
+    /// Waits up to one expiry, so the process that boots the server writes at once.
+    AwaitExpiry,
+    /// Stands by at once; the renewal thread takes the lease once it is free.
+    Standby,
+}
+
 /// Who writes the event store and for how long a renewal lets it.
 #[derive(Debug, Clone)]
 pub(crate) struct LeaseConfig {
     pub(crate) holder: String,
     pub(crate) ttl: Duration,
     pub(crate) renew: Duration,
+    pub(crate) start: LeaseStart,
 }
 
 /// Which lease one organisation's store writes under, and the event stream it consumes.
@@ -82,13 +92,19 @@ impl LeaseConfig {
             holder,
             ttl: Duration::from_millis(relational.writer_lease_ttl_ms),
             renew: Duration::from_millis(relational.writer_lease_renew_ms),
+            start: LeaseStart::AwaitExpiry,
         }
+    }
+
+    pub(crate) fn with_start(self, start: LeaseStart) -> Self {
+        Self { start, ..self }
     }
 }
 
 impl WriterLease {
-    /// Takes the lease, waiting up to one expiry for a lease a crashed process left, and
-    /// starts renewing it. A process that still finds it held starts as a standby.
+    /// Takes the lease, waiting up to one expiry for a lease a crashed process left when
+    /// `config.start` asks it to, and starts renewing it. A process that still finds it held
+    /// starts as a standby.
     pub(super) fn start(
         jobs: Arc<dyn JobPort + Send + Sync>,
         bus: Arc<ServerBus>,
@@ -108,7 +124,10 @@ impl WriterLease {
             .checked_add(lease.config.ttl.saturating_add(lease.config.renew))
             .unwrap_or_else(Instant::now);
         lease.renew()?;
-        while !lease.holds() && Instant::now() < deadline {
+        while lease.config.start == LeaseStart::AwaitExpiry
+            && !lease.holds()
+            && Instant::now() < deadline
+        {
             thread::sleep(lease.config.renew);
             lease.renew()?;
         }

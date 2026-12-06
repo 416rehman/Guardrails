@@ -8,6 +8,8 @@
 //! and blobs. The operator only changes the lifecycle state and audits it: holds and the shred
 //! run behind [`TenantPort`], which never hands tenant content back.
 
+use std::future::Future;
+
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -19,10 +21,10 @@ use grdr_ports::operator_namespaces::OPERATOR_SHRED_CLAIMS;
 use super::kv::Expect;
 use super::operator_state::{OperatorPlaneState, ShredOutcome};
 use super::organisation::{
-    CODE_ORGANISATION_CONFIRMATION, CODE_ORGANISATION_HELD, CODE_ORGANISATION_SECOND_OPERATOR,
-    CODE_ORGANISATION_SHRED_EARLY, DeletionProposal, LifecycleChange, Organisation,
-    OrganisationState, PendingDeletion,
+    BACKUP_LIMITATION, CODE_ORGANISATION_CONFIRMATION, CODE_ORGANISATION_SHRED_EARLY,
+    DeletionQuorum, LifecycleChange, Organisation, OrganisationState, PendingDeletion,
 };
+use super::organisation_lifecycle::held_error;
 use crate::connect_error::ApiError;
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -61,31 +63,27 @@ impl OperatorPlaneState {
             return Ok(record);
         }
         self.refuse_held(&org).await?;
-        let now = Timestamp::now();
-        if self.limits.server.tenancy.deletion_approvers > 1 {
-            let standing = record
+        let now = self.organisation_directory.database_now()?;
+        let quorum = self.deletion_quorum(now)?;
+        if let DeletionQuorum::Two { proposed_since } = quorum
+            && !record
                 .deletion_proposal
                 .as_ref()
-                .filter(|proposal| !self.proposal_lapsed(proposal, now));
-            match standing {
-                Some(proposal) if proposal.proposed_by != actor => {}
-                Some(_) => return Err(second_operator_required().into()),
-                None => {
-                    return Ok(self
-                        .change_organisation(
-                            &org,
-                            LifecycleChange::ProposeDeletion,
-                            actor,
-                            "operator.organisation.deletion_proposed",
-                            |_| {
-                                format!(
-                                    "Asked for the deletion of organisation {org}; a second operator must confirm"
-                                )
-                            },
+                .is_some_and(|proposal| proposal.proposed_at > proposed_since)
+        {
+            return Ok(self
+                .change_organisation(
+                    &org,
+                    LifecycleChange::ProposeDeletion { now },
+                    actor,
+                    "operator.organisation.deletion_proposed",
+                    |_| {
+                        format!(
+                            "Asked for the deletion of organisation {org}; a second operator must confirm"
                         )
-                        .await?);
-                }
-            }
+                    },
+                )
+                .await?);
         }
         let shred_after = after(
             now,
@@ -95,7 +93,10 @@ impl OperatorPlaneState {
         Ok(self
             .change_organisation(
                 &org,
-                LifecycleChange::RequestDeletion { shred_after },
+                LifecycleChange::RequestDeletion {
+                    shred_after,
+                    quorum,
+                },
                 actor,
                 "operator.organisation.deletion_requested",
                 |_| {
@@ -107,9 +108,17 @@ impl OperatorPlaneState {
             .await?)
     }
 
-    fn proposal_lapsed(&self, proposal: &DeletionProposal, now: Timestamp) -> bool {
-        let hours = i64::from(self.limits.server.tenancy.deletion_proposal_hours);
-        after(proposal.proposed_at, hours, SECONDS_PER_HOUR).is_ok_and(|expiry| expiry <= now)
+    /// How many operators the deletion needs; with two, only a proposal made after
+    /// `proposed_since` still stands.
+    fn deletion_quorum(&self, now: Timestamp) -> Result<DeletionQuorum, CodedError> {
+        let tenancy = &self.limits.server.tenancy;
+        if tenancy.deletion_approvers <= 1 {
+            return Ok(DeletionQuorum::One);
+        }
+        let hours = i64::from(tenancy.deletion_proposal_hours);
+        Ok(DeletionQuorum::Two {
+            proposed_since: after(now, hours.saturating_neg(), SECONDS_PER_HOUR)?,
+        })
     }
 
     fn fence(&self) -> i64 {
@@ -122,7 +131,8 @@ impl OperatorPlaneState {
         after(pending.shred_after, self.fence(), 1)
     }
 
-    /// Runs the shred sweep on every replica at the tenancy confirm interval.
+    /// Runs the shred sweep on every replica at the tenancy confirm interval, by the database
+    /// clock, so replicas with skewed clocks agree on when the fence has passed.
     pub(crate) fn start_deletion_sweep(&self) {
         let plane = self.clone();
         let every =
@@ -131,7 +141,11 @@ impl OperatorPlaneState {
             let mut ticker = tokio::time::interval(every);
             loop {
                 ticker.tick().await;
-                if let Err(err) = plane.sweep_deletions(Timestamp::now()).await {
+                let swept = match plane.organisation_directory.database_now() {
+                    Ok(now) => plane.sweep_deletions(now).await.map(|_| ()),
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = swept {
                     tracing::warn!(code = %err.code, "Organisation deletion sweep failed");
                 }
             }
@@ -139,7 +153,7 @@ impl OperatorPlaneState {
     }
 
     /// Withdraws a deletion proposal, or returns an organisation in `deleting` to the state it
-    /// had, until the cancel window ends.
+    /// had, until the cancel window ends by the database clock.
     pub(crate) async fn cancel_deletion(
         &self,
         raw_org_id: &str,
@@ -148,22 +162,11 @@ impl OperatorPlaneState {
         let org = OrgId::new(raw_org_id.to_owned())?;
         let lock = self.delete_lock_for(&org);
         let _guard = lock.lock().await;
-        if self
-            .organisation_directory
-            .existing(&org)?
-            .writes_fenced(Timestamp::now())
-        {
-            return Err(CodedError::new(
-                CODE_CONFLICT,
-                "The organisation's cancel window has ended; it is being shredded.",
-                "Nothing can be restored once the cancel window has ended.",
-            )
-            .into());
-        }
+        let now = self.organisation_directory.database_now()?;
         Ok(self
             .change_organisation(
                 &org,
-                LifecycleChange::CancelDeletion,
+                LifecycleChange::CancelDeletion { now },
                 actor,
                 "operator.organisation.deletion_cancelled",
                 |_| format!("Cancelled the deletion of organisation {org}"),
@@ -251,14 +254,59 @@ impl OperatorPlaneState {
         let actor = pending.requested_by.clone();
         let port = self.tenant_port()?;
         self.refuse_held(org).await?;
-        if !self.claim_shred(org, now)? {
+        let Some(version) = self.claim_shred(org, now)? else {
             return Ok(None);
-        }
-        let shred = self.shred_claimed(org, now, &actor, port.as_ref()).await;
-        if let Err(err) = self.release_shred_claim(org) {
+        };
+        let (shred, version) = self
+            .while_claimed(
+                org,
+                version,
+                self.shred_claimed(org, now, &actor, port.as_ref()),
+            )
+            .await;
+        let released = match &shred {
+            Ok(Some(_)) => self.drop_shred_claim(org, version),
+            _ => self
+                .write_shred_claim(org, Expect::Version(version), Timestamp::UNIX_EPOCH)
+                .map(|_| ()),
+        };
+        if let Err(err) = released {
             tracing::warn!(organisation = %org, code = %err.code, "Shred claim not released");
         }
         shred
+    }
+
+    /// Runs `work` while renewing the shred claim every third of its life, so a long purge
+    /// never outlives it. Returns the claim's last version, to release it with.
+    async fn while_claimed<T>(
+        &self,
+        org: &OrgId,
+        mut version: u64,
+        work: impl Future<Output = T>,
+    ) -> (T, u64) {
+        let third = u64::try_from(self.fence() / 3).unwrap_or(1).max(1);
+        let mut renew = tokio::time::interval(std::time::Duration::from_secs(third));
+        renew.tick().await;
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                output = &mut work => return (output, version),
+                _ = renew.tick() => {
+                    let renewed = after(self.organisation_directory.now(), self.fence(), 1)
+                        .and_then(|until| {
+                            self.write_shred_claim(org, Expect::Version(version), until)
+                        });
+                    match renewed {
+                        Ok(next) => version = next,
+                        Err(err) => tracing::warn!(
+                            organisation = %org,
+                            code = %err.code,
+                            "Shred claim not renewed"
+                        ),
+                    }
+                }
+            }
+        }
     }
 
     async fn shred_claimed(
@@ -299,7 +347,7 @@ impl OperatorPlaneState {
                 |_| {
                     format!(
                         "Deleted organisation {org}: credentials and key material destroyed, rows deleted. \
-                         Crypto-shredding is not available (#143), so database backups and history keep the rows until they expire"
+                         {BACKUP_LIMITATION}"
                     )
                 },
             )
@@ -312,53 +360,68 @@ impl OperatorPlaneState {
         Ok(Some(tombstone))
     }
 
-    /// Takes the deployment-wide shred claim for `org` in the operator store; false while
-    /// another replica holds an unexpired claim.
-    fn claim_shred(&self, org: &OrgId, now: Timestamp) -> Result<bool, CodedError> {
-        let claim = ShredClaim {
-            holder: self.replica_id.clone(),
-            until: after(now, self.fence().max(1), 1)?,
-        };
+    /// Takes the deployment-wide shred claim for `org` in the operator store: the claim's
+    /// version, or `None` while another replica holds an unexpired claim.
+    pub(super) fn claim_shred(
+        &self,
+        org: &OrgId,
+        now: Timestamp,
+    ) -> Result<Option<u64>, CodedError> {
         let expect = match self
             .kv
             .get::<ShredClaim>(OPERATOR_SHRED_CLAIMS, org.as_str())
             .map_err(kv_error)?
         {
             None => Expect::Absent,
-            Some(held) if held.value.holder == claim.holder || held.value.until <= now => {
+            Some(held) if held.value.holder == self.replica_id || held.value.until <= now => {
                 Expect::Version(held.version)
             }
-            Some(_) => return Ok(false),
+            Some(_) => return Ok(None),
         };
-        match self
-            .kv
-            .put(OPERATOR_SHRED_CLAIMS, org.as_str(), expect, &claim)
-        {
-            Ok(_) => Ok(true),
-            Err(super::kv::KvError::Mismatch { .. }) => Ok(false),
-            Err(err) => Err(kv_error(err)),
+        match self.write_shred_claim(org, expect, after(now, self.fence().max(1), 1)?) {
+            Ok(version) => Ok(Some(version)),
+            Err(err) if err.code == CODE_CONFLICT => Ok(None),
+            Err(err) => Err(err),
         }
     }
 
-    fn release_shred_claim(&self, org: &OrgId) -> Result<(), CodedError> {
+    /// Writes this replica's claim on `org` until `until` if `expect` still holds; a claim
+    /// written to expire at once releases it.
+    pub(super) fn write_shred_claim(
+        &self,
+        org: &OrgId,
+        expect: Expect,
+        until: Timestamp,
+    ) -> Result<u64, CodedError> {
+        let claim = ShredClaim {
+            holder: self.replica_id.clone(),
+            until,
+        };
+        self.kv
+            .put(OPERATOR_SHRED_CLAIMS, org.as_str(), expect, &claim)
+            .map_err(kv_error)
+    }
+
+    /// Removes a deleted organisation's claim, which nothing takes again, while it is still
+    /// this replica's own.
+    pub(super) fn drop_shred_claim(&self, org: &OrgId, version: u64) -> Result<(), CodedError> {
+        let current = self
+            .kv
+            .get::<ShredClaim>(OPERATOR_SHRED_CLAIMS, org.as_str())
+            .map_err(kv_error)?;
+        if current.is_none_or(|held| held.version != version) {
+            return Ok(());
+        }
         self.kv
             .delete(OPERATOR_SHRED_CLAIMS, org.as_str())
             .map_err(kv_error)
     }
 
     async fn refuse_held(&self, org: &OrgId) -> Result<(), CodedError> {
-        let holds = self.tenant_port()?.hold_ids(org).await?;
-        if holds.is_empty() {
-            return Ok(());
+        match self.tenant_port()?.hold_count(org).await? {
+            0 => Ok(()),
+            holds => Err(held_error(holds)),
         }
-        Err(CodedError::new(
-            CODE_ORGANISATION_HELD,
-            format!(
-                "Legal holds pin this organisation's data: {}.",
-                holds.join(", ")
-            ),
-            "Release the legal holds in the organisation before deleting it.",
-        ))
     }
 }
 
@@ -392,13 +455,5 @@ fn sweep_error(err: &tokio::task::JoinError) -> CodedError {
         CODE_STORE_IO,
         format!("Reading the organisation directory failed: {err}"),
         "The next sweep retries.",
-    )
-}
-
-fn second_operator_required() -> CodedError {
-    CodedError::new(
-        CODE_ORGANISATION_SECOND_OPERATOR,
-        "You already asked for this deletion; a different operator must confirm it.",
-        "Ask another operator to delete the organisation, or cancel the request.",
     )
 }

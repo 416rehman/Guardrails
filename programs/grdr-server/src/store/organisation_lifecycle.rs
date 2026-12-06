@@ -8,12 +8,15 @@
 
 use grdr_model::CodedError;
 use grdr_ports::OrgId;
+use jiff::Timestamp;
 use rusqlite::params;
 
 use super::operator_state::OperatorPlaneState;
 use super::organisation::{
-    DirectoryBackend, LifecycleChange, LifecycleOutcome, Organisation, OrganisationDirectory, lock,
-    storage_error,
+    CODE_ORGANISATION_HELD, CODE_ORGANISATION_SECOND_OPERATOR, CODE_ORGANISATION_SHRED_EARLY,
+    DeletionProposal, DeletionQuorum, DirectoryBackend, LifecycleAudit, LifecycleChange,
+    LifecycleOutcome, Organisation, OrganisationDirectory, OrganisationState, PendingDeletion,
+    lock, storage_error,
 };
 
 impl OperatorPlaneState {
@@ -131,4 +134,115 @@ impl OrganisationDirectory {
         }
         Ok(LifecycleOutcome::Changed(next))
     }
+}
+
+impl Organisation {
+    pub(super) fn apply(
+        &self,
+        change: LifecycleChange,
+        actor: &str,
+    ) -> Result<Option<Self>, CodedError> {
+        use OrganisationState::{Active, Deleted, Deleting, Suspended};
+        let mut next = self.clone();
+        match (change, self.state) {
+            (LifecycleChange::Suspend, Suspended)
+            | (LifecycleChange::Resume, Active)
+            | (LifecycleChange::RequestDeletion { .. }, Deleting)
+            | (LifecycleChange::Shred { .. }, Deleted) => return Ok(None),
+            (LifecycleChange::Suspend, Active) => next.state = Suspended,
+            (LifecycleChange::Resume, Suspended) => next.state = Active,
+            (LifecycleChange::ProposeDeletion { now }, Active | Suspended) => {
+                next.deletion_proposal = Some(DeletionProposal {
+                    proposed_by: actor.into(),
+                    proposed_at: now,
+                });
+            }
+            (LifecycleChange::CancelDeletion { .. }, Active | Suspended)
+                if self.deletion_proposal.is_some() =>
+            {
+                next.deletion_proposal = None;
+            }
+            (
+                LifecycleChange::RequestDeletion {
+                    shred_after,
+                    quorum,
+                },
+                Active | Suspended,
+            ) => {
+                if let DeletionQuorum::Two { proposed_since } = quorum
+                    && !self.deletion_proposal.as_ref().is_some_and(|proposal| {
+                        proposal.proposed_by != actor && proposal.proposed_at > proposed_since
+                    })
+                {
+                    return Err(second_operator_required());
+                }
+                next.state = Deleting;
+                next.deletion_proposal = None;
+                next.deletion = Some(PendingDeletion {
+                    requested_by: actor.into(),
+                    requested_at: Timestamp::now(),
+                    shred_after,
+                    resume_state: self.state,
+                });
+            }
+            (LifecycleChange::CancelDeletion { now }, Deleting) => {
+                if self.writes_fenced(now) {
+                    return Err(CodedError::new(
+                        grdr_model::error::CODE_CONFLICT,
+                        "The organisation's cancel window has ended; it is being shredded.",
+                        "Nothing can be restored once the cancel window has ended.",
+                    ));
+                }
+                next.state = self
+                    .deletion
+                    .as_ref()
+                    .map_or(Suspended, |pending| pending.resume_state);
+                next.deletion = None;
+            }
+            (LifecycleChange::Shred { now }, Deleting) => {
+                if self
+                    .deletion
+                    .as_ref()
+                    .is_none_or(|pending| now < pending.shred_after)
+                {
+                    return Err(CodedError::new(
+                        CODE_ORGANISATION_SHRED_EARLY,
+                        "The organisation is still inside its deletion cancel window.",
+                        "Wait until the shred date shown on the organisation, or cancel the deletion.",
+                    ));
+                }
+                next.state = Deleted;
+            }
+            _ => {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_CONFLICT,
+                    "The requested organisation state transition is unavailable.",
+                    "Check the current organisation state before continuing.",
+                ));
+            }
+        }
+        next.lifecycle_audit.push(LifecycleAudit {
+            actor: actor.into(),
+            state: next.state,
+            time: Timestamp::now(),
+        });
+        Ok(Some(next))
+    }
+}
+
+/// Says how many holds pin the organisation, never which: the operator sees no tenant content.
+pub(crate) fn held_error(holds: usize) -> CodedError {
+    CodedError::new(
+        CODE_ORGANISATION_HELD,
+        format!("{holds} legal hold(s) pin this organisation's data."),
+        "Ask the organisation to release its legal holds before deleting it.",
+    )
+}
+
+fn second_operator_required() -> CodedError {
+    CodedError::new(
+        CODE_ORGANISATION_SECOND_OPERATOR,
+        "A different operator must confirm this deletion within the proposal window.",
+        "Ask another operator to delete the organisation, or cancel the request.",
+    )
 }

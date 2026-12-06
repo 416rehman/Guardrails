@@ -20206,6 +20206,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         sealable: false,
     },
     RegistryFieldSpec {
+        path: "grdr.operator.v1alpha1.DeleteOrganisationResponse.retention_notice",
+        package: "grdr.operator.v1alpha1",
+        message: "DeleteOrganisationResponse",
+        field: "retention_notice",
+        number: 2,
+        data_class: DataClass::Structural,
+        content_kind: None,
+        commitment_class: CommitmentClass::Structural,
+        policy_readable: false,
+        sealable: false,
+    },
+    RegistryFieldSpec {
         path: "grdr.operator.v1alpha1.GetDeploymentHealthResponse.health",
         package: "grdr.operator.v1alpha1",
         message: "GetDeploymentHealthResponse",

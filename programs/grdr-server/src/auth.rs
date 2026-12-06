@@ -32,7 +32,9 @@ use crate::auth_principals::{
 
 #[path = "auth_tenant.rs"]
 mod tenant;
-pub(crate) use tenant::{LifecycleAdmission, check_device_admission, lifecycle_admission};
+pub(crate) use tenant::{
+    LifecycleAdmission, LifecycleClass, check_device_admission, lifecycle_admission, with_lifecycle,
+};
 
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";

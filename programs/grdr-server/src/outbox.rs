@@ -121,7 +121,7 @@ fn directory_organisations(
     directory: Arc<crate::store::organisation::OrganisationDirectory>,
 ) -> store::OrganisationSource {
     Arc::new(move || {
-        let now = jiff::Timestamp::now();
+        let now = directory.now();
         Ok(directory
             .list()?
             .into_iter()

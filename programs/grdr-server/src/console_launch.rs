@@ -20,7 +20,7 @@ use grdr_schema::limits::ServerRestLimits;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use crate::auth::single_header;
+use crate::auth::{LifecycleClass, single_header, with_lifecycle};
 use crate::bff::{Account, Bff, SignIn, private_response};
 
 #[cfg(test)]
@@ -170,9 +170,11 @@ impl ConsoleLaunch {
     }
 
     pub fn router(self: Arc<Self>) -> Router {
-        Router::new()
-            .route(LAUNCH_PATH, get(launch_page).post(exchange_launch))
-            .with_state(self)
+        let mut router = Router::new().route(LAUNCH_PATH, get(launch_page).post(exchange_launch));
+        if let Some(app) = self.bff.console() {
+            router = with_lifecycle(router, app.clone(), LifecycleClass::Read);
+        }
+        router.with_state(self)
     }
 
     fn on_listener(&self, request: &Request) -> bool {

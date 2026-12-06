@@ -4,7 +4,7 @@
 use grdr_model::CodedError;
 use grdr_ports::{OperatorKvRepo, OrgId};
 
-use crate::config::{CODE_PG_RLS, PostgresConfig};
+use crate::config::{CODE_PG_IO, CODE_PG_RLS, PostgresConfig};
 use crate::store::PostgresRelationalStore;
 use crate::wire::WireStatement;
 
@@ -113,6 +113,23 @@ impl PostgresOrganisationDirectory {
             "SELECT record FROM organisation ORDER BY organisation_id",
             vec![],
         )
+    }
+
+    /// The database clock in Unix milliseconds.
+    pub fn now_ms(&self) -> Result<i64, CodedError> {
+        self.query(
+            "SELECT floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint::text",
+            vec![],
+        )?
+        .pop()
+        .and_then(|ms| ms.parse().ok())
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_PG_IO,
+                "The database did not report its clock.",
+                "Check the PostgreSQL connection and retry.",
+            )
+        })
     }
 
     pub fn compare_and_set(

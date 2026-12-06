@@ -136,6 +136,9 @@ message SuspendOrganisationResponse {
 message DeleteOrganisationResponse {
   // Organisation lifecycle metadata, in the deleting state with its shred date.
   OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // What the deletion cannot remove: rows are deleted rather than crypto-shredded, so database
+  // backups and point-in-time recovery keep them until they expire.
+  string retention_notice = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

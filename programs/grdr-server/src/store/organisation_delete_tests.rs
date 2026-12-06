@@ -19,7 +19,10 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use super::organisation::{Organisation, OrganisationDirectory, OrganisationState, OwnerOfRecord};
+use super::organisation::{
+    DeletionQuorum, LifecycleChange, Organisation, OrganisationDirectory, OrganisationState,
+    OwnerOfRecord,
+};
 use super::surfaces_comply_seed::ensure_compliance_seeded;
 use super::users::DirectoryUserRecord;
 use super::{AppState, StorageBackend};
@@ -265,11 +268,25 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
         StatusCode::UNAUTHORIZED
     );
 
-    // An active legal hold blocks the request and leaves everything in place.
+    // An active legal hold blocks the request and leaves everything in place. The operator
+    // learns how many holds pin the organisation, never which.
     set_legal_hold(&app, &org, HoldLifecycle::Active).await;
+    let hold_id = app
+        .inner
+        .read()
+        .await
+        .surfaces
+        .compliance
+        .as_ref()
+        .unwrap()
+        .legal_holds[0]
+        .hold_id
+        .clone();
     let (status, body) = call(&operator, DELETE, "operator", delete.clone()).await;
     assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
     assert!(body.to_string().contains("GRDR-ORG-0002"), "{body}");
+    assert!(body.to_string().contains("1 legal hold"), "{body}");
+    assert!(!body.to_string().contains(&hold_id), "{body}");
     let record = app.organisation_directory.get(&org).unwrap().unwrap();
     assert_eq!(record.state, OrganisationState::Active);
     assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
@@ -287,6 +304,10 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
     assert!(body.to_string().contains("GRDR-ORG-0004"), "{body}");
     let (status, body) = call(&operator, DELETE, "operator-2", delete.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["retentionNotice"].as_str().unwrap().contains("#143"),
+        "the operator is told what backups keep: {body}"
+    );
     assert_eq!(body["organisation"]["deletionProposedBy"], "");
     assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_DELETING");
     assert!(
@@ -468,5 +489,69 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
     drop(console);
     drop(operator);
     drop(restarted);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_replica_forgets_a_deleted_initial_organisation_once() {
+    let dir = std::env::temp_dir().join(format!("grdr-org-forget-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let own = Organisation::new(
+        "Forget Co",
+        OwnerOfRecord::Customer,
+        "operator-admin".into(),
+    )
+    .unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&own)
+        .unwrap();
+    let app = open_disk(&dir);
+    let org = app.org_id().clone();
+    seed_tenant_data(&app, &org).await;
+    assert!(organisation_rows(&dir, &org) > 0);
+
+    // Another replica shredded the organisation: the directory says deleted while this
+    // replica still holds its local state.
+    let past = Timestamp::now()
+        .checked_sub(SignedDuration::from_secs(60))
+        .unwrap();
+    let directory = &app.organisation_directory;
+    directory
+        .change(
+            &org,
+            LifecycleChange::RequestDeletion {
+                shred_after: past,
+                quorum: DeletionQuorum::One,
+            },
+            "opr",
+        )
+        .unwrap();
+    directory
+        .change(
+            &org,
+            LifecycleChange::Shred {
+                now: Timestamp::now(),
+            },
+            "opr",
+        )
+        .unwrap();
+    app.operator_plane
+        .sweep_deletions(Timestamp::now())
+        .await
+        .unwrap();
+    assert_eq!(organisation_rows(&dir, &org), 0);
+    assert!(!dir.join(state_layout::LAKE_KEK_FILE).exists());
+    assert!(!dir.join(state_layout::SIGNING_KEY_FILE).exists());
+    assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+
+    // Done once: later sweeps leave this replica's state directory alone.
+    std::fs::write(dir.join(state_layout::SIGNING_KEY_FILE), b"left alone").unwrap();
+    app.operator_plane
+        .sweep_deletions(Timestamp::now())
+        .await
+        .unwrap();
+    assert!(dir.join(state_layout::SIGNING_KEY_FILE).is_file());
+    drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

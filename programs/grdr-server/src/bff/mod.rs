@@ -25,7 +25,9 @@ use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, single_header};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, LifecycleClass, single_header, with_lifecycle,
+};
 use crate::auth_principals::parse_confirm_assertion;
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
@@ -240,10 +242,20 @@ impl Bff {
         if let Some(sp) = &self.saml {
             router = router.merge(saml::router(self.clone(), sp.clone()));
         }
-        router.route_layer(axum::middleware::from_fn_with_state(
+        let console = self.console.clone();
+        let router = router.route_layer(axum::middleware::from_fn_with_state(
             self,
             pending::limit_ceremony_requests,
-        ))
+        ));
+        match console {
+            Some(app) => with_lifecycle(router, app, LifecycleClass::Read),
+            None => router,
+        }
+    }
+
+    /// The organisation a console-plane browser realm signs in to.
+    pub(crate) fn console(&self) -> Option<&AppState> {
+        self.console.as_ref()
     }
 
     pub(crate) fn has_sign_in(&self) -> bool {

@@ -420,6 +420,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             deletion_approvers: req_u32(sections, t, "deletion_approvers")?,
             deletion_proposal_hours: req_u32(sections, t, "deletion_proposal_hours")?,
             shred_fence_s: req_u64(sections, t, "shred_fence_s")?,
+            organisation_name_max_bytes: req_usize(sections, t, "organisation_name_max_bytes")?,
             payment_retry_days: req_u32(sections, t, "payment_retry_days")?,
             suspended_grace_days: req_u32(sections, t, "suspended_grace_days")?,
             free_inactive_days: req_u32(sections, t, "free_inactive_days")?,

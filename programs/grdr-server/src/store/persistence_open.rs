@@ -14,7 +14,7 @@ use grdr_ports::{JobPort, OrgId, SchemaApply};
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
-use super::{EmbeddedStorage, LeaseConfig, ServerBus, ServerRelational, StoreAdapters};
+use super::{EmbeddedStorage, LeaseConfig, LeaseStart, ServerBus, ServerRelational, StoreAdapters};
 use crate::store::StorageBackend;
 use grdr_server_config::dir_lock::DirLock;
 
@@ -107,6 +107,7 @@ impl EmbeddedStorage {
         postgres_dsn: &str,
         org: &OrgId,
         ca_pem: Option<&str>,
+        lease_start: LeaseStart,
     ) -> Result<Self, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
         let (relational, jobs) = connect_cluster_database(postgres_dsn, ca_pem)?;
@@ -122,7 +123,7 @@ impl EmbeddedStorage {
                 bus,
                 jobs,
             },
-            LeaseConfig::shared(&limits()?),
+            LeaseConfig::shared(&limits()?).with_start(lease_start),
             org,
         )
     }
@@ -135,6 +136,7 @@ impl EmbeddedStorage {
         org: &OrgId,
         ca_pem: Option<&str>,
         bus_credentials: Option<&str>,
+        lease_start: LeaseStart,
     ) -> Result<Self, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
         let (relational, jobs) = connect_cluster_database(postgres_dsn, ca_pem)?;
@@ -149,7 +151,7 @@ impl EmbeddedStorage {
                 bus,
                 jobs,
             },
-            LeaseConfig::shared(&limits()?),
+            LeaseConfig::shared(&limits()?).with_start(lease_start),
             org,
         )
     }

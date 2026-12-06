@@ -203,7 +203,7 @@ fn org_digest(org: &OrgId) -> String {
         .collect()
 }
 
-fn keystore_key(org: &OrgId, key: &str) -> String {
+pub(super) fn keystore_key(org: &OrgId, key: &str) -> String {
     format!("{}.{key}", org_digest(org))
 }
 

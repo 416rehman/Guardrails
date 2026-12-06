@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use axum::extract::{OriginalUri, Request};
+use axum::Router;
+use axum::extract::{OriginalUri, Request, State};
 use axum::http::Method;
+use axum::middleware::Next;
+use axum::response::Response;
 
 use grdr_model::CodedError;
 
-use crate::connect_error::ApiError;
+use crate::connect_codec::extract_request_id;
+use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::store::AppState;
 use crate::store::organisation::{Organisation, OrganisationState};
 
@@ -22,10 +26,63 @@ pub(crate) enum LifecycleAdmission {
     Closed,
 }
 
+/// What a route needs from the organisation's lifecycle, declared where the route is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LifecycleClass {
+    /// Signing in, reading and exporting: admitted while suspended or deleting inside the
+    /// cancel window.
+    Read,
+    /// Changes the organisation's credentials or data: admitted only while it is active.
+    Change,
+}
+
+impl LifecycleClass {
+    fn admits(self, admission: LifecycleAdmission) -> bool {
+        match admission {
+            LifecycleAdmission::Full => true,
+            LifecycleAdmission::ReadOnly => self == Self::Read,
+            LifecycleAdmission::Closed => false,
+        }
+    }
+}
+
+/// Refuses `router`'s routes whenever `app`'s lifecycle does not admit `class`.
+pub(crate) fn with_lifecycle<S: Clone + Send + Sync + 'static>(
+    router: Router<S>,
+    app: AppState,
+    class: LifecycleClass,
+) -> Router<S> {
+    router.route_layer(axum::middleware::from_fn_with_state(
+        (app, class),
+        admit_lifecycle,
+    ))
+}
+
+async fn admit_lifecycle(
+    State((app, class)): State<(AppState, LifecycleClass)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() == Method::OPTIONS {
+        return next.run(request).await;
+    }
+    let refused = match lifecycle_admission(&app) {
+        Ok(admission) if class.admits(admission) => return next.run(request).await,
+        Ok(_) => unavailable(),
+        Err(err) => ApiError::from_coded(err),
+    };
+    encode_connect_error(
+        WireEncoding::Json,
+        &extract_request_id(request.headers()),
+        &refused,
+    )
+}
+
 pub(crate) fn lifecycle_admission(app: &AppState) -> Result<LifecycleAdmission, CodedError> {
-    Ok(match app.organisation_directory.current(app.org_id())? {
+    let directory = &app.organisation_directory;
+    Ok(match directory.current(app.org_id())? {
         Some(org) if org.state == OrganisationState::Active => LifecycleAdmission::Full,
-        Some(org) if restricted(&org) => LifecycleAdmission::ReadOnly,
+        Some(org) if restricted(&org, directory.now()) => LifecycleAdmission::ReadOnly,
         _ => LifecycleAdmission::Closed,
     })
 }
@@ -71,12 +128,12 @@ pub(crate) fn check_device_admission(
 }
 
 /// `deleting` behaves as `suspended` so the owner can still read and export (design 21 s13),
-/// until the cancel window ends: from then on nothing is admitted, so no write lands after the
-/// shred purges the organisation.
-fn restricted(org: &Organisation) -> bool {
+/// until the cancel window ends by the database clock: from then on nothing is admitted, so no
+/// write lands after the shred purges the organisation.
+fn restricted(org: &Organisation, now: jiff::Timestamp) -> bool {
     match org.state {
         OrganisationState::Suspended => true,
-        OrganisationState::Deleting => !org.writes_fenced(jiff::Timestamp::now()),
+        OrganisationState::Deleting => !org.writes_fenced(now),
         _ => false,
     }
 }
@@ -99,21 +156,8 @@ fn suspended_route(request: &Request) -> bool {
             );
     }
     match *request.method() {
-        Method::GET => {
-            path.starts_with("/v1/")
-                || matches!(
-                    path,
-                    LIVE_EVENTS
-                        | crate::console_launch::LAUNCH_PATH
-                        | "/bff/auth-methods"
-                        | "/bff/session"
-                        | "/bff/live"
-                )
-        }
-        Method::POST => matches!(
-            path,
-            "/v1/ingest" | crate::console_launch::LAUNCH_PATH | "/auth/logout"
-        ),
+        Method::GET => path.starts_with("/v1/") || path == LIVE_EVENTS,
+        Method::POST => path == "/v1/ingest",
         _ => false,
     }
 }

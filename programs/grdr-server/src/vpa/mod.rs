@@ -28,6 +28,16 @@ use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::tuning::tuning;
 
+const ANTHROPIC_HOOK_ROUTE: &str = "/v1/adapters/anthropic/inference-hooks/{instance}";
+const COPILOT_VALIDATE_ROUTE: &str = "/v1/adapters/copilot-studio/{instance}/validate";
+const COPILOT_ANALYZE_ROUTE: &str = "/v1/adapters/copilot-studio/{instance}/analyze-tool-execution";
+/// The vendor routes, each routed to the organisation that declared its `{instance}`.
+pub(crate) const INSTANCE_ROUTES: &[&str] = &[
+    ANTHROPIC_HOOK_ROUTE,
+    COPILOT_VALIDATE_ROUTE,
+    COPILOT_ANALYZE_ROUTE,
+];
+
 /// The vendor hook instances this server answers for, set once at startup.
 pub struct VpaHooks {
     instances: OnceLock<BTreeMap<String, Arc<VpaInstance>>>,
@@ -134,18 +144,9 @@ impl Context {
 /// vendor's own signature or token, which the handler checks before acting on the body.
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/v1/adapters/anthropic/inference-hooks/{instance}",
-            post(anthropic::inference_hook),
-        )
-        .route(
-            "/v1/adapters/copilot-studio/{instance}/validate",
-            post(copilot::validate),
-        )
-        .route(
-            "/v1/adapters/copilot-studio/{instance}/analyze-tool-execution",
-            post(copilot::analyze),
-        )
+        .route(ANTHROPIC_HOOK_ROUTE, post(anthropic::inference_hook))
+        .route(COPILOT_VALIDATE_ROUTE, post(copilot::validate))
+        .route(COPILOT_ANALYZE_ROUTE, post(copilot::analyze))
 }
 
 /// A caller that fails its signature or token gets nothing it can use to probe the check.

@@ -377,23 +377,37 @@ fn redact_url_for_debug(raw: &str) -> String {
 }
 
 pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {
-    let io_error = |error: std::io::Error| {
-        CodedError::new(
-            grdr_model::error::CODE_STORE_IO,
-            format!("Organisation state directory: {error}"),
-            "Check the state directory permissions.",
-        )
-    };
-    let root = dunce::canonicalize(state_dir).map_err(io_error)?;
-    let mut dir = root;
+    resolve_organisation_dir(state_dir, id, true)?
+        .ok_or_else(|| state_dir_error(std::io::Error::from(std::io::ErrorKind::NotFound)))
+}
+
+/// The organisation's state directory on this replica, or `None` when it has none. Never
+/// creates it, so a check for a deleted organisation's leftovers does not bring them back.
+pub(crate) fn existing_organisation_state_dir(
+    state_dir: &Path,
+    id: &OrgId,
+) -> Result<Option<PathBuf>, CodedError> {
+    resolve_organisation_dir(state_dir, id, false)
+}
+
+fn resolve_organisation_dir(
+    state_dir: &Path,
+    id: &OrgId,
+    create: bool,
+) -> Result<Option<PathBuf>, CodedError> {
+    let mut dir = dunce::canonicalize(state_dir).map_err(state_dir_error)?;
     for component in ["organisations", id.as_str()] {
         dir.push(component);
-        match fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(io_error(err)),
+        if create {
+            match fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(state_dir_error(err)),
+            }
+        } else if !dir.exists() {
+            return Ok(None);
         }
-        if !dir.is_dir() || dunce::canonicalize(&dir).map_err(io_error)? != dir {
+        if !dir.is_dir() || dunce::canonicalize(&dir).map_err(state_dir_error)? != dir {
             return Err(CodedError::new(
                 CODE_STORE_PROFILE_MISMATCH,
                 "An organisation state path resolves to a different directory.",
@@ -401,5 +415,13 @@ pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<Pat
             ));
         }
     }
-    Ok(dir)
+    Ok(Some(dir))
+}
+
+fn state_dir_error(error: std::io::Error) -> CodedError {
+    CodedError::new(
+        grdr_model::error::CODE_STORE_IO,
+        format!("Organisation state directory: {error}"),
+        "Check the state directory permissions.",
+    )
 }

@@ -22,7 +22,7 @@ use crate::connect_error::{ApiError, CODE_API_PAGE_TOKEN_INVALID};
 use crate::rpc::run_rpc_ctx;
 use crate::store::OperatorPlaneState;
 use crate::store::organisation::{
-    LifecycleChange, Organisation, OwnerOfRecord, single_organisation_storage,
+    BACKUP_LIMITATION, LifecycleChange, Organisation, OwnerOfRecord, single_organisation_storage,
 };
 
 pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
@@ -50,6 +50,7 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                     None,
                 ));
             }
+            state.organisation_directory.check_name(&req.name)?;
             let mut org = Organisation::new(
                 &req.name,
                 OwnerOfRecord::Customer,
@@ -211,6 +212,7 @@ pub async fn delete(State(state): State<OperatorPlaneState>, request: Request<Bo
             Ok((
                 DeleteOrganisationResponse {
                     organisation: Some(project(record)),
+                    retention_notice: BACKUP_LIMITATION.to_owned(),
                 },
                 None,
             ))

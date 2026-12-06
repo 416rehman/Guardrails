@@ -21,7 +21,7 @@ use crate::vpa::VpaHooks;
 use super::operator_state::OperatorPlaneState;
 use super::organisation::{BootstrapNaming, Organisation, OrganisationDirectory};
 use super::organisation_purge::TenantMaintenance;
-use super::persistence::EmbeddedStorage;
+use super::persistence::{EmbeddedStorage, LeaseStart};
 use super::{
     AppState, StorageBackend, StoreData, browser, connect_mdm, kv, policy_ops,
     surfaces_respond_store, validate_backend_endpoints,
@@ -120,6 +120,7 @@ impl AppState {
             demo_seed,
             ca_pem,
             bus_credentials,
+            LeaseStart::AwaitExpiry,
         )?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
@@ -171,6 +172,7 @@ impl AppState {
             demo_seed,
             ca_pem,
             bus_credentials,
+            LeaseStart::AwaitExpiry,
         )?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
@@ -184,6 +186,7 @@ impl AppState {
         demo_seed: bool,
         ca_pem: Option<&str>,
         bus_credentials: Option<&str>,
+        lease_start: LeaseStart,
     ) -> Result<Self, CodedError> {
         let org = &organisation.id;
         let now = Timestamp::now();
@@ -238,6 +241,7 @@ impl AppState {
                 postgres_dsn,
                 org,
                 ca_pem,
+                lease_start,
             )?)),
             StorageBackend::Distributed {
                 postgres_dsn,
@@ -252,6 +256,7 @@ impl AppState {
                 org,
                 ca_pem,
                 bus_credentials,
+                lease_start,
             )?)),
         };
 

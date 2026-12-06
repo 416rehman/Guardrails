@@ -151,6 +151,10 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         ),
         ("server.tenancy.shred_fence_s", s.tenancy.shred_fence_s),
         (
+            "server.tenancy.organisation_name_max_bytes",
+            u64::try_from(s.tenancy.organisation_name_max_bytes).unwrap_or(u64::MAX),
+        ),
+        (
             "server.lake.row_group_max_rows",
             u64::from(s.lake.row_group_max_rows),
         ),

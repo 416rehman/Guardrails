@@ -909,7 +909,7 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
 
 #[tokio::test]
 async fn mcp_follows_the_organisation_lifecycle() {
-    use crate::store::organisation::LifecycleChange;
+    use crate::store::organisation::{DeletionQuorum, LifecycleChange};
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let (app, tokens, _fed) = mcp_app(state.clone()).await;
@@ -946,7 +946,10 @@ async fn mcp_follows_the_organisation_lifecycle() {
         .organisation_directory
         .change(
             state.org_id(),
-            LifecycleChange::RequestDeletion { shred_after: past },
+            LifecycleChange::RequestDeletion {
+                shred_after: past,
+                quorum: DeletionQuorum::One,
+            },
             "opr_a",
         )
         .unwrap();

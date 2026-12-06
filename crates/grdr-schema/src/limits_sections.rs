@@ -327,6 +327,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "deletion_approvers",
             "deletion_proposal_hours",
             "shred_fence_s",
+            "organisation_name_max_bytes",
             "payment_retry_days",
             "suspended_grace_days",
             "free_inactive_days",

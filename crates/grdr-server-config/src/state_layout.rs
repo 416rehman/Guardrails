@@ -25,6 +25,9 @@ pub const OUTBOX_SECRETS_DIR: &str = "outbox-secrets";
 pub const ORGANISATION_FILE: &str = "organisation.sqlite3";
 pub const OPERATOR_JOBS_FILE: &str = "operator-jobs.sqlite3";
 pub const OPERATOR_KEY_FILE: &str = "operator.key";
+/// Written once this server has removed a deleted initial organisation's local state, so the
+/// deletion sweep does not purge it again.
+pub const ORGANISATION_DELETED_FILE: &str = "organisation.deleted";
 /// Locked by the running server ([`crate::dir_lock::DirLock`]).
 pub const SERVER_LOCK_FILE: &str = "server.lock";
 /// Outbox tables holding operator state that a cluster outbox cannot take over yet.
@@ -149,6 +152,11 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
         state(ClusterHome::StateDir),
     ),
     entry(SERVER_LOCK_FILE, EntryKind::File, Migration::Runtime),
+    entry(
+        ORGANISATION_DELETED_FILE,
+        EntryKind::File,
+        Migration::Runtime,
+    ),
 ];
 
 const fn entry(name: &'static str, kind: EntryKind, migration: Migration) -> LayoutEntry {
