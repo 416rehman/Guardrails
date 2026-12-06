@@ -141,7 +141,7 @@ pub(super) fn router(bff: Arc<Bff>) -> Router {
         .route("/auth/webauthn/register/finish", post(register_finish))
         .route("/auth/webauthn/step-up/start", post(step_up_start))
         .route("/auth/webauthn/step-up/finish", post(step_up_finish));
-    if bff.plane == BrowserPlane::Operator && bff.bootstrap_enabled {
+    if bff.plane == BrowserPlane::Operator && bff.bootstrap.is_some() {
         router = router.merge(super::bootstrap::router());
     }
     router.with_state(bff)

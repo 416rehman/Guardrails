@@ -46,7 +46,8 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
 
 ## Limits
 
-- `check` and `status` ask a service over HTTP at the address in `--daemon` or `GRDR_DAEMON_URL` (default `http://127.0.0.1:8788`). `check` waits 250 ms; if nothing answers it uses the built-in Essentials rules and prints `offline-essentials` as the source. `status` fails with an error. The endpoint daemon itself listens only on local sockets, not HTTP.
+- `check`, `status`, `run` and `mcp-proxy` talk to the local service over its peer-verified local socket or named pipe, never HTTP. `--endpoint` (or `GRDR_LOCAL_ENDPOINT` for `status`, `GRDR_DECIDE_ENDPOINT` for the rest) names another local socket or pipe; an `http://` or `https://` address is refused with exit code 2, and the Protected profile refuses any override. When nothing answers, `check` uses the built-in Essentials rules and prints `offline-essentials` as the source; `status` exits 5.
+- Exit codes follow `contracts/interface/cli.toml`: `check` exits 0 for Allow, 1 for any other verdict, 2 for invalid usage, 4 when refused, and 5 when the Protected service is unreachable.
 - `hook install` previews by default and only changes files with `--apply`.
 
 ## Related

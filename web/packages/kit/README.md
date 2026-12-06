@@ -9,7 +9,7 @@
 | `ModeControl` | Choose a Mode: Off, Watch, Ask or Block |
 | `VerdictBadge` | A Verdict, with its label, icon and tone |
 | `ApprovalCard` | A request that waits for approval |
-| `Quoted` | Text written by an agent, shown inert with direction-changing characters removed |
+| `Quoted` | Text written by an agent, shown inert in its own direction, cut to a safe length with a "Show full" option, with hidden or direction-changing characters flagged as visible code points |
 | `EntityLink` | A link to a device, session, rule or other entity |
 | `InsightTile` | One summary figure with its context |
 | `DeviceAssuranceDrawer` | How well a device is observed and contained (its Assurance level) |

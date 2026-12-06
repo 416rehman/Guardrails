@@ -14,6 +14,7 @@ pub enum TomlParseError {
 pub enum TomlValue {
     Str(String),
     Int(i64),
+    Float(f64),
     Bool(bool),
     Array(Vec<TomlValue>),
     Table(BTreeMap<String, TomlValue>),
@@ -330,6 +331,12 @@ fn parse_value(raw: &str, line: usize) -> Result<TomlValue, TomlParseError> {
     }
     if let Ok(num) = raw.parse::<i64>() {
         return Ok(TomlValue::Int(num));
+    }
+    if let Ok(num) = raw.parse::<f64>()
+        && num.is_finite()
+        && raw.contains('.')
+    {
+        return Ok(TomlValue::Float(num));
     }
     Err(TomlParseError::Syntax {
         line,
