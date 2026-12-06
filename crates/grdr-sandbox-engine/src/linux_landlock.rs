@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use crate::SandboxError;
 #[cfg(target_os = "linux")]
 use crate::linux_bwrap::verify_no_symlink_chain;
-pub use crate::linux_bwrap::{
+pub use crate::linux_landlock_plan::{
     LANDLOCK_ACCESS_FS_EXECUTE, LANDLOCK_ACCESS_FS_MAKE_DIR, LANDLOCK_ACCESS_FS_MAKE_REG,
     LANDLOCK_ACCESS_FS_MAKE_SYM, LANDLOCK_ACCESS_FS_READ_DIR, LANDLOCK_ACCESS_FS_READ_FILE,
     LANDLOCK_ACCESS_FS_REMOVE_DIR, LANDLOCK_ACCESS_FS_REMOVE_FILE, LANDLOCK_ACCESS_FS_TRUNCATE,

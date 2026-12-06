@@ -349,6 +349,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             work_dir: state_dir.join("engine-work"),
             ladder_path: data_dir.join("engine-ladder.bin"),
             protected_profile: is_protected,
+            helper_bins: infer_bin.iter().cloned().collect(),
         };
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;

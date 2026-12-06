@@ -4,18 +4,29 @@
 
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
 import { formatPlan, planVerify } from "./verify-plan.mjs";
 
-const NUM_RUST_SLOTS = 3;
 const NUM_PRIO_SLOTS = 2;
 const NUM_PNPM_SLOTS = 3;
+const MAX_RUST_SLOTS = 8;
 const MIN_FREE_GB = 10;
 const STALE_LOCK_MS = 5000;
+
+export function resolveRustSlotCount(env = process.env, threads = availableParallelism()) {
+  const raw = env?.GRDR_RUST_SLOTS;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return Math.min(MAX_RUST_SLOTS, Math.max(1, parsed));
+    }
+  }
+  return threads >= 16 ? 5 : 3;
+}
 
 export function resolveBuildRoot(env = process.env) {
   if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
@@ -126,7 +137,7 @@ export function buildSlotEnv({ buildRoot, slotName, prio = false, env = process.
   next.CARGO_TERM_COLOR = "never";
   next.GH_PROMPT_DISABLED = "1";
   if (slotName) next.CARGO_TARGET_DIR = resolve(buildRoot, slotName);
-  next.CARGO_BUILD_JOBS = env.CARGO_BUILD_JOBS || (prio ? "6" : "5");
+  next.CARGO_BUILD_JOBS = env.CARGO_BUILD_JOBS || (prio ? "6" : "4");
   const kache = resolveKachePath(env);
   if (kache) next.RUSTC_WRAPPER = kache;
   return next;
@@ -185,7 +196,7 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   }
   const slotsDir = join(buildRoot, ".slots");
   const prefix = kind === "pnpm" ? "pnpm" : prio ? "prio" : "slot";
-  const count = kind === "pnpm" ? NUM_PNPM_SLOTS : prio ? NUM_PRIO_SLOTS : NUM_RUST_SLOTS;
+  const count = kind === "pnpm" ? NUM_PNPM_SLOTS : prio ? NUM_PRIO_SLOTS : resolveRustSlotCount(env);
   const slot = acquireSlot(slotsDir, prefix, count);
   const slotDirName = kind === "pnpm" ? "" : prio ? `pool-p${slot.index}` : `pool-${slot.index}`;
   const slotEnv = buildSlotEnv({ buildRoot, slotName: slotDirName, prio, env });
