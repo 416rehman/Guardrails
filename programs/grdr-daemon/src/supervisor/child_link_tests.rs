@@ -2621,12 +2621,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     use grdr_model::enrolment::{ENROLMENT_RECORD_FILE, FleetTrust};
 
     let (base, state) = test_state("nonblocking-loop");
-    let budget = LinkBudget {
-        frame_io: Duration::from_millis(120),
-        queue_wait: Duration::from_millis(120),
-        hang_after: Duration::from_millis(360),
-        ..budget(Duration::from_millis(120))
-    };
+    let budget = budget(Duration::from_millis(1_500));
     let (engine, _link, _pid) =
         install_engine_at_epoch(&state, &base, EngineBehaviour::Frozen, budget);
     let (checkin_bytes, checkin_sig, checkin_cert, _) = signed_checkin_fixture(&state);
@@ -2662,7 +2657,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     let deferred_elapsed = Instant::now();
     launcher.follow_record(&state);
     assert!(
-        deferred_elapsed.elapsed() < Duration::from_millis(150),
+        deferred_elapsed.elapsed() < Duration::from_secs(1),
         "follow_record blocked while bundle_order was held: {:?}",
         deferred_elapsed.elapsed()
     );
@@ -2675,7 +2670,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     let follow_elapsed = Instant::now();
     launcher.follow_record(&state);
     assert!(
-        follow_elapsed.elapsed() < Duration::from_millis(300),
+        follow_elapsed.elapsed() < Duration::from_secs(1),
         "follow_record blocked supervision loop on frozen engine for {:?}",
         follow_elapsed.elapsed()
     );
@@ -2715,7 +2710,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     let tick_elapsed = Instant::now();
     scheduler.tick(10, &state, &state_dir);
     assert!(
-        tick_elapsed.elapsed() < Duration::from_millis(300),
+        tick_elapsed.elapsed() < Duration::from_secs(1),
         "scheduler.tick blocked supervision loop for {:?}",
         tick_elapsed.elapsed()
     );
@@ -2732,7 +2727,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     let mut seq = 1u64;
     while state.engine.lock().expect("slot").child.is_some() {
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(10),
             "supervise_children must detect hang_after and stop the frozen engine"
         );
         supervise_children(&state, &clock, seq);

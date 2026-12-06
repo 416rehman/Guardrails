@@ -337,7 +337,14 @@ mod tests {
             let state = state.clone();
             std::thread::spawn(move || state.issue_grant(grant, None))
         };
+        let deadline = std::time::Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .expect("deadline");
         while now_wall_checked().expect("clock") <= expires_at {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "clock must advance past expiry"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         std::thread::sleep(Duration::from_millis(20));
