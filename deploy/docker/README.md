@@ -17,6 +17,8 @@ docker build -f deploy/docker/Containerfile.server -t grdr-server:local .
 
 Set `GRDR_PUBLIC_URL` to the Console origin when running the image directly.
 
+The build reads only the files named in the repository's `.dockerignore`, which lists every folder the web apps and crates need. If a crate starts embedding a file from a new folder, add that folder to `.dockerignore` and to the path filters in `.github/workflows/images.yml`; `scripts/verify-deploy-artifacts.mjs` fails until both match. The `images` workflow builds the server, FIPS server and node sensor images and starts the embedded Compose stack on every change that feeds them, so a missing folder fails the pull request.
+
 The Compose files in [`../compose`](../compose/) build this image for you.
 
 ## Related

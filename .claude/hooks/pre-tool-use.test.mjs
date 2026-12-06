@@ -2,10 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { evaluateShellPayload } from "./pre-tool-use.mjs";
+import { reconsiderReviewApproach, recordReviewRound } from "./review-check.mjs";
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), "pre-tool-use.mjs");
 const shell = (command) => ({ hook_event_name: "PreToolUse", tool_name: "Bash", cwd: process.cwd(), tool_input: { command } });
@@ -130,4 +133,38 @@ test("runs as one process with exit 2 on findings", () => {
   assert.equal(r.status, 2);
   const ok = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(shell("ls")), encoding: "utf8" });
   assert.equal(ok.status, 0, ok.stderr);
+});
+
+test("blocks git commit, git push, and gh pr ready after 3 failed review rounds until reconsider is recorded", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-ptu-review-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(dir, "README.md"), "# Test\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "chore: init");
+  git("switch", "-c", "feat/review-gate");
+  writeFileSync(join(dir, "a.rs"), "pub fn a() {}\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "feat: a");
+
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+  recordReviewRound({ cwd: dir, verdict: "fail", blocking: 1 });
+
+  for (const cmd of ['git commit -m "fix: r4"', "git push origin feat/review-gate", "gh pr ready 99"]) {
+    const blocked = evaluateShellPayload({ ...shell(cmd), cwd: dir });
+    assert.ok(blocked.findings.some((f) => f.includes("3/3 failed review rounds")), `expected block for ${cmd}`);
+  }
+  assert.deepEqual(
+    evaluateShellPayload({
+      ...shell('node .claude/hooks/review-check.mjs --reconsider --reason "state enum"'),
+      cwd: dir,
+    }).findings,
+    [],
+  );
+  reconsiderReviewApproach({ cwd: dir, reason: "state enum" });
+  assert.deepEqual(evaluateShellPayload({ ...shell("git push origin feat/review-gate"), cwd: dir }).findings, []);
 });
