@@ -58,3 +58,11 @@ paths = [
   '''^crates/grdr-export/patterns/secret-markers\.yaml$''',
   '''^packs/credential-locator/lists/secret-markers\.yaml$''',
 ]
+
+[[allowlists]]
+description = "synthetic secret-markers format version fixture in unit tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^grdr\.secret-markers\.v0$''']
+paths = ['''^crates/grdr-export/src/secret_markers_tests\.rs$''']
