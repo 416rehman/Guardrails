@@ -156,6 +156,12 @@ async fn handle_device_code_token(
         )
     };
 
+    if let Some((ref verified, dpop_iat)) = verified_dpop {
+        st.ledger
+            .consume_dpop(&tenant_id, &sub, verified, dpop_iat, now_sec)
+            .await?;
+    }
+
     let mut targets = vec![
         RevokedTarget::new(RevokedTargetKind::Instance, &agi_id),
         RevokedTarget::new(RevokedTargetKind::Sponsor, &sub),
@@ -174,12 +180,6 @@ async fn handle_device_code_token(
         return Err(api_denied(
             "device_code target instance, sponsor, or device is revoked",
         ));
-    }
-
-    if let Some((ref verified, dpop_iat)) = verified_dpop {
-        st.ledger
-            .consume_dpop(&tenant_id, &sub, verified, dpop_iat, now_sec)
-            .await?;
     }
 
     let mut rt = st.runtime.write().await;

@@ -83,8 +83,16 @@ pub async fn handle_id_jag_grant(
         )
     };
 
-    // Check target revocations before consuming single-use tokens so a revoked instance or
-    // sponsor fails immediately without burning the client's assertion.
+    // The proof goes first: a client makes a new one cheaply, while a replay or 429 after the
+    // assertion was consumed would burn an assertion the client cannot replace.
+    if let Some((ref verified, dpop_iat)) = verified_dpop {
+        st.ledger
+            .consume_dpop(&resolved_tenant, &agi_id, verified, dpop_iat, now_sec)
+            .await?;
+    }
+
+    // Check target revocations before consuming the assertion so a revoked instance or sponsor
+    // fails without burning the client's assertion.
     let targets = [
         RevokedTarget::new(RevokedTargetKind::Instance, &agi_id),
         RevokedTarget::new(RevokedTargetKind::Sponsor, &inst_sponsor_id),
@@ -98,13 +106,6 @@ pub async fn handle_id_jag_grant(
         return Err(api_denied("ID-JAG target instance or sponsor is revoked"));
     }
 
-    // The proof goes first: a client makes a new one cheaply, while a replay or 429 after the
-    // assertion was consumed would burn an assertion the client cannot replace.
-    if let Some((ref verified, dpop_iat)) = verified_dpop {
-        st.ledger
-            .consume_dpop(&resolved_tenant, &agi_id, verified, dpop_iat, now_sec)
-            .await?;
-    }
     st.ledger
         .consume_id_jag(
             &resolved_tenant,
