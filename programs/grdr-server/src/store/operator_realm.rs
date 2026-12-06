@@ -120,10 +120,31 @@ impl OperatorRealmStore {
         self: &Arc<Self>,
         kv: &DurableKv,
         precondition: Option<OperatorPrecondition<'_>>,
-        mut mutate: F,
+        mutate: F,
     ) -> Result<Mutated<R>, ApiError>
     where
         F: FnMut(&mut OperatorGovernanceState) -> Result<(R, OperatorAuditSpec), ApiError>,
+    {
+        self.mutate_with_audit_with_hooks(kv, precondition, || async {}, mutate, |_, _| async {})
+            .await
+    }
+
+    /// Runs `mutate_with_audit`, capturing a pre-commit token and invoking `on_commit` before
+    /// releasing the realm gate so local ceiling refreshes stay in commit order.
+    pub(super) async fn mutate_with_audit_with_hooks<T, B, F, H, BFut, HFut, R>(
+        self: &Arc<Self>,
+        kv: &DurableKv,
+        precondition: Option<OperatorPrecondition<'_>>,
+        mut before_put: B,
+        mut mutate: F,
+        mut on_commit: H,
+    ) -> Result<Mutated<R>, ApiError>
+    where
+        B: FnMut() -> BFut,
+        BFut: std::future::Future<Output = T>,
+        F: FnMut(&mut OperatorGovernanceState) -> Result<(R, OperatorAuditSpec), ApiError>,
+        H: FnMut(T, &Mutated<R>) -> HFut,
+        HFut: std::future::Future<Output = ()>,
     {
         let _gate = self.gate.lock().await;
         for attempt in 0..MAX_CAS_ATTEMPTS {
@@ -137,6 +158,7 @@ impl OperatorRealmStore {
             let intent = self
                 .off_runtime(kv, move |store, kv| store.append(kv, &spec))
                 .await??;
+            let token = before_put().await;
             match kv.put(
                 OPERATOR_GOVERNANCE,
                 KEY_OPERATOR_STATE,
@@ -144,11 +166,13 @@ impl OperatorRealmStore {
                 &candidate,
             ) {
                 Ok(version) => {
-                    return Ok(Mutated {
+                    let mutated = Mutated {
                         outcome,
                         governance: candidate,
                         version,
-                    });
+                    };
+                    on_commit(token, &mutated).await;
+                    return Ok(mutated);
                 }
                 Err(err) => {
                     self.abort_off_runtime(kv, &intent).await;

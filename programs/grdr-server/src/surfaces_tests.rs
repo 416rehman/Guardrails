@@ -1567,6 +1567,22 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         StatusCode::OK,
         "the console realm has no route to the operator ledger"
     );
+    let (st_con_on_op, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        Some(CONSOLE_TOK),
+        false,
+        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+            page_size: 2,
+            page_token: String::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        st_con_on_op,
+        StatusCode::UNAUTHORIZED,
+        "the operator audit route must reject a console principal"
+    );
 
     // Empty/unseeded customer store must not break operator preflight or backup drill.
     let clean_state = AppState::init(StorageBackend::Memory, false).expect("init unseeded store");

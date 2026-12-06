@@ -23,6 +23,14 @@ pub(crate) struct AuditHistory {
 }
 
 impl AuditHistory {
+    #[cfg(test)]
+    pub(crate) fn from_entries(row: Vec<OperatorAuditRecord>) -> Self {
+        Self {
+            row,
+            archive: Vec::new(),
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.archive
             .iter()

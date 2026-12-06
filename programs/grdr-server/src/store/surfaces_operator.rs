@@ -17,14 +17,18 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
 use super::AppState;
-use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
+use super::operator_realm::{
+    Mutated, OperatorAuditSpec, OperatorPrecondition, operator_state_revision,
+};
 use super::surfaces_comply_helpers::profile_str;
 use super::surfaces_operator_helpers::{
     compute_config_diff, config_to_proto, is_revision_widening, parse_op_preset, revision_to_proto,
     validate_operator_text_len,
 };
 use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
-use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
+use super::surfaces_types::{
+    ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState, OperatorRevisionRecord,
+};
 
 pub(crate) enum OperatorView {
     Configuration,
@@ -234,6 +238,32 @@ impl AppState {
             })
     }
 
+    async fn mutate_governance_with_ceiling<F, R>(
+        &self,
+        precondition: Option<OperatorPrecondition<'_>>,
+        mutate: F,
+    ) -> Result<Mutated<R>, ApiError>
+    where
+        F: FnMut(&mut OperatorGovernanceState) -> Result<(R, OperatorAuditSpec), ApiError>,
+    {
+        self.operator_realm
+            .mutate_with_audit_with_hooks(
+                &self.operator_kv,
+                precondition,
+                || self.ceiling_snapshot(),
+                mutate,
+                |before_put, mutated| {
+                    let version = mutated.version;
+                    let current = mutated.governance.current.clone();
+                    async move {
+                        self.refresh_operator_ceiling_after_commit(before_put, version, &current)
+                            .await;
+                    }
+                },
+            )
+            .await
+    }
+
     pub async fn apply_config_revision(
         &self,
         revision_id: &str,
@@ -256,8 +286,7 @@ impl AppState {
         });
 
         let mutated = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+            .mutate_governance_with_ceiling(precondition, |op| {
                 let idx = op
                     .revisions
                     .iter()
@@ -314,8 +343,6 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(mutated.version, &mutated.governance.current)
-            .await;
         Ok((
             config_to_proto(&mutated.outcome.config),
             revision_to_proto(&mutated.outcome),
@@ -351,8 +378,7 @@ impl AppState {
             if_match,
         });
         let mutated = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+            .mutate_governance_with_ceiling(precondition, |op| {
                 let restore_idx = if let Some(tid) = explicit_target {
                     let idx = op
                         .revisions
@@ -428,8 +454,6 @@ impl AppState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(mutated.version, &mutated.governance.current)
-            .await;
         Ok((
             config_to_proto(&mutated.outcome.config),
             revision_to_proto(&mutated.outcome),

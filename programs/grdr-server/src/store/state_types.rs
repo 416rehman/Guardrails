@@ -53,6 +53,8 @@ pub struct StoreData {
     /// with tenant state.
     #[serde(skip)]
     pub held_ceiling: HeldCeiling,
+    #[serde(skip)]
+    pub(crate) ceiling_epoch: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +119,7 @@ impl Default for StoreData {
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
             respond: surfaces_respond::RespondOperationsState::default(),
             held_ceiling: HeldCeiling::Unread,
+            ceiling_epoch: 0,
         }
     }
 }

@@ -1064,3 +1064,90 @@ async fn the_sweep_continues_past_a_failing_operation_to_settle_the_rest() {
         GitopsOperationState::OutcomeUnrecorded
     );
 }
+
+#[tokio::test]
+async fn the_sweep_skips_settlement_while_standing_by() {
+    use std::sync::{Arc, Mutex};
+    use tracing::instrument::WithSubscriber as _;
+
+    use super::store::{GitopsStore, NS_OPERATIONS};
+    use super::types::{GitopsOperation, GitopsOperationState};
+    use crate::store::kv::Expect;
+
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("grdr-sweep-standby-{}", Uuid::now_v7()));
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), true).unwrap();
+    let (_app, op_app) = both_apps(state.clone());
+    let (st, _) = send_req(
+        &op_app,
+        "PUT",
+        "/v1/gitops-binding",
+        "op-alice",
+        Some("idem-bind"),
+        Some(git_binding_body()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (op_id, _) = request_edit_anyway(&op_app, "standby-skip").await;
+    let stored = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap();
+    let mut stuck = stored.value;
+    stuck.state = GitopsOperationState::Applying;
+    stuck.created_unix = 0;
+    state
+        .operator_kv
+        .put(
+            NS_OPERATIONS,
+            &op_id,
+            Expect::Version(stored.version),
+            &stuck,
+        )
+        .unwrap();
+    let audits_before = state.operator_audit_entries().unwrap().len();
+
+    assert!(state.holds_store_writer());
+    state.release_store_writer();
+    assert!(!state.holds_store_writer());
+
+    let logs = LogBuf::default();
+    let capture = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || capture.clone())
+        .finish();
+    let store = GitopsStore::new(&state);
+    super::lock_sweep::sweep_stuck_operations_tick(&store, &state)
+        .with_subscriber(subscriber)
+        .await;
+
+    let logged = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+    assert!(
+        !logged.contains("GRDR-STORE-0005") && !logged.contains("sweep failed"),
+        "standby skips settlement without attempting writes: {logged}"
+    );
+    let stored_after = state
+        .operator_kv
+        .get::<GitopsOperation>(NS_OPERATIONS, &op_id)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(stored_after.state, GitopsOperationState::Applying);
+    assert_eq!(state.operator_audit_entries().unwrap().len(), audits_before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

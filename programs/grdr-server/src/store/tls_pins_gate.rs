@@ -82,13 +82,6 @@ impl AppState {
         Ok(())
     }
 
-    /// Standbys read the shared switch but never change it; the writer lease holder does.
-    fn holds_store_writer(&self) -> bool {
-        self.storage
-            .as_ref()
-            .is_none_or(|storage| storage.claim_store_writer().is_ok())
-    }
-
     /// Removes the switch it read, and only that one. A record changed since it was read is left
     /// alone and nothing is audited; a change that lands between the audit entry and the delete
     /// makes the delete miss, and the abort entry records that the withdrawal did not happen.

@@ -93,6 +93,15 @@ impl GitopsStore {
     }
 }
 
+pub(super) async fn sweep_stuck_operations_tick(store: &GitopsStore, state: &AppState) {
+    if !state.holds_store_writer() {
+        return;
+    }
+    if let Err(err) = store.settle_stuck_operations(state).await {
+        tracing::warn!(reason = err.reason(), "GitOps operation sweep failed");
+    }
+}
+
 /// Sweeps once per approval window, so an operation nobody loads again is settled at most two
 /// windows after it was requested.
 pub(crate) async fn run_stuck_operation_sweep(state: AppState) {
@@ -103,8 +112,6 @@ pub(crate) async fn run_stuck_operation_sweep(state: AppState) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        if let Err(err) = store.settle_stuck_operations(&state).await {
-            tracing::warn!(reason = err.reason(), "GitOps operation sweep failed");
-        }
+        sweep_stuck_operations_tick(&store, &state).await;
     }
 }
