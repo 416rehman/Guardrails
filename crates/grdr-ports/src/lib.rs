@@ -78,8 +78,10 @@ pub use keys::{
 };
 pub use outbox::{
     InvalidOutboxRow, OUTBOX_DEAD_LETTER_TABLE, OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE,
-    OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDeliverySigner, OutboxDestinationRow,
-    OutboxImportPort, OutboxRowCount, OutboxSnapshot, dead_letter_destination,
+    OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDeliverySigner,
+    OutboxDestinationRow, OutboxImportPort, OutboxRowCount, dead_letter_destination,
+    validate_dead_letter_batch, validate_dead_letter_export_bounds, validate_dead_letter_row,
+    validate_destination_row, validate_egress_json,
 };
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, OperatorKvRepo,

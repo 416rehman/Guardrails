@@ -19,18 +19,12 @@ use grdr_ports::OrgId;
 use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
 use crate::store::StorageBackend;
 
-pub(crate) use grdr_server_config::outbox_keystore::KEYSTORE_REF_STORE;
-use grdr_server_config::outbox_keystore::{
-    KEYSTORE_ENTROPY, KEYSTORE_NAMESPACE, keystore_key, org_digest,
+pub(crate) use grdr_server_config::outbox_keystore::{
+    DEFAULT_OPENBAO_KV_MOUNT, ENV_REF_STORE, KEYSTORE_ENTROPY, KEYSTORE_NAMESPACE,
+    KEYSTORE_REF_STORE, OPENBAO_KV_MOUNT_ENV, OPENBAO_REF_STORE, OPENBAO_TOKEN_ENV,
+    OPENBAO_URL_ENV, env_secret_name, keystore_key,
 };
-pub(crate) const ENV_REF_STORE: &str = "env";
-pub(crate) const OPENBAO_REF_STORE: &str = "openbao";
-const OPENBAO_URL_ENV: &str = "GRDR_OPENBAO_URL";
-const OPENBAO_TOKEN_ENV: &str = "GRDR_OPENBAO_TOKEN";
-const OPENBAO_KV_MOUNT_ENV: &str = "GRDR_OPENBAO_KV_MOUNT";
-const DEFAULT_OPENBAO_KV_MOUNT: &str = "secret";
 const KEYSTORE_SUBDIR: &str = grdr_server_config::state_layout::OUTBOX_SECRETS_DIR;
-const ENV_SECRET_PREFIX: &str = "GRDR_OUTBOX_SECRET";
 const MAX_SECRET_KEY_CHARS: usize = 64;
 const PROBE_KEY_PREFIX: &str = "outbox-probe-";
 const PROBE_SUFFIX_BYTES: usize = 8;
@@ -196,15 +190,6 @@ pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
     }
 }
 
-fn env_secret_name(org: &OrgId, key: &str) -> String {
-    format!(
-        "{ENV_SECRET_PREFIX}_{}_{key}",
-        org_digest(org).to_ascii_uppercase()
-    )
-}
-
-/// Resolves the destination's `SecretRef`s. Values already held in memory win; `env` refs are
-/// bootstrap only; `keystore` refs come from the OS keystore the admin provisioned.
 pub(crate) async fn resolve_destination_secrets(
     stores: SecretStores<'_>,
     org: &OrgId,

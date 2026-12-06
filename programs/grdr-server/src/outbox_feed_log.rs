@@ -3,6 +3,9 @@
 
 use grdr_model::CodedError;
 use grdr_ports::OrgId;
+use grdr_server_config::outbox_queries::{
+    FEED_BACKLOG_COUNT_SQL, FEED_CURSOR_SQL, FEED_LOG_END_SQL,
+};
 use rusqlite::{OptionalExtension, params};
 
 use super::store::{OutboxStore, sql_err};
@@ -92,8 +95,7 @@ impl OutboxStore {
         let conn = self.lock()?;
         let stored: Option<i64> = conn
             .query_row(
-                "SELECT high_water_seq FROM feed_cursor
-                 WHERE organisation_id = ?1 AND destination_id = ?2",
+                FEED_CURSOR_SQL,
                 params![org.as_str(), destination_id],
                 |row| row.get(0),
             )
@@ -103,11 +105,7 @@ impl OutboxStore {
             return Ok(seq);
         }
         let end: i64 = conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM feed_log WHERE organisation_id = ?1",
-                params![org.as_str()],
-                |row| row.get(0),
-            )
+            .query_row(FEED_LOG_END_SQL, params![org.as_str()], |row| row.get(0))
             .map_err(sql_err)?;
         conn.execute(
             "INSERT INTO feed_cursor (organisation_id, destination_id, high_water_seq)
@@ -145,7 +143,7 @@ impl OutboxStore {
         let conn = self.lock()?;
         let waiting: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM feed_log WHERE organisation_id = ?1 AND seq > ?2",
+                FEED_BACKLOG_COUNT_SQL,
                 params![org.as_str(), after_seq],
                 |row| row.get(0),
             )
@@ -209,12 +207,8 @@ impl OutboxStore {
             return Ok(seq);
         }
         let conn = self.lock()?;
-        conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM feed_log WHERE organisation_id = ?1",
-            params![org.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(sql_err)
+        conn.query_row(FEED_LOG_END_SQL, params![org.as_str()], |row| row.get(0))
+            .map_err(sql_err)
     }
 }
 

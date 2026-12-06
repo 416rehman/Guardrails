@@ -16,7 +16,7 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 use serde::Serialize;
 
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly, table_exists};
-use crate::server_migrate::state::ParityRecord;
+use crate::server_migrate::state::{DigestAlgorithm, ParityRecord};
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT_EMPTY};
 
 /// The schema ledger; the target keeps its own.
@@ -41,6 +41,7 @@ impl RowLedger {
                 dst.sort();
                 ParityRecord {
                     item,
+                    digest_algorithm: DigestAlgorithm::Sha256,
                     source_count: len_u64(&src),
                     target_count: len_u64(&dst),
                     source_digest: digest(&src),

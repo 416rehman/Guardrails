@@ -9,6 +9,8 @@ mod copy;
 mod jobs;
 #[path = "server_migrate_outbox.rs"]
 mod outbox;
+#[path = "server_migrate_outbox_stream.rs"]
+mod outbox_stream;
 #[path = "server_migrate_report.rs"]
 mod report;
 #[path = "server_migrate_schema.rs"]
@@ -233,6 +235,7 @@ fn execute(
         verification,
         delivery_signing,
         internal_egress: plan.outbox.internal_egress(),
+        destination_secrets: plan.outbox.destination_secrets(),
     })
 }
 
@@ -406,6 +409,8 @@ fn copy_everything(
                         &plan.outbox,
                         outbox::target_port(t, plan.outbox_import)?,
                         orgs,
+                        plan.chunk_bytes,
+                        plan.bus_batch,
                     )?,
                 });
                 continue;

@@ -16,7 +16,7 @@ use grdr_server_config::state_layout::{BUS_FILE, JOBS_FILE, LAKE_CATALOGUE_FILE}
 use crate::server_migrate::source::{
     SourceInventory, migrate_sql_err, open_sqlite_readonly, table_exists,
 };
-use crate::server_migrate::state::{ParityRecord, planned};
+use crate::server_migrate::state::{DigestAlgorithm, ParityRecord, planned};
 
 /// Where each copied file keeps the highest fence it has accepted.
 const FENCE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -41,6 +41,7 @@ pub(super) fn copy_jobs(src: &Path, dst: Option<&dyn JobPort>) -> Result<ParityR
     let copied: Vec<JobExport> = copied.into_iter().flatten().collect();
     Ok(ParityRecord {
         item: JOBS_FILE.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count: count,
         target_count: u64::try_from(copied.len()).unwrap_or(u64::MAX),
         source_digest,

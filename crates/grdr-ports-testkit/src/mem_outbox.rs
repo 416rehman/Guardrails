@@ -7,16 +7,23 @@ use std::sync::Mutex;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
-    OrgId, OutboxDeliveryKey, OutboxDeliverySigner, OutboxImportPort, OutboxRowCount,
-    OutboxSnapshot, SingleCtx,
+    OrgId, OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDeliverySigner,
+    OutboxImportPort, OutboxRowCount, SingleCtx, validate_dead_letter_batch,
+    validate_dead_letter_export_bounds,
 };
 
 const DEFAULT_KEY_LABEL: &str = "memory";
 
+#[derive(Default, Clone)]
+struct OrgOutboxState {
+    config: OutboxConfigSnapshot,
+    dead_letters: BTreeMap<String, OutboxDeadLetterRow>,
+}
+
 /// An outbox import held in memory. `key_label` stands in for the outbox key: the delivery
 /// signing key opens only for the label that created it.
 pub struct MemoryOutboxImport {
-    orgs: Mutex<BTreeMap<OrgId, OutboxSnapshot>>,
+    orgs: Mutex<BTreeMap<OrgId, OrgOutboxState>>,
     key_label: String,
     delivery_key_label: Mutex<Option<String>>,
 }
@@ -43,29 +50,87 @@ impl MemoryOutboxImport {
 }
 
 impl OutboxImportPort for MemoryOutboxImport {
-    fn import_outbox(&self, ctx: &SingleCtx, snapshot: &OutboxSnapshot) -> Result<(), CodedError> {
-        snapshot.validate().map_err(|row| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Outbox row `{}` in {} is not valid.", row.id, row.table),
-                "Repair the source outbox row, then retry.",
-            )
-        })?;
-        let mut sorted = snapshot.clone();
+    fn import_outbox_config(
+        &self,
+        ctx: &SingleCtx,
+        config: &OutboxConfigSnapshot,
+    ) -> Result<(), CodedError> {
+        config.validate().map_err(|row| row.into_coded_error())?;
+        let mut sorted = config.clone();
         sorted
             .destinations
             .sort_by(|a, b| a.destination_id.cmp(&b.destination_id));
-        sorted
-            .dead_letters
-            .sort_by(|a, b| a.item_id.cmp(&b.item_id));
         let mut orgs = self.orgs.lock().map_err(|_| poisoned())?;
-        orgs.insert(ctx.organisation_id().clone(), sorted);
+        orgs.entry(ctx.organisation_id().clone())
+            .or_default()
+            .config = sorted;
         Ok(())
     }
 
-    fn export_outbox(&self, ctx: &SingleCtx) -> Result<OutboxSnapshot, CodedError> {
+    fn import_dead_letter_batch(
+        &self,
+        ctx: &SingleCtx,
+        after_item_id: Option<&str>,
+        rows: &[OutboxDeadLetterRow],
+        is_final: bool,
+    ) -> Result<(), CodedError> {
+        validate_dead_letter_batch(after_item_id, rows, is_final)?;
+        let mut orgs = self.orgs.lock().map_err(|_| poisoned())?;
+        let dead_letters = &mut orgs
+            .entry(ctx.organisation_id().clone())
+            .or_default()
+            .dead_letters;
+        dead_letters.retain(|id, _| {
+            let after_cursor = after_item_id.is_none_or(|a| id.as_str() > a);
+            let within_upper = is_final
+                || rows
+                    .last()
+                    .is_some_and(|l| id.as_str() <= l.item_id.as_str());
+            !(after_cursor && within_upper)
+        });
+        for row in rows {
+            dead_letters.insert(row.item_id.clone(), row.clone());
+        }
+        Ok(())
+    }
+
+    fn export_outbox_config(&self, ctx: &SingleCtx) -> Result<OutboxConfigSnapshot, CodedError> {
         let orgs = self.orgs.lock().map_err(|_| poisoned())?;
-        Ok(orgs.get(ctx.organisation_id()).cloned().unwrap_or_default())
+        Ok(orgs
+            .get(ctx.organisation_id())
+            .map(|state| state.config.clone())
+            .unwrap_or_default())
+    }
+
+    fn export_dead_letter_batch(
+        &self,
+        ctx: &SingleCtx,
+        after_item_id: Option<&str>,
+        max_bytes: usize,
+        max_rows: usize,
+    ) -> Result<Vec<OutboxDeadLetterRow>, CodedError> {
+        validate_dead_letter_export_bounds(max_bytes, max_rows)?;
+        let orgs = self.orgs.lock().map_err(|_| poisoned())?;
+        let Some(state) = orgs.get(ctx.organisation_id()) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        let mut used_bytes: usize = 0;
+        for (id, row) in &state.dead_letters {
+            if after_item_id.is_some_and(|a| id.as_str() <= a) {
+                continue;
+            }
+            if out.len() >= max_rows {
+                break;
+            }
+            let next_bytes = used_bytes.saturating_add(row.entry_json.len());
+            if !out.is_empty() && next_bytes > max_bytes {
+                break;
+            }
+            used_bytes = next_bytes;
+            out.push(row.clone());
+        }
+        Ok(out)
     }
 
     fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
@@ -83,7 +148,13 @@ impl OutboxImportPort for MemoryOutboxImport {
 
 impl OutboxRowCount for MemoryOutboxImport {
     fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
-        Ok(self.export_outbox(ctx)?.row_count())
+        let orgs = self.orgs.lock().map_err(|_| poisoned())?;
+        Ok(orgs.get(ctx.organisation_id()).map_or(0, |state| {
+            state
+                .config
+                .row_count()
+                .saturating_add(state.dead_letters.len())
+        }))
     }
 }
 

@@ -275,14 +275,14 @@ impl OutboxStore {
             return Ok(Vec::new());
         }
         let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT organisation_id, id, payload_json, attempts
-                 FROM job
-                 WHERE kind LIKE 'outbox.deliver.%' AND status_tag IN ('queued', 'running')
-                 ORDER BY not_before_ms ASC, id ASC",
-            )
-            .map_err(sql_err)?;
+        let sql = format!(
+            "SELECT organisation_id, id, payload_json, attempts
+             FROM job
+             WHERE {}
+             ORDER BY not_before_ms ASC, id ASC",
+            grdr_server_config::outbox_queries::PENDING_OUTBOX_JOBS_WHERE_SQL
+        );
+        let mut stmt = conn.prepare(&sql).map_err(sql_err)?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((

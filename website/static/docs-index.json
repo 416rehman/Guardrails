@@ -47,8 +47,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "4f61c49df6730d847cf880ca43523e120900da717688398567f4d02859feb013",
-      "bytes": 8620
+      "sha256": "fc279e027e08ac314864108f68c0a7402838bba72de095e18a6ed5e5942222cb",
+      "bytes": 9081
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",

@@ -399,7 +399,9 @@ async fn postgres_delivery_child() {
 #[test]
 #[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
 fn imported_destinations_and_dead_letters_open_as_a_cluster_server_reads_them() {
-    use grdr_ports::{OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort, OutboxSnapshot};
+    use grdr_ports::{
+        OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort,
+    };
     use grdr_rel_postgres::{OutboxSeal, SealedOutboxImport};
 
     use super::dispatch::{DeadLetterEntry, StoredOutboxJob};
@@ -438,21 +440,29 @@ fn imported_destinations_and_dead_letters_open_as_a_cluster_server_reads_them() 
         pg.clone(),
         OutboxSeal::new(AeadKey::from_bytes(TEST_OUTBOX_KEY)),
     );
+    let org_ctx = SingleCtx::new(org.clone());
     import
-        .import_outbox(
-            &SingleCtx::new(org.clone()),
-            &OutboxSnapshot {
+        .import_outbox_config(
+            &org_ctx,
+            &OutboxConfigSnapshot {
                 destinations: vec![OutboxDestinationRow {
                     destination_id: DESTINATION.into(),
                     spec_json: serde_json::to_string(&spec).unwrap().into(),
                 }],
-                dead_letters: vec![OutboxDeadLetterRow {
-                    item_id: "item-1".into(),
-                    entry_json: serde_json::to_string(&entry).unwrap().into(),
-                    dead_lettered_at_secs: entry.dead_lettered_at_secs,
-                }],
                 egress_json: None,
             },
+        )
+        .unwrap();
+    import
+        .import_dead_letter_batch(
+            &org_ctx,
+            None,
+            &[OutboxDeadLetterRow {
+                item_id: "item-1".into(),
+                entry_json: serde_json::to_string(&entry).unwrap().into(),
+                dead_lettered_at_secs: entry.dead_lettered_at_secs,
+            }],
+            true,
         )
         .unwrap();
     let cluster = OutboxStore::shared(pg, AeadKey::from_bytes(TEST_OUTBOX_KEY)).unwrap();

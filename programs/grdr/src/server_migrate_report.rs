@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fmt::Write as _;
 use std::process::ExitCode;
 
 use serde::Serialize;
@@ -23,6 +24,21 @@ pub struct MigrationReport {
     /// were chosen for the embedded host's network, for the operator to review.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub internal_egress: Vec<InternalEgressReport>,
+    /// Secret store references used by moved destinations and the exact cluster host
+    /// environment variables required for each destination to keep delivering.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub destination_secrets: Vec<DestinationSecretReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DestinationSecretReport {
+    pub organisation: String,
+    pub destination: String,
+    pub store: String,
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_name: Option<String>,
+    pub env_vars: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,7 +59,7 @@ pub struct DeliverySigningReport {
 
 pub(super) fn print(report: &MigrationReport, json: bool) -> ExitCode {
     if !json {
-        print_human(report);
+        print!("{}", format_human(report));
         return ExitCode::SUCCESS;
     }
     match serde_json::to_string_pretty(report) {
@@ -58,13 +74,15 @@ pub(super) fn print(report: &MigrationReport, json: bool) -> ExitCode {
     }
 }
 
-fn print_human(report: &MigrationReport) {
+pub(super) fn format_human(report: &MigrationReport) -> String {
+    let mut out = String::new();
     let verb = if report.dry_run {
         "Would migrate"
     } else {
         "Migrated"
     };
-    println!(
+    let _ = writeln!(
+        out,
         "{verb} the embedded server into `{}` ({} organisations). State: {}. Object store: {}.",
         report.target_profile,
         report.organisations_migrated,
@@ -73,11 +91,15 @@ fn print_human(report: &MigrationReport) {
     );
     for record in &report.verification {
         if report.dry_run {
-            println!("  - {}: {} items", record.item, record.source_count);
+            let _ = writeln!(out, "  - {}: {} items", record.item, record.source_count);
         } else {
-            println!(
-                "  - {}: {} items verified (sha256 {})",
-                record.item, record.target_count, record.target_digest
+            let _ = writeln!(
+                out,
+                "  - {}: {} items verified ({} {})",
+                record.item,
+                record.target_count,
+                record.digest_algorithm.label(),
+                record.target_digest
             );
         }
     }
@@ -86,7 +108,8 @@ fn print_human(report: &MigrationReport) {
             (Some(id), Some(public)) => format!("the cluster's delivery key `{id}` ({public})"),
             _ => "the cluster's delivery key, shown when the migration runs".to_string(),
         };
-        println!(
+        let _ = writeln!(
+            out,
             "Signed webhooks are signed with {key} from now on; receivers that pin the embedded server's key must trust it: {}.",
             signing.destinations.join(", ")
         );
@@ -97,9 +120,34 @@ fn print_human(report: &MigrationReport) {
             .iter()
             .map(|egress| format!("{} ({})", egress.organisation, egress.ranges.join(", ")))
             .collect();
-        println!(
+        let _ = writeln!(
+            out,
             "Export destinations may reach these internal ranges, chosen for the embedded server's network; check they do not cover the cluster's own services (PostgreSQL, NATS, OpenBao, cloud metadata): {}.",
             orgs.join("; ")
         );
     }
+    if !report.destination_secrets.is_empty() {
+        let _ = writeln!(
+            out,
+            "Cluster hosts need these export destination secrets configured before delivering:"
+        );
+        for entry in &report.destination_secrets {
+            let target = match entry.secret_name.as_deref() {
+                Some(name) => {
+                    format!(
+                        " -> OpenBao entry `{name}` via {}",
+                        entry.env_vars.join(", ")
+                    )
+                }
+                None if !entry.env_vars.is_empty() => format!(" -> {}", entry.env_vars.join(", ")),
+                None => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "  - {}/{} ({} key `{}`{target})",
+                entry.organisation, entry.destination, entry.store, entry.key
+            );
+        }
+    }
+    out
 }

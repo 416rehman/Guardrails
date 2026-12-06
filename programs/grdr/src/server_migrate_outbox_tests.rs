@@ -2,12 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::{OutboxDeliveryKey, OutboxImportPort, OutboxRowCount, OutboxSnapshot};
+use grdr_ports::{
+    OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDeliveryKey, OutboxImportPort, OutboxRowCount,
+};
 use grdr_ports_testkit::{MemoryOutboxImport, assert_outbox_import_port_contract};
+use grdr_server_config::outbox_keystore::{
+    OPENBAO_KV_MOUNT_ENV, OPENBAO_TOKEN_ENV, OPENBAO_URL_ENV, env_secret_name, keystore_key,
+};
 use serde_json::Value;
 
 use super::*;
-use crate::server_migrate::report::InternalEgressReport;
+use crate::server_migrate::report::{DestinationSecretReport, InternalEgressReport, format_human};
+use crate::server_migrate::state::DigestAlgorithm;
 
 /// The embedded outbox schema, read from the server that writes it.
 const EMBEDDED_OUTBOX_SQL: &str = include_str!("../../grdr-server/src/outbox_sqlite.sql");
@@ -91,6 +97,26 @@ fn targets_with(outbox: Arc<MemoryOutboxImport>) -> Targets {
     )
 }
 
+fn export_all(
+    port: &dyn OutboxImportPort,
+    org_ctx: &SingleCtx,
+) -> (OutboxConfigSnapshot, Vec<OutboxDeadLetterRow>) {
+    let config = port.export_outbox_config(org_ctx).unwrap();
+    let mut dlq = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = port
+            .export_dead_letter_batch(org_ctx, after.as_deref(), 4096, 100)
+            .unwrap();
+        if page.is_empty() {
+            break;
+        }
+        after = page.last().map(|r| r.item_id.clone());
+        dlq.extend(page);
+    }
+    (config, dlq)
+}
+
 /// Runs a migration expected to fail before writing, and checks nothing reached the target.
 fn refused(
     fx: &Fixture,
@@ -98,7 +124,8 @@ fn refused(
     outbox: &Arc<MemoryOutboxImport>,
 ) -> CodedError {
     let err = migrate_with_targets(opts, &targets_with(Arc::clone(outbox))).unwrap_err();
-    assert!(outbox.export_outbox(&ctx()).unwrap().is_empty(), "{err:?}");
+    let (config, dlq) = export_all(outbox.as_ref(), &ctx());
+    assert!(config.is_empty() && dlq.is_empty(), "{err:?}");
     assert!(!fx.bucket.exists(), "{err:?}");
     assert!(!fx.state().exists(), "{err:?}");
     err
@@ -124,6 +151,18 @@ fn migrate_moves_destinations_dead_letters_and_egress_and_reports_the_new_signin
     let planned_signing = planned.delivery_signing.unwrap();
     assert_eq!(planned_signing.destinations, [format!("{ORG}/hook")]);
     assert_eq!(planned_signing.key_id, None);
+    let expected_env = env_secret_name(ctx().organisation_id(), "hec");
+    assert_eq!(
+        planned.destination_secrets,
+        [DestinationSecretReport {
+            organisation: ORG.to_owned(),
+            destination: "splunk".to_owned(),
+            store: "env".to_owned(),
+            key: "hec".to_owned(),
+            secret_name: None,
+            env_vars: vec![expected_env.clone()],
+        }]
+    );
 
     let outbox = Arc::new(MemoryOutboxImport::default());
     let report = migrate_with_targets(&opts, &targets_with(Arc::clone(&outbox))).unwrap();
@@ -137,6 +176,14 @@ fn migrate_moves_destinations_dead_letters_and_egress_and_reports_the_new_signin
         .find(|v| v.item == "outbox-jobs.sqlite3")
         .unwrap();
     assert_eq!(rows.target_count, 4);
+    assert_eq!(rows.digest_algorithm, DigestAlgorithm::PerRunHmacSha256);
+    assert!(
+        report
+            .verification
+            .iter()
+            .filter(|v| v.item != "outbox-jobs.sqlite3")
+            .all(|v| v.digest_algorithm == DigestAlgorithm::Sha256)
+    );
     assert!(
         !report
             .verification
@@ -145,6 +192,19 @@ fn migrate_moves_destinations_dead_letters_and_egress_and_reports_the_new_signin
     );
     let json = serde_json::to_string(&report).unwrap();
     assert!(!json.contains("t0k"));
+    assert!(json.contains("\"per_run_hmac_sha256\""));
+    assert!(json.contains(&expected_env));
+    let human = format_human(&report);
+    let outbox_line = human
+        .lines()
+        .find(|line| line.contains("outbox-jobs.sqlite3"))
+        .unwrap();
+    assert!(
+        outbox_line.contains("keyed per-run hmac-sha256"),
+        "{outbox_line}"
+    );
+    assert!(!outbox_line.contains("(sha256"), "{outbox_line}");
+    assert!(human.contains(&expected_env), "{human}");
     let signing = report.delivery_signing.unwrap();
     assert_eq!(signing.destinations, [format!("{ORG}/hook")]);
     let OutboxDeliveryKey::Opened(signer) = outbox.delivery_signer().unwrap() else {
@@ -159,15 +219,15 @@ fn migrate_moves_destinations_dead_letters_and_egress_and_reports_the_new_signin
         }]
     );
 
-    let moved = outbox.export_outbox(&ctx()).unwrap();
+    let (moved, dlq) = export_all(outbox.as_ref(), &ctx());
     let ids: Vec<&str> = moved
         .destinations
         .iter()
         .map(|d| d.destination_id.as_str())
         .collect();
     assert_eq!(ids, ["hook", "splunk"]);
-    assert_eq!(moved.dead_letters.len(), 1);
-    assert_eq!(moved.dead_letters[0].dead_lettered_at_secs, 1_700_000_000);
+    assert_eq!(dlq.len(), 1);
+    assert_eq!(dlq[0].dead_lettered_at_secs, 1_700_000_000);
     assert!(moved.egress_json.is_some());
 
     let err = crate::server_migrate::outbox::ensure_org_empty(outbox.as_ref(), &ctx()).unwrap_err();
@@ -279,12 +339,12 @@ fn a_target_outbox_holding_rows_is_refused_when_nothing_moves_into_it() {
     let fx = Fixture::new("outbox-target-populated");
     drop(outbox_file(&fx.src));
     let populated = Arc::new(MemoryOutboxImport::default());
-    let mut held = OutboxSnapshot::default();
+    let mut held = OutboxConfigSnapshot::default();
     held.destinations.push(grdr_ports::OutboxDestinationRow {
         destination_id: "hook".into(),
         spec_json: fixture("/destinations/hook").to_string().into(),
     });
-    populated.import_outbox(&ctx(), &held).unwrap();
+    populated.import_outbox_config(&ctx(), &held).unwrap();
     let mut targets = targets_with(Arc::default());
     targets.outbox = None;
     targets.outbox_rows = populated;
@@ -372,11 +432,35 @@ fn an_empty_outbox_verifies_without_an_outbox_key() {
 struct UnwritableOutbox;
 
 impl OutboxImportPort for UnwritableOutbox {
-    fn import_outbox(&self, _: &SingleCtx, _: &OutboxSnapshot) -> Result<(), CodedError> {
+    fn import_outbox_config(
+        &self,
+        _: &SingleCtx,
+        _: &OutboxConfigSnapshot,
+    ) -> Result<(), CodedError> {
         Err(unwritable())
     }
 
-    fn export_outbox(&self, _: &SingleCtx) -> Result<OutboxSnapshot, CodedError> {
+    fn import_dead_letter_batch(
+        &self,
+        _: &SingleCtx,
+        _: Option<&str>,
+        _: &[OutboxDeadLetterRow],
+        _: bool,
+    ) -> Result<(), CodedError> {
+        Err(unwritable())
+    }
+
+    fn export_outbox_config(&self, _: &SingleCtx) -> Result<OutboxConfigSnapshot, CodedError> {
+        Err(unwritable())
+    }
+
+    fn export_dead_letter_batch(
+        &self,
+        _: &SingleCtx,
+        _: Option<&str>,
+        _: usize,
+        _: usize,
+    ) -> Result<Vec<OutboxDeadLetterRow>, CodedError> {
         Err(unwritable())
     }
 
@@ -459,7 +543,14 @@ fn a_resumed_run_removes_what_an_earlier_attempt_imported_and_the_source_no_long
         fingerprint,
     )
     .unwrap();
-    outbox::copy_outbox(&earlier.outbox, Some(outbox.as_ref()), &[ctx()]).unwrap();
+    outbox::copy_outbox(
+        &earlier.outbox,
+        Some(outbox.as_ref()),
+        &[ctx()],
+        earlier.chunk_bytes,
+        earlier.bus_batch,
+    )
+    .unwrap();
     assert_eq!(outbox.count_outbox_rows(&ctx()).unwrap(), 4);
 
     empty_source_outbox(&fx.src);
@@ -475,9 +566,205 @@ fn a_resumed_run_removes_what_an_earlier_attempt_imported_and_the_source_no_long
         report.verification.iter().all(ParityRecord::matches),
         "{report:?}"
     );
-    assert!(outbox.export_outbox(&ctx()).unwrap().is_empty());
+    let (moved_cfg, moved_dlq) = export_all(outbox.as_ref(), &ctx());
+    assert!(moved_cfg.is_empty() && moved_dlq.is_empty());
     assert!(report.delivery_signing.is_none());
     assert!(report.internal_egress.is_empty());
+}
+
+#[test]
+fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
+    let fx = Fixture::new("outbox-secrets-report");
+    seed_outbox(&fx.src, "openbao");
+    let conn = outbox_file(&fx.src);
+    conn.execute(
+        "INSERT INTO outbox_destination VALUES (?1, 'siem-env', ?2)",
+        rusqlite::params![
+            ORG,
+            r#"{"destination_id":"siem-env","endpoint_url":"https://siem.example/in","host_constraints":[],"paused":false,"sink_kind":{"kind":"splunk_hec","secret_ref":{"key":"siem","store":"env"},"index":"sec"}}"#
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let key = write_outbox_key(&fx);
+    let mut dry = fx.opts("ha");
+    dry.outbox_key_file = Some(&key);
+    dry.dry_run = true;
+    let report = execute(&plan(&dry).unwrap(), &dry, None).unwrap();
+
+    let org = ctx().organisation_id().clone();
+    let expected = [
+        DestinationSecretReport {
+            organisation: ORG.to_owned(),
+            destination: "siem-env".to_owned(),
+            store: "env".to_owned(),
+            key: "siem".to_owned(),
+            secret_name: None,
+            env_vars: vec![env_secret_name(&org, "siem")],
+        },
+        DestinationSecretReport {
+            organisation: ORG.to_owned(),
+            destination: "splunk".to_owned(),
+            store: "openbao".to_owned(),
+            key: "hec".to_owned(),
+            secret_name: Some(keystore_key(&org, "hec")),
+            env_vars: vec![
+                OPENBAO_URL_ENV.to_owned(),
+                OPENBAO_TOKEN_ENV.to_owned(),
+                OPENBAO_KV_MOUNT_ENV.to_owned(),
+            ],
+        },
+    ];
+    assert_eq!(report.destination_secrets, expected);
+    let human = format_human(&report);
+    assert!(human.contains(&env_secret_name(&org, "siem")), "{human}");
+    assert!(human.contains(&keystore_key(&org, "hec")), "{human}");
+    assert!(human.contains(OPENBAO_URL_ENV), "{human}");
+    assert!(human.contains(OPENBAO_TOKEN_ENV), "{human}");
+    assert!(human.contains(OPENBAO_KV_MOUNT_ENV), "{human}");
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(json.contains("\"destination_secrets\""));
+    assert!(json.contains(&env_secret_name(&org, "siem")));
+    assert!(json.contains(&keystore_key(&org, "hec")));
+}
+
+struct RecordingOutbox {
+    inner: MemoryOutboxImport,
+    import_batches: std::sync::Mutex<Vec<(Option<String>, usize, usize, bool)>>,
+    export_calls: std::sync::Mutex<usize>,
+}
+
+impl RecordingOutbox {
+    fn new() -> Self {
+        Self {
+            inner: MemoryOutboxImport::default(),
+            import_batches: std::sync::Mutex::default(),
+            export_calls: std::sync::Mutex::default(),
+        }
+    }
+}
+
+impl OutboxRowCount for RecordingOutbox {
+    fn count_outbox_rows(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
+        self.inner.count_outbox_rows(ctx)
+    }
+}
+
+impl OutboxImportPort for RecordingOutbox {
+    fn import_outbox_config(
+        &self,
+        ctx: &SingleCtx,
+        config: &OutboxConfigSnapshot,
+    ) -> Result<(), CodedError> {
+        self.inner.import_outbox_config(ctx, config)
+    }
+
+    fn import_dead_letter_batch(
+        &self,
+        ctx: &SingleCtx,
+        after_item_id: Option<&str>,
+        rows: &[OutboxDeadLetterRow],
+        is_final: bool,
+    ) -> Result<(), CodedError> {
+        let bytes: usize = rows.iter().map(|r| r.entry_json.len()).sum();
+        self.import_batches.lock().unwrap().push((
+            after_item_id.map(str::to_owned),
+            rows.len(),
+            bytes,
+            is_final,
+        ));
+        self.inner
+            .import_dead_letter_batch(ctx, after_item_id, rows, is_final)
+    }
+
+    fn export_outbox_config(&self, ctx: &SingleCtx) -> Result<OutboxConfigSnapshot, CodedError> {
+        self.inner.export_outbox_config(ctx)
+    }
+
+    fn export_dead_letter_batch(
+        &self,
+        ctx: &SingleCtx,
+        after_item_id: Option<&str>,
+        max_bytes: usize,
+        max_rows: usize,
+    ) -> Result<Vec<OutboxDeadLetterRow>, CodedError> {
+        *self.export_calls.lock().unwrap() += 1;
+        self.inner
+            .export_dead_letter_batch(ctx, after_item_id, max_bytes, max_rows)
+    }
+
+    fn delivery_signer(&self) -> Result<OutboxDeliveryKey, CodedError> {
+        self.inner.delivery_signer()
+    }
+}
+
+#[test]
+fn large_dead_letter_queues_move_in_bounded_chunks_and_converge_across_resumes() {
+    let fx = Fixture::new("outbox-chunked-dlq");
+    seed_outbox(&fx.src, "env");
+    let conn = outbox_file(&fx.src);
+    conn.execute("DELETE FROM outbox_dlq", []).unwrap();
+    let oversized_pad = "x".repeat(320);
+    for (idx, item) in ["dlq-1", "dlq-2", "dlq-3", "dlq-4", "dlq-5"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut entry = fixture("/dead_letter");
+        entry["item_id"] = item.into();
+        if idx == 2 {
+            entry["reason"] = oversized_pad.clone().into();
+        }
+        conn.execute(
+            "INSERT INTO outbox_dlq VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![ORG, item, entry.to_string(), 1_700_000_000_i64 + idx as i64],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let key = write_outbox_key(&fx);
+    let mut opts = fx.opts("ha");
+    opts.outbox_key_file = Some(&key);
+    let source =
+        crate::server_migrate::outbox::read_source(&plan(&opts).unwrap().inventory).unwrap();
+    let recording = RecordingOutbox::new();
+    let parity =
+        crate::server_migrate::outbox::copy_outbox(&source, Some(&recording), &[ctx()], 280, 2)
+            .unwrap();
+    assert!(parity.matches(), "{parity:?}");
+    assert_eq!(parity.source_count, 8);
+    assert_eq!(parity.target_count, 8);
+    let batches = recording.import_batches.lock().unwrap();
+    assert!(
+        batches.len() >= 3,
+        "expected multiple chunks, got {batches:?}"
+    );
+    assert!(
+        batches.iter().all(|(_, len, _, _)| *len <= 2),
+        "{batches:?}"
+    );
+    assert_eq!(batches.last().map(|b| b.3), Some(true));
+    assert!(*recording.export_calls.lock().unwrap() >= 3);
+    drop(batches);
+
+    // Shrink the source dead-letter queue and verify a resumed chunked copy converges.
+    let conn = outbox_file(&fx.src);
+    conn.execute(
+        "DELETE FROM outbox_dlq WHERE item_id IN ('dlq-1', 'dlq-3', 'dlq-5')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let shrunk =
+        crate::server_migrate::outbox::read_source(&plan(&opts).unwrap().inventory).unwrap();
+    let parity =
+        crate::server_migrate::outbox::copy_outbox(&shrunk, Some(&recording), &[ctx()], 280, 1)
+            .unwrap();
+    assert!(parity.matches(), "{parity:?}");
+    let (_, remaining) = export_all(&recording, &ctx());
+    let ids: Vec<&str> = remaining.iter().map(|r| r.item_id.as_str()).collect();
+    assert_eq!(ids, ["dlq-2", "dlq-4"]);
 }
 
 /// `migrate_embedded` end to end against PostgreSQL: the key file becomes the sealed import, a
@@ -507,7 +794,8 @@ fn migrate_seals_the_outbox_into_live_postgres_under_the_cluster_key() {
     opts.outbox_key_file = Some(&wrong_key);
     let err = migrate_embedded(&opts).unwrap_err();
     assert_eq!(err.code, CODE_MIGRATE_OUTBOX_KEY, "{err:?}");
-    assert!(cluster.export_outbox(&ctx()).unwrap().is_empty());
+    let (empty_cfg, empty_dlq) = export_all(&cluster, &ctx());
+    assert!(empty_cfg.is_empty() && empty_dlq.is_empty());
     assert!(!fx.bucket.exists());
 
     let key = fx.base.join("cluster-outbox.key");
@@ -524,13 +812,13 @@ fn migrate_seals_the_outbox_into_live_postgres_under_the_cluster_key() {
     );
     let signing = report.delivery_signing.unwrap();
     assert_eq!(signing.key_id, Some(signer.key_id));
-    let moved = cluster.export_outbox(&ctx()).unwrap();
+    let (moved, moved_dlq) = export_all(&cluster, &ctx());
     let ids: Vec<&str> = moved
         .destinations
         .iter()
         .map(|d| d.destination_id.as_str())
         .collect();
     assert_eq!(ids, ["hook", "splunk"]);
-    assert_eq!(moved.dead_letters.len(), 1);
+    assert_eq!(moved_dlq.len(), 1);
     assert!(moved.egress_json.is_some());
 }
