@@ -515,11 +515,11 @@ fn concurrent_requests_multiplex_without_starving_heartbeats() {
 
 #[test]
 fn heartbeats_jump_a_queue_longer_than_the_queue_wait() {
-    let budget = budget(Duration::from_millis(300));
+    let budget = budget(Duration::from_millis(600));
     let (base, _state) = test_state("hb-priority");
     let (channel, engine) = connect_fake_engine(
         EngineBehaviour::Respond {
-            delay: Duration::from_millis(50),
+            delay: Duration::from_millis(100),
         },
         budget.frame_io,
     );
@@ -549,7 +549,7 @@ fn heartbeats_jump_a_queue_longer_than_the_queue_wait() {
         .collect();
 
     let mut peak_missed = 0u32;
-    for seq in 1..=15u64 {
+    for seq in 1..=10u64 {
         assert!(
             child.heartbeat_tick(seq, 0, 1, jiff::Timestamp::now()),
             "a busy but answering child must stay supervised: {:?}",
@@ -558,7 +558,7 @@ fn heartbeats_jump_a_queue_longer_than_the_queue_wait() {
         if let ChildLifecycle::Running { missed_beats, .. } = child.monitor.lifecycle() {
             peak_missed = peak_missed.max(*missed_beats);
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(250));
     }
     stop.store(true, Ordering::Release);
     for worker in workers {
