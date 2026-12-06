@@ -163,9 +163,6 @@ pub(crate) enum Command {
 
         #[arg(long)]
         endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_LOCAL_ENDPOINT", hide = true)]
-        daemon: Option<String>,
     },
     /// Evaluate an action attempt via local daemon OS IPC or offline Essentials policy.
     #[command(visible_alias = "decide")]
@@ -187,9 +184,6 @@ pub(crate) enum Command {
 
         #[arg(long)]
         endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
-        daemon: Option<String>,
     },
     /// Inspect, install, or uninstall agent hooks.
     Hook {
@@ -234,9 +228,6 @@ pub(crate) enum Command {
         #[arg(long)]
         endpoint: Option<String>,
 
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
-        daemon: Option<String>,
-
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
@@ -254,8 +245,8 @@ pub(crate) enum Command {
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,
 
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", default_value = "")]
-        daemon: String,
+        #[arg(long)]
+        endpoint: Option<String>,
 
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,

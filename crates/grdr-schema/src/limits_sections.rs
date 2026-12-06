@@ -120,6 +120,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "desktop_receipt_fetch_limit",
             "desktop_cluster_cap",
             "desktop_chip_max_chars",
+            "console_quoted_max_chars",
         ],
     ),
     (
