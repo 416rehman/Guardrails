@@ -31,7 +31,6 @@ use crate::tls_pin::{
 
 pub(crate) struct DerTlv<'a> {
     pub(crate) tag: u8,
-    pub(crate) full: &'a [u8],
     pub(crate) value: &'a [u8],
     pub(crate) rest: &'a [u8],
 }
@@ -427,24 +426,14 @@ pub(crate) fn read_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, UplinkError> {
             .ok_or_else(|| UplinkError::CertificateInvalid {
                 reason: "X.509 DER element total length overflow".to_string(),
             })?;
-    let full_tlv = input
-        .get(..total_len)
-        .ok_or_else(|| UplinkError::CertificateInvalid {
-            reason: "truncated X.509 DER element".to_string(),
-        })?;
     let value =
         input
             .get(header_len..total_len)
             .ok_or_else(|| UplinkError::CertificateInvalid {
-                reason: "truncated X.509 DER value".to_string(),
+                reason: "truncated X.509 DER element".to_string(),
             })?;
     let rest = input.get(total_len..).unwrap_or(&[]);
-    Ok(DerTlv {
-        tag,
-        full: full_tlv,
-        value,
-        rest,
-    })
+    Ok(DerTlv { tag, value, rest })
 }
 
 #[cfg(test)]
