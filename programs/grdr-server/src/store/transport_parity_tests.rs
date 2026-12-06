@@ -10,7 +10,7 @@ use grdr_ports_testkit::transport_cases::{
 use grdr_rel_postgres::CODE_PG_WIRE;
 use zeroize::Zeroizing;
 
-use super::{AppState, BackendTrust, StorageBackend, validate_backend_endpoints};
+use super::{AppState, BackendTrust, SeedMode, StorageBackend, validate_backend_endpoints};
 
 fn backend_for(case: &BackendTransportCase, dsn: String, dir: PathBuf) -> StorageBackend {
     let postgres_dsn = Zeroizing::new(dsn);
@@ -63,10 +63,14 @@ fn startup_judges_shared_backend_transport_cases() {
             "{case:?}"
         );
 
-        let started =
-            AppState::init_with_boot_trust(case.profile, backend_for(case, dsn, dir), false, trust)
-                .err()
-                .map(|err| err.code);
+        let started = AppState::init_with_boot_trust(
+            case.profile,
+            backend_for(case, dsn, dir),
+            SeedMode::Empty,
+            trust,
+        )
+        .err()
+        .map(|err| err.code);
         // Accepted settings get as far as dialing 127.0.0.1:1, which nothing answers.
         let expected = case.refusals.first().copied().unwrap_or(CODE_PG_WIRE);
         assert_eq!(started.as_deref(), Some(expected), "{case:?}");
@@ -82,7 +86,12 @@ fn embedded_start_ignores_backend_transport_rule() {
         object_store_endpoint: Some("http://s3.example.test"),
     };
     assert!(
-        AppState::init_with_boot_trust(ProfileKind::Embedded, StorageBackend::Memory, false, trust)
-            .is_ok()
+        AppState::init_with_boot_trust(
+            ProfileKind::Embedded,
+            StorageBackend::Memory,
+            SeedMode::Empty,
+            trust,
+        )
+        .is_ok()
     );
 }
