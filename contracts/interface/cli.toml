@@ -92,7 +92,7 @@ effect = "mutate"
 name = "status"
 kind = "top-level"
 desc = "Show current protection mode, daemon health, and assurance levels"
-flags = ["--json", "--plain", "--lang", "--context"]
+flags = ["--endpoint", "--json", "--plain", "--lang", "--context"]
 agent_callable = true
 effect = "read"
 
@@ -108,7 +108,7 @@ effect = "read"
 name = "run"
 kind = "top-level"
 desc = "Launch a wrapped coding agent inside the OS boundary"
-flags = ["--json", "--plain", "--lang", "--context"]
+flags = ["--endpoint", "--json", "--plain", "--lang", "--context"]
 agent_callable = false
 effect = "mutate"
 
@@ -231,7 +231,7 @@ effect = "mutate"
 name = "check"
 kind = "top-level"
 desc = "Evaluate one action attempt against local policy"
-flags = ["--json", "--plain", "--lang", "--context"]
+flags = ["--endpoint", "--json", "--plain", "--lang", "--context"]
 agent_callable = true
 effect = "read"
 
@@ -277,7 +277,7 @@ effect = "read"
 name = "mcp-proxy"
 kind = "top-level"
 desc = "Wrap a stdio MCP server and enforce policy on its tool calls"
-flags = ["--json", "--plain", "--lang", "--context"]
+flags = ["--endpoint", "--json", "--plain", "--lang", "--context"]
 agent_callable = true
 effect = "read"
 

@@ -1,0 +1,162 @@
+name: images
+
+# Builds the server image, the FIPS server image and the node sensor image from a clean checkout and
+# starts the embedded Compose stack, on every change to what feeds an image: the crates and programs,
+# the packs and contracts the crates embed, the web apps, the Containerfiles, the Compose files and the
+# build context list (.dockerignore). A crate that embeds a folder the image does not copy fails here,
+# not in a release.
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "programs/**"
+      - "packs/**"
+      - "contracts/**"
+      - "spec/**"
+      - "bpf/**"
+      - "web/**"
+      - "platform/browser-ext/package.json"
+      - "platform/browser-ext/data/**"
+      - "docs/ops/bounds.toml"
+      - "deploy/release/dist.toml"
+      - "deploy/packaging/uninstall.toml"
+      - "deploy/release/fips/**"
+      - "deploy/docker/**"
+      - "deploy/compose/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".dockerignore"
+      - ".github/actions/tree-paths/**"
+      - ".github/workflows/images.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "programs/**"
+      - "packs/**"
+      - "contracts/**"
+      - "spec/**"
+      - "bpf/**"
+      - "web/**"
+      - "platform/browser-ext/package.json"
+      - "platform/browser-ext/data/**"
+      - "docs/ops/bounds.toml"
+      - "deploy/release/dist.toml"
+      - "deploy/packaging/uninstall.toml"
+      - "deploy/release/fips/**"
+      - "deploy/docker/**"
+      - "deploy/compose/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".dockerignore"
+      - ".github/actions/tree-paths/**"
+      - ".github/workflows/images.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: images-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  COMPOSE_FILE: deploy/compose/embedded.yml:deploy/compose/embedded.ci.yml
+  SERVER_HOST: guardrails.example.com
+  SERVER_ORIGIN: https://guardrails.example.com:8443
+
+jobs:
+  server:
+    name: Server image and embedded Compose stack
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Build the server image
+        run: docker compose build grdr-server
+      - name: Set up the data volume
+        run: |
+          docker compose run --rm --no-deps --entrypoint /usr/local/bin/grdr grdr-server             server init --tls private-ca --server-origin "$SERVER_ORIGIN" --operator-bind 0.0.0.0:44444             | tee "$RUNNER_TEMP/init.out"
+      - name: Start the stack and wait for it to be healthy
+        run: docker compose up -d --wait --wait-timeout 180 || { docker compose logs --no-color grdr-server; exit 1; }
+      - name: Check readiness and that the Console answers over HTTPS with the generated CA
+        run: |
+          enrolment="$(sed -n 's/^Enrolment file written to //p' "$RUNNER_TEMP/init.out")"
+          docker compose cp "grdr-server:$(dirname "${enrolment:?}")/ca.pem" "$RUNNER_TEMP/ca.pem"
+          {
+            curl --silent --show-error --fail --retry 5 --retry-all-errors --retry-delay 2 --output /dev/null http://127.0.0.1:9091/readyz &&
+            curl --cacert "$RUNNER_TEMP/ca.pem" --resolve "$SERVER_HOST:8443:127.0.0.1" --silent --show-error --fail --retry 5 --retry-all-errors --retry-delay 2 --output /dev/null "$SERVER_ORIGIN/"
+          } || { docker compose logs --no-color grdr-server; exit 1; }
+
+  node-sensor:
+    name: Node sensor image
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Build the node sensor image
+        run: docker build --platform linux/amd64 --file deploy/docker/Containerfile.node-sensor --tag grdr-node-sensor:ci .
+
+  server-fips:
+    name: FIPS server image
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Build the FIPS server image
+        run: docker build --platform linux/amd64 --file deploy/release/fips/Containerfile.server-fips --tag grdr-server-fips:ci .

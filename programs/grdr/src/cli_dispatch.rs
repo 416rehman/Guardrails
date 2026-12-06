@@ -11,7 +11,7 @@ use grdr_wire::peer_auth::Profile;
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, import,
-    mcp_proxy, runner, server_cmd, status, support_bundle, version,
+    mcp_proxy, runner, server_cmd, status, support_bundle, uninstall, version,
 };
 
 /// The name and verb the contract table lists this command under.
@@ -46,6 +46,7 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
         Command::Update { .. } => ("update", Some("import")),
         Command::Join(_) => ("join", None),
         Command::Leave(_) => ("leave", None),
+        Command::Uninstall(_) => ("uninstall", None),
         Command::Protect(_) => ("protect", None),
         Command::Server { .. } => ("server", None),
         Command::Policy { action } => (
@@ -96,14 +97,12 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             json,
             profile,
             endpoint,
-            daemon,
         } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
             match check::resolve_requested_profile(
                 profile.map(to_wire_profile),
                 check::active_default_profile(),
             ) {
-                Ok(resolved) => status::run_status(json, resolved, eff),
+                Ok(resolved) => status::run_status(json, resolved, endpoint.as_deref()),
                 Err(err) => {
                     eprintln!("{err}");
                     ExitCode::from(4)
@@ -117,18 +116,14 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             json,
             profile,
             endpoint,
-            daemon,
-        } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
-            check::run_check(
-                &action,
-                &target,
-                &agent,
-                json,
-                profile.map(to_wire_profile),
-                eff,
-            )
-        }
+        } => check::run_check(
+            &action,
+            &target,
+            &agent,
+            json,
+            profile.map(to_wire_profile),
+            endpoint.as_deref(),
+        ),
         Command::Hook { action } => dispatch_hooks::hook(action),
         Command::Audit { action } => match action {
             AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
@@ -145,25 +140,21 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             session_id,
             profile,
             endpoint,
-            daemon,
             command,
-        } => {
-            let eff = endpoint.as_deref().or(daemon.as_deref());
-            mcp_proxy::run_mcp_proxy(
-                &server_name,
-                &agent,
-                &session_id,
-                profile.map(to_wire_profile),
-                eff,
-                &command,
-            )
-        }
+        } => mcp_proxy::run_mcp_proxy(
+            &server_name,
+            &agent,
+            &session_id,
+            profile.map(to_wire_profile),
+            endpoint.as_deref(),
+            &command,
+        ),
         Command::Run {
             contain,
             workdir,
             agent,
             session_id,
-            daemon,
+            endpoint,
             allow_env,
             command,
         } => runner::run_contained_command(
@@ -171,7 +162,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             workdir,
             &agent,
             &session_id,
-            &daemon,
+            endpoint.as_deref(),
             &allow_env,
             &command,
         ),
@@ -190,6 +181,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Update { action } => airgap::airgap_site_cmd::handle_update_command(action),
         Command::Join(args) => enrol::handle_join_args(args),
         Command::Leave(args) => enrol::handle_leave_args(args),
+        Command::Uninstall(args) => uninstall::handle_uninstall_args(args),
         Command::Protect(args) => enrol::handle_protect_args(args),
         Command::Server { action } => server_cmd::handle_server_command(action),
         Command::Init(args) => cli_commands::handle_init(args),

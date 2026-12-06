@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! `[endpoint.ipc]` limits: frame size, helper timeouts, queue bounds, and bundle resend backoff.
+
+use serde::{Deserialize, Serialize};
+
+use crate::limits_parse::{SectionMap, req_u32, req_u64, req_usize};
+use crate::limits_types::LimitsError;
+use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
+
+pub(crate) const IPC_SECTION: &str = "endpoint.ipc";
+pub(crate) const IPC_KEYS: &[&str] = &[
+    "max_frame_bytes",
+    "connect_timeout_ms",
+    "read_timeout_ms",
+    "command_hold_max_ms",
+    "child_queue_max",
+    "child_required_queue_max",
+    "child_hang_factor",
+    "child_credit_skip_max",
+    "bundle_resend_initial_backoff_ms",
+    "bundle_resend_max_backoff_ms",
+    "bundle_resend_max_attempts",
+];
+pub(crate) const IPC_ALLOWED_SECTION: (&str, &[&str]) = (IPC_SECTION, IPC_KEYS);
+
+const MIN_FRAME_BYTES: usize = 1024;
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointIpcLimits {
+    pub max_frame_bytes: usize,
+    pub connect_timeout_ms: u64,
+    pub read_timeout_ms: u64,
+    pub command_hold_max_ms: u64,
+    pub child_queue_max: u32,
+    pub child_required_queue_max: u32,
+    pub child_hang_factor: u32,
+    pub child_credit_skip_max: u32,
+    pub bundle_resend_initial_backoff_ms: u64,
+    pub bundle_resend_max_backoff_ms: u64,
+    pub bundle_resend_max_attempts: u32,
+}
+
+pub(crate) fn parse_ipc(sections: &SectionMap<'_>) -> Result<EndpointIpcLimits, LimitsError> {
+    Ok(EndpointIpcLimits {
+        max_frame_bytes: req_usize(sections, IPC_SECTION, "max_frame_bytes")?,
+        connect_timeout_ms: req_u64(sections, IPC_SECTION, "connect_timeout_ms")?,
+        read_timeout_ms: req_u64(sections, IPC_SECTION, "read_timeout_ms")?,
+        command_hold_max_ms: req_u64(sections, IPC_SECTION, "command_hold_max_ms")?,
+        child_queue_max: req_u32(sections, IPC_SECTION, "child_queue_max")?,
+        child_required_queue_max: req_u32(sections, IPC_SECTION, "child_required_queue_max")?,
+        child_hang_factor: req_u32(sections, IPC_SECTION, "child_hang_factor")?,
+        child_credit_skip_max: req_u32(sections, IPC_SECTION, "child_credit_skip_max")?,
+        bundle_resend_initial_backoff_ms: req_u64(
+            sections,
+            IPC_SECTION,
+            "bundle_resend_initial_backoff_ms",
+        )?,
+        bundle_resend_max_backoff_ms: req_u64(
+            sections,
+            IPC_SECTION,
+            "bundle_resend_max_backoff_ms",
+        )?,
+        bundle_resend_max_attempts: req_u32(sections, IPC_SECTION, "bundle_resend_max_attempts")?,
+    })
+}
+
+pub(crate) fn validate_ipc(ipc: &EndpointIpcLimits) -> Result<(), LimitsError> {
+    if ipc.max_frame_bytes < MIN_FRAME_BYTES || ipc.max_frame_bytes > MAX_FRAME_BYTES {
+        return Err(bound_err(
+            "endpoint.ipc.max_frame_bytes",
+            "must be in [1024, 67108864]",
+        ));
+    }
+    for (k, v) in [
+        ("endpoint.ipc.connect_timeout_ms", ipc.connect_timeout_ms),
+        ("endpoint.ipc.read_timeout_ms", ipc.read_timeout_ms),
+        ("endpoint.ipc.command_hold_max_ms", ipc.command_hold_max_ms),
+        (
+            "endpoint.ipc.child_queue_max",
+            u64::from(ipc.child_queue_max),
+        ),
+        (
+            "endpoint.ipc.child_required_queue_max",
+            u64::from(ipc.child_required_queue_max),
+        ),
+        (
+            "endpoint.ipc.child_credit_skip_max",
+            u64::from(ipc.child_credit_skip_max),
+        ),
+        (
+            "endpoint.ipc.bundle_resend_initial_backoff_ms",
+            ipc.bundle_resend_initial_backoff_ms,
+        ),
+        (
+            "endpoint.ipc.bundle_resend_max_backoff_ms",
+            ipc.bundle_resend_max_backoff_ms,
+        ),
+        (
+            "endpoint.ipc.bundle_resend_max_attempts",
+            u64::from(ipc.bundle_resend_max_attempts),
+        ),
+    ] {
+        ensure_positive_u64(k, v)?;
+    }
+    ensure_le(
+        "endpoint.ipc.bundle_resend_initial_backoff_ms",
+        ipc.bundle_resend_initial_backoff_ms,
+        ipc.bundle_resend_max_backoff_ms,
+    )?;
+    if ipc.child_hang_factor < 2 {
+        return Err(bound_err(
+            "endpoint.ipc.child_hang_factor",
+            "must be >= 2 so one write and one read fit before a request counts as hung",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_limits_reject_zero_and_inverted_resend_backoff() {
+        let good = EndpointIpcLimits {
+            max_frame_bytes: 1_048_576,
+            connect_timeout_ms: 500,
+            read_timeout_ms: 1_500,
+            command_hold_max_ms: 1_000,
+            child_queue_max: 64,
+            child_required_queue_max: 64,
+            child_hang_factor: 3,
+            child_credit_skip_max: 16,
+            bundle_resend_initial_backoff_ms: 1_000,
+            bundle_resend_max_backoff_ms: 30_000,
+            bundle_resend_max_attempts: 6,
+        };
+        assert!(validate_ipc(&good).is_ok());
+        for bad in [
+            EndpointIpcLimits {
+                bundle_resend_initial_backoff_ms: 0,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                bundle_resend_max_backoff_ms: 0,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                bundle_resend_initial_backoff_ms: 30_001,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                bundle_resend_max_attempts: 0,
+                ..good.clone()
+            },
+            EndpointIpcLimits {
+                child_hang_factor: 1,
+                ..good
+            },
+        ] {
+            assert!(validate_ipc(&bad).is_err(), "{bad:?}");
+        }
+    }
+}
