@@ -5,6 +5,14 @@ name: Cursor
 vendor: Anysphere
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier1
+icon:
+  simple_icon: cursor
+  lucide: code
+  tone: accent
+macos_sandbox:
+  native_sandbox: none
+  delegation_mode: wrap-tools
 surfaces: [ide, cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -37,7 +45,6 @@ routes:
   autonomy_flags: [--yolo, --force]
 hook:
   supported: true
-  dialect: cursor
   config_rel: .cursor/hooks.json
   config_format: json
   root_key: hooks
@@ -46,6 +53,10 @@ hook:
   events: [beforeShellExecution, preToolUse]
   all_events: [beforeShellExecution, preToolUse, afterShellExecution, stop]
   payload_session_keys: [conversation_id]
+  response_format: continue-permission
+  modify_field: updated_input
+  default_event: preToolUse
+  event_hints: [beforeShellExecution, beforeReadFile, afterFileEdit, beforeMCPExecution, beforeSubmitPrompt, preToolUse]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

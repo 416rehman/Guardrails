@@ -144,12 +144,6 @@ entries = [
   "CRED_PATH|id_rsa",
   "CRED_PATH|id_ed25519",
   "CRED_PATH|.env.production",
-  "CONTROL_PATH|.claude/",
-  "CONTROL_PATH|.claude.json",
-  "CONTROL_PATH|.cursor/",
-  "CONTROL_PATH|.codex/",
-  "CONTROL_PATH|.gemini/",
-  "CONTROL_PATH|.windsurf/",
   "CONTROL_PATH|.grdr/",
   "CONTROL_PATH|grdr-data/",
 ]
@@ -157,12 +151,6 @@ entries = [
 # Format: action_kind | verdict | needle | rule_id | reason
 [failsafe_rules]
 entries = [
-  "control_file|deny|.claude/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
-  "control_file|deny|.claude.json|essentials.agent-control-files|Fail-safe blocked agent settings mutation.",
-  "control_file|deny|.cursor/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
-  "control_file|deny|.codex/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
-  "control_file|deny|.gemini/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
-  "control_file|deny|.windsurf/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
   "control_file|deny|.grdr/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
   "control_file|deny|grdr-data/|essentials.agent-control-files|Fail-safe blocked agent control file mutation.",
   "control_file|deny|security/|essentials.agent-control-files|Fail-safe blocked agent security file mutation.",

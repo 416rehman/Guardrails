@@ -9,7 +9,7 @@ Lists the policy engine and the scanners share, kept as data so changing them ne
 - `network-endpoints.yaml`: network destinations the rules treat specially.
 - `content-recognisers.yaml`: patterns that recognise secrets and similar content in text.
 - `intel-governance.yaml`: rules for what threat intelligence may be published and trusted ([`grdr-intel`](../../crates/grdr-intel/)).
-- `l0-agent-images.yaml`: program image names of agents, used by the [`l0`](../l0/) detections.
+- `l0-agent-images.yaml`: program image names of the catalogue agents, used by the [`l0`](../l0/) detections. It is generated from the catalogue agent entries; do not edit it by hand.
 - `compile-targets.yaml`: how a deny rule is written for other agents' own settings formats: Claude Code, Codex, OpenShell, DefenseClaw and Numbat.
 - `pack.toml`: the manifest.
 

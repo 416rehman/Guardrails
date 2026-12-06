@@ -11,9 +11,12 @@ use serde_json::Value;
 
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 
-use crate::catalogue::{AgentCatalogue, AgentManifest};
+use crate::catalogue::{AgentCatalogue, AgentManifest, HookFormat};
+use crate::hook_dialects::AUTO_DETECT_NAME;
 
 const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
+/// The agent name of a payload no catalogue agent can be told apart by.
+const UNATTRIBUTED_AGENT: &str = "unknown-agent";
 static EMBEDDED_CODEC_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
 
 #[derive(Debug, Deserialize)]
@@ -63,14 +66,6 @@ pub fn parse_hook_stdin_with_catalogue(
     normalize_hook_payload(parsed, &root, matched_manifest, &agent_label, device_name)
 }
 
-fn manifest_dialect_label(manifest: &AgentManifest) -> String {
-    if manifest.hook.dialect.is_empty() {
-        manifest.id.clone()
-    } else {
-        manifest.hook.dialect.clone()
-    }
-}
-
 fn manifest_has_session_key(
     manifest: &AgentManifest,
     root_obj: Option<&serde_json::Map<String, Value>>,
@@ -89,6 +84,23 @@ fn manifest_matches_event(manifest: &AgentManifest, ev: &str) -> bool {
     manifest.hook.events.iter().any(|e| e == ev) || manifest.hook.all_events.iter().any(|e| e == ev)
 }
 
+/// The one agent `pick` selects among those with a hook format, or `None` when none or several do.
+fn sole<'a>(
+    catalogue: &'a AgentCatalogue,
+    pick: impl Fn(&AgentManifest) -> bool,
+) -> Option<&'a AgentManifest> {
+    let mut found = catalogue
+        .agents()
+        .iter()
+        .filter(|a| a.hook.supported && pick(a));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// Names the agent whose hook sent the payload. An explicit name wins; otherwise the most specific
+/// declared hint that only one agent carries decides (tool name, event hint, event with session
+/// key, event, session key), and a payload no single agent claims stays unattributed rather than
+/// being credited to whichever agent sorts first.
 fn resolve_dialect_label<'a>(
     dialect: &str,
     parsed: &GenericHookPayload,
@@ -96,50 +108,62 @@ fn resolve_dialect_label<'a>(
     catalogue: &'a AgentCatalogue,
 ) -> (String, Option<&'a AgentManifest>) {
     let trimmed = dialect.trim();
-    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(AUTO_DETECT_NAME) {
         if let Some(manifest) = catalogue.resolve(trimmed) {
-            return (manifest_dialect_label(manifest), Some(manifest));
+            return (manifest.id.clone(), Some(manifest));
         }
         return (trimmed.to_ascii_lowercase(), None);
     }
 
     let root_obj = root.as_object();
-    if let Some(ev) = parsed
+    let tool = parsed
+        .tool_name
+        .as_deref()
+        .or(parsed.tool.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let event = parsed
         .hook_event_name
         .as_deref()
         .or(parsed.event.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(manifest) = catalogue.agents().iter().find(|a| {
-            a.hook.supported
-                && manifest_matches_event(a, ev)
-                && manifest_has_session_key(a, root_obj)
-        }) {
-            return (manifest_dialect_label(manifest), Some(manifest));
-        }
-        if let Some(manifest) = catalogue
-            .agents()
-            .iter()
-            .find(|a| a.hook.supported && manifest_matches_event(a, ev))
-        {
-            return (manifest_dialect_label(manifest), Some(manifest));
-        }
+        .filter(|s| !s.is_empty());
+    let found = tool
+        .and_then(|t| {
+            sole(catalogue, |a| {
+                declares_hint(a, t, |f| f.tool_hints.as_slice())
+            })
+        })
+        .or_else(|| {
+            event.and_then(|ev| {
+                sole(catalogue, |a| {
+                    declares_hint(a, ev, |f| f.event_hints.as_slice())
+                })
+                .or_else(|| {
+                    sole(catalogue, |a| {
+                        manifest_matches_event(a, ev) && manifest_has_session_key(a, root_obj)
+                    })
+                    .or_else(|| sole(catalogue, |a| manifest_matches_event(a, ev)))
+                })
+            })
+        })
+        .or_else(|| sole(catalogue, |a| manifest_has_session_key(a, root_obj)));
+    match found {
+        Some(manifest) => (manifest.id.clone(), Some(manifest)),
+        None => (UNATTRIBUTED_AGENT.to_owned(), None),
     }
+}
 
-    if let Some(manifest) = catalogue
-        .agents()
-        .iter()
-        .find(|a| a.hook.supported && manifest_has_session_key(a, root_obj))
-    {
-        return (manifest_dialect_label(manifest), Some(manifest));
-    }
-
-    catalogue
-        .hook_targets()
-        .first()
-        .map(|m| (manifest_dialect_label(m), Some(*m)))
-        .unwrap_or_else(|| ("unknown-agent".to_owned(), None))
+fn declares_hint(
+    agent: &AgentManifest,
+    value: &str,
+    list: impl Fn(&HookFormat) -> &[String],
+) -> bool {
+    agent
+        .hook
+        .format
+        .as_ref()
+        .is_some_and(|format| list(format).iter().any(|hint| hint == value))
 }
 
 fn normalize_hook_payload(
@@ -336,13 +360,29 @@ mod tests {
 
         let gemini = parse_hook_stdin_with_dialect(
             "auto",
-            r#"{"session_id":"gem-1","hook_event_name":"BeforeTool","tool_name":"write_to_file","tool_input":{"TargetFile":".gemini/settings.json"}}"#,
+            r#"{"session_id":"gem-1","hook_event_name":"BeforeTool","tool_name":"write_file","tool_input":{"file_path":".gemini/settings.json"}}"#,
             "devbox",
         )
         .unwrap();
-        assert_eq!(gemini.agent_name, "gemini");
+        assert_eq!(gemini.agent_name, "gemini-cli");
         assert_eq!(gemini.action_class, ActionClass::FileWrite);
         assert_eq!(gemini.target, ".gemini/settings.json");
+
+        let antigravity = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"session_id":"agy-1","hook_event_name":"PreToolUse","tool_name":"write_to_file","tool_input":{"TargetFile":".agents/hooks.json"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(antigravity.agent_name, "antigravity");
+
+        let claude = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"session_id":"cl-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(claude.agent_name, "claude-code");
 
         let mcp = parse_hook_stdin_with_dialect(
             "claude-code",
@@ -352,6 +392,14 @@ mod tests {
         .unwrap();
         assert_eq!(mcp.action_class, ActionClass::McpCall);
         assert_eq!(mcp.target, "mcp__github__create_issue");
+
+        let unclaimed = parse_hook_stdin_with_dialect(
+            "auto",
+            r#"{"session_id":"x-1","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(unclaimed.agent_name, UNATTRIBUTED_AGENT);
 
         assert!(parse_hook_stdin_with_dialect("auto", "{not-valid-json", "devbox").is_err());
         assert!(parse_hook_stdin_with_dialect("auto", r#"{" " :4e022222}"#, "devbox").is_err());

@@ -131,6 +131,14 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
     ).toBe("Custom Runtime Harness");
   });
 
+  it("resolves each agent by its catalogue id, aliases and display name", () => {
+    expect(resolveHarnessCatalogEntry("Claude Code")?.id).toBe("claude-code");
+    expect(resolveHarnessCatalogEntry("claude")?.id).toBe("claude-code");
+    expect(resolveHarnessCatalogEntry("copilot")?.id).toBe("github-copilot");
+    expect(resolveHarnessCatalogEntry("copilot-cli")?.id).toBe("github-copilot");
+    expect(resolveHarnessCatalogEntry("gemini")?.id).toBe("gemini-cli");
+  });
+
   it("avoids short-alias substring collisions and honors presentation registry tones", () => {
     expect(resolveHarnessCatalogEntry("qwen-coder")).toBeNull();
     expect(presentAgentName("qwen-coder")).toBe("qwen-coder");

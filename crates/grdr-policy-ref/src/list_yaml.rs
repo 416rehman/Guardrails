@@ -52,7 +52,15 @@ impl RefSignalLists {
         let sec = parse_policy_lists(sec_yaml)?;
 
         let mut agent_control = extract(&sig, "agent_control_risk_patterns");
-        extend_unique(&mut agent_control, extract(&agt, "protected_control_paths"));
+        // Only agent paths holding a `/` are substring patterns; bare names such as `AGENTS.md`
+        // would match `docs/subagents.md`.
+        extend_unique(
+            &mut agent_control,
+            extract(&agt, "protected_control_paths")
+                .into_iter()
+                .map(|p| p.to_ascii_lowercase())
+                .collect(),
+        );
 
         let mut credential = extract(&sig, "credential_risk_patterns");
         extend_unique(&mut credential, extract(&sec, "credential_stores"));

@@ -5,6 +5,14 @@ name: Claude Code
 vendor: Anthropic
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier1
+icon:
+  simple_icon: claudecode
+  lucide: terminal
+  tone: ask
+macos_sandbox:
+  native_sandbox: seatbelt
+  delegation_mode: delegate
 surfaces: [cli, ide-extension]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -37,7 +45,6 @@ routes:
   autonomy_flags: [--dangerously-skip-permissions, --permission-mode bypassPermissions]
 hook:
   supported: true
-  dialect: claude-code
   config_rel: .claude/settings.json
   config_format: json
   root_key: hooks
@@ -45,7 +52,11 @@ hook:
   matcher: 'Bash|PowerShell|Read|Write|Edit|MultiEdit|WebFetch|mcp__.*'
   events: [PreToolUse]
   all_events: [PreToolUse, PostToolUse, SessionStart, SessionEnd]
-  payload_session_keys: [session_id]
+  payload_session_keys: [session_id, sessionId]
+  response_format: hook-specific-output
+  modify_field: updatedInput
+  default_event: PreToolUse
+  event_hints: [PreToolUse, PostToolUse, SessionStart, SessionEnd, UserPromptSubmit, PermissionRequest, ConfigChange]
   timeout_ms: 250
   timeout_unit_secs: true
   append_agent_flag: false

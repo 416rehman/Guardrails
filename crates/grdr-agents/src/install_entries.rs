@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
-use crate::hook_dialects::{HookDialectTable, HookFormatState};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
@@ -85,20 +84,6 @@ pub(crate) fn resolve_hook_manifest<'a>(
         )
     })?;
     Ok(manifest)
-}
-
-pub(crate) fn require_hook_format(manifest: &AgentManifest) -> Result<(), String> {
-    embedded_hook_formats()?
-        .require_format(manifest)
-        .map(|_| ())
-}
-
-pub(crate) fn hook_format_state(manifest: &AgentManifest) -> Result<HookFormatState, String> {
-    Ok(embedded_hook_formats()?.format_state(manifest))
-}
-
-fn embedded_hook_formats() -> Result<&'static HookDialectTable, String> {
-    HookDialectTable::embedded().map_err(|e| format!("{}: {}", e.code, e.message))
 }
 
 pub(crate) fn compute_hook_preview(
@@ -361,10 +346,9 @@ pub(crate) fn format_hook_command(
     event_key: &str,
 ) -> String {
     match manifest.hook.agent_flag {
-        AgentFlagMode::Append => format!(
-            "{hook_command} --agent {} --event {event_key}",
-            manifest.hook.dialect
-        ),
+        AgentFlagMode::Append => {
+            format!("{hook_command} --agent {} --event {event_key}", manifest.id)
+        }
         AgentFlagMode::Omit => format!("{hook_command} --event {event_key}"),
     }
 }
@@ -470,5 +454,29 @@ mod tests {
         assert_eq!(again, MergeOutcome::AlreadyPresent);
         assert_eq!(unchanged, updated);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn an_entry_naming_the_agent_by_an_old_hook_name_is_rewritten_to_its_id() {
+        let catalogue = AgentCatalogue::embedded().unwrap();
+        let path = Path::new("settings.json");
+        for (id, old_name) in [("gemini-cli", "gemini"), ("github-copilot", "copilot")] {
+            let manifest = catalogue.resolve(id).unwrap();
+            let (_, fresh, _) = compute_hook_preview(manifest, None, path, HOOK).unwrap();
+            let current = format!("--agent {id} --event");
+            assert!(fresh.contains(&current), "{fresh}");
+            let installed_before = fresh.replace(&current, &format!("--agent {old_name} --event"));
+            let (outcome, updated, added) =
+                compute_hook_preview(manifest, Some(&installed_before), path, HOOK).unwrap();
+            assert_eq!(outcome, MergeOutcome::Added, "{id}: the old entry is stale");
+            assert_eq!(added, manifest.hook.events, "{id}");
+            assert!(updated.contains(&current), "{updated}");
+            assert!(
+                !updated.contains(&format!("--agent {old_name} ")),
+                "{updated}"
+            );
+            let (again, _, _) = compute_hook_preview(manifest, Some(&updated), path, HOOK).unwrap();
+            assert_eq!(again, MergeOutcome::AlreadyPresent, "{id}");
+        }
     }
 }

@@ -1,0 +1,79 @@
+schema: grdr.hook-classification/v1alpha1
+classification:
+  mcp_prefixes:
+    - "mcp__"
+  mcp_events:
+    - beforeMCPExecution
+  prompt_events:
+    - beforeSubmitPrompt
+    - UserPromptSubmit
+    - BeforeAgent
+  post_event_prefixes:
+    - Post
+    - post
+    - after
+    - After
+  exec_exact:
+    - exec
+    - sh
+    - cmd
+    - pwsh
+    - powershell
+  exec_substrings:
+    - bash
+    - shell
+    - command
+  exec_events:
+    - beforeShellExecution
+  delete_exact:
+    - unlink
+  delete_substrings:
+    - delete
+    - remove
+  write_exact:
+    - create_file
+    - save_file
+  write_substrings:
+    - write
+    - edit
+    - patch
+    - replace_file
+  write_events:
+    - afterFileEdit
+  read_substrings:
+    - read
+    - view
+  read_events:
+    - beforeReadFile
+  net_substrings:
+    - fetch
+    - web
+    - http
+  mcp_substrings:
+    - mcp
+fields:
+  tool_input:
+    root: [tool_input, toolInput, toolArgs, tool_args, arguments, args]
+  event:
+    root: [hook_event_name, hookEventName, event_name, eventName]
+  fallback_event:
+    root: [event]
+  tool:
+    root: [tool_name, toolName, tool]
+  session:
+    root: [session_id, sessionId]
+  command:
+    root: [command, cmd, CommandLine, command_line]
+    tool_input: [command, cmd, CommandLine, script, command_line]
+  file_path:
+    root: [file_path, filePath, path, TargetFile, target_file, AbsolutePath]
+    tool_input: [file_path, filePath, path, TargetFile, target_file, AbsolutePath, target]
+  url:
+    root: [url, uri, ServerUrl, Url]
+    tool_input: [url, uri, ServerUrl, Url]
+  cwd:
+    root: [cwd, working_directory]
+    tool_input: [cwd, working_directory]
+  prompt:
+    root: [prompt]
+    tool_input: [prompt]

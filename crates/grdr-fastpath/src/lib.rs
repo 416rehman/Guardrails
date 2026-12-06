@@ -4,13 +4,16 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod agent_names;
 pub mod binary;
+mod catalogue_generated;
 pub mod codec;
 pub mod host;
 pub mod manifest;
 pub mod scanner;
 mod scanner_json;
 
+pub use agent_names::{agent_matches, canonical_agent_id};
 pub use binary::{
     BINARY_HEADER_LEN, BINARY_RULE_LEN, BINARY_SLICE_DESC_LEN, BinaryFloorHit, BinaryFloorTable,
     BinaryRuleInput, FastpathError, LABEL_CREDENTIAL_ACCESSED, LABEL_REPEATED_DENIALS,
@@ -121,7 +124,7 @@ pub fn evaluate_floor_entries<'a>(
         if entry.action_mask != 0 && (entry.action_mask & action_bit) == 0 {
             continue;
         }
-        if !entry.agents.is_empty() && !entry.agents.iter().any(|a| eq_ascii_icase(a, agent)) {
+        if !entry.agents.is_empty() && !entry.agents.iter().any(|a| agent_matches(a, agent)) {
             continue;
         }
         let matched = if entry.prefixes.is_empty() && entry.contains.is_empty() {
@@ -153,17 +156,6 @@ fn norm_byte(byte: u8) -> u8 {
     } else {
         byte.to_ascii_lowercase()
     }
-}
-
-pub(crate) fn eq_ascii_icase(a: &str, b: &str) -> bool {
-    let left = a.as_bytes();
-    let right = b.as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right.iter())
-        .all(|(x, y)| x.eq_ignore_ascii_case(y))
 }
 
 pub(crate) fn starts_with_norm_icase(haystack: &str, prefix: &str) -> bool {

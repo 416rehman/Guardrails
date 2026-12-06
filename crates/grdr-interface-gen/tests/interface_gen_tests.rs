@@ -50,11 +50,23 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> TestResult {
     Ok(())
 }
 
+/// The generator reads `contracts/interface` and the catalogue agent entries.
+fn copy_interface_inputs(root: &Path, temp_root: &Path) -> TestResult {
+    for rel in [
+        "contracts/interface",
+        "packs/catalogue/agents",
+        "packs/detections/rules",
+    ] {
+        copy_dir_recursive(&root.join(rel), &temp_root.join(rel))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn loads_workspace_interface_and_matches_checked_in_artifacts_with_zero_drift() -> TestResult {
     let root = workspace_root()?;
     let checked = run(&root, RunMode::Check)?;
-    ensure_eq(&checked.len(), &12, "checked artifact count")
+    ensure_eq(&checked.len(), &26, "checked artifact count")
 }
 
 #[test]
@@ -104,9 +116,7 @@ fn canonical_assurance_labels_and_23_routes_and_brand_align_with_design_docs() -
                 .unwrap_or_default();
             ensure(
                 covered_ids.contains(stem),
-                format!(
-                    "catalogue agent '{stem}' must be registered in contracts/interface/icons.toml"
-                ),
+                format!("catalogue agent '{stem}' has no harness icon"),
             )?;
         }
     }
@@ -161,13 +171,10 @@ fn write_and_check_round_trip_detects_drift_in_temp_workspace() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let written = run(&temp_root, RunMode::Write)?;
-    ensure_eq(&written.len(), &12, "written artifact count")?;
+    ensure_eq(&written.len(), &26, "written artifact count")?;
     run(&temp_root, RunMode::Check)?;
 
     let tokens_path = temp_root.join("web/packages/tokens/src/tokens.css");
@@ -194,10 +201,7 @@ fn validation_rejects_forbidden_vocabulary_missing_refs_and_duplicate_shortcuts(
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let common_path = temp_root.join("contracts/interface/strings/src/common.mf2.toml");
     let original = fs::read_to_string(&common_path)?;
@@ -239,10 +243,7 @@ fn rejects_orphan_translation_keys_and_placeholder_mismatches() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let ar_path = temp_root.join("contracts/interface/strings/tr/ar/messages.mf2.toml");
     let ar_orig = fs::read_to_string(&ar_path)?;
@@ -290,10 +291,7 @@ fn rejects_duplicate_toml_keys_and_css_injection() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let brand_path = temp_root.join("contracts/interface/brand/brand.toml");
     let orig = fs::read_to_string(&brand_path)?;
@@ -350,10 +348,7 @@ fn rejects_duplicate_icon_notification_and_locale_entries() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let icons_path = temp_root.join("contracts/interface/icons.toml");
     let icons_orig = fs::read_to_string(&icons_path)?;

@@ -119,6 +119,9 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn("aarch64-apple-darwin", targets)
         self.assertIn("x86_64-pc-windows-msvc", targets)
         self.assertEqual(matrix["postgresql_major"], 18)
+        self.assertIn("claude-code", matrix["agents_tier1"])
+        self.assertIn("github-copilot", matrix["agents_tier1"])
+        self.assertNotIn("copilot-cli", matrix["agents_tier1"])
 
         hops = rt.compute_upgrade_hops("1.0.0", "1.5.2", lts_versions=["1.3.0"])
         self.assertEqual(hops, ["1.2.0", "1.3.0", "1.5.2"])

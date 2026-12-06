@@ -352,7 +352,7 @@ mod tests {
 
         let copilot_str = scan_hook_json(
             br#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":"{\"command\":\"Get-ChildItem\"}"}"#,
-            "auto",
+            "copilot",
         )
         .expect("copilot stringified toolArgs");
         assert_eq!(copilot_str.target, "Get-ChildItem");
@@ -425,6 +425,16 @@ mod tests {
         );
         let inferred = scan_hook_json(claude_shaped, "auto").expect("event hint decides");
         assert_eq!(inferred.dialect.id(), "claude-code");
+        let antigravity = br#"{"hook_event_name":"PreToolUse","tool_name":"run_command","tool_input":{"command":"id"}}"#;
+        let inferred = scan_hook_json(antigravity, "auto").expect("tool hint decides");
+        assert_eq!(inferred.dialect.id(), "antigravity");
+        let shared_event =
+            br#"{"hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"id"}}"#;
+        assert_eq!(
+            scan_hook_json(shared_event, "auto"),
+            Err(HookCodecError::NoHookFormat),
+            "an event two agents send names neither"
+        );
     }
 
     fn is_ambiguous(raw: &[u8]) -> bool {

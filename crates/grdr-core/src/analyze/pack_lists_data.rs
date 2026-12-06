@@ -129,6 +129,23 @@ impl PathRulePatterns {
         false
     }
 
+    /// Adds a pack path: a folder (`dir/`) matches inside it and as the folder itself, a relative
+    /// path matches anywhere in the event path, and a bare file name matches as the last segment.
+    fn push_path(&mut self, raw: &str) {
+        let norm = normalize_pack_path_item(raw);
+        if norm.is_empty() {
+            return;
+        }
+        if let Some(dir) = norm.strip_suffix('/') {
+            push_unique(&mut self.segments, dir.to_owned());
+            push_unique(&mut self.contains, norm);
+        } else if norm.contains('/') {
+            push_unique(&mut self.contains, norm);
+        } else {
+            push_unique(&mut self.segments, norm);
+        }
+    }
+
     fn extend_unique_contains(&mut self, items: impl IntoIterator<Item = String>) {
         let mut seen: BTreeSet<String> = self.contains.iter().cloned().collect();
         for item in items {
@@ -164,22 +181,19 @@ impl ProtectedPathCatalog {
             ..PathRulePatterns::default()
         };
         for item in extract_list(&ess, "agent_control") {
-            let norm = normalize_pack_path_item(&item);
-            if norm.is_empty() {
-                continue;
-            }
-            if norm.contains('/') {
-                push_unique(&mut agent_control.contains, norm);
-            } else {
-                push_unique(&mut agent_control.segments, norm);
-            }
+            agent_control.push_path(&item);
         }
-        for item in extract_list(&agt, "protected_control_paths") {
-            let norm = normalize_pack_path_item(&item);
-            if norm.is_empty() || grdr_control.contains.contains(&norm) {
-                continue;
+        let agent_paths = extract_list(&agt, "protected_control_paths");
+        for item in agent_paths
+            .iter()
+            .chain(&extract_list(&agt, "protected_control_names"))
+        {
+            if !grdr_control
+                .contains
+                .contains(&normalize_pack_path_item(item))
+            {
+                agent_control.push_path(item);
             }
-            push_unique(&mut agent_control.contains, norm);
         }
 
         let mut monitoring_config = PathRulePatterns {

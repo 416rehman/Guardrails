@@ -204,6 +204,15 @@ def load_support_contract(root: Path = ROOT) -> dict[str, Any]:
     return tomllib.loads((root / "contracts" / "support.toml").read_text("utf-8"))
 
 
+AGENT_SUPPORT_REL = Path("contracts") / "interface" / "generated" / "agent-support.json"
+
+
+def tier1_agents(root: Path = ROOT) -> list[str]:
+    """Agent ids whose catalogue entry declares `support_tier: tier1` (generated list)."""
+    doc = json.loads((root / AGENT_SUPPORT_REL).read_text("utf-8"))
+    return sorted(a["id"] for a in doc["agents"] if a["support_tier"] == "tier1")
+
+
 def build_support_matrix(root: Path = ROOT) -> dict[str, Any]:
     support = load_support_contract(root)
     os_section = support["os"]
@@ -224,6 +233,8 @@ def build_support_matrix(root: Path = ROOT) -> dict[str, Any]:
         "postgresql_major": platform["databases"]["postgresql_major"],
         "nats_minimum": platform["bus"]["distributed"],
         "contracts": contracts,
+        "agents_tier1": tier1_agents(root),
+        "agents_supported_minor_window": support["agents"]["supported_minor_window"],
     }
 
 

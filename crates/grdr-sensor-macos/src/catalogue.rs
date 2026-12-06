@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::MacOsSensorError;
+use crate::catalogue_generated::EMBEDDED_HARNESSES;
 use crate::seatbelt::canonicalize_macos_path;
 
 const MAX_CUSTOM_HARNESSES: usize = 512;
@@ -55,7 +56,21 @@ pub struct HarnessCatalogue {
     pub harnesses: Vec<HarnessEntry>,
 }
 
-include!(concat!(env!("OUT_DIR"), "/generated_catalogue.rs"));
+/// One catalogue agent as the generated table holds it.
+pub(crate) struct StaticHarnessSpec {
+    pub(crate) id: &'static str,
+    pub(crate) aliases: &'static [&'static str],
+    pub(crate) binaries: &'static [&'static str],
+    pub(crate) cmdline_markers: &'static [&'static str],
+    pub(crate) signing_ids: &'static [&'static str],
+    pub(crate) native_sandbox: NativeSandboxKind,
+    pub(crate) delegation_mode: DelegationPolicy,
+    pub(crate) model_hosts: &'static [&'static str],
+    pub(crate) state_dirs: &'static [&'static str],
+    pub(crate) config_paths: &'static [&'static str],
+    pub(crate) admin_config_path_macos: Option<&'static str>,
+    pub(crate) transcript_dirs: &'static [&'static str],
+}
 
 impl HarnessEntry {
     pub fn matches_kind(&self, agent_kind: &str) -> bool {
@@ -246,23 +261,42 @@ impl HarnessCatalogue {
         workspace_root: Option<&Path>,
     ) -> Option<&str> {
         let candidate = normalize_watch_cmp_path(path);
+        // The home and workspace folders are watched for an agent's bare config files
+        // (`.aider.conf.yml`), but they belong to no agent: inside them only the file itself
+        // names the agent. Of the agent folders holding the path, the deepest names it.
+        let shared: Vec<PathBuf> = home_dir
+            .into_iter()
+            .chain(workspace_root)
+            .map(normalize_watch_cmp_path)
+            .collect();
+        let mut best: Option<(usize, &str)> = None;
         for entry in &self.harnesses {
-            let mut roots = BTreeSet::new();
-            collect_entry_watch_roots(entry, home_dir, workspace_root, &mut roots);
-            if let Some(admin) = &entry.admin_config_path_macos {
-                let p = PathBuf::from(canonicalize_macos_path(admin));
-                if candidate == normalize_watch_cmp_path(&p) {
-                    return Some(entry.id.as_str());
-                }
-            }
-            if roots
-                .iter()
-                .any(|r| candidate.starts_with(normalize_watch_cmp_path(r)))
+            let exact_files = entry_config_files(entry, home_dir, workspace_root).chain(
+                entry
+                    .admin_config_path_macos
+                    .iter()
+                    .map(|admin| PathBuf::from(canonicalize_macos_path(admin))),
+            );
+            if exact_files
+                .map(|p| normalize_watch_cmp_path(&p))
+                .any(|p| p == candidate)
             {
                 return Some(entry.id.as_str());
             }
+            let mut roots = BTreeSet::new();
+            collect_entry_watch_roots(entry, home_dir, workspace_root, &mut roots);
+            for root in roots {
+                let root = normalize_watch_cmp_path(&root);
+                if shared.contains(&root) {
+                    continue;
+                }
+                let depth = root.components().count();
+                if candidate.starts_with(&root) && best.is_none_or(|(d, _)| depth > d) {
+                    best = Some((depth, entry.id.as_str()));
+                }
+            }
         }
-        None
+        best.map(|(_, id)| id)
     }
 }
 
@@ -324,6 +358,28 @@ fn collect_entry_watch_roots(
     }
 }
 
+/// The full paths of an entry's config files under the home and workspace folders.
+fn entry_config_files<'a>(
+    entry: &'a HarnessEntry,
+    home_dir: Option<&'a Path>,
+    workspace_root: Option<&'a Path>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    entry.config_paths.iter().filter_map(move |cfg| {
+        let clean = cfg.trim();
+        if clean.is_empty() || clean.contains("..") {
+            return None;
+        }
+        if clean.starts_with('/') {
+            return Some(PathBuf::from(clean));
+        }
+        match clean.strip_prefix("$WORKSPACE/") {
+            Some(rel) => workspace_root.map(|ws| ws.join(rel)),
+            None if !clean.contains('$') => home_dir.map(|home| home.join(clean)),
+            None => None,
+        }
+    })
+}
+
 fn normalize_watch_cmp_path(p: &Path) -> PathBuf {
     #[cfg(unix)]
     {
@@ -359,9 +415,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_bare_home_config_names_its_agent_and_never_the_whole_home() {
+        let cat = HarnessCatalogue::embedded();
+        let home = Path::new("/Users/u");
+        let infer = |p: &str| cat.infer_agent_for_watch_path(Path::new(p), Some(home), None);
+        assert_eq!(infer("/Users/u/.aider.conf.yml"), Some("aider"));
+        assert_eq!(infer("/Users/u/.claude/settings.json"), Some("claude-code"));
+        assert_eq!(infer("/Users/u/notes.txt"), None);
+        assert_eq!(infer("/Users/u/projects/app/main.rs"), None);
+    }
+
+    #[test]
     fn embedded_catalogue_matches_canonical_yaml_aliases_and_routes() {
         let cat = HarnessCatalogue::embedded();
-        assert_eq!(cat.harnesses.len(), 17);
+        assert_eq!(cat.harnesses.len(), EMBEDDED_HARNESSES.len());
         assert!(cat.should_delegate_seatbelt("codex", true));
         assert!(cat.should_delegate_seatbelt("claude-code", true));
         assert!(cat.should_delegate_seatbelt("claude", true));

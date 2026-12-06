@@ -12,9 +12,16 @@ renders = "none"
 
 [dependencies]
 clap = { workspace = true }
+grdr-agents = { workspace = true }
+grdr-core = { workspace = true }
+grdr-model = { workspace = true }
+grdr-peer-os = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+grdr-wasm = { workspace = true }
 
 [lints]
 workspace = true

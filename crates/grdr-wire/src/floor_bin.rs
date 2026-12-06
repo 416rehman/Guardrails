@@ -162,7 +162,7 @@ impl FloorRuleRecord {
             && !self
                 .agents
                 .iter()
-                .any(|pat| pat.eq_ignore_ascii_case(agent))
+                .any(|pat| grdr_fastpath::agent_matches(pat, agent))
         {
             return false;
         }

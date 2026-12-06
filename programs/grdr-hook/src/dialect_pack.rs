@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Hook format and action classification table, compiled from `packs/catalogue/hook-dialects.yaml`
-//! by `build.rs` through the catalogue loader. There is no default format: a name or payload no
-//! entry declares resolves to nothing.
+//! Hook format and action classification table, compiled by `build.rs` from the catalogue agent
+//! entries and `packs/catalogue/hook-classification.yaml`. There is no default format: a name or
+//! payload no entry declares resolves to nothing.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResponseEnvelope {
@@ -17,7 +17,6 @@ pub enum ResponseEnvelope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialectSpec {
     pub id: &'static str,
-    pub agent_id: &'static str,
     pub aliases: &'static [&'static str],
     pub session_keys: &'static [&'static str],
     pub event_hints: &'static [&'static str],
@@ -88,7 +87,6 @@ static EMBEDDED_REGISTRY: DialectRegistry = DialectRegistry {
 impl DialectSpec {
     fn answers_to(&self, needle: &str) -> bool {
         self.id.eq_ignore_ascii_case(needle)
-            || self.agent_id.eq_ignore_ascii_case(needle)
             || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(needle))
     }
 }
@@ -136,6 +134,10 @@ impl DialectRegistry {
         !generic && self.dialects.iter().any(|d| d.session_keys.contains(&key))
     }
 
+    /// The format a payload sent without `--agent` is in: the most specific hint only one format
+    /// declares decides (tool name, then event name, then a session key only some agents use).
+    /// A payload several formats could claim gets none, so it is refused rather than answered in
+    /// another agent's format.
     #[must_use]
     pub fn infer(
         &self,
@@ -143,29 +145,16 @@ impl DialectRegistry {
         tool_name: &str,
         session_key_hint: &str,
     ) -> Option<&'static DialectSpec> {
-        let by_event = || {
-            self.dialects
-                .iter()
-                .find(|d| d.event_hints.contains(&event_name))
+        let sole = |hint: &str, pick: fn(&DialectSpec) -> &'static [&'static str]| {
+            if hint.is_empty() {
+                return None;
+            }
+            let mut found = self.dialects.iter().filter(|d| pick(d).contains(&hint));
+            let first = found.next()?;
+            found.next().is_none().then_some(first)
         };
-        let by_tool = || {
-            self.dialects
-                .iter()
-                .find(|d| d.tool_hints.contains(&tool_name))
-        };
-        let by_session_key = || {
-            self.dialects
-                .iter()
-                .find(|d| d.session_keys.contains(&session_key_hint))
-        };
-        (!event_name.is_empty())
-            .then(by_event)
-            .flatten()
-            .or_else(|| (!tool_name.is_empty()).then(by_tool).flatten())
-            .or_else(|| {
-                (!session_key_hint.is_empty())
-                    .then(by_session_key)
-                    .flatten()
-            })
+        sole(tool_name, |d| d.tool_hints)
+            .or_else(|| sole(event_name, |d| d.event_hints))
+            .or_else(|| sole(session_key_hint, |d| d.session_keys))
     }
 }

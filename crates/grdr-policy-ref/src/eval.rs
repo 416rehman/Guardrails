@@ -465,12 +465,11 @@ fn rule_matches_attempt(rule: &PolicyRule, attempt: &ActionAttempt) -> bool {
         return false;
     }
     if !rule.matcher.agents.is_empty() {
-        let agent_norm = attempt.agent_name.trim().to_ascii_lowercase();
         let agent_hit = rule
             .matcher
             .agents
             .iter()
-            .any(|a| a.trim().to_ascii_lowercase() == agent_norm);
+            .any(|a| grdr_fastpath::agent_matches(a, &attempt.agent_name));
         if !agent_hit {
             return false;
         }

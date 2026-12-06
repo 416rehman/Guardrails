@@ -6,7 +6,7 @@ Protects the files that control an agent and Guardrails itself, and limits neste
 
 - `pack.toml`: the pack id and every field of an action the rules read.
 - `rules/agents.cedar`: the rules below.
-- `lists/`: `agent-control-files.yaml`, the file patterns that count as agent control files.
+- `lists/`: `agent-control-files.yaml`, the folders and files that count as agent control files. It is generated from the catalogue agent entries (`packs/catalogue/agents`); do not edit it by hand; run `cargo run -p grdr-interface-gen`.
 - `tests/`: test cases, each an action and the Verdict it must get.
 
 | Rule | Strongest Mode | What it covers |

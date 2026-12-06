@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use grdr_agents::{
-    AgentCatalogue, CODE_WIN_SNAPSHOT_UNAVAILABLE, DoctorSeverity, HookDialectTable,
-    HookFormatState, ObservedWindowsAgent, ProcessSnapshotSource, WindowsDiscoveryTracker,
+    AgentCatalogue, CODE_WIN_SNAPSHOT_UNAVAILABLE, DoctorSeverity, HookFormatState,
+    ObservedWindowsAgent, ProcessSnapshotSource, WindowsDiscoveryTracker,
     WindowsOptionalTelemetryState, WindowsProcessEntry, WindowsTelemetryAdvisory,
     WindowsTelemetryRegistryReader, WslBridgeProcess, detect_hostname, discover_local_agents,
     evaluate_windows_telemetry,
@@ -161,10 +161,8 @@ pub fn collect_doctor_report(profile: InstallProfile) -> DoctorReport {
 }
 
 pub fn hook_formats_for<'a>(agent_kinds: impl Iterator<Item = &'a str>) -> HookFormatSection {
-    let loaded = AgentCatalogue::embedded()
-        .and_then(|cat| HookDialectTable::embedded().map(|table| (cat, table)));
-    let (catalogue, table) = match loaded {
-        Ok(pair) => pair,
+    let catalogue = match AgentCatalogue::embedded() {
+        Ok(catalogue) => catalogue,
         Err(err) => {
             return HookFormatSection::Unavailable {
                 error_code: err.code,
@@ -178,7 +176,7 @@ pub fn hook_formats_for<'a>(agent_kinds: impl Iterator<Item = &'a str>) -> HookF
         .filter_map(|kind| catalogue.resolve(kind))
         .map(|manifest| DoctorHookFormat {
             agent: manifest.id.clone(),
-            format: table.format_state(manifest),
+            format: HookFormatState::of(manifest),
         })
         .collect();
     HookFormatSection::Checked { agents }
@@ -316,7 +314,7 @@ fn hook_format_severity(section: &HookFormatSection) -> DoctorSeverity {
         HookFormatSection::Checked { agents }
             if agents
                 .iter()
-                .any(|a| matches!(a.format, HookFormatState::NoHookFormat { .. })) =>
+                .any(|a| matches!(a.format, HookFormatState::NoHookFormat)) =>
         {
             DoctorSeverity::Advisory
         }
@@ -335,7 +333,7 @@ fn print_hook_formats(section: &HookFormatSection) {
     for entry in agents {
         match &entry.format {
             HookFormatState::Declared { .. } => {}
-            HookFormatState::NoHookFormat { .. } => println!(
+            HookFormatState::NoHookFormat => println!(
                 "Hook format: none for `{}`. Guardrails cannot answer this agent's hook calls, so it is not protected by hooks.",
                 entry.agent
             ),
@@ -555,7 +553,7 @@ mod tests {
         };
         assert_eq!(agents.len(), 2);
         let roo = agents.iter().find(|a| a.agent == "roo-code").unwrap();
-        assert!(matches!(roo.format, HookFormatState::NoHookFormat { .. }));
+        assert!(matches!(roo.format, HookFormatState::NoHookFormat));
         let report = build_doctor_report_with(
             "linux-ci",
             InstallProfile::User,

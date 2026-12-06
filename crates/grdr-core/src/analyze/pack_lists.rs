@@ -20,6 +20,7 @@ use crate::analyze::pack_lists_data::{
 pub use crate::analyze::pack_lists_data::{
     NetEndpointCatalog, ProtectedPathCatalog, SignalPatternCatalog,
 };
+pub use crate::analyze::path_rules::ProtectedPathClass;
 use crate::detect::yaml::{YamlValue, parse_yaml};
 
 const CONTENT_REGEX_SIZE_LIMIT: usize = 256 * 1024;
@@ -126,12 +127,19 @@ impl SignalPatternCatalog {
         let mut agent_control_risk_patterns = extract_list(&sig, "agent_control_risk_patterns");
         push_unique_slice(
             &mut agent_control_risk_patterns,
-            extract_list(&agt, "protected_control_paths"),
+            extract_list(&agt, "protected_control_paths")
+                .into_iter()
+                .map(|p| p.to_ascii_lowercase()),
         );
 
+        // Bare agent file names (`AGENTS.md`) match only as a whole path or command token, never
+        // as a substring, so `code-conventions.md` is not an agent control file.
         let mut extra_control_segments = extract_list(&sig, "extra_control_segments");
-        for item in extract_list(&agt, "protected_control_paths") {
-            let trimmed = item.trim_end_matches('/').to_owned();
+        for item in extract_list(&agt, "protected_control_paths")
+            .into_iter()
+            .chain(extract_list(&agt, "protected_control_names"))
+        {
+            let trimmed = item.trim_end_matches('/').to_ascii_lowercase();
             if !grdr_control_segs.contains(&trimmed) {
                 push_unique(&mut extra_control_segments, trimmed);
             }
@@ -409,7 +417,7 @@ fn required_str(
 mod tests {
     use super::*;
     use crate::analyze::content::scan_deterministic_content_with_catalog;
-    use crate::analyze::path_rules::{ProtectedPathClass, classify_protected_path_with_catalog};
+    use crate::analyze::path_rules::classify_protected_path_with_catalog;
 
     #[test]
     fn loads_dynamic_protected_paths_and_custom_recognisers_from_yaml() {

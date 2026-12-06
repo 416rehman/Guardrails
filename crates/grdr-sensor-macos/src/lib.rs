@@ -5,6 +5,7 @@
 pub mod assurance;
 pub mod brand;
 pub mod catalogue;
+mod catalogue_generated;
 pub mod es_clients;
 pub mod es_eval;
 mod es_eval_self;

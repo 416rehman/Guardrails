@@ -74,8 +74,8 @@ excluded = ["minio-archived"]
 # The `Server` response header text each tested S3 implementation sends.
 tier1_server_headers = ["aws-s3=AmazonS3", "seaweedfs-4.53=SeaweedFS", "ceph-rgw=Ceph"]
 
+# Each agent's support tier is its `support_tier` in packs/catalogue/agents/<id>.yaml.
 [agents]
-tier1 = ["claude-code", "codex", "cursor", "copilot-cli"]
 supported_minor_window = 2
 
 [device_keys]

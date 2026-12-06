@@ -343,6 +343,14 @@ fn record_expr<const N: usize>(
         .map_err(req_err)
 }
 
+/// The `Grdr::Agent` entity id of an agent name: its catalogue id when the name is an id, alias or
+/// display name of a catalogue agent, so a rule naming `gemini` covers the `gemini-cli` a sensor
+/// reports; any other name lowercased.
+pub(crate) fn agent_entity_id(name: &str) -> String {
+    grdr_fastpath::canonical_agent_id(name)
+        .map_or_else(|| name.trim().to_ascii_lowercase(), str::to_owned)
+}
+
 pub(crate) fn non_empty_or<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

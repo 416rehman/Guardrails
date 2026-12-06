@@ -4,9 +4,10 @@
 
 use core::str;
 
+use crate::agent_names::agent_matches;
 use crate::{
     FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict, contains_norm_icase,
-    eq_ascii_icase, starts_with_norm_icase,
+    starts_with_norm_icase,
 };
 
 pub const BINARY_HEADER_LEN: usize = 32;
@@ -311,7 +312,7 @@ impl<'a> BinaryFloorTable<'a> {
         let end = start.saturating_add(usize::from(rule.agent_count));
         (start..end).any(|idx| {
             self.read_slice_str(idx)
-                .is_ok_and(|a| eq_ascii_icase(a, agent))
+                .is_ok_and(|a| agent_matches(a, agent))
         })
     }
 
