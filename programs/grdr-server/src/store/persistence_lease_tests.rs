@@ -208,11 +208,7 @@ fn a_lease_left_by_a_crashed_replica_lapses_after_one_expiry() {
         EmbeddedStorage::open_on_jobs(&scratch.replica("a"), jobs.clone(), quick("a")).unwrap();
     let fence = crashed.claim_store_writer().unwrap();
     // Stop renewing without releasing, as a killed process would.
-    if let Ok(mut stopped) = crashed.lease.stopped.lock() {
-        *stopped = true;
-    }
-    crashed.lease.wake.notify_all();
-    crashed.lease.set_for_test(StoreWriter::Released);
+    crashed.lease.stop_renewing_without_release_for_test();
 
     let next =
         EmbeddedStorage::open_on_jobs(&scratch.replica("b"), jobs.clone(), quick("b")).unwrap();
@@ -274,4 +270,65 @@ fn postgres_replicas_share_one_writer_and_fail_over_with_a_higher_fence() {
     second.lease.renew().unwrap();
     assert!(second.claim_store_writer().unwrap() > held);
     second.append_and_commit_event("dev-a", b"{}").unwrap();
+}
+
+#[test]
+fn release_and_immediate_takeover_never_races_background_renewal() {
+    fn fast_churn(holder: &str) -> LeaseConfig {
+        LeaseConfig {
+            holder: holder.into(),
+            ttl: Duration::from_millis(500),
+            renew: Duration::from_millis(10),
+        }
+    }
+
+    let scratch = Scratch::new("churn");
+    let jobs = scratch.shared_jobs();
+    for round in 0..8 {
+        let holder_a = format!("a-{round}");
+        let holder_b = format!("b-{round}");
+        let first = Arc::new(
+            EmbeddedStorage::open_on_jobs(
+                &scratch.replica(&holder_a),
+                jobs.clone(),
+                fast_churn(&holder_a),
+            )
+            .unwrap(),
+        );
+        let second = Arc::new(
+            EmbeddedStorage::open_on_jobs(
+                &scratch.replica(&holder_b),
+                jobs.clone(),
+                fast_churn(&holder_b),
+            )
+            .unwrap(),
+        );
+        let held = first.claim_store_writer().unwrap();
+        assert!(!holds(&second));
+
+        // Let both background threads run several renewals before handoff.
+        std::thread::sleep(Duration::from_millis(35));
+
+        let releaser = {
+            let first = Arc::clone(&first);
+            std::thread::spawn(move || first.release_store_writer())
+        };
+        releaser.join().unwrap();
+
+        let renewer = {
+            let second = Arc::clone(&second);
+            std::thread::spawn(move || {
+                for _ in 0..4 {
+                    second.lease.renew().unwrap();
+                }
+            })
+        };
+        second.lease.renew().unwrap();
+        renewer.join().unwrap();
+
+        let taken = second.claim_store_writer().unwrap();
+        assert!(taken > held, "round {round} did not advance fencing token");
+        second.append_and_commit_event("dev-a", b"{}").unwrap();
+        second.release_store_writer();
+    }
 }

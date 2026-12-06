@@ -1090,6 +1090,7 @@ name = "grdr-export"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "grdr-core",
  "grdr-crypto",
  "grdr-egress",
  "grdr-model",
