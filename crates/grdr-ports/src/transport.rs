@@ -3,7 +3,7 @@
 
 //! Per-profile back-end transport rule declared in `contracts/support.toml`.
 
-use grdr_compat::load_embedded_support_contract;
+use grdr_compat::{CompatError, SupportContract, load_embedded_support_contract};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
@@ -39,8 +39,20 @@ pub enum PeerVerification {
 impl BackendTransportPolicy {
     /// Reads `profiles.<profile>.require_verified_tls` from the embedded support contract.
     pub fn for_profile(profile: ProfileKind) -> Result<Self, CodedError> {
+        Self::from_contract(|contract| contract.requires_verified_tls(profile.as_str()))
+    }
+
+    /// Reads `platform.databases.schema_migration_require_verified_tls`, the rule for
+    /// `grdr server migrate --schema`, which connects with owner credentials.
+    pub fn for_schema_migration() -> Result<Self, CodedError> {
+        Self::from_contract(|contract| Ok(contract.platform.schema_migration_require_verified_tls))
+    }
+
+    fn from_contract(
+        required: impl FnOnce(&SupportContract) -> Result<bool, CompatError>,
+    ) -> Result<Self, CodedError> {
         let required = load_embedded_support_contract()
-            .and_then(|contract| contract.requires_verified_tls(profile.as_str()))
+            .and_then(|contract| required(&contract))
             .map_err(|err| {
                 CodedError::new(
                     CODE_BACKEND_TLS,
@@ -67,7 +79,7 @@ impl BackendTransportPolicy {
         let (name, setting) = match backend {
             BackendConnection::Postgres => (
                 "PostgreSQL",
-                "Set sslmode=verify-full, or sslmode=verify-ca with sslrootcert, in GRDR_POSTGRES_DSN or --postgres-dsn.",
+                "Set sslmode=verify-full, or sslmode=verify-ca with an sslrootcert file holding one private CA, in GRDR_POSTGRES_DSN or --postgres-dsn.",
             ),
             BackendConnection::Nats => (
                 "NATS",
@@ -112,6 +124,14 @@ mod tests {
                 BackendTransportPolicy::RequireVerifiedTls
             );
         }
+    }
+
+    #[test]
+    fn schema_migration_policy_follows_support_contract() {
+        assert_eq!(
+            BackendTransportPolicy::for_schema_migration().unwrap(),
+            BackendTransportPolicy::RequireVerifiedTls
+        );
     }
 
     #[test]

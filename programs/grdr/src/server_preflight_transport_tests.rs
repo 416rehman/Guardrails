@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_ports_testkit::transport_cases::{
-    BACKEND_TRANSPORT_CASES, SSLROOTCERT_PLACEHOLDER, TEST_CA_PEM,
-};
+use grdr_ports_testkit::transport_cases::{BACKEND_TRANSPORT_CASES, DEPLOYMENT_CA_PEM};
 
 use super::{CheckOutcome, PreflightOptions, build_preflight_report};
 
@@ -17,15 +15,12 @@ fn preflight_judges_shared_backend_transport_cases() {
     ));
     let object_store_dir = base.join("objects");
     std::fs::create_dir_all(&object_store_dir).unwrap();
-    let ca_path = base.join("pinned-ca.pem");
-    std::fs::write(&ca_path, TEST_CA_PEM).unwrap();
-    let ca_path = ca_path.to_str().unwrap().to_owned();
 
     for case in BACKEND_TRANSPORT_CASES {
-        let dsn = case.postgres_dsn.replace(SSLROOTCERT_PLACEHOLDER, &ca_path);
+        let dsn = case.postgres_dsn_in(&base).unwrap();
         let mut opts = PreflightOptions::for_profile(case.profile.as_str());
         opts.postgres_dsn = Some(&dsn);
-        opts.boot_ca_pem = Some(TEST_CA_PEM);
+        opts.boot_ca_pem = Some(DEPLOYMENT_CA_PEM);
         opts.nats_url = case.nats_url;
         opts.object_store_dir = Some(&object_store_dir);
         opts.object_store_endpoint = case.object_store_endpoint;

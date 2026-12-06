@@ -34,9 +34,9 @@ A server locks `server.lock` in its data directory (`embedded`) or state directo
 
 ## Connect production back ends
 
-In the `ha` and `distributed` profiles the server refuses to start, and `grdr server preflight` fails, unless every network back end uses TLS that verifies the server certificate. Loopback addresses get no exception. The refusal carries `GRDR-STORE-0008` and names the setting to change. The `embedded` profile keeps its local storage and is not affected. The rule for each profile is `require_verified_tls` in `contracts/support.toml`.
+In the `ha` and `distributed` profiles the server refuses to start, and `grdr server preflight` fails, unless every network back end uses TLS that verifies the server certificate. Loopback addresses get no exception. The refusal carries `GRDR-STORE-0008` and names the setting to change. The `embedded` profile keeps its local storage and is not affected. The rule for each profile is `require_verified_tls` in `contracts/support.toml`. `grdr server migrate --schema` connects with owner credentials and follows `platform.databases.schema_migration_require_verified_tls` there instead, whatever the boot profile.
 
-- **PostgreSQL**: use `sslmode=verify-full` (the default), which checks the certificate chain and the hostname. `sslmode=verify-ca` skips the hostname check, so it is accepted only when the connection URI also sets `sslrootcert` to the CA file for that database. `disable`, `prefer` and `require` are refused.
+- **PostgreSQL**: use `sslmode=verify-full` (the default), which checks the certificate chain and the hostname. `sslmode=verify-ca` skips the hostname check, so it is accepted only when the connection URI also sets `sslrootcert` to a file holding one private CA for that database: not a public root, not a bundle of several CAs, and not a CA that is also in `tls.ca_file`. `disable`, `prefer` and `require` are refused.
 - **NATS** (`distributed`): set `storage.bus.url` to `tls://host:port`. `nats://` is refused.
 - **S3-compatible object store**: if `storage.object_store.endpoint` is set, it must be an `https://` URL. `http://` is refused. Leave it empty to keep lake data in `storage.object_store.dir`.
 

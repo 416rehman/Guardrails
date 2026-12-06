@@ -20,9 +20,6 @@ use super::CODE_MIGRATE_SOURCE_INVALID;
 use crate::server_preflight::boot::verify_boot_file_trust;
 
 pub const CODE_MIGRATE_SCHEMA_REPORT: &str = "GRDR-MIGRATE-0005";
-/// The schema command connects with owner credentials, and no profile runs PostgreSQL without
-/// verified TLS, so a PostgreSQL target is held to it whatever the installed boot profile.
-const POSTGRES_TRANSPORT: BackendTransportPolicy = BackendTransportPolicy::RequireVerifiedTls;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -202,13 +199,14 @@ pub fn migrate_schema(opts: &SchemaMigrateOptions<'_>) -> Result<SchemaMigrateRe
             PostgresRelationalStore::apply_schema_for_runtime_with_ca(
                 runtime,
                 migration,
-                POSTGRES_TRANSPORT,
+                BackendTransportPolicy::for_schema_migration()?,
                 opts.ca_pem,
                 apply,
             )?,
         ),
         (Some(dsn), None, None) => {
-            let cfg = PostgresConfig::parse_dsn_for_policy(dsn, POSTGRES_TRANSPORT, opts.ca_pem)?;
+            let policy = BackendTransportPolicy::for_schema_migration()?;
+            let cfg = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.ca_pem)?;
             let store = PostgresRelationalStore::connect(cfg)?;
             (SchemaTarget::Postgres, store.apply_schema(apply)?)
         }

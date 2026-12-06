@@ -9,6 +9,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 
 pub const CODE_PG_IO: &str = "GRDR-PG-0001";
 pub const CODE_PG_MIGRATION: &str = "GRDR-PG-0002";
@@ -38,7 +39,7 @@ pub enum PostgresCaSource {
     Platform,
     /// Roots pinned for this connection (`sslrootcert` or an explicit PEM).
     SslRootCert,
-    /// The deployment-wide `tls.ca_file` bundle.
+    /// The deployment-wide `tls.ca_file` bundle, or `sslrootcert` roots that also appear in it.
     Deployment,
 }
 
@@ -68,6 +69,9 @@ pub struct PostgresConfig {
     pub ca_source: PostgresCaSource,
     #[serde(default = "default_pool_size")]
     pub max_pool_size: u16,
+    /// Checked by `validate`, so every connection is held to it.
+    #[serde(default)]
+    pub transport_policy: BackendTransportPolicy,
 }
 
 impl fmt::Debug for PostgresTransport {
@@ -128,6 +132,7 @@ impl PostgresConfig {
             ca_cert_pem: None,
             ca_source: PostgresCaSource::Platform,
             max_pool_size: DEFAULT_POOL_SIZE,
+            transport_policy: BackendTransportPolicy::default(),
         }
     }
 
@@ -260,10 +265,12 @@ impl PostgresConfig {
             },
             ca_cert_pem,
             max_pool_size,
+            transport_policy: BackendTransportPolicy::default(),
         })
     }
 
     pub fn validate(&self) -> Result<(), CodedError> {
+        self.check_transport_policy()?;
         validate_dsn_token("application_name", &self.application_name, true)?;
         if self.max_pool_size == 0 || self.max_pool_size > 64 {
             return Err(CodedError::new(

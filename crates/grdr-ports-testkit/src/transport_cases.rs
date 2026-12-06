@@ -4,14 +4,42 @@
 //! One table of back-end transport settings that server start-up and `grdr server preflight`
 //! must judge identically.
 
+use std::path::Path;
+
 use grdr_ports::ProfileKind;
 use grdr_ports::transport::CODE_BACKEND_TLS;
 
-/// Replaced by each caller with the path of a file holding [`TEST_CA_PEM`].
-pub const SSLROOTCERT_PLACEHOLDER: &str = "{sslrootcert}";
+/// Self-signed CA certificate (key discarded) callers pass as the deployment CA (`tls.ca_file`).
+pub const DEPLOYMENT_CA_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBnDCCAUGgAwIBAgIUIN4/VEx9+n7pMPeei2pMc5r0hdowCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXZ3JkciB0ZXN0IGRlcGxveW1lbnQgQ0EwIBcNMjYxMjA2MDA0
+OTEyWhgPMjEyNjExMTIwMDQ5MTJaMCIxIDAeBgNVBAMMF2dyZHIgdGVzdCBkZXBs
+b3ltZW50IENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7cSElhJBTac+8GhR
+1Ft0vwApvmGed/fzIwsjjR49/J5O7P+GGfvncTjGgGGAEXSZjb4tnYibqyIG/NUD
+LOQzsKNTMFEwHQYDVR0OBBYEFIi5r/1c67qNdmnURrnIguAzKeovMB8GA1UdIwQY
+MBaAFIi5r/1c67qNdmnURrnIguAzKeovMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZI
+zj0EAwIDSQAwRgIhAM+mOnjCC5B8NY1R71mYYE85R6O4lnI3js/aO8Zy5HVmAiEA
+uAZV+lM38EjCHU1MjdIibA+XdbXwul4P94g7mvD0IkA=
+-----END CERTIFICATE-----
+";
 
-/// Syntactically valid PEM bundle used as both the deployment CA and `sslrootcert`.
-pub const TEST_CA_PEM: &str = "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n";
+/// A different self-signed CA, pinned for PostgreSQL alone through `sslrootcert`.
+const PINNED_CA_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBkjCCATmgAwIBAgIUHW6D/ZkA/7bHpMGz7yETJ4BdyPUwCgYIKoZIzj0EAwIw
+HjEcMBoGA1UEAwwTZ3JkciB0ZXN0IHBpbm5lZCBDQTAgFw0yNjEyMDYwMDQ5MDha
+GA8yMTI2MTExMjAwNDkwOFowHjEcMBoGA1UEAwwTZ3JkciB0ZXN0IHBpbm5lZCBD
+QTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABGLFzXHUpJYWH3HGX3+9WrW3YjQp
+a9atTgdV8x4Z4fvrPfRiogiDucG1v3Soy4iFFf4Cz3i4niNSGI7ZrMT1+GajUzBR
+MB0GA1UdDgQWBBQ7nPihJq5GGfy86PXItzT0Ux99zDAfBgNVHSMEGDAWgBQ7nPih
+Jq5GGfy86PXItzT0Ux99zDAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cA
+MEQCICKClCC9woG1gSAqRbqIKFHKAgCiRVpHjOyiSPKnXP1CAiAbalEDZIwea0kX
+ZBz4oMp9NBacaV4n5vKnqaJCYqjrMg==
+-----END CERTIFICATE-----
+";
+
+/// DSN placeholders, each replaced with the path of a file holding the named CA.
+const PINNED_CA_FILE: &str = "{pinned_ca_file}";
+const DEPLOYMENT_CA_FILE: &str = "{deployment_ca_file}";
 
 #[derive(Debug, Clone, Copy)]
 pub struct BackendTransportCase {
@@ -38,6 +66,20 @@ const fn case(
     }
 }
 
+impl BackendTransportCase {
+    /// The case's PostgreSQL DSN, with its CA file placeholders written under `dir`.
+    pub fn postgres_dsn_in(&self, dir: &Path) -> std::io::Result<String> {
+        let pinned = dir.join("pinned-ca.pem");
+        let deployment = dir.join("deployment-ca.pem");
+        std::fs::write(&pinned, PINNED_CA_PEM)?;
+        std::fs::write(&deployment, DEPLOYMENT_CA_PEM)?;
+        Ok(self
+            .postgres_dsn
+            .replace(PINNED_CA_FILE, &pinned.to_string_lossy())
+            .replace(DEPLOYMENT_CA_FILE, &deployment.to_string_lossy()))
+    }
+}
+
 const PG_VERIFY_FULL: &str = "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-full";
 const NATS_TLS: Option<&str> = Some("tls://127.0.0.1:1");
 const REFUSED: Option<&str> = Some(CODE_BACKEND_TLS);
@@ -46,10 +88,17 @@ pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
     case(ProfileKind::Ha, PG_VERIFY_FULL, None, None, None),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-ca&sslrootcert={sslrootcert}",
+        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-ca&sslrootcert={pinned_ca_file}",
         None,
         None,
         None,
+    ),
+    case(
+        ProfileKind::Ha,
+        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-ca&sslrootcert={deployment_ca_file}",
+        None,
+        None,
+        REFUSED,
     ),
     case(
         ProfileKind::Ha,

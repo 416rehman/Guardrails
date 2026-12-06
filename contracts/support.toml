@@ -46,6 +46,8 @@ server_pod_security_standard = "restricted"
 [platform.databases]
 postgresql_major = 18
 postgresql_tier = 1
+# `grdr server migrate --schema` connects with owner credentials, whatever the boot profile.
+schema_migration_require_verified_tls = true
 sqlite_embedded_via = "rusqlite-0.41.1"
 cnpg_reference_version = "1.30.1"
 

@@ -50,7 +50,10 @@ fn dsn() -> Option<String> {
 }
 
 fn connect(dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
-    PostgresRelationalStore::connect(PostgresConfig::parse_dsn(dsn)?)
+    PostgresRelationalStore::connect(
+        PostgresConfig::parse_dsn(dsn)?
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault),
+    )
 }
 
 fn versions(store: &PostgresRelationalStore) -> Result<Vec<u32>, CodedError> {

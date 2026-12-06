@@ -538,6 +538,35 @@ fn support_toml_profile_tls_parsing_fails_closed() {
             .code(),
         CODE_COMPAT_INVALID_CONTRACT
     );
+
+    let empty_unknown_profile = format!(
+        "{EMBEDDED_SUPPORT_TOML}
+[profiles.edge]
+"
+    );
+    assert_eq!(
+        parse_support_toml(&empty_unknown_profile)
+            .expect_err("an empty unknown [profiles.*] section must fail")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
+}
+
+#[test]
+fn schema_migration_tls_rule_is_required_and_boolean() {
+    let support = load_embedded_support_contract().expect("parse embedded support.toml");
+    assert!(support.platform.schema_migration_require_verified_tls);
+    for to in ["", "schema_migration_require_verified_tls = \"yes\""] {
+        let bad =
+            EMBEDDED_SUPPORT_TOML.replacen("schema_migration_require_verified_tls = true", to, 1);
+        assert_ne!(bad, EMBEDDED_SUPPORT_TOML);
+        assert_eq!(
+            parse_support_toml(&bad)
+                .expect_err("missing or non-boolean migration rule rejected")
+                .code(),
+            CODE_COMPAT_INVALID_CONTRACT
+        );
+    }
 }
 
 #[test]

@@ -117,13 +117,7 @@ impl BackendProbe<'_> {
                         ErrCodeSlot::PgTcp,
                         thresholds,
                     )));
-                    pg_tls_probes::probe_postgres(
-                        &cfg,
-                        policy,
-                        opts.pg_clock_probe,
-                        thresholds,
-                        checks,
-                    );
+                    pg_tls_probes::probe_postgres(&cfg, opts.pg_clock_probe, thresholds, checks);
                 }
             }
             Err(err) => checks.push(mk_check(

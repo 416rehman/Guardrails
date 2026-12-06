@@ -24,7 +24,6 @@ const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F]
 
 pub(super) fn probe_postgres(
     cfg: &PostgresConfig,
-    policy: BackendTransportPolicy,
     clock_probe: PgClockProbe,
     thresholds: &PreflightThresholds,
     checks: &mut Vec<PreflightCheck>,
@@ -40,7 +39,7 @@ pub(super) fn probe_postgres(
     };
 
     if cfg.ssl_mode == PostgresSslMode::Disable {
-        let (outcome, code) = match policy {
+        let (outcome, code) = match cfg.transport_policy {
             BackendTransportPolicy::RequireVerifiedTls => {
                 (ProbeOutcomeKind::Fail, ErrCodeSlot::PgConfig)
             }
@@ -58,7 +57,7 @@ pub(super) fn probe_postgres(
         return;
     }
 
-    match upgrade_pg_ssl_and_tls(cfg, policy, endpoint, thresholds) {
+    match upgrade_pg_ssl_and_tls(cfg, endpoint, thresholds) {
         Ok(mut tls_stream) => {
             checks.push(raw_to_check(pg_res(
                 "PF-07",
@@ -229,7 +228,6 @@ fn evaluate_pg_epoch_result(
 
 fn upgrade_pg_ssl_and_tls(
     config: &PostgresConfig,
-    policy: BackendTransportPolicy,
     endpoint: &str,
     thresholds: &PreflightThresholds,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
@@ -265,11 +263,7 @@ fn upgrade_pg_ssl_and_tls(
             continue;
         }
         match byte {
-            [b'S'] => {
-                return config
-                    .connect_tls_for_policy(tcp, policy)
-                    .map_err(|err| err.message);
-            }
+            [b'S'] => return config.connect_tls(tcp).map_err(|err| err.message),
             [b'N'] => {
                 return Err(format!(
                     "PostgreSQL `{endpoint}` refused TLS SSLRequest ('N') while sslmode requires TLS."

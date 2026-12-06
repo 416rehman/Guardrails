@@ -110,15 +110,19 @@ mod tests {
         let policy = grdr_ports::transport::BackendTransportPolicy::RequireVerifiedTls;
         for mode in ["disable", "prefer", "require", "verify-ca"] {
             let dsn = format!("postgres://grdr@localhost:5432/grdr?sslmode={mode}");
-            let config = PostgresConfig::parse_dsn(&dsn).unwrap();
+            let config = PostgresConfig::parse_dsn(&dsn)
+                .unwrap()
+                .with_transport_policy(policy);
             assert_eq!(
-                config.validate_for_policy(policy).unwrap_err().code,
+                config.validate().unwrap_err().code,
                 grdr_ports::transport::CODE_BACKEND_TLS
             );
         }
         let dsn = "postgres://grdr@localhost:5432/grdr?sslmode=verify-full";
-        let config = PostgresConfig::parse_dsn(dsn).unwrap();
-        assert!(config.validate_for_policy(policy).is_ok());
+        let config = PostgresConfig::parse_dsn(dsn)
+            .unwrap()
+            .with_transport_policy(policy);
+        assert!(config.validate().is_ok());
         assert_eq!(
             config
                 .with_ca_cert_pem("DSN roots")
@@ -288,7 +292,8 @@ mod tests {
         let cfg = PostgresConfig::parse_dsn(&format!(
             "postgres://grdr@{addr}/guardrails?sslmode=disable"
         ))
-        .unwrap();
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         let store = PostgresRelationalStore::connect(cfg).unwrap();
         let ctx = SingleCtx::new(OrgId::new("org-wire-kv").unwrap());
         store.put_kv(&ctx, "ns", "k1", "{\"ok\":true}").unwrap();
@@ -542,7 +547,8 @@ mod tests {
         let cfg = PostgresConfig::parse_dsn(&format!(
             "postgres://grdr@{addr}/guardrails?sslmode=disable"
         ))
-        .unwrap();
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         let store = PostgresRelationalStore::connect(cfg).unwrap();
         let report = store
             .apply_schema(grdr_ports::SchemaApply::Additive)

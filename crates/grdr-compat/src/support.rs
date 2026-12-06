@@ -68,6 +68,8 @@ pub struct DeviceKeysSupport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformBaseline {
     pub postgresql_major: u32,
+    /// Whether `grdr server migrate --schema` requires verified TLS to PostgreSQL.
+    pub schema_migration_require_verified_tls: bool,
     pub kubernetes_supported: Vec<String>,
     pub helm_min_v3: SemVer,
     pub helm_min_v4: SemVer,
@@ -232,6 +234,10 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
     }
     let platform = PlatformBaseline {
         postgresql_major: req_field(b.postgresql_major, "platform.databases.postgresql_major")?,
+        schema_migration_require_verified_tls: req_field(
+            b.schema_migration_require_verified_tls,
+            "platform.databases.schema_migration_require_verified_tls",
+        )?,
         kubernetes_supported: k8s_supported,
         helm_min_v3: SemVer::parse(&req_field(
             b.helm_min_v3,
@@ -380,13 +386,7 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         ));
     }
 
-    for profile in CANONICAL_PROFILES {
-        if !b.profile_tls.contains_key(profile) {
-            return Err(CompatError::InvalidSupportContract(format!(
-                "missing required field `profiles.{profile}.require_verified_tls`"
-            )));
-        }
-    }
+    let profile_tls = profile_tls(b.profiles)?;
 
     let device_keys = DeviceKeysSupport {
         windows_tpm: DeviceKeySupportStatus::parse(
@@ -422,7 +422,7 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         manifest_schema,
         release_policy,
         platform,
-        profile_tls: b.profile_tls,
+        profile_tls,
         device_keys,
         compatibility_matrix: CompatibilityMatrixContract {
             protocol_version,
@@ -462,4 +462,29 @@ fn req_field<T>(opt: Option<T>, name: &str) -> Result<T, CompatError> {
     opt.ok_or_else(|| {
         CompatError::InvalidSupportContract(format!("missing required field `{name}`"))
     })
+}
+
+fn profile_tls(
+    profiles: BTreeMap<String, Option<bool>>,
+) -> Result<BTreeMap<String, bool>, CompatError> {
+    if let Some(unknown) = profiles
+        .keys()
+        .find(|name| !CANONICAL_PROFILES.contains(&name.as_str()))
+    {
+        return Err(CompatError::InvalidSupportContract(format!(
+            "unknown profile `[profiles.{unknown}]`; profiles are {}",
+            CANONICAL_PROFILES.join(", ")
+        )));
+    }
+    CANONICAL_PROFILES
+        .iter()
+        .map(|&profile| {
+            let required = profiles.get(profile).copied().flatten().ok_or_else(|| {
+                CompatError::InvalidSupportContract(format!(
+                    "missing required field `profiles.{profile}.require_verified_tls`"
+                ))
+            })?;
+            Ok((profile.to_owned(), required))
+        })
+        .collect()
 }

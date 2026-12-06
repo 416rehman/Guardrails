@@ -4,13 +4,13 @@
 use std::path::PathBuf;
 
 use grdr_ports::ProfileKind;
-use grdr_ports::transport::CODE_BACKEND_TLS;
 use grdr_ports_testkit::transport_cases::{
-    BACKEND_TRANSPORT_CASES, BackendTransportCase, SSLROOTCERT_PLACEHOLDER, TEST_CA_PEM,
+    BACKEND_TRANSPORT_CASES, BackendTransportCase, DEPLOYMENT_CA_PEM,
 };
+use grdr_rel_postgres::CODE_PG_WIRE;
 use zeroize::Zeroizing;
 
-use super::{AppState, BackendTrust, StorageBackend};
+use super::{AppState, BackendTrust, StorageBackend, validate_backend_endpoints};
 
 fn backend_for(case: &BackendTransportCase, dsn: String, dir: PathBuf) -> StorageBackend {
     let postgres_dsn = Zeroizing::new(dsn);
@@ -41,29 +41,31 @@ fn startup_judges_shared_backend_transport_cases() {
         jiff::Timestamp::now().as_nanosecond()
     ));
     std::fs::create_dir_all(&base).unwrap();
-    let ca_path = base.join("pinned-ca.pem");
-    std::fs::write(&ca_path, TEST_CA_PEM).unwrap();
-    let ca_path = ca_path.to_str().unwrap().to_owned();
 
     for (idx, case) in BACKEND_TRANSPORT_CASES.iter().enumerate() {
-        let dsn = case.postgres_dsn.replace(SSLROOTCERT_PLACEHOLDER, &ca_path);
-        let backend = backend_for(case, dsn, base.join(format!("case-{idx}")));
-        let code = AppState::init_with_boot_trust(
+        let dsn = case.postgres_dsn_in(&base).unwrap();
+        let dir = base.join(format!("case-{idx}"));
+        let trust = BackendTrust {
+            ca_pem: Some(DEPLOYMENT_CA_PEM),
+            bus_credentials: None,
+            object_store_endpoint: case.object_store_endpoint,
+        };
+        let verdict = validate_backend_endpoints(
             case.profile,
-            backend,
-            false,
-            BackendTrust {
-                ca_pem: Some(TEST_CA_PEM),
-                bus_credentials: None,
-                object_store_endpoint: case.object_store_endpoint,
-            },
+            &backend_for(case, dsn.clone(), dir.clone()),
+            trust,
         )
         .err()
         .map(|err| err.code);
-        match case.expected_code {
-            Some(expected) => assert_eq!(code.as_deref(), Some(expected), "{case:?}"),
-            None => assert_ne!(code.as_deref(), Some(CODE_BACKEND_TLS), "{case:?}"),
-        }
+        assert_eq!(verdict.as_deref(), case.expected_code, "{case:?}");
+
+        let started =
+            AppState::init_with_boot_trust(case.profile, backend_for(case, dsn, dir), false, trust)
+                .err()
+                .map(|err| err.code);
+        // Accepted settings get as far as dialing 127.0.0.1:1, which nothing answers.
+        let expected = case.expected_code.unwrap_or(CODE_PG_WIRE);
+        assert_eq!(started.as_deref(), Some(expected), "{case:?}");
     }
     let _ = std::fs::remove_dir_all(&base);
 }

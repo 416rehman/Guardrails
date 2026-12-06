@@ -19,7 +19,6 @@ use rustls::{
 
 use grdr_crypto::sha256_digest;
 use grdr_model::CodedError;
-use grdr_ports::transport::BackendTransportPolicy;
 
 use crate::config::{
     CODE_PG_CONFIG, CODE_PG_WIRE, MAX_CA_PEM_BYTES, PostgresConfig, PostgresSslMode,
@@ -213,13 +212,12 @@ impl PostgresTlsContext {
 
 impl PostgresConfig {
     /// Upgrades a socket after PostgreSQL accepts SSLRequest, using the DSN's TLS mode once
-    /// the profile transport rule accepts it.
-    pub fn connect_tls_for_policy(
+    /// the transport policy accepts it.
+    pub fn connect_tls(
         &self,
         tcp: TcpStream,
-        policy: BackendTransportPolicy,
     ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
-        self.validate_for_policy(policy)?;
+        self.validate()?;
         let context = match &self.transport {
             PostgresTransport::TcpWire { endpoint, .. } => {
                 PostgresTlsContext::build(self.ssl_mode, endpoint, self.ca_cert_pem.as_deref())?

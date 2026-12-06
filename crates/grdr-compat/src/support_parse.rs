@@ -3,6 +3,7 @@
 
 //! Strict zero-dependency TOML parser for `contracts/support.toml` (`P14`, `D-71`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::codes::CompatError;
@@ -14,14 +15,7 @@ use values::{
     array_brackets_balanced, parse_bool, parse_str, parse_str_array, parse_u32, strip_toml_comment,
 };
 
-#[derive(Clone, Copy)]
-enum ProfileSection {
-    Embedded,
-    Ha,
-    Distributed,
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Section {
     Root,
     ReleasePolicy,
@@ -34,7 +28,7 @@ enum Section {
     PlatformNats,
     PlatformObjectStores,
     PlatformReplicaSafe,
-    Profile(ProfileSection),
+    Profile(String),
     Agents,
     DeviceKeys,
     CompatMatrix,
@@ -79,7 +73,9 @@ pub(crate) struct SupportBuilder {
     pub(crate) max_upgrade_minor_hop: Option<u32>,
     pub(crate) rollback_window_minors: Option<u32>,
     pub(crate) postgresql_major: Option<u32>,
-    pub(crate) profile_tls: BTreeMap<String, bool>,
+    pub(crate) schema_migration_require_verified_tls: Option<bool>,
+    /// Every `[profiles.<name>]` section, with its `require_verified_tls` once set.
+    pub(crate) profiles: BTreeMap<String, Option<bool>>,
     pub(crate) kubernetes_supported: Option<Vec<String>>,
     pub(crate) helm_min_v3: Option<String>,
     pub(crate) helm_min_v4: Option<String>,
@@ -100,27 +96,9 @@ pub(crate) struct SupportBuilder {
     pub(crate) components: Vec<RawComponent>,
 }
 
-impl ProfileSection {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Embedded => "embedded",
-            Self::Ha => "ha",
-            Self::Distributed => "distributed",
-        }
-    }
-
-    fn tag(self) -> &'static str {
-        match self {
-            Self::Embedded => "profiles.embedded",
-            Self::Ha => "profiles.ha",
-            Self::Distributed => "profiles.distributed",
-        }
-    }
-}
-
 impl Section {
-    fn tag(self) -> &'static str {
-        match self {
+    fn tag(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Root => "",
             Self::ReleasePolicy => "release_policy",
             Self::OsLinux => "os.linux",
@@ -132,14 +110,21 @@ impl Section {
             Self::PlatformNats => "platform.nats",
             Self::PlatformObjectStores => "platform.object_stores",
             Self::PlatformReplicaSafe => "platform.replica_safe",
-            Self::Profile(profile) => profile.tag(),
+            Self::Profile(name) => return Cow::Owned(format!("profiles.{name}")),
             Self::Agents => "agents",
             Self::DeviceKeys => "device_keys",
             Self::CompatMatrix => "compatibility_matrix",
             Self::ContractItem(_) => "compatibility_matrix.contracts",
             Self::ComponentItem(_) => "compatibility_matrix.components",
-        }
+        })
     }
+}
+
+fn is_toml_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn parse_err(line_no: usize, detail: &str) -> CompatError {
@@ -149,7 +134,7 @@ fn parse_err(line_no: usize, detail: &str) -> CompatError {
 pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, CompatError> {
     let mut b = SupportBuilder::default();
     let mut section = Section::Root;
-    let mut seen_sections: BTreeSet<&'static str> = BTreeSet::new();
+    let mut seen_sections: BTreeSet<String> = BTreeSet::new();
     let mut section_keys: BTreeSet<String> = BTreeSet::new();
 
     let mut lines = raw.lines().enumerate().peekable();
@@ -168,11 +153,7 @@ pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, Compat
             return Err(parse_err(line_no, "expected key = value"));
         };
         let key = k_raw.trim();
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        if !is_toml_key(key) {
             return Err(parse_err(line_no, &format!("invalid TOML key `{key}`")));
         }
         if !section_keys.insert(key.to_owned()) {
@@ -201,7 +182,7 @@ pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, Compat
                 ));
             }
         }
-        apply_kv(&mut b, section, key, &val_buf, line_no)?;
+        apply_kv(&mut b, &section, key, &val_buf, line_no)?;
     }
 
     Ok(b)
@@ -211,7 +192,7 @@ fn parse_section_header(
     cleaned: &str,
     line_no: usize,
     b: &mut SupportBuilder,
-    seen_sections: &mut BTreeSet<&'static str>,
+    seen_sections: &mut BTreeSet<String>,
 ) -> Result<Section, CompatError> {
     if cleaned.starts_with("[[") {
         let Some(name) = cleaned
@@ -270,12 +251,15 @@ fn parse_section_header(
         "agents" => Section::Agents,
         "device_keys" => Section::DeviceKeys,
         "compatibility_matrix" => Section::CompatMatrix,
-        "profiles.embedded" => Section::Profile(ProfileSection::Embedded),
-        "profiles.ha" => Section::Profile(ProfileSection::Ha),
-        "profiles.distributed" => Section::Profile(ProfileSection::Distributed),
-        _ => return Err(parse_err(line_no, &format!("unknown section `[{hdr}]`"))),
+        _ => match hdr.strip_prefix("profiles.") {
+            Some(name) if is_toml_key(name) => {
+                b.profiles.entry(name.to_owned()).or_default();
+                Section::Profile(name.to_owned())
+            }
+            _ => return Err(parse_err(line_no, &format!("unknown section `[{hdr}]`"))),
+        },
     };
-    if !seen_sections.insert(next.tag()) {
+    if !seen_sections.insert(next.tag().into_owned()) {
         return Err(parse_err(line_no, &format!("duplicate section `[{hdr}]`")));
     }
     Ok(next)
@@ -283,7 +267,7 @@ fn parse_section_header(
 
 fn apply_kv(
     b: &mut SupportBuilder,
-    section: Section,
+    section: &Section,
     key: &str,
     val: &str,
     line_no: usize,
@@ -314,6 +298,9 @@ fn apply_kv(
         },
         Section::PlatformDb => match key {
             "postgresql_major" => b.postgresql_major = Some(parse_u32(val, line_no)?),
+            "schema_migration_require_verified_tls" => {
+                b.schema_migration_require_verified_tls = Some(parse_bool(val, line_no)?)
+            }
             _ => validate_aux_key(section, key, val, line_no)?,
         },
         Section::PlatformBus => match key {
@@ -337,10 +324,10 @@ fn apply_kv(
         | Section::OsMacos
         | Section::PlatformReplicaSafe
         | Section::Agents => validate_aux_key(section, key, val, line_no)?,
-        Section::Profile(profile) => match key {
+        Section::Profile(name) => match key {
             "require_verified_tls" => {
-                b.profile_tls
-                    .insert(profile.name().to_owned(), parse_bool(val, line_no)?);
+                b.profiles
+                    .insert(name.clone(), Some(parse_bool(val, line_no)?));
             }
             _ => return Err(unknown_key_err(section, key, line_no)),
         },
@@ -368,7 +355,7 @@ fn apply_kv(
         Section::ContractItem(idx) => {
             let item = b
                 .contracts
-                .get_mut(idx)
+                .get_mut(*idx)
                 .ok_or_else(|| parse_err(line_no, "contract index missing"))?;
             match key {
                 "name" => item.name = Some(parse_str(val, line_no)?),
@@ -382,7 +369,7 @@ fn apply_kv(
         Section::ComponentItem(idx) => {
             let item = b
                 .components
-                .get_mut(idx)
+                .get_mut(*idx)
                 .ok_or_else(|| parse_err(line_no, "component index missing"))?;
             match key {
                 "component" => item.component = Some(parse_str(val, line_no)?),
@@ -399,7 +386,7 @@ fn apply_kv(
 }
 
 fn validate_aux_key(
-    section: Section,
+    section: &Section,
     key: &str,
     val: &str,
     line_no: usize,
@@ -446,7 +433,7 @@ fn validate_aux_key(
     Ok(())
 }
 
-fn unknown_key_err(section: Section, key: &str, line_no: usize) -> CompatError {
+fn unknown_key_err(section: &Section, key: &str, line_no: usize) -> CompatError {
     parse_err(
         line_no,
         &format!("unknown key `{key}` in section `{}`", section.tag()),

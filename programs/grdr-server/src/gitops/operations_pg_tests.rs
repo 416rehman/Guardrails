@@ -43,7 +43,14 @@ fn summary() -> FourBucketSummary {
 async fn operations_stay_inside_their_organisation_on_postgres() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let pg = Arc::new(
-        PostgresRelationalStore::connect(PostgresConfig::parse_dsn(&dsn).unwrap()).unwrap(),
+        PostgresRelationalStore::connect(
+            PostgresConfig::parse_dsn(&dsn)
+                .unwrap()
+                .with_transport_policy(
+                    grdr_ports::transport::BackendTransportPolicy::AdapterDefault,
+                ),
+        )
+        .unwrap(),
     );
     pg.check_runtime_schema().unwrap();
     let dir = std::env::temp_dir().join(format!("grdr-gitops-pg-{}", uuid::Uuid::now_v7()));
