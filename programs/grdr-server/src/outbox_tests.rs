@@ -111,6 +111,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: crate::access::builtin_roles_without_response(),
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let worker = OutboxWorker::for_app_state(&state).expect("worker");

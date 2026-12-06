@@ -830,3 +830,88 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
     let issuer = fed.issuer_url().await;
     assert_eq!(meta_json["authorization_servers"], json!([issuer]));
 }
+
+/// The tool's OAuth scope is not enough: the sponsor's roles must grant the tool's permission.
+#[tokio::test]
+async fn mcp_tools_need_the_sponsors_permission_as_well_as_the_scope() {
+    use crate::access::Binding;
+    use crate::auth::PrincipalKind;
+    use crate::federation::TEST_SPONSOR;
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, tokens, _fed) = mcp_app(state.clone()).await;
+    let call = |name: &'static str, arguments: Value| {
+        let app = app.clone();
+        let token = tokens["tok-mcp-full"].clone();
+        async move {
+            mcp_rpc(
+                &app,
+                &token,
+                "tools/call",
+                json!({ "name": name, "arguments": arguments }),
+            )
+            .await
+            .2
+        }
+    };
+    let (_, _, listed) = mcp_rpc(&app, &tokens["tok-mcp-full"], "tools/list", json!({})).await;
+    assert!(listed.to_string().contains("search_findings"));
+    let allowed = call("search_findings", json!({})).await;
+    assert!(allowed["result"]["structuredContent"]["findings"].is_array());
+
+    // The change records its sponsor, so the sponsor cannot approve what their agent proposed.
+    let proposed = call(
+        "propose_policy_change",
+        json!({
+            "title": "Watch paste sites",
+            "operations": [{ "kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "watch" }]
+        }),
+    )
+    .await;
+    let change_id = proposed["result"]["structuredContent"]["proposal"]["linkedPolicyChangeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let change = state
+        .kv
+        .get::<crate::routes::gitops::types::PolicyChangeRecord>(
+            crate::routes::gitops::store::NS_CHANGES,
+            &crate::routes::gitops::store::tenant_key("org-1", &change_id),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.value.proposer_sponsor.as_deref(), Some(TEST_SPONSOR));
+
+    for roles in [vec!["gateway".to_owned()], Vec::new()] {
+        state.role_bindings.rebind(
+            "org-1",
+            TEST_SPONSOR,
+            Binding {
+                kind: PrincipalKind::Person,
+                roles,
+            },
+        );
+        for (tool, arguments) in [
+            ("search_findings", json!({})),
+            ("list_users", json!({})),
+            ("get_session_trace", json!({ "session_id": "sess-1" })),
+            (
+                "propose_triage_decision",
+                json!({ "finding_id": "f", "lifecycle": "closed" }),
+            ),
+        ] {
+            let refused = call(tool, arguments).await;
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("grants")),
+                "{tool} must be refused without the sponsor's permission: {refused}"
+            );
+        }
+        let (_, _, listed) = mcp_rpc(&app, &tokens["tok-mcp-full"], "tools/list", json!({})).await;
+        let listed = listed.to_string();
+        assert!(!listed.contains("search_findings"));
+        assert!(!listed.contains("propose_policy_change"));
+        assert!(listed.contains("get_proposal"));
+    }
+}

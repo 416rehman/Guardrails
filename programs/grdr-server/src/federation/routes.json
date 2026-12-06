@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "routes": [
+    {
+      "method": "get",
+      "path": "/oauth2/status-list",
+      "permission": "idp.read"
+    },
+    {
+      "method": "post",
+      "path": "/oauth2/device_authorize",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/oauth2/transaction-token",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/access/v1/evaluation",
+      "permission": "access.evaluate",
+      "read_only": true
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/Users",
+      "permission": "idp.read"
+    },
+    {
+      "method": "post",
+      "path": "/scim/v2/Users",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/Users/{id}",
+      "permission": "idp.read"
+    },
+    {
+      "method": "patch",
+      "path": "/scim/v2/Users/{id}",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "delete",
+      "path": "/scim/v2/Users/{id}",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/Groups",
+      "permission": "idp.read"
+    },
+    {
+      "method": "post",
+      "path": "/scim/v2/Groups",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/Agents",
+      "permission": "idp.read"
+    },
+    {
+      "method": "get",
+      "path": "/ssf/streams",
+      "permission": "idp.read"
+    },
+    {
+      "method": "post",
+      "path": "/ssf/streams",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/ssf/poll",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/ssf/events",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "get",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/ListInstances",
+      "permission": "idp.read"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/ListInstances",
+      "permission": "idp.read",
+      "read_only": true
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/ListTrustAnchors",
+      "permission": "idp.read",
+      "read_only": true
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/RemoveTrustAnchor",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/RetireInstance",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/ReportRetiredSeen",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/CorrelateRegistries",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/AdoptCredential",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/RecordOutwardReceipt",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "get",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/LookupOutwardReceipts",
+      "permission": "idp.read"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/LookupOutwardReceipts",
+      "permission": "idp.read",
+      "read_only": true
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+      "permission": "device.enrol"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
+      "permission": "device.enrol"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
+      "permission": "idp.read",
+      "read_only": true
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/CheckGoldenImagePrepare",
+      "permission": "idp.read",
+      "read_only": true
+    }
+  ]
+}

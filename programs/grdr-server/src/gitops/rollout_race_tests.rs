@@ -26,6 +26,7 @@ fn human(name: &str, step_up: bool) -> AuthContext {
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: crate::access::builtin_roles_without_response(),
         token_scopes: None,
+        sponsor: None,
         confirmation: if step_up {
             ConfirmAssertion::StepUpVerified
         } else {
@@ -198,6 +199,7 @@ async fn resuming_a_halted_widening_requires_a_distinct_approver() {
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["gitops-operator".into()],
         token_scopes: None,
+        sponsor: None,
         ..human("bob", true)
     };
     for (actor, reason) in [
@@ -234,6 +236,7 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["gitops-operator".into()],
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let binding = serde_json::from_value(git_binding_body()).unwrap();
@@ -268,6 +271,7 @@ fn operator() -> AuthContext {
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["gitops-operator".into()],
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     }
 }

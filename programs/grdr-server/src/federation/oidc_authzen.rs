@@ -20,11 +20,10 @@ use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::store::AppState;
 
 use super::runtime::{
-    api_bad_request, api_denied, api_unauthorized, require_console_permission, tenant_trust_domain,
+    api_bad_request, api_denied, api_unauthorized, console_caller, tenant_trust_domain,
 };
 use super::types::{FedError, FederationState, TenantFederationState};
 
-const EVALUATE: &str = crate::access::perm::ACCESS_EVALUATE;
 const EVALUATE_ANY: &str = crate::access::perm::ACCESS_EVALUATE_ANY;
 
 #[derive(Debug, Deserialize)]
@@ -86,8 +85,7 @@ pub async fn post_transaction_token(
     Json(req): Json<TransactionTokenRequest>,
 ) -> Result<Json<TransactionTokenResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
     let dpop_hdr = headers
@@ -197,7 +195,7 @@ pub async fn post_authzen_evaluate(
     Json(req): Json<AuthZenEvaluationRequest>,
 ) -> Result<Json<AuthZenEvaluationResponse>, FedError> {
     st.ensure_healthy()?;
-    let caller = require_console_permission(&st.app, auth.as_deref(), EVALUATE)?;
+    let caller = console_caller(auth.as_deref())?;
     let delegated = crate::access::permits(&st.app, caller, EVALUATE_ANY);
     if !delegated && req.subject.id != caller.principal_id {
         return Err(api_denied(
@@ -276,6 +274,7 @@ impl Subjects<'_> {
             kind,
             roles,
             token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::None,
         }
     }

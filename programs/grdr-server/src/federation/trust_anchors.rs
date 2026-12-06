@@ -19,7 +19,7 @@ use url::{Host, Url};
 
 use crate::auth::AuthContext;
 
-use super::runtime::{api_bad_request, api_denied, api_not_found, require_console_permission};
+use super::runtime::{api_bad_request, api_denied, api_not_found, console_caller};
 use super::types::{FedError, FederationRuntime, FederationState, TenantFederationState};
 
 const MAX_OIDC_DOCUMENT_BYTES: usize = 1_048_576;
@@ -274,8 +274,7 @@ pub async fn register_trust_anchor(
     Json(req): Json<RegisterTrustAnchorRequest>,
 ) -> Result<Json<RegisterTrustAnchorResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     if req
         .tenant_id
         .as_ref()
@@ -415,7 +414,7 @@ pub async fn list_trust_anchors(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Vec<WorkloadAnchorSummary>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
+    let ctx = console_caller(auth.as_deref())?;
     let rt = st.runtime.read().await;
     Ok(Json(
         rt.tenant(&ctx.tenant_id)
@@ -436,8 +435,7 @@ pub async fn remove_trust_anchor(
     Json(req): Json<WorkloadAnchorRequest>,
 ) -> Result<Json<()>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     if req
         .tenant_id
         .as_ref()

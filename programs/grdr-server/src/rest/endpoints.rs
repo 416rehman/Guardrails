@@ -333,7 +333,25 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
             binding.validate(&endpoint.operation_id)?;
         }
     }
+    reject_cross_plane_overlap(&manifest.endpoints)?;
     Ok(manifest.endpoints)
+}
+
+/// A request path must resolve to one plane's operations: two operations on different planes whose
+/// method and template could match the same path are refused.
+fn reject_cross_plane_overlap(endpoints: &[EndpointSpec]) -> Result<(), EndpointManifestError> {
+    for (i, a) in endpoints.iter().enumerate() {
+        let clash = endpoints.iter().skip(i.saturating_add(1)).find(|b| {
+            a.method == b.method && a.planes != b.planes && templates_overlap(&a.path, &b.path)
+        });
+        if let Some(b) = clash {
+            return Err(EndpointManifestError(format!(
+                "`{}` and `{}` are on different planes but can match the same path",
+                a.operation_id, b.operation_id
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn rest_endpoints() -> Result<&'static [EndpointSpec], &'static EndpointManifestError> {
@@ -344,13 +362,42 @@ pub fn rest_endpoints() -> Result<&'static [EndpointSpec], &'static EndpointMani
 }
 
 pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static EndpointSpec> {
+    best_match(method, request_path, |_| true)
+}
+
+/// The operation `plane` serves for this method and path, ignoring other planes' operations.
+pub fn find_endpoint_on(
+    plane: EndpointPlane,
+    method: &Method,
+    request_path: &str,
+) -> Option<&'static EndpointSpec> {
+    best_match(method, request_path, |e| e.has_plane(plane))
+}
+
+/// Whether `plane` serves this path under any method, so a request with another method is answered
+/// 405 rather than 404.
+pub fn path_served_on(plane: EndpointPlane, request_path: &str) -> bool {
+    let path = request_path
+        .strip_prefix(API_PREFIX)
+        .unwrap_or(request_path);
+    rest_endpoints().is_ok_and(|all| {
+        all.iter()
+            .any(|e| e.has_plane(plane) && template_matches(&e.path, path))
+    })
+}
+
+fn best_match(
+    method: &Method,
+    request_path: &str,
+    served: impl Fn(&EndpointSpec) -> bool,
+) -> Option<&'static EndpointSpec> {
     let path = request_path
         .strip_prefix(API_PREFIX)
         .unwrap_or(request_path);
     rest_endpoints()
         .ok()?
         .iter()
-        .filter(|e| e.method.matches(method) && template_matches(&e.path, path))
+        .filter(|e| served(e) && e.method.matches(method) && template_matches(&e.path, path))
         .max_by_key(|e| e.literal_weight())
 }
 
@@ -383,6 +430,20 @@ fn template_matches(template: &str, path: &str) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether some path matches both templates. Two placeholders are taken to overlap.
+fn templates_overlap(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| match (x.contains('{'), y.contains('{')) {
+                (false, false) => x == y,
+                (true, false) => segment_matches(x, y),
+                (false, true) => segment_matches(y, x),
+                (true, true) => true,
+            })
 }
 
 fn segment_matches(template: &str, segment: &str) -> bool {
@@ -576,6 +637,45 @@ mod tests {
             r#"{"console":"step_up.request","operator":"operator_step_up.request","device":"device.self.ingest"}"#,
         ] {
             assert!(parse_manifest(&shared(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn operations_on_different_planes_never_match_the_same_path() {
+        let pair = |second_path: &str, second_planes: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/things/{{id}}","summary":"s","permission":"audit.read"}},{{"operation_id":"b","method":"get","path":"{second_path}","summary":"s","planes":{second_planes},"permission":"{perm}"}}]}}"#,
+                perm = if second_planes.contains("operator") {
+                    "operator_audit.read"
+                } else {
+                    "audit.read"
+                },
+            )
+        };
+        assert!(parse_manifest(&pair("/things/{id}", r#"["console"]"#)).is_ok());
+        assert!(parse_manifest(&pair("/things/search", r#"["console"]"#)).is_ok());
+        assert!(parse_manifest(&pair("/other/{id}", r#"["operator"]"#)).is_ok());
+        for clash in ["/things/search", "/things/{name}", "/{kind}/x"] {
+            assert!(
+                parse_manifest(&pair(clash, r#"["operator"]"#)).is_err(),
+                "{clash}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plane_finds_only_its_own_operations() {
+        for endpoint in rest_endpoints().unwrap() {
+            let method =
+                Method::from_bytes(endpoint.method.as_str().to_uppercase().as_bytes()).unwrap();
+            let path = format!("{API_PREFIX}{}", endpoint.path);
+            for plane in [EndpointPlane::Console, EndpointPlane::Operator] {
+                let found = find_endpoint_on(plane, &method, &path);
+                assert!(found.is_none_or(|f| f.has_plane(plane)));
+                if endpoint.has_plane(plane) {
+                    assert!(found.is_some(), "{}", endpoint.operation_id);
+                }
+            }
         }
     }
 }

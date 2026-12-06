@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Every RPC method and REST operation names a permission from the catalogue
+//! Every RPC method, REST operation and federation route names a permission from the catalogue
 //! (`contracts/access/permissions.toml`) of the realm that serves it, and an operation that can
 //! change state names a `read` permission only by an explicit `read_side_effect` entry of the
 //! catalogue (`GRDR-LINT-0010`). Agent sessions are refused only non-`read` permissions, so a
@@ -19,6 +19,9 @@ use crate::{LintDomain, LintError, LintFinding, LintSeverity, MAX_LINT_FILE_BYTE
 
 const CODE: &str = "GRDR-LINT-0010";
 const REST_MANIFEST: &str = "programs/grdr-server/src/rest/endpoints.json";
+/// The authenticated federation routes (AuthZEN, SCIM, SSF, OAuth administration, enrolment),
+/// served outside `/v1` to console callers.
+const FEDERATION_ROUTES: &str = "programs/grdr-server/src/federation/routes.json";
 const OPERATOR_PROTO_DIR: &str = "operator/";
 /// The control-plane API the server authorises; the daemon, fleet and embedding services
 /// authenticate their callers by other means.
@@ -57,6 +60,21 @@ impl RestEndpoint {
             RestPermission::PerPlane(ids) => ids.get(plane).map(String::as_str),
         }
     }
+}
+
+#[derive(Deserialize)]
+struct FederationRoutes {
+    routes: Vec<FederationRoute>,
+}
+
+#[derive(Deserialize)]
+struct FederationRoute {
+    method: String,
+    path: String,
+    permission: Option<String>,
+    /// A POST that changes nothing, such as a Connect-style list or validation.
+    #[serde(default)]
+    read_only: bool,
 }
 
 fn finding(target: String, message: String) -> LintFinding {
@@ -163,25 +181,35 @@ pub(crate) fn check_method_permissions(
     }
 }
 
-/// Checks the `permission` of every non-public operation in the REST endpoint manifest, in a
-/// tree that ships the server.
+/// Reads the JSON declaration at `rel`, or `None` in a tree that does not ship the server.
+fn read_declaration<T: serde::de::DeserializeOwned>(
+    canon_root: &Path,
+    rel: &str,
+) -> Result<Option<T>, LintError> {
+    if !canon_root.join(rel).is_file() {
+        return Ok(None);
+    }
+    let raw = read_bounded_regular_file(canon_root, &canon_root.join(rel), MAX_LINT_FILE_BYTES)?;
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|e| LintError::ProtoViolation {
+            file: rel.into(),
+            detail: e.to_string(),
+        })
+}
+
+/// Checks the `permission` of every non-public operation in the REST endpoint manifest and of
+/// every authenticated federation route, in a tree that ships the server.
 pub(crate) fn check_rest_permissions(
     canon_root: &Path,
     findings: &mut Vec<LintFinding>,
 ) -> Result<(), LintError> {
-    if !canon_root.join(REST_MANIFEST).is_file() {
-        return Ok(());
+    if let Some(routes) = read_declaration::<FederationRoutes>(canon_root, FEDERATION_ROUTES)? {
+        check_federation_routes(&routes, findings);
     }
-    let raw = read_bounded_regular_file(
-        canon_root,
-        &canon_root.join(REST_MANIFEST),
-        MAX_LINT_FILE_BYTES,
-    )?;
-    let manifest: RestManifest =
-        serde_json::from_str(&raw).map_err(|e| LintError::ProtoViolation {
-            file: REST_MANIFEST.into(),
-            detail: e.to_string(),
-        })?;
+    let Some(manifest) = read_declaration::<RestManifest>(canon_root, REST_MANIFEST)? else {
+        return Ok(());
+    };
     let Some(catalogue) = catalogue_or_finding(REST_MANIFEST, findings) else {
         return Ok(());
     };
@@ -198,6 +226,30 @@ pub(crate) fn check_rest_permissions(
         }
     }
     Ok(())
+}
+
+fn check_federation_routes(routes: &FederationRoutes, findings: &mut Vec<LintFinding>) {
+    let Some(catalogue) = catalogue_or_finding(FEDERATION_ROUTES, findings) else {
+        return;
+    };
+    for route in &routes.routes {
+        if let Some(why) = federation_refusal(catalogue, route) {
+            let target = format!("{FEDERATION_ROUTES}#{} {}", route.method, route.path);
+            findings.push(finding(target, why));
+        }
+    }
+}
+
+/// Why `route`, served to console callers, cannot be guarded by the permission it names.
+fn federation_refusal(catalogue: &Catalogue, route: &FederationRoute) -> Option<String> {
+    let permission = route.permission.as_deref();
+    let read_only =
+        route.read_only || matches!(route.method.to_ascii_lowercase().as_str(), "get" | "head");
+    refusal(catalogue, permission, &[Realm::Console]).or_else(|| {
+        (!read_only)
+            .then(|| side_effect_refusal(catalogue, &route.path, permission))
+            .flatten()
+    })
 }
 
 /// Why `endpoint` cannot be served on `plane` with the permission it names for it, if it cannot.
@@ -272,6 +324,26 @@ mod tests {
                 Some("overview.read")
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn a_federation_route_names_a_console_permission_fit_for_its_method() {
+        let catalogue = catalogue().unwrap();
+        let route = |method: &str, permission: Option<&str>, read_only: bool| FederationRoute {
+            method: method.into(),
+            path: "/scim/v2/Users".into(),
+            permission: permission.map(Into::into),
+            read_only,
+        };
+        assert!(federation_refusal(catalogue, &route("get", Some("idp.read"), false)).is_none());
+        assert!(federation_refusal(catalogue, &route("post", Some("idp.manage"), false)).is_none());
+        assert!(federation_refusal(catalogue, &route("post", Some("idp.read"), true)).is_none());
+        assert!(federation_refusal(catalogue, &route("post", Some("idp.read"), false)).is_some());
+        assert!(federation_refusal(catalogue, &route("get", None, false)).is_some());
+        assert!(federation_refusal(catalogue, &route("get", Some("idp:read"), false)).is_some());
+        assert!(
+            federation_refusal(catalogue, &route("get", Some("setting.write"), false)).is_some()
         );
     }
 }

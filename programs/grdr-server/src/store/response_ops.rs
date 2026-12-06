@@ -14,23 +14,22 @@ use grdr_model::{
 
 use super::AppState;
 
+/// Who asked for an Exception, for the self-approval forbid.
+pub(crate) struct ApprovalRequester {
+    pub session_id: String,
+    pub person: Option<String>,
+}
+
 impl AppState {
-    /// Refuses a decision on an Exception by the agent session that asked for it (D-55
-    /// invariant 2). An approval that does not exist is left to the decision itself to report.
+    /// Refuses a decision on an Exception by the agent session that asked for it or by the person
+    /// that session runs for (D-55 invariant 2). An approval that does not exist is left to the
+    /// decision itself to report.
     pub(crate) async fn require_approval_decider(
         &self,
         auth: &crate::auth::AuthContext,
         approval_id: &str,
     ) -> Result<(), crate::connect_error::ApiError> {
-        let requester = self
-            .inner
-            .read()
-            .await
-            .approvals
-            .iter()
-            .find(|a| a.id == approval_id)
-            .map(|a| a.session_id.clone());
-        let Some(requester) = requester else {
+        let Some(requester) = self.approval_requester(approval_id).await else {
             return Ok(());
         };
         crate::access::require_on(
@@ -39,9 +38,32 @@ impl AppState {
             crate::access::perm::EXCEPTION_APPROVE,
             crate::access::Target::Requested {
                 id: approval_id,
-                requester: &requester,
+                requester: &requester.session_id,
+                requester_sponsor: requester.person.as_deref(),
             },
         )
+    }
+
+    /// The session that asked for Exception `approval_id` and the person it runs for: the user of
+    /// the session's attempts, or else the owner of its device.
+    pub(crate) async fn approval_requester(&self, approval_id: &str) -> Option<ApprovalRequester> {
+        let data = self.inner.read().await;
+        let approval = data.approvals.iter().find(|a| a.id == approval_id)?;
+        let person = data
+            .attempts
+            .iter()
+            .filter(|a| a.session_id == approval.session_id)
+            .find_map(|a| a.user_id.clone())
+            .or_else(|| {
+                data.devices
+                    .iter()
+                    .find(|d| d.id == approval.device_id)
+                    .and_then(|d| d.user_id.clone())
+            });
+        Some(ApprovalRequester {
+            session_id: approval.session_id.clone(),
+            person,
+        })
     }
 
     pub async fn decide_approval(

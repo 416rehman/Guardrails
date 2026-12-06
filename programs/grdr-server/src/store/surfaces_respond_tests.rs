@@ -1594,6 +1594,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["auditor".into(), "owner".into(), "privacy-officer".into()],
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     app.update_privacy_config_with_auth(

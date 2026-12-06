@@ -18,8 +18,7 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    api_bad_request, auth_actor, push_bounded_ssf_event, require_console_permission,
-    revoke_tenant_leases,
+    api_bad_request, auth_actor, console_caller, push_bounded_ssf_event, revoke_tenant_leases,
 };
 use super::types::{
     AdoptedCredentialMetadata, FedError, FederationState, OutwardReceiptRecord,
@@ -85,8 +84,7 @@ pub async fn correlate_registries(
     Json(req): Json<CorrelateRegistriesRequest>,
 ) -> Result<Json<RegistryCorrelationReport>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let mut rt = st.runtime.write().await;
     let report = {
         let tenant = rt.tenant_mut(&ctx.tenant_id);
@@ -111,8 +109,7 @@ pub async fn adopt_credential(
     Json(req): Json<AdoptCredentialRequest>,
 ) -> Result<Json<AdoptedCredentialMetadata>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     if !req.crd_id.starts_with("crd_") || req.locator_id.trim().is_empty() {
         return Err(api_bad_request(
             "adopt_credential accepts metadata-only crd_* identifier and locator_id",
@@ -147,8 +144,7 @@ pub async fn revoke_lease(
     Json(req): Json<RevokeLeaseRequest>,
 ) -> Result<Json<RevokeLeaseResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
@@ -204,8 +200,7 @@ pub async fn record_outward_receipt(
     Json(req): Json<RecordOutwardReceiptRequest>,
 ) -> Result<Json<OutwardReceiptRecord>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     if req.commit_sha.trim().is_empty() || req.repo.trim().is_empty() {
         return Err(api_bad_request("repo and commit_sha are required"));
     }
@@ -234,7 +229,7 @@ pub async fn lookup_outward_receipts(
     Query(q): Query<OutwardReceiptLookupQuery>,
 ) -> Result<Json<Vec<OutwardReceiptRecord>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
+    let ctx = console_caller(auth.as_deref())?;
     let rt = st.runtime.read().await;
     let matches = rt
         .tenant(&ctx.tenant_id)

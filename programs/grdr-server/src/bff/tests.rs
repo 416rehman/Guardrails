@@ -1346,6 +1346,7 @@ mod security_audit_e2e {
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["platform-operator".into()],
             token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::StepUpVerified,
         };
         assert!(
@@ -1370,6 +1371,7 @@ mod security_audit_e2e {
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["platform-observer".into(), "platform-operator".into()],
             token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
         let challenge = issue_challenge(&app.operator_kv, 60, &cli_auth).unwrap();

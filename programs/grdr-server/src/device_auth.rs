@@ -319,6 +319,7 @@ pub(crate) async fn require_device_proof(
         kind: PrincipalKind::Device,
         roles: Vec::new(),
         token_scopes: Some(vec![scope.to_owned()]),
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     });
     parts.extensions.insert(Arc::new(endpoint));

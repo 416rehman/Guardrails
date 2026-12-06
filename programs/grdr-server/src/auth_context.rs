@@ -25,6 +25,8 @@ pub struct AuthContext {
     /// OAuth scopes of the delegated access token the caller presented, which bound what its
     /// roles grant; `None` when no token bounds it.
     pub token_scopes: Option<Vec<String>>,
+    /// The person an agent session acts for; `None` for every other caller.
+    pub sponsor: Option<String>,
     pub confirmation: ConfirmAssertion,
 }
 

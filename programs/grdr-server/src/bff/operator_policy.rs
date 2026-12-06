@@ -70,6 +70,7 @@ mod tests {
             kind,
             roles: roles.iter().map(ToString::to_string).collect(),
             token_scopes: None,
+            sponsor: None,
             confirmation: if step_up {
                 ConfirmAssertion::StepUpVerified
             } else {

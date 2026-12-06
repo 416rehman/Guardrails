@@ -17,8 +17,14 @@ use crate::store::AppState;
 /// Who a stored resource belongs to, for the self-approval forbids.
 pub(crate) enum Owner {
     None,
-    Author(String),
-    Requester(String),
+    Author {
+        author: String,
+        sponsor: Option<String>,
+    },
+    Requester {
+        requester: String,
+        sponsor: Option<String>,
+    },
 }
 
 /// A resource that exists in the organisation.
@@ -31,13 +37,15 @@ impl<'a> Resolved<'a> {
     pub(crate) fn target(&self) -> Target<'_> {
         match &self.owner {
             Owner::None => Target::Named { id: self.id },
-            Owner::Author(author) => Target::PolicyChange {
+            Owner::Author { author, sponsor } => Target::PolicyChange {
                 id: self.id,
                 author,
+                author_sponsor: sponsor.as_deref(),
             },
-            Owner::Requester(requester) => Target::Requested {
+            Owner::Requester { requester, sponsor } => Target::Requested {
                 id: self.id,
                 requester,
+                requester_sponsor: sponsor.as_deref(),
             },
         }
     }
@@ -60,7 +68,10 @@ pub(crate) async fn resolve<'a>(
             .get::<PolicyChangeRecord>(NS_CHANGES, &tenant_key(tenant, id))
             .ok()
             .flatten()
-            .map(|rec| Owner::Author(rec.value.proposer_id))?,
+            .map(|rec| Owner::Author {
+                author: rec.value.proposer_id,
+                sponsor: rec.value.proposer_sponsor,
+            })?,
         "Role" => {
             let built_in = catalogue().is_ok_and(|c| c.role(id).is_some());
             let custom = matches!(
@@ -78,6 +89,16 @@ pub(crate) async fn resolve<'a>(
 /// Records kept in the store. Re-identification requests name their organisation; every other
 /// record belongs to the organisation the store holds, so it exists for no other.
 async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> Option<Owner> {
+    if resource_type == "Approval" {
+        if tenant != DEFAULT_TENANT {
+            return None;
+        }
+        let requester = app.approval_requester(id).await?;
+        return Some(Owner::Requester {
+            requester: requester.session_id,
+            sponsor: requester.person,
+        });
+    }
     let data = app.inner.read().await;
     if resource_type == "Reidentification" {
         return data
@@ -87,7 +108,10 @@ async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> 
             .reid_requests
             .iter()
             .find(|r| r.request_id == id && r.organisation == tenant)
-            .map(|r| Owner::Requester(r.requester.clone()));
+            .map(|r| Owner::Requester {
+                requester: r.requester.clone(),
+                sponsor: None,
+            });
     }
     if tenant != DEFAULT_TENANT {
         return None;
@@ -101,13 +125,6 @@ async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> 
             .packs
             .iter()
             .any(|p| p.rules.iter().any(|r| r.id == id)),
-        "Approval" => {
-            return data
-                .approvals
-                .iter()
-                .find(|a| a.id == id)
-                .map(|a| Owner::Requester(a.session_id.clone()));
-        }
         _ => false,
     };
     found.then_some(Owner::None)

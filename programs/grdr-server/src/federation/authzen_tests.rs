@@ -83,6 +83,7 @@ async fn an_author_is_never_told_they_may_approve_their_own_change() {
         kind: PrincipalKind::ServiceAccount,
         roles: vec!["gateway".into()],
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     };
     let subjects = Subjects {
@@ -111,6 +112,7 @@ async fn another_organisation_learns_nothing_about_this_stores_records() {
         kind: PrincipalKind::Person,
         roles: vec!["auditor".into()],
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     };
     let question = AuthZenEvaluationRequest {

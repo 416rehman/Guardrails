@@ -19,8 +19,8 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    api_bad_request, api_denied, auth_actor, orphan_sponsor_instances, push_bounded_ssf_event,
-    require_console_permission, revoke_tenant_leases,
+    api_bad_request, api_denied, auth_actor, console_caller, orphan_sponsor_instances,
+    push_bounded_ssf_event, revoke_tenant_leases,
 };
 use super::types::{FedError, FederationState, SsfStreamState, TenantFederationState};
 
@@ -120,7 +120,7 @@ pub async fn get_ssf_streams(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<SsfStreamResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
+    let ctx = console_caller(auth.as_deref())?;
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
     let tenant = rt.tenant_mut(&ctx.tenant_id);
@@ -136,8 +136,7 @@ pub async fn post_ssf_streams(
     Json(req): Json<SsfStreamUpdateRequest>,
 ) -> Result<Json<SsfStreamResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let mut rt = st.runtime.write().await;
     {
         let tenant = rt.tenant_mut(&ctx.tenant_id);
@@ -166,8 +165,7 @@ pub async fn post_ssf_poll(
     Json(req): Json<SsfPollRequest>,
 ) -> Result<Json<SsfPollResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let _ = req.return_immediately;
     let mut rt = st.runtime.write().await;
     let ring = rt.key_ring.clone();
@@ -200,8 +198,7 @@ pub async fn post_ssf_event(
     Json(req): Json<SignedSsfEventRequest>,
 ) -> Result<Json<SsfEventIngestResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
 

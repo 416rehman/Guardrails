@@ -187,7 +187,7 @@ A provider policy technician who drafts a change cannot approve it (invariant 1)
 
 The auditor is read-only and normally held through JIT elevation with a time box. The platform operator's own rights (settings, health, cells, quotas, lifecycle, keys) are roles in the operator realm's `Grdr::Operator` namespace (section 17); inside an organisation they reach metadata only through a support grant, as the Op column shows. Organisations may define **custom roles** as sets of catalogue permissions; the base forbids below still apply to them.
 
-**Cedar.** Console authorisation is Cedar in the `Grdr::Console` namespace with its own schema file and its own policy store, never shared with the runtime `Grdr` schema (D-38; brief g07). Entities: `Account`, `ServiceAccount`, `AgentSession` (our MCP server's tokens and lineage-attested calls, 23 section 5), `Role`, `Organisation`, `Provider`, `OrganisationSet`, `Delegation`, plus resource types per permission group. Roles are principal groups scoped by organisation ancestry; content grants, support grants, delegations and elevations are template-linked policies with `not_before` and `expires` in context. Listing applies the SQL scope predicate of 23 section 6, with Cedar as the per-item check (Cedar's partial-evaluation queries are experimental, brief g07 verification). The base policy set is signed and immutable per release and contains the D-55 invariants as forbids:
+**Cedar.** Console authorisation is Cedar in the `Grdr::Console` namespace with its own schema file and its own policy store, never shared with the runtime `Grdr` schema (D-38; brief g07). Entities: `Account`, `ServiceAccount`, `AgentSession` (our MCP server's tokens and lineage-attested calls, 23 section 5), `Role`, `Organisation`, `Provider`, `OrganisationSet`, `Delegation`, plus resource types per permission group. Roles are principal groups scoped by organisation ancestry; content grants, support grants, delegations and elevations are template-linked policies with `not_before` and `expires` in context. Listing applies the SQL scope predicate of 23 section 6, with Cedar as the per-item check (Cedar's partial-evaluation queries are experimental, brief g07 verification). The base policy set is signed and immutable per release: it is compiled into the server binary, so the release signature covers it and no runtime path changes it. It contains the D-55 invariants as forbids:
 
 1. `forbid` approving a widening change or a promotion to Ask or Block when `resource.author == principal`.
 2. `forbid` approving an Exception or grant when `resource.requester == principal`.
@@ -197,6 +197,10 @@ The auditor is read-only and normally held through JIT elevation with a time box
 6. `forbid` break-glass activation with fewer than two distinct approvers.
 7. `forbid` any mutating action when `principal is AgentSession`.
 8. `forbid` a content grant's approver using that grant.
+
+Invariants 1 and 2 also forbid the person an agent session acts for (its sponsor) from approving what that session proposed or requested.
+
+**Deviation (#442).** The base forbids ship with scenario tests per invariant (`programs/grdr-server/src/access/tests.rs`) and not yet with the `cedar-policy-symcc` proofs that section 7's verification row names: those need the cvc5 solver in CI, which no gate provides yet. The symbolic checks land with that gate, before A4 is marked done.
 
 ### 8. Content access, re-identification and operator access
 

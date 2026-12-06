@@ -51,6 +51,7 @@ impl AppState {
             crate::access::Target::Requested {
                 id: request_id,
                 requester: &requester,
+                requester_sponsor: None,
             },
         )
     }

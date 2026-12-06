@@ -305,11 +305,18 @@ pub fn require_console_permission<'a>(
     auth: Option<&'a AuthContext>,
     permission: &str,
 ) -> Result<&'a AuthContext, FedError> {
+    let ctx = console_caller(auth)?;
+    crate::access::require(roles, ctx, permission).map_err(FedError)?;
+    Ok(ctx)
+}
+
+/// The console principal calling a federation route, whose permission `routes.json` names and
+/// the route layer has already checked.
+pub fn console_caller(auth: Option<&AuthContext>) -> Result<&AuthContext, FedError> {
     let ctx = auth.ok_or_else(|| api_unauthorized("authenticated console principal required"))?;
     if ctx.plane != AuthPlane::Console {
         return Err(api_denied("a Console principal is required"));
     }
-    crate::access::require(roles, ctx, permission).map_err(FedError)?;
     Ok(ctx)
 }
 

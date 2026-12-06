@@ -380,6 +380,7 @@ fn default_sys_auth() -> AuthContext {
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: Vec::new(),
         token_scopes: None,
+        sponsor: None,
         confirmation: crate::auth::ConfirmAssertion::None,
     }
 }

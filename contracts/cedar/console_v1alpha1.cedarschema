@@ -30,11 +30,13 @@ namespace Grdr::Console {
   entity Finding in [Organisation];
   entity Approval in [Organisation] {
     requester?: String,
+    requester_sponsor?: String,
   };
   entity PolicyPack in [Organisation];
   entity PolicyRule in [PolicyPack, Organisation];
   entity PolicyChange in [Organisation] {
     author?: String,
+    author_sponsor?: String,
   };
   entity EnrolmentKey in [Organisation];
   entity Integration in [Organisation];
@@ -43,6 +45,7 @@ namespace Grdr::Console {
   entity PrivacySettings in [Organisation];
   entity Reidentification in [Organisation] {
     requester?: String,
+    requester_sponsor?: String,
   };
   entity Compliance in [Organisation];
   entity Provider in [Organisation];

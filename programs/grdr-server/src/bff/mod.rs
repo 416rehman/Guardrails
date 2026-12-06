@@ -249,6 +249,7 @@ impl Bff {
             kind: PrincipalKind::Person,
             roles,
             token_scopes: None,
+            sponsor: None,
             confirmation,
         };
         if plane == AuthPlane::Operator && operator_policy::requires_passkey(request.uri().path()) {

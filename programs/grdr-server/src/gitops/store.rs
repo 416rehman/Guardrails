@@ -219,6 +219,7 @@ impl GitopsStore {
             state: PolicyChangeState::Draft,
             proposer_id: auth.principal_id.clone(),
             proposer_kind,
+            proposer_sponsor: auth.sponsor.clone(),
             source_ref: req.source_ref,
             operations: req.operations,
             diff: None,

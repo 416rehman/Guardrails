@@ -28,6 +28,7 @@ fn auth(tenant: &str) -> AuthContext {
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: crate::access::builtin_roles_without_response(),
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }

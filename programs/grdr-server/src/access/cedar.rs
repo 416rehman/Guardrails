@@ -184,8 +184,16 @@ impl Resource {
         let (id, mut attrs) = match target {
             Target::Collection => (auth.tenant_id.as_str(), json!({})),
             Target::Named { id } => (id, json!({})),
-            Target::PolicyChange { id, author } => (id, json!({ "author": author })),
-            Target::Requested { id, requester } => (id, json!({ "requester": requester })),
+            Target::PolicyChange {
+                id,
+                author,
+                author_sponsor,
+            } => (id, owner_attrs("author", author, author_sponsor)),
+            Target::Requested {
+                id,
+                requester,
+                requester_sponsor,
+            } => (id, owner_attrs("requester", requester, requester_sponsor)),
         };
         if PRINCIPAL_TYPES
             .iter()
@@ -199,6 +207,19 @@ impl Resource {
             uid,
         }
     }
+}
+
+/// `{owner: id}`, plus `{owner_sponsor: person}` when an agent session stands for that person.
+fn owner_attrs(owner: &str, id: &str, sponsor: Option<&str>) -> Value {
+    let mut attrs = Map::new();
+    attrs.insert(owner.into(), Value::String(id.to_owned()));
+    if let Some(sponsor) = sponsor {
+        attrs.insert(
+            format!("{owner}_sponsor"),
+            Value::String(sponsor.to_owned()),
+        );
+    }
+    Value::Object(attrs)
 }
 
 fn entities(

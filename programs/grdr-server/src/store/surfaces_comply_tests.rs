@@ -38,6 +38,7 @@ fn test_auth(tenant_id: &str, principal_id: &str) -> AuthContext {
         kind: crate::auth::PrincipalKind::Person,
         roles: vec!["privacy-officer".to_owned()],
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }

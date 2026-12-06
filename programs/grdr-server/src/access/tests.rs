@@ -16,6 +16,7 @@ fn ctx(plane: AuthPlane, kind: PrincipalKind, roles: &[&str]) -> AuthContext {
         kind,
         roles: roles.iter().map(ToString::to_string).collect(),
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     }
 }
@@ -90,6 +91,7 @@ fn a_policy_author_cannot_approve_their_own_change() {
     let own = Target::PolicyChange {
         id: "chg_1",
         author: "acc_person",
+        author_sponsor: None,
     };
     assert_eq!(
         forbidden_reason(decide(&kv, &approver, "policy.change.approve", own)),
@@ -98,10 +100,20 @@ fn a_policy_author_cannot_approve_their_own_change() {
     let other = Target::PolicyChange {
         id: "chg_1",
         author: "acc_someone_else",
+        author_sponsor: None,
     };
     assert_eq!(
         decide(&kv, &approver, "policy.change.approve", other),
         Ok(())
+    );
+    let own_agent = Target::PolicyChange {
+        id: "chg_1",
+        author: "agent:assistant",
+        author_sponsor: Some("acc_person"),
+    };
+    assert_eq!(
+        forbidden_reason(decide(&kv, &approver, "policy.change.approve", own_agent)),
+        "PROPOSER_SELF_APPROVAL_FORBIDDEN"
     );
     let author = person(&["policy-author"]);
     assert_eq!(
@@ -442,6 +454,7 @@ fn a_requester_never_approves_their_own_request() {
         let own = Target::Requested {
             id: "req_1",
             requester: "acc_person",
+            requester_sponsor: None,
         };
         assert_eq!(
             forbidden_reason(decide(&kv, &approver, permission, own)),
@@ -450,8 +463,18 @@ fn a_requester_never_approves_their_own_request() {
         let other = Target::Requested {
             id: "req_1",
             requester: "acc_other",
+            requester_sponsor: Some("acc_third"),
         };
         assert_eq!(decide(&kv, &approver, permission, other), Ok(()));
+        let own_agent = Target::Requested {
+            id: "req_1",
+            requester: "ses_agent",
+            requester_sponsor: Some("acc_person"),
+        };
+        assert_eq!(
+            forbidden_reason(decide(&kv, &approver, permission, own_agent)),
+            "REQUESTER_SELF_APPROVAL_FORBIDDEN"
+        );
     }
 }
 
@@ -569,4 +592,32 @@ fn scan_for_permission_literals(
             }
         }
     }
+}
+
+#[tokio::test]
+async fn the_person_an_agent_session_runs_for_never_approves_its_exception() {
+    let app = AppState::init(StorageBackend::Memory, true).unwrap();
+    let approval_id = app.inner.read().await.approvals[0].id.clone();
+    let person = app
+        .approval_requester(&approval_id)
+        .await
+        .and_then(|r| r.person)
+        .unwrap();
+    let mut approver = ctx(
+        AuthPlane::Console,
+        PrincipalKind::Person,
+        &["policy-approver"],
+    );
+    approver.principal_id = person;
+    let refused = app
+        .require_approval_decider(&approver, &approval_id)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason(), "REQUESTER_SELF_APPROVAL_FORBIDDEN");
+    approver.principal_id = "acc_someone_else".into();
+    assert!(
+        app.require_approval_decider(&approver, &approval_id)
+            .await
+            .is_ok()
+    );
 }

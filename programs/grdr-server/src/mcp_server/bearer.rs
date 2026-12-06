@@ -78,6 +78,7 @@ pub(super) async fn require_mcp_bearer(
         kind: PrincipalKind::AgentSession,
         roles,
         token_scopes: Some(verified.scopes),
+        sponsor: Some(verified.sponsor_id),
         confirmation: ConfirmAssertion::None,
     });
     next.run(request).await

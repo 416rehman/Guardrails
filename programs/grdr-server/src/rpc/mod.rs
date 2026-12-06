@@ -126,6 +126,7 @@ where
             kind: PrincipalKind::ServiceAccount,
             roles: Vec::new(),
             token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::None,
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {

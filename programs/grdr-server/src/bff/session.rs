@@ -245,6 +245,7 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
         kind: PrincipalKind::Person,
         roles,
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     };
     let active = Arc::clone(&bff);

@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    api_bad_request, api_conflict, api_not_found, auth_actor, orphan_sponsor_instances,
-    push_bounded_ssf_event, require_console_permission,
+    api_bad_request, api_conflict, api_not_found, auth_actor, console_caller,
+    orphan_sponsor_instances, push_bounded_ssf_event,
 };
 use super::scim_resources::{
     ScimListQuery, ScimListResponse, ScimUserWire, paginate_cursor, to_scim_user_wire,
@@ -68,7 +68,7 @@ pub async fn list_scim_users(
     Query(q): Query<ScimListQuery>,
 ) -> Result<Json<ScimListResponse<ScimUserWire>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
+    let ctx = console_caller(auth.as_deref())?;
     let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
@@ -91,8 +91,7 @@ pub async fn create_scim_user(
     Json(req): Json<ScimUserCreateInput>,
 ) -> Result<Json<ScimUserWire>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     if req.user_name.trim().is_empty() {
         return Err(api_bad_request("SCIM userName is required"));
     }
@@ -147,7 +146,7 @@ pub async fn get_scim_user(
     Path(id): Path<String>,
 ) -> Result<Json<ScimUserWire>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_READ)?;
+    let ctx = console_caller(auth.as_deref())?;
     let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
@@ -171,8 +170,7 @@ pub async fn patch_scim_user(
     Json(patch): Json<ScimPatchRequest>,
 ) -> Result<Json<ScimDeprovisionResult>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let next_active = resolve_patch_active(&patch)
         .ok_or_else(|| api_bad_request("SCIM PATCH requires active boolean change"))?;
     let now = Timestamp::now();
@@ -251,8 +249,7 @@ pub async fn delete_scim_user(
     Path(id): Path<String>,
 ) -> Result<Json<ScimDeprovisionResult>, FedError> {
     st.ensure_healthy()?;
-    let ctx =
-        require_console_permission(&st.app, auth.as_deref(), crate::access::perm::IDP_MANAGE)?;
+    let ctx = console_caller(auth.as_deref())?;
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();

@@ -48,14 +48,18 @@ pub(crate) enum Target<'a> {
     Named {
         id: &'a str,
     },
+    /// A policy change, its author and, when an agent session wrote it, the person it acts for.
     PolicyChange {
         id: &'a str,
         author: &'a str,
+        author_sponsor: Option<&'a str>,
     },
-    /// An Exception or re-identification request and the principal that asked for it.
+    /// An Exception or re-identification request, the principal that asked for it and, when that
+    /// is an agent session, the person it acts for.
     Requested {
         id: &'a str,
         requester: &'a str,
+        requester_sponsor: Option<&'a str>,
     },
 }
 

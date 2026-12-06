@@ -236,6 +236,7 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: crate::access::builtin_roles_without_response(),
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let err = state

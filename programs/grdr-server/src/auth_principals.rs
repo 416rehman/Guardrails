@@ -66,6 +66,7 @@ pub(crate) fn resolve_console_principal(
             kind: PrincipalKind::ServiceAccount,
             roles: crate::access::all_builtin_roles(Realm::Console),
             token_scopes: None,
+            sponsor: None,
             confirmation: hdr_confirm,
         });
     }
@@ -90,6 +91,7 @@ pub(crate) fn resolve_operator_principal(
             kind: PrincipalKind::ServiceAccount,
             roles: vec![crate::access::PLATFORM_OPERATOR_ROLE.into()],
             token_scopes: None,
+            sponsor: None,
             confirmation: hdr_confirm,
         });
     }
@@ -110,6 +112,7 @@ fn configured_context(
         kind: id.kind,
         roles: id.roles.clone(),
         token_scopes: None,
+        sponsor: None,
         confirmation: parse_confirm_assertion(headers, id.assurance),
     }
 }

@@ -8,6 +8,7 @@
 
 pub(crate) const ACCESS_EVALUATE: &str = "access.evaluate";
 pub(crate) const ACCESS_EVALUATE_ANY: &str = "access.evaluate.any";
+pub(crate) const ACCOUNT_READ: &str = "account.read";
 pub(crate) const DEVICE_ENROL: &str = "device.enrol";
 pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";
 pub(crate) const FINDING_READ: &str = "finding.read";
@@ -15,6 +16,7 @@ pub(crate) const IDP_MANAGE: &str = "idp.manage";
 pub(crate) const IDP_READ: &str = "idp.read";
 pub(crate) const INVENTORY_READ: &str = "inventory.read";
 pub(crate) const POLICY_CHANGE_APPROVE: &str = "policy.change.approve";
+pub(crate) const POLICY_CHANGE_PROPOSE: &str = "policy.change.propose";
 pub(crate) const POLICY_DRAFT_WRITE: &str = "policy.draft.write";
 pub(crate) const POLICY_READ: &str = "policy.read";
 pub(crate) const PRIVACY_SETTINGS_READ: &str = "privacy.settings.read";
@@ -30,6 +32,7 @@ pub(crate) const SETTING_WRITE: &str = "setting.write";
 pub(crate) const ALL: &[&str] = &[
     ACCESS_EVALUATE,
     ACCESS_EVALUATE_ANY,
+    ACCOUNT_READ,
     DEVICE_ENROL,
     EXCEPTION_APPROVE,
     FINDING_READ,
@@ -37,6 +40,7 @@ pub(crate) const ALL: &[&str] = &[
     IDP_READ,
     INVENTORY_READ,
     POLICY_CHANGE_APPROVE,
+    POLICY_CHANGE_PROPOSE,
     POLICY_DRAFT_WRITE,
     POLICY_READ,
     PRIVACY_SETTINGS_READ,

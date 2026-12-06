@@ -41,7 +41,10 @@ use crate::auth::{
 };
 use crate::store::AppState;
 
-use endpoints::{EndpointPlane, find_endpoint, requires_idempotency_key, traffic_class};
+use endpoints::{
+    EndpointPlane, find_endpoint, find_endpoint_on, path_served_on, requires_idempotency_key,
+    traffic_class,
+};
 use etag::{check_if_match_tag, source_etag};
 use idempotency::{
     IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response,
@@ -114,7 +117,7 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
 }
 
 /// Every operation runs only when the caller may exercise the catalogue permission its manifest
-/// entry names; an operation the manifest does not describe is refused.
+/// entry names; an operation the manifest does not describe for the caller's plane is refused.
 async fn permission_middleware(
     State(app): State<AppState>,
     request: Request<Body>,
@@ -127,22 +130,25 @@ async fn permission_middleware(
             "Authentication context required.",
         );
     };
-    let Some(endpoint) = find_endpoint(request.method(), request.uri().path()) else {
+    let own_plane = match auth.plane {
+        AuthPlane::Console => EndpointPlane::Console,
+        AuthPlane::Operator => EndpointPlane::Operator,
+        AuthPlane::Device => EndpointPlane::Device,
+    };
+    let Some(endpoint) = find_endpoint_on(own_plane, request.method(), request.uri().path()) else {
+        if path_served_on(own_plane, request.uri().path()) {
+            return idempotency_error_response(
+                "METHOD_NOT_ALLOWED",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "This path does not accept that method.",
+            );
+        }
         return idempotency_error_response(
             "OPERATION_NOT_FOUND",
             StatusCode::NOT_FOUND,
             "No operation is declared for this method and path.",
         );
     };
-    let own_plane = match auth.plane {
-        AuthPlane::Console => EndpointPlane::Console,
-        AuthPlane::Operator => EndpointPlane::Operator,
-        AuthPlane::Device => EndpointPlane::Device,
-    };
-    if !endpoint.has_plane(own_plane) {
-        // Not mounted on this listener: the router answers it.
-        return next.run(request).await;
-    }
     let Some(permission) = endpoint.permission_for(own_plane) else {
         return idempotency_error_response(
             "PERMISSION_UNDECLARED",

@@ -103,6 +103,7 @@ fn authorize_approval(
         Target::PolicyChange {
             id: &rec.id,
             author: &rec.proposer_id,
+            author_sponsor: rec.proposer_sponsor.as_deref(),
         },
     )?;
     if needs_step_up(rec) {

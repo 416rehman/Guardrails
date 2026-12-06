@@ -25,6 +25,7 @@ fn operator(tenant: &str) -> AuthContext {
         kind: PrincipalKind::ServiceAccount,
         roles: crate::access::all_builtin_roles(Realm::Console),
         token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }

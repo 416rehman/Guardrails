@@ -12,6 +12,7 @@ use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::AppState;
 
 use super::super::gitops::GitopsStore;
+use super::catalogue::{MCP_TOOLS, SCOPE_MCP_PROPOSE, ToolDefinition};
 use super::policy_parse::{ProposalBounds, parse_policy_change_request};
 use super::proposals::McpProposalStore;
 use super::read_dispatch::{
@@ -23,134 +24,10 @@ use super::secrecy::{
     sanitize_session_summary_for_mcp, self_lineage_err, validate_mcp_read_method,
 };
 
-pub const SCOPE_MCP_READ: &str = "mcp:read";
-pub const SCOPE_MCP_PROPOSE: &str = "mcp:propose";
-pub const SCOPE_MCP_API_READ: &str = "mcp:api-read";
-
-#[derive(Debug, Clone, Copy)]
-pub struct ToolDefinition {
-    pub name: &'static str,
-    pub required_scope: &'static str,
-    pub description: &'static str,
-}
-
-pub const MCP_TOOLS: &[ToolDefinition] = &[
-    ToolDefinition {
-        name: "describe_schema",
-        required_scope: SCOPE_MCP_READ,
-        description: "Describe queryable telemetry entities and hidden privacy fields",
-    },
-    ToolDefinition {
-        name: "describe_entities",
-        required_scope: SCOPE_MCP_READ,
-        description: "Summarize entities visible under current privacy settings",
-    },
-    ToolDefinition {
-        name: "user_intent",
-        required_scope: SCOPE_MCP_READ,
-        description: "Explain identity mode and correlation guidance",
-    },
-    ToolDefinition {
-        name: "sample",
-        required_scope: SCOPE_MCP_READ,
-        description: "Sample bounded rows from a queryable entity",
-    },
-    ToolDefinition {
-        name: "search_findings",
-        required_scope: SCOPE_MCP_READ,
-        description: "Search findings without exposing Cedar policy rules",
-    },
-    ToolDefinition {
-        name: "get_finding",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch finding detail with untrusted text envelopes",
-    },
-    ToolDefinition {
-        name: "get_incident",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch correlated incident detail",
-    },
-    ToolDefinition {
-        name: "list_users",
-        required_scope: SCOPE_MCP_READ,
-        description: "List tenant users subject to org privacy mode",
-    },
-    ToolDefinition {
-        name: "get_user_activity",
-        required_scope: SCOPE_MCP_READ,
-        description: "Summarize recent user sessions and activity counts",
-    },
-    ToolDefinition {
-        name: "get_user_risk",
-        required_scope: SCOPE_MCP_READ,
-        description: "Inspect user risk signal summary",
-    },
-    ToolDefinition {
-        name: "list_sessions",
-        required_scope: SCOPE_MCP_READ,
-        description: "List recent agent sessions",
-    },
-    ToolDefinition {
-        name: "get_session_timeline",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch ordered attempt timeline for a session",
-    },
-    ToolDefinition {
-        name: "get_session_trace",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch decision receipt trace for a session",
-    },
-    ToolDefinition {
-        name: "get_session_tree",
-        required_scope: SCOPE_MCP_READ,
-        description: "Inspect turns and child-session tree",
-    },
-    ToolDefinition {
-        name: "search_inventory",
-        required_scope: SCOPE_MCP_READ,
-        description: "Search discovered devices, agents, MCP servers, and artifacts",
-    },
-    ToolDefinition {
-        name: "get_coverage",
-        required_scope: SCOPE_MCP_READ,
-        description: "Inspect control-plane coverage metrics",
-    },
-    ToolDefinition {
-        name: "run_saved_hunt",
-        required_scope: SCOPE_MCP_READ,
-        description: "Execute a named read-only hunting query",
-    },
-    ToolDefinition {
-        name: "propose_policy_change",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Propose a candidate PolicyChange (draft/awaiting human approval only)",
-    },
-    ToolDefinition {
-        name: "propose_suppression",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Propose a finding suppression for human review",
-    },
-    ToolDefinition {
-        name: "propose_triage_decision",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Propose a finding triage decision for human review",
-    },
-    ToolDefinition {
-        name: "get_proposal",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Fetch status of caller-owned MCP proposals or candidate PolicyChanges",
-    },
-    ToolDefinition {
-        name: "call_read_method",
-        required_scope: SCOPE_MCP_API_READ,
-        description: "Invoke a descriptor-allowlisted read-only non-policy Connect method",
-    },
-];
-
-pub fn list_tools_json(auth: &AuthContext) -> Vec<Value> {
+pub fn list_tools_json(state: &AppState, auth: &AuthContext) -> Vec<Value> {
     MCP_TOOLS
         .iter()
-        .filter(|t| has_scope(auth, t.required_scope))
+        .filter(|t| has_scope(auth, t.required_scope) && sponsor_permits(state, auth, t).is_ok())
         .map(|t| {
             json!({
                 "name": t.name,
@@ -216,6 +93,7 @@ pub async fn execute_tool(
             metadata: std::collections::BTreeMap::new(),
         }));
     }
+    sponsor_permits(state, auth, def)?;
 
     let mut out = match tool_name {
         "describe_schema" => json!({ "entities": state.query_schema(false).await }),
@@ -446,6 +324,23 @@ fn sample_row_is_self_lineage(
     let sess = text_cell("session_id").or_else(|| text_cell("sessionId"));
     let agent = text_cell("agent_name").or_else(|| text_cell("agentName"));
     is_self_lineage(auth, sess, agent)
+}
+
+/// Refuses a tool the sponsor's roles do not grant. The tool's scope already bounds the token, so
+/// the decision is over the sponsor's roles alone, still as an agent session.
+fn sponsor_permits(
+    state: &AppState,
+    auth: &AuthContext,
+    def: &ToolDefinition,
+) -> Result<(), ApiError> {
+    let Some(permission) = def.permission else {
+        return Ok(());
+    };
+    let sponsor = AuthContext {
+        token_scopes: None,
+        ..auth.clone()
+    };
+    crate::access::require(state, &sponsor, permission)
 }
 
 pub fn has_scope(auth: &AuthContext, required: &str) -> bool {

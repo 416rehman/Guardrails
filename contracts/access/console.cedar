@@ -4,7 +4,8 @@
 // the D-55 invariants whatever a role grants. `@reason`, `@message` and `@fix`
 // are what a refused caller is told.
 
-// An author never approves their own policy change.
+// An author never approves their own policy change, nor does the person an authoring agent session
+// acts for.
 @id("forbid-author-approves-own-change")
 @reason("PROPOSER_SELF_APPROVAL_FORBIDDEN")
 @message("You proposed this policy change, so you cannot approve it.")
@@ -14,7 +15,10 @@ forbid (
   action == Grdr::Console::Action::"policy.change.approve",
   resource is Grdr::Console::PolicyChange
 )
-when { resource has author && resource.author == principal.subject };
+when {
+  (resource has author && resource.author == principal.subject) ||
+  (resource has author_sponsor && resource.author_sponsor == principal.subject)
+};
 
 // No person or service account holds policy write and response execution together. One account
 // may be eligible for both roles but works under one of them. Agent sessions never write at all.
@@ -40,7 +44,8 @@ when {
    principal in Grdr::Console::Permission::"response.execute.wide")
 };
 
-// Whoever asked for an Exception or a re-identification never approves it.
+// Whoever asked for an Exception or a re-identification never approves it, nor does the person a
+// requesting agent session acts for.
 @id("forbid-requester-approves-own-request")
 @reason("REQUESTER_SELF_APPROVAL_FORBIDDEN")
 @message("You asked for this, so you cannot approve it.")
@@ -54,7 +59,8 @@ forbid (
   resource
 )
 when {
-  resource has requester && resource.requester == principal.subject
+  (resource has requester && resource.requester == principal.subject) ||
+  (resource has requester_sponsor && resource.requester_sponsor == principal.subject)
 };
 
 // An agent session proposes; it never changes state itself.
