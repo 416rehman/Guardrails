@@ -435,6 +435,7 @@ fn build_windows_control_security(
             PipeSecurityProfile::ProtectedService {
                 service_sid: current_sid.clone(),
                 mandatory_label: PipeMandatoryLabel::High,
+                app_container_clients: grdr_os_service::pipe_dacl::AppContainerClients::Refused,
             },
             vec![
                 "S-1-5-18".to_string(),

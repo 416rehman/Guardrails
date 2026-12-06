@@ -28,9 +28,9 @@ fn kill_switch_rule_id() -> String {
         .to_owned()
 }
 
-fn read_only_effect(msg: &str) -> Vec<Effect> {
+fn read_only_effect(app: &AppVm, key: MessageKey) -> Vec<Effect> {
     vec![Effect::NotifyReadOnly {
-        reason: msg.to_owned(),
+        reason: say(app.preferences.locale, key, &[]),
     }]
 }
 
@@ -89,7 +89,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         }
         Intent::TriageReviewCluster { cluster_id, action } => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot modify review triage status.");
+                return read_only_effect(app, MessageKey::UiModelRefuseTriage);
             }
             if let Some(cluster) = app
                 .activity
@@ -104,7 +104,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         Intent::OpenWebConsole { route } => vec![Effect::OpenWebConsole { route }],
         Intent::SelectInstallProfile(profile) => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot modify install profile.");
+                return read_only_effect(app, MessageKey::UiModelRefuseProfile);
             }
             app.first_run.selected_profile = profile;
             app.first_run.profile_picked = true;
@@ -142,7 +142,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         }
         Intent::ConfirmWidening => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot confirm widening changes.");
+                return read_only_effect(app, MessageKey::UiModelRefuseWidening);
             }
             let Some(proposal) = app.pending_widening.take() else {
                 return Vec::new();
@@ -174,7 +174,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         }
         Intent::ConfirmProtection => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot confirm protection settings.");
+                return read_only_effect(app, MessageKey::UiModelRefuseProtection);
             }
             let profile = app.first_run.selected_profile;
             if app.home.install_profile == InstallProfile::Protected
@@ -196,13 +196,13 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         }
         Intent::OpenApproval { request_id } => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot approve requests.");
+                return read_only_effect(app, MessageKey::UiModelRefuseApprove);
             }
             vec![Effect::LaunchApprove { request_id }]
         }
         Intent::RevokeGrant { grant_id } => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot revoke grants.");
+                return read_only_effect(app, MessageKey::UiModelRefuseRevoke);
             }
             app.settings
                 .active_grants
@@ -211,7 +211,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         }
         Intent::TriggerPauseProtection => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot pause protection.");
+                return read_only_effect(app, MessageKey::UiModelRefusePause);
             }
             match app.settings.pause_state {
                 PauseState::Paused => {
@@ -229,7 +229,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         }
         Intent::ConfirmPauseProtection => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot confirm pause protection.");
+                return read_only_effect(app, MessageKey::UiModelRefusePauseConfirm);
             }
             if app.settings.pause_state == PauseState::Paused {
                 begin_pause_confirm(app);
@@ -246,7 +246,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         Intent::CopyText { text } => vec![Effect::CopyText { text }],
         Intent::SelectRulePreset(preset) => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot alter policy presets.");
+                return read_only_effect(app, MessageKey::UiModelRefusePreset);
             }
             if !app.rules.reported() {
                 return Vec::new();
@@ -298,13 +298,13 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         }
         Intent::SetRuleMode { rule_id, next_mode } => {
             if app.agent_caller {
-                return read_only_effect("Agent callers cannot modify rule enforcement modes.");
+                return read_only_effect(app, MessageKey::UiModelRefuseRuleMode);
             }
             let Some(rule) = app.rules.rules.iter_mut().find(|r| r.id == rule_id) else {
                 return Vec::new();
             };
             if rule.locked {
-                return read_only_effect("Locked rules cannot be changed locally.");
+                return read_only_effect(app, MessageKey::UiModelRefuseLockedRule);
             }
             let current = rule.mode;
             let title = rule.title.clone();

@@ -24,7 +24,7 @@ For everyday use, `grdr run -- <command>` in [`grdr`](../grdr/) is simpler.
 
 ## What it does
 
-- Asks the daemon whether this launch is allowed; if the daemon is unavailable it uses the signed floor file.
+- Asks the daemon whether this launch is allowed; if the daemon is unavailable it uses the signed floor file. Both see the whole program, arguments and workspace path, never a shortened or redacted copy, and the floor file matches a wrapped tool on its full command line. A launch too large for one decision request (`endpoint.ipc.max_frame_bytes`) is refused with `GRDR-RUN-0007` instead of being cut short. Secrets are redacted only from the reason it reports for a refused launch.
 - Builds a containment plan for the operating system: Linux namespaces, a system-call filter and file-access limits, macOS Seatbelt, or a Windows job object and restricted token (see [`grdr-sandbox-engine`](../../crates/grdr-sandbox-engine/)).
 - Starts the process under that plan.
 

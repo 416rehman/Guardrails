@@ -22,7 +22,7 @@ use grdr_schema::limits::{RetryPolicy, ServerKeysLimits};
 use crate::bucket::TokenBucket;
 use crate::cipher::{AesKey, KEY_LEN};
 use crate::kek::{
-    KekVersionRecord, KekWrappedSecret, KeyMode, generate_kek, kek_aad, unwrap_under_kek,
+    KekVersionRecord, KekWrappedSecret, KeyMode, generate_kek, kek_binding, unwrap_under_kek,
     wrap_under_kek,
 };
 use crate::retry::with_retry;
@@ -97,7 +97,7 @@ impl KeyRing {
         let port = self.inner.port_for(org, mode)?;
         let secret = generate_kek()?;
         self.inner.take_call_budget()?;
-        let wrapped = port.root_wrap(&kek_aad(org, version), secret.expose())?;
+        let wrapped = port.root_wrap(&kek_binding(org, version), secret.expose())?;
         Ok(KekVersionRecord {
             organisation_id: org.clone(),
             version,
@@ -270,14 +270,14 @@ impl Inner {
     ) -> Result<AesKey, KeyError> {
         let org = &record.organisation_id;
         let port = self.port_for(org, record.mode)?;
-        let aad = kek_aad(org, record.version);
+        let binding = kek_binding(org, record.version);
         let mut budget = budget;
         let secret = with_retry(retry, || {
             match budget {
                 Budget::Wait => self.take_call_budget()?,
                 Budget::Taken => budget = Budget::Wait,
             }
-            port.root_unwrap(&aad, &record.wrapped)
+            port.root_unwrap(&binding, &record.wrapped)
         })?;
         let bytes: &[u8; KEY_LEN] = secret.expose().try_into().map_err(|_| {
             KeyError::integrity(

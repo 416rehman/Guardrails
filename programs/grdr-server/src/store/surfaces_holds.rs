@@ -134,6 +134,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
+        let ceiling = guard.operator_ceiling;
         let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
             CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
         })?;
@@ -177,7 +178,7 @@ impl AppState {
         let mut approvers = pending.approvers.clone();
         approvers.push(auth.principal_id.clone());
         let quorum_policy = CoApproverQuorumPolicy {
-            profile: comp.privacy_profile,
+            profile: ceiling.privacy_profile(comp.privacy_profile),
             co_approver_group: comp.co_approver_group.iter().cloned().collect(),
         };
         let distinct_approvers = validate_works_council_quorum(hold_id, &approvers, &quorum_policy)
@@ -303,13 +304,14 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
+        let ceiling = guard.operator_ceiling;
 
         let (profile, co_approver_group, existing_holds) = {
             let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
                 CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
             })?;
             (
-                comp.privacy_profile,
+                ceiling.privacy_profile(comp.privacy_profile),
                 comp.co_approver_group.iter().cloned().collect(),
                 comp.legal_holds.clone(),
             )

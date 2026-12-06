@@ -20,6 +20,30 @@ Each release carries the Linux kernel object for x86_64 and aarch64: `grdr-kerne
 
 Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema, the files that refer to it and that every path in `dist.toml` exists, run `node scripts/verify-deploy-artifacts.mjs`.
 
+## Root ceremony
+
+The project's update root (The Update Framework, TUF) is made by the root ceremony workflow, `.github/workflows/root-ceremony.yml`, never on one machine. `ceremony/ceremony.toml` lists the ten custodian keys and the GitHub Actions environment each lives in: root, targets and binaries are each 2 of 2, one key in `release-signer` and one in `rebuilder`, and content, rollout, snapshot and timestamp each have their own `release-signer` key (design 22 section 6.1). A change to that file landing on `main` runs the ceremony:
+
+1. Each environment creates its keys with `grdr server keys init --ceremony --phase contribute`, keeps each as its own environment secret (`GRDR_TUF_ROOT_KEY`, `GRDR_TUF_TARGETS_KEY` and so on, as `ceremony.toml` names them) and publishes only the public contributions. It refuses to overwrite a secret that already exists.
+2. A job outside both environments drafts the unsigned root from the contributions.
+3. Each environment rebuilds the draft from the contributions and the ceremony terms, signs it with its root key only if the two are identical, and publishes only the signature.
+4. A last job checks the 2-of-2 root threshold, writes `tuf/1.root.json` (the path `dist.toml` names) and `tuf/1.root.transcript.json`, which lists every custodian, its environment and whether it signed, checks both with `ceremony_tools.py check-root`, and opens a pull request with them.
+
+Before the first run:
+
+- Create the `release-signer` and `rebuilder` environments with deployment branches limited to `main`.
+- Create a GitHub App installed on this repository only, with the repository permissions Environments (read and write), Contents (read and write) and Pull requests (read and write). In each environment, set the variable `GRDR_CEREMONY_APP_CLIENT_ID` to its client id and the secret `GRDR_CEREMONY_APP_KEY` to its private key. Each job mints a token that lasts one hour, stores and reads only its own environment's secrets, and the `release-signer` environment's token opens the pull request.
+
+The workflow refuses to run if an environment is missing or admits another branch, if a workflow other than those `ceremony.toml` lists can run in a custodian environment (`ceremony_tools.py check-workflows`, also run by `verify` and `release`), and refuses a second ceremony once a transcript is committed (a new root is a rotation). If a run stores keys but its root is never committed, delete that run's `GRDR_TUF_*_KEY` secrets from both environments by hand before running it again.
+
+Dispatching the workflow by hand is always a dry run, for example on a fork: it runs every round with throwaway keys in `GRDR_TUF_DRYRUN_*` secrets, deletes them when the run ends whatever its result, uploads the root and transcript as the `ceremony-output` artefact and opens no pull request. A dry run needs the environments and the app but not the branch limit.
+
+Check the committed root and its transcript: `python3 -I -B deploy/release/ceremony_tools.py check-committed`.
+
+## Status
+
+`tuf/1.root.json` was made before the ceremony existed, by one process holding every key, so it carries no transcript; the first ceremony run replaces it. `sigstore/trusted_root.json` is the public Sigstore trusted root that release signatures are checked against. `node scripts/verify-deploy-artifacts.mjs` fails if either file `dist.toml` names is missing.
+
 ## Related
 
 - [`contracts/support.toml`](../../contracts/support.toml): the support and compatibility matrix.

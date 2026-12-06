@@ -40,6 +40,7 @@ pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, 
         edit_anyway_ttl_secs: req_u64(sections, SECTION, "edit_anyway_ttl_secs")?,
         step_up_challenge_secs: req_u64(sections, SECTION, "step_up_challenge_secs")?,
         console_launch_secs: req_u64(sections, SECTION, "console_launch_secs")?,
+        shutdown_drain_ms: req_u64(sections, SECTION, "shutdown_drain_ms")?,
         console_session_secs: req_u64(sections, SECTION, "console_session_secs")?,
         console_session_idle_secs: req_u64(sections, SECTION, "console_session_idle_secs")?,
         idempotency_entries_per_tenant: req_usize(
@@ -219,6 +220,7 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
             86_400,
         ),
         ("console_launch_secs", rest.console_launch_secs, 1, 300),
+        ("shutdown_drain_ms", rest.shutdown_drain_ms, 0, 120_000),
         ("console_session_secs", rest.console_session_secs, 1, 43_200),
         (
             "console_session_idle_secs",

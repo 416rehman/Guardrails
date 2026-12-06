@@ -10,7 +10,7 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
     CODE_JOBS_INVALID_STATE, CODE_JOBS_NOT_FOUND, CODE_JOBS_STALE_FENCE, FencingToken,
-    JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobRecord, JobState, JobStepRecord,
+    JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort, JobRecord, JobState, JobStepRecord,
     JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState, SingleCtx, TenantCtx,
 };
 
@@ -305,6 +305,45 @@ impl JobPort for MemoryJobJournal {
         job.state = JobState::Queued;
         job.not_before_ms = not_before_ms;
         job.payload_json = payload_json.into();
+        Ok(())
+    }
+
+    fn import_job(&self, ctx: &SingleCtx, export: &JobExport) -> Result<(), CodedError> {
+        let job = &export.job;
+        if job.organisation_id != *ctx.organisation_id()
+            || export
+                .steps
+                .iter()
+                .any(|s| s.organisation_id != job.organisation_id || s.job_id != job.id)
+        {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "The imported job belongs to another organisation or job.",
+                "Import each job under its own organisation.",
+            ));
+        }
+        let mut g = lock_jobs(&self.inner)?;
+        let org = job.organisation_id.as_str().to_string();
+        let key = (org.clone(), job.id.clone());
+        if g.jobs.contains_key(&key)
+            || g.idempotency
+                .contains_key(&(org.clone(), job.idempotency_key.clone()))
+        {
+            return Ok(());
+        }
+        g.idempotency
+            .insert((org.clone(), job.idempotency_key.clone()), job.id.clone());
+        g.jobs.insert(key, job.clone());
+        for step in &export.steps {
+            g.steps
+                .insert((org.clone(), job.id.clone(), step.step_index), step.clone());
+        }
+        Ok(())
+    }
+
+    fn raise_fence_floor(&self, floor: FencingToken) -> Result<(), CodedError> {
+        let mut g = lock_jobs(&self.inner)?;
+        g.next_fence = g.next_fence.max(floor.value());
         Ok(())
     }
 

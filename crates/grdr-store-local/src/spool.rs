@@ -119,6 +119,8 @@ impl SegmentedSpool {
         })
     }
 
+    /// Appends one record. `fsync` makes it durable before this returns on any lane; only a
+    /// Decision record also carries the fsync flag in its header.
     pub fn append(
         &mut self,
         lane: SpoolLane,
@@ -164,7 +166,7 @@ impl SegmentedSpool {
             self.policy.segment_bytes,
             encoded_len,
         )?;
-        append_bytes(&active_path, &encoded, lane == SpoolLane::Decision && fsync)?;
+        append_bytes(&active_path, &encoded, fsync)?;
 
         if let Some(last) = state.segments.back_mut() {
             last.bytes = last.bytes.saturating_add(encoded_len);
@@ -182,7 +184,7 @@ impl SegmentedSpool {
         Ok(AppendOutcome {
             seq,
             entry_hash,
-            fsynced: lane == SpoolLane::Decision && fsync,
+            fsynced: fsync,
             emitted_gaps,
         })
     }

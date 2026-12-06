@@ -11,6 +11,11 @@ use grdr_wire::messages::WireVerdict;
 
 use crate::dialect_pack::{AUTO_AGENT, DialectRegistry, DialectSpec, ResponseEnvelope};
 
+/// Control point of an event the agent asks about before the action runs.
+pub const PRE_ACTION_POINT: u32 = 1;
+/// Control point of an event the agent reports after the action ran.
+pub const POST_ACTION_POINT: u32 = 2;
+
 #[derive(Clone, Copy, Debug)]
 pub struct HookDialect(&'static DialectSpec);
 
@@ -153,9 +158,28 @@ pub fn classify_control_point(event_name: &str) -> u32 {
         .iter()
         .any(|p| event_name.starts_with(*p))
     {
-        2
+        POST_ACTION_POINT
     } else {
-        1
+        PRE_ACTION_POINT
+    }
+}
+
+/// The control point of one invocation. The installed hook entry passes its event with `--event`,
+/// and that binding decides the phase: a pre-action binding stays pre-action whatever the payload
+/// says, and a post-action binding drops to pre-action when the payload names a pre-action event.
+#[must_use]
+pub fn bound_control_point(cli_event: Option<&str>, payload_event: &str) -> u32 {
+    let payload_point = classify_control_point(payload_event);
+    match cli_event.map(str::trim).filter(|ev| !ev.is_empty()) {
+        Some(bound) if classify_control_point(bound) == POST_ACTION_POINT => {
+            if payload_event.trim().is_empty() {
+                POST_ACTION_POINT
+            } else {
+                payload_point
+            }
+        }
+        Some(_) => PRE_ACTION_POINT,
+        None => payload_point,
     }
 }
 
@@ -276,4 +300,34 @@ pub fn escape_json(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_event_binds_the_phase_over_the_payload() {
+        for (cli, payload, expected) in [
+            (Some("pre"), "PostToolUse", PRE_ACTION_POINT),
+            (Some("PreToolUse"), "PostToolUse", PRE_ACTION_POINT),
+            (
+                Some("beforeShellExecution"),
+                "afterFileEdit",
+                PRE_ACTION_POINT,
+            ),
+            (Some("post"), "", POST_ACTION_POINT),
+            (Some("PostToolUse"), "PostToolUse", POST_ACTION_POINT),
+            (Some("PostToolUse"), "PreToolUse", PRE_ACTION_POINT),
+            (None, "PostToolUse", POST_ACTION_POINT),
+            (None, "PreToolUse", PRE_ACTION_POINT),
+            (Some("  "), "PostToolUse", POST_ACTION_POINT),
+        ] {
+            assert_eq!(
+                bound_control_point(cli, payload),
+                expected,
+                "--event {cli:?} with payload event {payload:?}"
+            );
+        }
+    }
 }

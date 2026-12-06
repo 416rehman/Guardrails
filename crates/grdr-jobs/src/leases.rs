@@ -5,8 +5,9 @@ use rusqlite::OptionalExtension;
 
 use grdr_model::CodedError;
 use grdr_ports::{
-    CODE_JOBS_STALE_FENCE, FencingToken, JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobRecord,
-    JobState, JobStepRecord, LeaseAcquireOutcome, LeaseRecord, LeaseState, SingleCtx, TenantCtx,
+    CODE_JOBS_STALE_FENCE, FencingToken, JobEnqueueOutcome, JobEnqueueRequest, JobExport, JobPort,
+    JobRecord, JobState, JobStepRecord, LeaseAcquireOutcome, LeaseRecord, LeaseState, SingleCtx,
+    TenantCtx,
 };
 
 use crate::journal::{SqliteJobJournal, allocate_fence, finish_job};
@@ -135,6 +136,14 @@ impl JobPort for SqliteJobJournal {
             ));
         }
         Ok(())
+    }
+
+    fn import_job(&self, ctx: &SingleCtx, export: &JobExport) -> Result<(), CodedError> {
+        self.import_job_impl(ctx, export)
+    }
+
+    fn raise_fence_floor(&self, floor: FencingToken) -> Result<(), CodedError> {
+        self.raise_fence_floor_impl(floor)
     }
 
     fn acquire_lease(
