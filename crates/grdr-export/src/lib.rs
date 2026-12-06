@@ -8,6 +8,7 @@ pub mod containers;
 pub mod mapping;
 pub mod redaction;
 pub mod replay;
+pub mod secret_markers;
 pub mod signatures;
 pub mod sinks;
 pub mod syslog;
@@ -15,6 +16,8 @@ pub mod webhook_sink;
 
 #[cfg(test)]
 mod export_tests;
+#[cfg(test)]
+mod secret_markers_tests;
 
 use std::sync::Mutex;
 
@@ -42,14 +45,14 @@ pub use mapping::{
     find_mapping_manifest, map_receipt_with_manifest, receipt_to_ocsf19_with_identity,
 };
 pub use redaction::{
-    BrandExportIdentity, RedactionPolicy, SecretMarkerPack, default_secret_markers,
-    embedded_brand_identity, is_sensitive_header_name, redact_untrusted_text,
-    redact_untrusted_text_with, strip_control_and_bidi,
+    BrandExportIdentity, RedactionPolicy, embedded_brand_identity, export_field_max_chars,
+    redact_untrusted_text, redact_untrusted_text_with, strip_control_and_bidi,
 };
 pub use replay::{
     LakeReplayBatch, LakeReplayPlan, deliver_syslog_rfc5425, format_syslog_message,
     replay_lake_records,
 };
+pub use secret_markers::{SecretMarkerPack, SecretSpans, default_secret_markers};
 pub use signatures::{
     AwsSigV4Credentials, DEFAULT_WEBHOOK_TOLERANCE_SECS, StandardWebhookHeaders,
     WebhookSigningScheme, sign_aws_sigv4_put, sign_standard_webhook_ed25519,
@@ -80,6 +83,8 @@ pub enum ExportError {
     SinkUnavailable(String),
     #[error("GRDR-EXP-0005: transient export transport failure: {0}")]
     Transient(String),
+    #[error("GRDR-EXP-0006: secret marker list rejected: {0}")]
+    SecretMarkers(String),
 }
 
 impl From<EgressError> for ExportError {

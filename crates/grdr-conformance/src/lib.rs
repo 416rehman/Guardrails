@@ -16,6 +16,7 @@ mod pack_fixture_eval;
 mod pack_fixtures;
 mod pack_manifest;
 mod pack_policy_vectors;
+mod pack_secret_markers;
 mod pack_toml;
 mod pack_trust;
 pub mod pack_verify;

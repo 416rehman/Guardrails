@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeSet;
+
+use grdr_core::analyze::content::FindingDetectorKind;
+use grdr_core::analyze::pack_lists::{ContentRecogniserCatalog, default_content_recognisers};
+
+use crate::redaction::redact_with_loaded_markers;
+use crate::*;
+
+const MARKERS_YAML: &str = include_str!("../../../packs/lists/secret-markers.yaml");
+const RECOGNISERS_YAML: &str = include_str!("../../../packs/lists/content-recognisers.yaml");
+
+fn catalogue() -> ContentRecogniserCatalog {
+    default_content_recognisers().expect("recognisers").clone()
+}
+
+fn pack_from(markers_yaml: &str) -> Result<SecretMarkerPack, ExportError> {
+    SecretMarkerPack::from_marker_list(markers_yaml, catalogue())
+}
+
+/// One sample per secret recogniser id, built at run time so the source holds no token.
+fn recogniser_samples() -> Vec<(&'static str, String)> {
+    let mixed = "A1b2C3d4";
+    vec![
+        (
+            "pem_private_key_block",
+            format!(
+                "{}RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestbody\n-----END RSA PRIVATE KEY-----",
+                "-----BEGIN "
+            ),
+        ),
+        (
+            "pem_private_key_header",
+            format!("{}OPENSSH PRIVATE KEY-----", "-----BEGIN "),
+        ),
+        ("openai_api_key", format!("sk-proj-{}", mixed.repeat(4))),
+        (
+            "anthropic_api_key",
+            format!("sk-ant-api03-{}", mixed.repeat(4)),
+        ),
+        ("github_token", format!("ghp_{}", mixed.repeat(5))),
+        ("gitlab_token", format!("glpat-{}", mixed.repeat(3))),
+        ("huggingface_token", format!("hf_{}", mixed.repeat(3))),
+        ("npm_token", format!("npm_{}", mixed.repeat(4))),
+        ("aws_access_key", format!("AKIA{}", "ABCD2345".repeat(2))),
+        ("stripe_live_key", format!("sk_live_{}", mixed.repeat(3))),
+        ("slack_token", format!("xoxb-{}", "1234567890-abcdefgh")),
+        (
+            "google_api_key",
+            format!("AIza{}{}", "A1b2C3d4e5".repeat(3), "A1b2C"),
+        ),
+        ("jwt_token", format!("eyJ{0}.eyJ{0}.{0}", "hbGciOiJIUzI1")),
+        (
+            "aws_secret_key",
+            format!("aws_secret_access_key={}", "A1b2C3d4E5".repeat(4)),
+        ),
+        (
+            "pypi_token",
+            format!("pypi-{}", "AgEIcHlwaS5vcmc".repeat(4)),
+        ),
+        ("hashicorp_vault_token", format!("hvs.{}", mixed.repeat(3))),
+        ("docker_pat", format!("dckr_pat_{}", mixed.repeat(3))),
+        (
+            "pulumi_token",
+            format!("pul-{}{}", "0123456789abcdef".repeat(2), "01234567"),
+        ),
+        (
+            "grdr_ephemeral_credential",
+            format!("grdr_ephem_{}", "A1b2+C3d4/E5f6=="),
+        ),
+        (
+            "grdr_honeytoken",
+            format!("GRDR_HONEY_{}", "DECOY_VECTOR_001"),
+        ),
+    ]
+}
+
+#[test]
+fn shipped_marker_list_loads_with_the_product_recognisers() {
+    let shipped = default_secret_markers().expect("shipped markers");
+    let rebuilt = pack_from(MARKERS_YAML).expect("pack");
+    assert_eq!(rebuilt.replacement, shipped.replacement);
+    assert_eq!(rebuilt.auth_headers, shipped.auth_headers);
+    assert_eq!(rebuilt.auth_schemes, shipped.auth_schemes);
+    assert_eq!(rebuilt.key_separators, shipped.key_separators);
+    assert_eq!(shipped.replacement, "[redacted secret material]");
+    assert_eq!(export_field_max_chars(), shipped.max_redacted_chars);
+    assert!(shipped.is_sensitive_header("Proxy-Authorization"));
+}
+
+#[test]
+fn every_secret_recogniser_family_is_redacted_on_export() {
+    let pack = default_secret_markers().expect("markers");
+    let samples = recogniser_samples();
+    let sampled: BTreeSet<&str> = samples.iter().map(|(id, _)| *id).collect();
+    let secret_ids: BTreeSet<&str> = default_content_recognisers()
+        .expect("recognisers")
+        .rules
+        .iter()
+        .filter(|r| r.detector_kind == FindingDetectorKind::Secret)
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(
+        sampled, secret_ids,
+        "each secret recogniser needs a sample here"
+    );
+    for (id, sample) in &samples {
+        let text = format!("leaked {sample} in a field");
+        assert_eq!(
+            redact_untrusted_text(&text, RedactionPolicy::StrictP8),
+            pack.replacement,
+            "{id}"
+        );
+        assert!(!pack.scrub(&text).contains(sample.as_str()), "{id}");
+    }
+}
+
+#[test]
+fn a_recogniser_added_as_content_hides_values_with_that_prefix() {
+    let value = format!("acmecorp_live_{}", "9f8e7d6c5b4a3210");
+    let shipped = default_secret_markers().expect("markers");
+    assert_ne!(
+        redact_untrusted_text_with(&value, RedactionPolicy::StrictP8, shipped),
+        shipped.replacement
+    );
+
+    let extended_yaml = format!(
+        "{RECOGNISERS_YAML}  - id: acmecorp_live_key\n    detector_kind: secret\n    rule_kind: acmecorp_live_key\n    regex: '\\bacmecorp_live_[0-9a-f]{{16,}}'\n"
+    );
+    let extended = ContentRecogniserCatalog::from_yaml(&extended_yaml).expect("catalogue");
+    let pack = SecretMarkerPack::from_marker_list(MARKERS_YAML, extended).expect("pack");
+    assert_eq!(
+        redact_untrusted_text_with(&value, RedactionPolicy::StrictP8, &pack),
+        pack.replacement
+    );
+    assert_eq!(
+        pack.scrub(&format!("key {value} end")),
+        format!("key {} end", pack.replacement)
+    );
+}
+
+#[test]
+fn ordinary_words_and_identifiers_are_not_treated_as_secrets() {
+    let pack = default_secret_markers().expect("markers");
+    for text in [
+        "Suspicious download",
+        "conscious and precious",
+        "env_file and pip_install and mvn_build",
+        "basic check passed",
+        "the bearer of news",
+    ] {
+        assert_eq!(pack.find_secret_spans(text), SecretSpans::None, "{text}");
+        assert_ne!(
+            redact_untrusted_text(text, RedactionPolicy::StrictP8),
+            pack.replacement,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn auth_scheme_credentials_and_key_values_are_scrubbed_whole() {
+    let pack = default_secret_markers().expect("markers");
+    let scrubbed = pack.scrub("header Bearer opaque-token-123 sent");
+    assert_eq!(scrubbed, format!("header {} sent", pack.replacement));
+    let scrubbed = pack.scrub("GET /x?api_key=abc123&page=2 and token=\"quoted-value\"");
+    assert!(!scrubbed.contains("abc123"));
+    assert!(!scrubbed.contains("quoted-value"));
+    assert!(scrubbed.contains("&page=2"));
+    let scrubbed = pack.scrub("see https://alice:hunter2@evil.example/path");
+    assert_eq!(
+        scrubbed,
+        format!("see https://{}@evil.example/path", pack.replacement)
+    );
+}
+
+#[test]
+fn an_unavailable_marker_list_sends_no_field_content() {
+    let failed = Err(ExportError::SecretMarkers("unreadable".to_owned()));
+    let out = redact_with_loaded_markers(
+        "Bearer opaque-token-123 and other text",
+        RedactionPolicy::StrictP8,
+        failed,
+    );
+    assert_eq!(out, "[redacted len=38]");
+    assert!(
+        ExportError::SecretMarkers("x".to_owned())
+            .to_string()
+            .starts_with("GRDR-EXP-0006")
+    );
+}
+
+#[test]
+fn malformed_marker_lists_are_rejected() {
+    let cases = [
+        (
+            MARKERS_YAML.replace("grdr.secret-markers.v1", "grdr.secret-markers.v0"),
+            "format",
+        ),
+        (
+            MARKERS_YAML.replace("auth_headers:", "auth_header:"),
+            "unknown key",
+        ),
+        (
+            MARKERS_YAML.replace("  - \"bearer\"", "  - \"e\""),
+            "shorter than",
+        ),
+        (
+            MARKERS_YAML.replace("  - \"bearer\"", "  - \"redacted\""),
+            "replacement",
+        ),
+        (
+            MARKERS_YAML.replace("  - \"basic\"", "  - \"bearer\""),
+            "listed twice",
+        ),
+        (
+            MARKERS_YAML.replace("  - \"api_key=\"", "  - \"api key=\""),
+            "whitespace",
+        ),
+        (
+            MARKERS_YAML.replace("max_redacted_chars: 240", "max_redacted_chars: 0"),
+            "max_redacted_chars",
+        ),
+        (
+            MARKERS_YAML.replace("pack_id: grdr.lists.secret-markers\n", ""),
+            "pack_id",
+        ),
+        (
+            MARKERS_YAML.replace(
+                "replacement: \"[redacted secret material]\"",
+                "replacement: \" \"",
+            ),
+            "replacement",
+        ),
+    ];
+    for (yaml, expected) in cases {
+        assert_ne!(
+            yaml, MARKERS_YAML,
+            "case `{expected}` did not change the list"
+        );
+        let detail = pack_from(&yaml).expect_err(expected).to_string();
+        let has_expected = detail.contains(expected);
+        let has_code = detail.starts_with("GRDR-EXP-0006");
+        assert!(has_expected, "missing expected detail `{expected}`");
+        assert!(has_code, "missing GRDR-EXP-0006 for `{expected}`");
+    }
+}
+
+#[test]
+fn a_catalogue_without_secret_recognisers_is_rejected() {
+    let pii_only = "format: grdr.content-recognisers.v1\npack_id: t\nrecognisers:\n  - id: us_ssn\n    detector_kind: pii\n    rule_kind: us_ssn\n    regex: '\\b\\d{3}-\\d{2}-\\d{4}\\b'\n";
+    let catalogue = ContentRecogniserCatalog::from_yaml(pii_only).expect("catalogue");
+    assert!(SecretMarkerPack::from_marker_list(MARKERS_YAML, catalogue).is_err());
+}

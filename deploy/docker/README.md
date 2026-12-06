@@ -6,7 +6,6 @@ Build files for the container images.
 
 - `Containerfile.server` builds the web apps and statically linked server and CLI binaries. The container runs as user `65532` on an empty base image, stores data in `/var/lib/grdr`, and advertises ports `8443` (Console and API) and `44444` (Operator Plane). See [Compose setup](../compose/README.md) to configure HTTPS and initialise the data volume.
 - `Containerfile.node-sensor`: the image for the Kubernetes node sensor. It builds the endpoint programs (daemon, engine, hook, uplink, updater, proxy, run and Model Context Protocol (MCP) broker) as static binaries on a minimal base image.
-- `Containerfile.keys-pkcs11`: an optional image that builds the `grdr-keys-pkcs11` package against a standard C library so you can mount your own hardware-key module. That package does not exist in this repository yet, so the file cannot build today.
 
 ## Use it
 

@@ -59,6 +59,15 @@
       ]
     },
     {
+      "name": "packs",
+      "match": "^packs/",
+      "ignore": "\\.md$",
+      "kind": "rust",
+      "commands": [
+        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity"]
+      ]
+    },
+    {
       "name": "hooks",
       "match": "^(?:\\.claude/hooks/|\\.agents/hooks/|\\.claude/settings\\.json$|\\.agents/hooks\\.json$|\\.gemini/settings\\.json$|\\.codex/hooks\\.json$)",
       "ignore": "\\.md$",

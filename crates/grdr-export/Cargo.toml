@@ -12,6 +12,7 @@ renders = "none"
 
 [dependencies]
 base64 = { workspace = true }
+grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-egress = { workspace = true }
 grdr-model = { workspace = true }

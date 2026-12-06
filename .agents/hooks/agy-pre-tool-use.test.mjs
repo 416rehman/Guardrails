@@ -606,3 +606,22 @@ test("enforces 3-round reconsider gate on Antigravity edit_file and git commit/p
   );
   assert.equal(editAllowed.decision, "allow", editAllowed.reason);
 });
+
+test("denies unbounded sleeping loops and allows bounded loops in Antigravity run_command", () => {
+  const denied = handleHookPayload(
+    JSON.stringify({
+      toolCall: { name: "run_command", args: { CommandLine: "while true; do sleep 5; done" } },
+      cwd: process.cwd(),
+    }),
+  );
+  assert.equal(denied.decision, "deny");
+  assert.match(denied.reason, /wait-loop|bounded/i);
+
+  const allowed = handleHookPayload(
+    JSON.stringify({
+      toolCall: { name: "run_command", args: { CommandLine: "for i in 1 2 3; do sleep 1; done" } },
+      cwd: process.cwd(),
+    }),
+  );
+  assert.equal(allowed.decision, "allow", allowed.reason);
+});

@@ -46,8 +46,8 @@ pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context
 pub use extender_sdk::{
     CassetteInteraction, FaultInjectionKind, FaultVariantReport, HttpCassette,
     ScaffoldedIntegration, SunsetWorkItemAlert, check_cassette_freshness,
-    check_vendor_sunset_alerts, load_dynamic_scrub_markers, record_and_scrub_cassette,
-    run_fault_injection_suite, scaffold_integration_template,
+    check_vendor_sunset_alerts, record_and_scrub_cassette, run_fault_injection_suite,
+    scaffold_integration_template,
 };
 pub use grc::{
     CisoAssistantEvidencePayload, GrcControlStatus, GrcEvidenceInput, GrcLimits, GrcPushEnvelope,

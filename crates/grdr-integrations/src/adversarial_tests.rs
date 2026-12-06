@@ -502,8 +502,8 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
     );
 
     // Extender SDK scrubs URL userinfo and case-insensitive tokens beyond 240 chars.
-    let markers = load_dynamic_scrub_markers();
-    assert!(markers.iter().any(|m| m == "glpat-"));
+    let markers = grdr_export::default_secret_markers().expect("markers");
+    let gitlab = format!("glpat-{}", "A1b2C3d4".repeat(3));
     let long_prefix = "x".repeat(300);
     let cassette = HttpCassette {
         integration_id: "s".to_owned(),
@@ -515,21 +515,15 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
                 "authorization".to_owned(),
                 "Bearer tok".to_owned(),
             )]),
-            request_body: format!(
-                "{long_prefix} https://alice:hunter2@evil.example/ glpat-secret123"
-            ),
+            request_body: format!("{long_prefix} https://alice:hunter2@evil.example/ {gitlab}"),
             http_status: 200,
             response_headers: BTreeMap::new(),
             response_body: "ok".to_owned(),
         }],
     };
-    let scrubbed = record_and_scrub_cassette(cassette, &markers);
+    let scrubbed = record_and_scrub_cassette(cassette, markers);
     assert!(!scrubbed.interactions[0].request_body.contains("hunter2"));
-    assert!(
-        !scrubbed.interactions[0]
-            .request_body
-            .contains("glpat-secret123")
-    );
+    assert!(!scrubbed.interactions[0].request_body.contains(&gitlab));
     assert_eq!(plan_falcon_time_windows(0, 100_000_000, 1).len(), 10_000);
 }
 

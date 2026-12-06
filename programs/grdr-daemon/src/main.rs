@@ -7,6 +7,8 @@
 //! live OS sensor telemetry, snapshot sync, and signed binary floor cache (`docs/design/11`).
 
 mod admin_accounts;
+#[cfg(test)]
+mod approval_containment_tests;
 mod approval_mutations;
 mod approval_ops;
 mod approval_streaks;

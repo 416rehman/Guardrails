@@ -24,6 +24,7 @@ use crate::pack_manifest::{
     read_regular_text,
 };
 use crate::pack_policy_vectors::execute_essentials_vectors;
+use crate::pack_secret_markers::validate_secret_marker_lists;
 use crate::pack_trust::{TRUST_ROOTS_FILENAME, load_pack_trust_roots};
 
 pub const PACK_SIG_DOMAIN: &str = "grdr.pack.manifest.v1";
@@ -270,6 +271,7 @@ pub fn validate_live_packs(repo_root: &Path) -> Result<PackValidationSummary, Co
     let (cap_count, fw_count) = validate_compliance_pack(&compliance_dir, &vocab)?;
     let cred_vectors =
         validate_credential_locator_pack(&packs_dir.join("credential-locator"), &vocab)?;
+    validate_secret_marker_lists(&packs_dir.join("lists"), &vocab)?;
     validate_cra_workspace_refs(repo_root)?;
 
     Ok(PackValidationSummary {
