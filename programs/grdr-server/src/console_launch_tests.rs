@@ -42,6 +42,10 @@ async fn send(
         .unwrap()
 }
 
+fn launch_code(state: &AppState) -> LaunchCode {
+    LaunchCode::new(&state.limits.server.rest).unwrap()
+}
+
 async fn error_detail(response: Response) -> Value {
     let body = to_bytes(response.into_body(), 32_768).await.unwrap();
     let json: Value = serde_json::from_slice(&body).unwrap();
@@ -55,7 +59,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, code) = ConsoleLaunch::new(
         HOST.parse().unwrap(),
-        &state.limits.server.rest,
+        launch_code(&state),
         None,
         bff.clone(),
     )
@@ -333,10 +337,27 @@ fn expired_launch_link_cannot_issue_a_session() {
     let bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &state.limits.server.rest, None, bff).unwrap();
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
     launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
     assert!(launch.exchange(token.as_bytes()).is_none());
     assert!(launch.access.lock().unwrap().is_none());
+}
+
+#[test]
+fn showing_the_launch_link_restarts_its_full_lifetime() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let bff =
+        Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
+    let (launch, token) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, bff).unwrap();
+    // The work after bind used up the lifetime drawn with the token.
+    launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
+    let shown = Instant::now();
+    launch.start_expiry();
+    let lifetime = Duration::from_secs(state.limits.server.rest.console_launch_secs);
+    let expires_at = launch.access.lock().unwrap().as_ref().unwrap().expires_at;
+    assert!(expires_at >= shown + lifetime);
+    assert!(launch.exchange(token.as_bytes()).is_some());
 }
 
 #[tokio::test]
@@ -416,7 +437,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     assert!(
         ConsoleLaunch::new(
             HOST.parse().unwrap(),
-            &state.limits.server.rest,
+            launch_code(&state),
             None,
             https_bff.clone(),
         )
@@ -436,13 +457,8 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
 
     let http_bff =
         Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
-    let (launch, code) = ConsoleLaunch::new(
-        HOST.parse().unwrap(),
-        &state.limits.server.rest,
-        None,
-        http_bff,
-    )
-    .unwrap();
+    let (launch, code) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), launch_code(&state), None, http_bff).unwrap();
     let security = ServerSecurityConfig {
         console_launch: Some(Arc::new(launch)),
         ..Default::default()
@@ -455,4 +471,27 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     )
     .await;
     assert_eq!(wrong_scheme.status(), StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn a_launch_link_reaches_only_plain_http_on_the_listen_address() {
+    for (origin, listen, reaches) in [
+        ("http://127.0.0.1:8443", "127.0.0.1:8443", true),
+        ("http://localhost:8443", "127.0.0.1:8443", true),
+        ("http://localhost:8443", "[::1]:8443", true),
+        ("http://[::1]:8443", "[::1]:8443", true),
+        ("http://127.0.0.1:8443", "[::1]:8443", false),
+        ("http://127.0.0.1:0", "127.0.0.1:0", false),
+        ("https://127.0.0.1:8443", "127.0.0.1:8443", false),
+        ("https://console.example.invalid", "127.0.0.1:8443", false),
+        ("http://[::1]:8443", "127.0.0.1:8443", false),
+        ("http://127.0.0.1:9443", "127.0.0.1:8443", false),
+        ("http://192.0.2.1:8443", "192.0.2.1:8443", false),
+    ] {
+        assert_eq!(
+            launch_reaches(&origin.parse().unwrap(), listen.parse().unwrap()),
+            reaches,
+            "{origin} on {listen}"
+        );
+    }
 }

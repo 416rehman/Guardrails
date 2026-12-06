@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "bootstrap_lease.rs"]
+mod lease;
+
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -9,6 +12,7 @@ use axum::response::Response;
 use axum::routing::post;
 use axum::{Json, Router};
 use grdr_crypto::sha256_hex;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use webauthn_rs::prelude::*;
 use zeroize::Zeroizing;
@@ -16,17 +20,27 @@ use zeroize::Zeroizing;
 use crate::auth::constant_time_eq;
 use crate::store::kv::{Expect, KvError, Versioned};
 
+pub(super) use super::bootstrap_delivery::{Delivery, Notice};
+use super::bootstrap_delivery::{Holder, Located};
 use super::passkeys::{Challenge, Finish, PendingAssertion, json, write_error};
 use super::pending::{begin_flow, flow_key, redirect, valid_id};
+use super::session::add_duration;
 use super::{Account, Bff, BrowserPlane, Error, OPERATOR_TENANT, SignIn, private_response, random};
 
 const SLOT: &str = "bootstrap";
 pub(crate) const BOOTSTRAP_PRINCIPAL_ID: &str = "opr_bootstrap_owner";
 const ENROLLMENT_FLOW: &str = "bootstrap";
+pub(super) const CODE_BOOTSTRAP_TOKEN: &str = "GRDR-AUTH-0004";
 
 #[derive(Deserialize, Serialize)]
 enum Bootstrap {
-    Available { digest: String },
+    Available {
+        digest: String,
+        expires_at: i64,
+        /// The replica holding the token file, when several share the store. It renews its
+        /// lease by rewriting the record; see `lease::Watch` for how the others time it.
+        holder: Option<Holder>,
+    },
     Enrolled(Box<Passkey>),
 }
 
@@ -34,6 +48,19 @@ enum Bootstrap {
 #[serde(deny_unknown_fields)]
 struct Token {
     token: String,
+}
+
+/// The open token as the shared record holds it.
+struct Live {
+    digest: String,
+    expires_at: i64,
+}
+
+/// The open token after an issue attempt, whichever replica won the write.
+struct Issued {
+    /// Absent once the slot is spent.
+    live: Option<Live>,
+    notice: Option<Notice>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -50,27 +77,191 @@ pub(super) fn router() -> Router<Arc<Bff>> {
         .route("/auth/webauthn/login/finish", post(login_finish))
 }
 
-pub(crate) fn initialize(bff: &Bff) -> Result<Option<Zeroizing<String>>, Error> {
+pub(crate) fn initialize(bff: &Bff) -> Result<Option<Notice>, Error> {
+    let Some(delivery) = bff.bootstrap.as_ref() else {
+        return Ok(None);
+    };
     if bff.plane != BrowserPlane::Operator {
         return Err(Error::Forbidden);
     }
-    if bff
-        .kv
-        .get::<Bootstrap>(bff.realm, SLOT)
-        .map_err(|_| Error::Unavailable)?
-        .is_some()
-    {
-        return Ok(None);
-    }
-    let token = Zeroizing::new(random()?);
-    let record = Bootstrap::Available {
-        digest: sha256_hex(token.as_bytes()),
+    let expect = match read(bff)? {
+        None => Expect::Absent,
+        Some(Versioned {
+            version,
+            value:
+                Bootstrap::Available {
+                    digest,
+                    expires_at,
+                    holder,
+                },
+        }) => match locate(delivery, &digest, expires_at, holder.as_ref())? {
+            Located::Readable(notice) => return Ok(Some(notice)),
+            Located::Shown => return Ok(None),
+            Located::Lost => Expect::Version(version),
+        },
+        Some(Versioned {
+            value: Bootstrap::Enrolled(_),
+            ..
+        }) => {
+            delivery.discard();
+            return Ok(None);
+        }
     };
-    match bff.kv.put(bff.realm, SLOT, Expect::Absent, &record) {
-        Ok(_) => Ok(Some(token)),
-        Err(KvError::Mismatch { .. }) => Ok(None),
-        Err(KvError::Storage(_)) => Err(Error::Unavailable),
+    issue(bff, delivery, expect).map(|issued| issued.notice)
+}
+
+/// Reads the stored bootstrap record and writes nothing, so a record that cannot be read
+/// refuses the start before bind rather than after it.
+pub(crate) fn check_readable(bff: &Bff) -> Result<(), Error> {
+    if bff.bootstrap.is_none() {
+        return Ok(());
     }
+    read(bff).map(drop)
+}
+
+fn read(bff: &Bff) -> Result<Option<Versioned<Bootstrap>>, Error> {
+    bff.kv
+        .get::<Bootstrap>(bff.realm, SLOT)
+        .map_err(|_| Error::Unavailable)
+}
+
+fn locate(
+    delivery: &Delivery,
+    digest: &str,
+    expires_at: i64,
+    holder: Option<&Holder>,
+) -> Result<Located, Error> {
+    if expired(expires_at) {
+        return Ok(Located::Lost);
+    }
+    let expiry = Timestamp::from_second(expires_at).map_err(|_| Error::Unavailable)?;
+    Ok(delivery.locate(digest, expiry, holder))
+}
+
+/// Issues a new token against `expect`. A write lost to a lease renewal that landed after the
+/// token expired leaves that expired token in place, so it is replaced once more against the
+/// version just read.
+fn issue(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Issued, Error> {
+    if let Some(issued) = write_token(bff, delivery, expect)? {
+        return Ok(issued);
+    }
+    let found = read(bff)?;
+    if let Some(Versioned {
+        version,
+        value: Bootstrap::Available { expires_at, .. },
+    }) = &found
+        && expired(*expires_at)
+    {
+        if let Some(issued) = write_token(bff, delivery, Expect::Version(*version))? {
+            return Ok(issued);
+        }
+        return issued_elsewhere(delivery, read(bff)?);
+    }
+    issued_elsewhere(delivery, found)
+}
+
+/// Delivers a new token, then publishes it, or `None` when another write moved the record
+/// first. The file is written before the record names this replica as its holder, so no other
+/// replica can name a holder whose file was never written.
+fn write_token(bff: &Bff, delivery: &Delivery, expect: Expect) -> Result<Option<Issued>, Error> {
+    let token = Zeroizing::new(random()?);
+    let digest = sha256_hex(token.as_bytes());
+    let expires_at = add_duration(
+        Timestamp::now().as_second(),
+        bff.app.limits.server.operator.bootstrap_ttl_s,
+    );
+    let expiry = Timestamp::from_second(expires_at).map_err(|_| Error::Unavailable)?;
+    let notice = delivery.deliver(token, expiry)?;
+    let record = Bootstrap::Available {
+        digest: digest.clone(),
+        expires_at,
+        holder: delivery.holder().cloned(),
+    };
+    match bff.kv.put(bff.realm, SLOT, expect, &record) {
+        Ok(_) => Ok(Some(Issued {
+            live: Some(Live { digest, expires_at }),
+            notice: Some(notice),
+        })),
+        Err(KvError::Mismatch { .. }) => {
+            delivery.discard();
+            Ok(None)
+        }
+        Err(KvError::Storage(_)) => {
+            delivery.discard();
+            Err(Error::Unavailable)
+        }
+    }
+}
+
+/// Another replica issued a token first: name where it is instead of replacing it.
+fn issued_elsewhere(
+    delivery: &Delivery,
+    found: Option<Versioned<Bootstrap>>,
+) -> Result<Issued, Error> {
+    let Some(Versioned {
+        value:
+            Bootstrap::Available {
+                digest,
+                expires_at,
+                holder,
+            },
+        ..
+    }) = found
+    else {
+        return Ok(Issued {
+            live: None,
+            notice: None,
+        });
+    };
+    let notice = match locate(delivery, &digest, expires_at, holder.as_ref())? {
+        Located::Readable(notice) => Some(notice),
+        Located::Shown | Located::Lost => None,
+    };
+    Ok(Issued {
+        live: Some(Live { digest, expires_at }),
+        notice,
+    })
+}
+
+/// The record version while `digest` is still the live, unexpired token.
+fn open_version(bff: &Bff, digest: &str) -> Result<u64, Error> {
+    let record = read(bff)?.ok_or(Error::Invalid)?;
+    let Bootstrap::Available {
+        digest: live,
+        expires_at,
+        ..
+    } = record.value
+    else {
+        return Err(Error::Invalid);
+    };
+    if !constant_time_eq(&live, digest) {
+        return Err(Error::Invalid);
+    }
+    if expired(expires_at) {
+        return Err(Error::BootstrapExpired);
+    }
+    Ok(record.version)
+}
+
+/// Spends the open token `digest`, read at `version`, on the first passkey. The holder's lease
+/// renewal moves the version without changing the token, so a moved version is read once more.
+fn enroll(bff: &Bff, version: u64, digest: &str, passkey: Passkey) -> Result<(), Error> {
+    let enrolled = Bootstrap::Enrolled(Box::new(passkey));
+    let version = match bff
+        .kv
+        .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
+    {
+        Err(KvError::Mismatch { .. }) => open_version(bff, digest)?,
+        result => return result.map(|_| ()).map_err(write_error),
+    };
+    bff.kv
+        .put(bff.realm, SLOT, Expect::Version(version), &enrolled)
+        .map(|_| ())
+        .map_err(write_error)
+}
+
+fn expired(expires_at: i64) -> bool {
+    Timestamp::now().as_second() >= expires_at
 }
 
 pub(super) fn is_bootstrap_account(account: &Account) -> bool {
@@ -79,26 +270,18 @@ pub(super) fn is_bootstrap_account(account: &Account) -> bool {
 }
 
 pub(super) fn availability(bff: &Bff) -> Result<(bool, bool), Error> {
-    if !bff.bootstrap_enabled || bff.plane != BrowserPlane::Operator {
+    if bff.bootstrap.is_none() || bff.plane != BrowserPlane::Operator {
         return Ok((false, false));
     }
-    match bff
-        .kv
-        .get::<Bootstrap>(bff.realm, SLOT)
-        .map_err(|_| Error::Unavailable)?
-        .map(|record| record.value)
-    {
+    match read(bff)?.map(|record| record.value) {
+        Some(Bootstrap::Available { expires_at, .. }) if expired(expires_at) => Ok((false, false)),
         Some(Bootstrap::Available { .. }) | None => Ok((true, false)),
         Some(Bootstrap::Enrolled(_)) => Ok((false, true)),
     }
 }
 
 pub(super) fn passkey(bff: &Bff) -> Result<Versioned<Passkey>, Error> {
-    let record = bff
-        .kv
-        .get::<Bootstrap>(bff.realm, SLOT)
-        .map_err(|_| Error::Unavailable)?;
-    match record {
+    match read(bff)? {
         Some(Versioned {
             version,
             value: Bootstrap::Enrolled(passkey),
@@ -115,11 +298,7 @@ pub(super) fn update_passkey(
     credential_version: u64,
     result: &AuthenticationResult,
 ) -> Result<(), Error> {
-    let mut record = bff
-        .kv
-        .get::<Bootstrap>(bff.realm, SLOT)
-        .map_err(|_| Error::Unavailable)?
-        .ok_or(Error::Invalid)?;
+    let mut record = read(bff)?.ok_or(Error::Invalid)?;
     if record.version != credential_version {
         return Err(Error::Invalid);
     }
@@ -143,7 +322,7 @@ fn account() -> Account {
     Account {
         id: BOOTSTRAP_PRINCIPAL_ID.into(),
         tenant: OPERATOR_TENANT.into(),
-        scopes: vec!["operator:*".into(), "keys:read".into()],
+        scopes: vec!["operator:*".into()],
     }
 }
 
@@ -157,15 +336,17 @@ fn unauthenticated_post(bff: &Bff, request: &Request) -> Result<(), Error> {
 async fn enroll_start(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
     unauthenticated_post(&bff, &request)?;
     let token = Zeroizing::new(json::<Token>(request).await?.token);
-    let record = bff
-        .kv
-        .get::<Bootstrap>(bff.realm, SLOT)
-        .map_err(|_| Error::Unavailable)?;
-    let Some(Bootstrap::Available { digest }) = record.map(|record| record.value) else {
+    let Some(Bootstrap::Available {
+        digest, expires_at, ..
+    }) = read(&bff)?.map(|record| record.value)
+    else {
         return Err(Error::Invalid);
     };
     if !valid_id(&token) || !constant_time_eq(&digest, &sha256_hex(token.as_bytes())) {
         return Err(Error::Invalid);
+    }
+    if expired(expires_at) {
+        return Err(Error::BootstrapExpired);
     }
     let (options, state) = bff.start_passkey(&account(), None)?;
     let (id, browser) = begin_flow()?;
@@ -191,29 +372,15 @@ async fn enroll_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result<
     }
     let registration: Registration =
         bff.take_pending(&flow_key(ENROLLMENT_FLOW, &finish.id, &browser))?;
-    let record = bff
-        .kv
-        .get::<Bootstrap>(bff.realm, SLOT)
-        .map_err(|_| Error::Unavailable)?
-        .ok_or(Error::Invalid)?;
-    let Bootstrap::Available { digest } = record.value else {
-        return Err(Error::Invalid);
-    };
-    if !constant_time_eq(&digest, &registration.digest) {
-        return Err(Error::Invalid);
-    }
+    let version = open_version(&bff, &registration.digest)?;
     let passkey = bff
         .webauthn()?
         .finish_passkey_registration(&finish.credential, &registration.state)
         .map_err(|_| Error::Invalid)?;
-    bff.kv
-        .put(
-            bff.realm,
-            SLOT,
-            Expect::Version(record.version),
-            &Bootstrap::Enrolled(Box::new(passkey)),
-        )
-        .map_err(write_error)?;
+    enroll(&bff, version, &registration.digest, passkey)?;
+    if let Some(delivery) = &bff.bootstrap {
+        delivery.discard();
+    }
     redirect(
         "/",
         [
@@ -266,3 +433,7 @@ async fn login_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result<R
         ],
     )
 }
+
+#[cfg(test)]
+#[path = "bootstrap_tests.rs"]
+mod tests;

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // One Claude Code PreToolUse process for shell commands: parses the command once and runs
-// the branch and PR rules (docs-check), structure rules (structure-check) and the screenshot
-// ban (screenshot-ban). Three separate hook processes each re-parsed the command and timed
-// out together on a loaded machine. Each check keeps its own failure mode: docs and
-// structure fail open, the screenshot ban fails closed.
+// the branch and PR rules (docs-check), structure rules (structure-check), the screenshot
+// ban (screenshot-ban), the unbounded wait-loop rule (wait-loop-check), and the 3-round
+// review gate (review-check). Each check keeps its own failure mode: docs, structure,
+// wait-loop and review-check fail open, the screenshot ban fails closed.
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveCommandPlan } from "./command-cwd.mjs";
 import { evaluateEngineeringPayload, evaluateHookCommand } from "./docs-check.mjs";
+import { evaluateReviewCommand } from "./review-check.mjs";
 import { checkCommandPlanScreenshots } from "./screenshot-ban.mjs";
 import { printableText } from "./security-audit-git.mjs";
 import { evaluateStructurePayload } from "./structure-check.mjs";
+import { evaluateWaitLoop } from "./wait-loop-check.mjs";
 
 function payloadCwd(payload) {
   return typeof payload?.cwd === "string" && payload.cwd.trim() ? payload.cwd.trim() : process.cwd();
@@ -46,6 +48,8 @@ export function evaluateShellPayload(payload) {
     ], notes),
     ...runCheck("structure-check", false, () => evaluateStructurePayload(payload, cwd), notes),
     ...runCheck("visual-audit", true, () => checkCommandPlanScreenshots(plan), notes),
+    ...runCheck("wait-loop", false, () => evaluateWaitLoop(command), notes),
+    ...runCheck("review-check", false, () => evaluateReviewCommand(command, cwd, { commandPlan: plan }), notes),
   ];
   return { findings: [...new Set(findings)], notes };
 }

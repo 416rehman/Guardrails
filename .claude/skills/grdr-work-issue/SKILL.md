@@ -43,4 +43,5 @@ Claude Code offers a skill with `paths` only after a matching file is touched, a
 - Prepare `<body_file>` containing `Closes #<n>`, `Issue: #<n> <title>`, `Docs: <design doc + D-/P- ids>`, `[release_note]`, `## Summary`, `## Axiomatic design`, verification summary, and `## Deferred` (if any).
 - Run:
   `node scripts/dev/ship.mjs --issue <n> --cwd <wt> --branch <branch> --commit "<Conventional Commit <=72 chars>" --body-file <body_file> [--screenshots <p1,p2>]`
+- When addressing pre-ship or foundational review findings: fix every sibling instance of each flagged bug class in the same pass, follow up with `node .claude/hooks/review-check.mjs --record --verdict <pass|fail>`, and if an approach fails 3 review rounds stop incremental patching and reconsider the design (`node .claude/hooks/review-check.mjs --reconsider --reason "<new approach>"`).
 - Do NOT sleep waiting on `gh pr checks`. Ensure `node scripts/dev/merge-queue.mjs --watch --include-open` is running asynchronously to update behind PRs, squash-merge green PRs, close issues, prune worktrees, and trigger batched wave audits (`node scripts/dev/batch-audit.mjs`).

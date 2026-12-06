@@ -76,8 +76,8 @@ pub use endpoints_creds::{
 };
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, HOOK_DIALECTS_SCHEMA, HookDialectSpec, HookDialectTable,
-    HookFormatState, HookResponseFormat,
+    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_DIALECTS_SCHEMA, HookDialectSpec,
+    HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat, SESSION_SLOT,
 };
 pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
@@ -91,7 +91,7 @@ pub use install::{
     uninstall_hook_in_state_dir, uninstall_hook_with_catalogue,
 };
 pub use install_entries::HookTimeoutRounding;
-pub use install_journal::detect_state_dir;
+pub use install_journal::{detect_state_dir, state_dir_for_home};
 pub use mdm_render::{MdmTemplateFormat, render_mdm_snippet};
 pub use triage::{
     TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,
