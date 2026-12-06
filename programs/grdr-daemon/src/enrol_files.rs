@@ -30,7 +30,7 @@ pub(crate) enum VerifiedRecord {
     #[default]
     Unread,
     /// The record the service holds; `None` when the machine has none.
-    Held(Option<DeviceLifecycleState>),
+    Held(Option<Box<DeviceLifecycleState>>),
 }
 
 /// Where the record lives and the key that signs it.
@@ -72,7 +72,7 @@ pub(crate) fn current_record(state: &DaemonState) -> Result<Option<DeviceLifecyc
     match (refused_because, files.held) {
         (None, _) => {
             let record = read.unwrap_or_default();
-            remember(state, VerifiedRecord::Held(record.clone()));
+            remember(state, VerifiedRecord::Held(record.clone().map(Box::new)));
             Ok(record)
         }
         (Some(reason), VerifiedRecord::Held(record)) => {
@@ -81,7 +81,7 @@ pub(crate) fn current_record(state: &DaemonState) -> Result<Option<DeviceLifecyc
             if let Ok(mut guard) = state.inner.lock() {
                 guard.record_refusal = Some(refused);
             }
-            Ok(record)
+            Ok(record.map(|r| *r))
         }
         (Some(reason), VerifiedRecord::Unread) => {
             let refused = refusal(&reason);
@@ -110,7 +110,7 @@ pub(crate) fn write_record(
         return Err("the enrolment record exceeds its size limit".to_owned());
     }
     write_private(&files.state_dir, files.trust, ENROLMENT_RECORD_FILE, &json)?;
-    remember(state, VerifiedRecord::Held(Some(record.clone())));
+    remember(state, VerifiedRecord::Held(Some(Box::new(record.clone()))));
     Ok(())
 }
 
