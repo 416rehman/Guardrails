@@ -156,6 +156,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             )?,
             desktop_cluster_cap: req_u64(sections, "endpoint.ui", "desktop_cluster_cap")?,
             desktop_chip_max_chars: req_u64(sections, "endpoint.ui", "desktop_chip_max_chars")?,
+            console_quoted_max_chars: req_u64(sections, "endpoint.ui", "console_quoted_max_chars")?,
         },
         linux_sensor: EndpointLinuxSensorLimits {
             catalogue_file_max_bytes: req_u64(sections, ls, "catalogue_file_max_bytes")?,
