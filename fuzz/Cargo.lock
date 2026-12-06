@@ -1081,6 +1081,7 @@ name = "grdr-export"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "grdr-core",
  "grdr-crypto",
  "grdr-egress",
  "grdr-model",
@@ -1332,6 +1333,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-model",
  "grdr-schema",
+ "grdr-sensor-macos",
  "grdr-sensor-windows",
  "libc",
  "serde",
@@ -1381,6 +1383,21 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "grdr-sensor-macos"
+version = "0.1.0"
+dependencies = [
+ "grdr-fastpath",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "jiff 1.0.3",
+ "libc",
+ "serde",
+ "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]

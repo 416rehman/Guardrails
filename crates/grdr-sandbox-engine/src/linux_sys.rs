@@ -18,6 +18,30 @@ pub use crate::linux_landlock::{
 use crate::linux_notify::NotifyInstall;
 use crate::linux_seccomp::BpfFilterInsn;
 
+/// What the child gives up about its privileges before exec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildPrivilegeStep {
+    /// The child keeps what it inherits.
+    Keep,
+    /// `PR_SET_NO_NEW_PRIVS`: exec cannot gain privileges through set-user-ID or file
+    /// capabilities.
+    NoNewPrivs,
+    /// No new privileges, and every capability dropped: ambient, bounding (when the process
+    /// may change it) and the effective, permitted and inheritable sets.
+    DropCapabilities,
+}
+
+impl ChildPrivilegeStep {
+    /// The step for a launch that does or does not set no-new-privileges.
+    pub fn no_new_privs(enabled: bool) -> Self {
+        if enabled {
+            Self::NoNewPrivs
+        } else {
+            Self::Keep
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub struct SeccompPipeGuard {
     read_fd: libc::c_int,
@@ -115,7 +139,7 @@ pub fn create_bwrap_seccomp_pipe(
 )]
 pub fn install_linux_pre_exec(
     cmd: &mut Command,
-    no_new_privs: bool,
+    privileges: ChildPrivilegeStep,
     landlock_abi: Option<u32>,
     landlock_entries: Vec<LandlockEntry>,
     allowed_tcp_ports: Vec<u16>,
@@ -144,7 +168,7 @@ pub fn install_linux_pre_exec(
         unsafe {
             cmd.pre_exec(move || {
                 run_child_pre_exec(
-                    no_new_privs,
+                    privileges,
                     landlock_abi,
                     &landlock_entries,
                     &allowed_tcp_ports,
@@ -164,7 +188,7 @@ pub fn install_linux_pre_exec(
     {
         let _ = (
             cmd,
-            no_new_privs,
+            privileges,
             landlock_abi,
             landlock_entries,
             allowed_tcp_ports,
@@ -187,7 +211,7 @@ pub fn install_linux_pre_exec(
     reason = "apply FD_CLOEXEC clear, PR_SET_NO_NEW_PRIVS, Landlock ABI 1-6, and seccomp-BPF in pre_exec child"
 )]
 fn run_child_pre_exec(
-    no_new_privs: bool,
+    privileges: ChildPrivilegeStep,
     landlock_abi: Option<u32>,
     landlock_entries: &[LandlockEntry],
     allowed_tcp_ports: &[u16],
@@ -203,11 +227,14 @@ fn run_child_pre_exec(
             return Err(std::io::Error::last_os_error());
         }
     }
-    if no_new_privs {
+    if privileges != ChildPrivilegeStep::Keep {
         // SAFETY: PR_SET_NO_NEW_PRIVS takes fixed constants (1, 0, 0, 0).
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
+    }
+    if privileges == ChildPrivilegeStep::DropCapabilities {
+        drop_all_capabilities()?;
     }
     if let Some(abi) = landlock_abi
         && !landlock_entries.is_empty()
@@ -243,6 +270,74 @@ fn run_child_pre_exec(
         {
             return Err(std::io::Error::last_os_error());
         }
+    }
+    Ok(())
+}
+
+/// The kernel ABI of `capset(2)`: `_LINUX_CAPABILITY_VERSION_3` with two 32-bit words.
+#[cfg(target_os = "linux")]
+const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+/// The highest capability number any kernel defines; `PR_CAPBSET_DROP` answers `EINVAL` past the
+/// running kernel's last one.
+#[cfg(target_os = "linux")]
+const CAP_NUMBER_MAX: libc::c_ulong = 63;
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct CapHeader {
+    version: u32,
+    pid: libc::c_int,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+/// Drops every capability of the calling (forked, single-threaded) child. The bounding set is
+/// cleared first, while the child may still hold `CAP_SETPCAP`; a child without it answers
+/// `EPERM`, and has no capability for exec to keep, because no-new-privileges is already set
+/// and exec then keeps at most the permitted set, which `capset` empties last.
+#[cfg(target_os = "linux")]
+#[allow(
+    unsafe_code,
+    reason = "prctl and capset in the forked child before exec; no allocation"
+)]
+fn drop_all_capabilities() -> std::io::Result<()> {
+    let ambient = libc::c_ulong::from(libc::PR_CAP_AMBIENT_CLEAR_ALL.unsigned_abs());
+    // SAFETY: PR_CAP_AMBIENT with PR_CAP_AMBIENT_CLEAR_ALL takes integer arguments only.
+    if unsafe { libc::prctl(libc::PR_CAP_AMBIENT, ambient, 0, 0, 0) } != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINVAL) {
+            return Err(err);
+        }
+    }
+    for cap in 0..=CAP_NUMBER_MAX {
+        // SAFETY: PR_CAPBSET_DROP takes the capability number and no pointers.
+        if unsafe { libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) } != 0 {
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::EINVAL | libc::EPERM) => break,
+                _ => return Err(err),
+            }
+        }
+    }
+    let mut header = CapHeader {
+        version: LINUX_CAPABILITY_VERSION_3,
+        pid: 0,
+    };
+    let data = [CapData {
+        effective: 0,
+        permitted: 0,
+        inheritable: 0,
+    }; 2];
+    // SAFETY: header and data are live stack values in the layout capset(2) defines for version 3.
+    if unsafe { libc::syscall(libc::SYS_capset, &raw mut header, data.as_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
