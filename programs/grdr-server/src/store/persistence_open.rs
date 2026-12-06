@@ -128,6 +128,7 @@ impl EmbeddedStorage {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_distributed(
         state_dir: &Path,
         object_store_dir: &Path,

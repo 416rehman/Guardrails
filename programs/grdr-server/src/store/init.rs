@@ -178,6 +178,7 @@ impl AppState {
         Ok(app)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_organisation_with_operator(
         backend: StorageBackend,
         organisation: Organisation,
