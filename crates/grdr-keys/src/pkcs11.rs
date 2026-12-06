@@ -4,14 +4,18 @@
 //! `pkcs11` root key back end: the root key stays in a hardware security module, reached
 //! through the `grdr-keys-pkcs11` helper over a local Unix socket so no vendor PKCS#11 module
 //! is ever loaded into the server. Each call opens its own connection, so a restarted helper
-//! is picked up on the next call and a stopped one reads as `Unavailable`.
+//! is picked up on the next call and a stopped one reads as `Unavailable`. The helper loads
+//! vendor code, so only the class of its failures is taken from it; the wording is the
+//! server's own.
 
 use std::path::PathBuf;
 
 use grdr_ports::{KeyBackendKind, KeyError, KeyPort, SecretBytes, WrappedRootSecret};
 
 use crate::foreign_key_error;
-use crate::pkcs11_wire::{HelperReply, HelperRequest, PROTOCOL_VERSION, WireBytes};
+use crate::pkcs11_wire::{
+    HelperReply, HelperRequest, PROTOCOL_VERSION, WireBytes, WireFailure, is_valid_key_ref,
+};
 
 /// Where the helper listens and how long one call may take.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,15 +38,22 @@ impl Pkcs11Helper {
             key_ref: String::new(),
         };
         match helper.call(&HelperRequest::Describe)? {
-            HelperReply::Described { protocol, key_ref } if protocol == PROTOCOL_VERSION => {
+            HelperReply::Described { protocol, .. } if protocol != PROTOCOL_VERSION => {
+                Err(KeyError::invalid(
+                    format!(
+                        "The PKCS#11 helper speaks protocol {protocol}; the server speaks \
+                         {PROTOCOL_VERSION}."
+                    ),
+                    "Run the grdr-keys-pkcs11 helper from the same release as the server.",
+                ))
+            }
+            HelperReply::Described { key_ref, .. } if is_valid_key_ref(&key_ref) => {
                 helper.key_ref = key_ref;
                 Ok(helper)
             }
-            HelperReply::Described { protocol, .. } => Err(KeyError::invalid(
-                format!(
-                    "The PKCS#11 helper speaks protocol {protocol}; the server speaks \
-                     {PROTOCOL_VERSION}."
-                ),
+            HelperReply::Described { .. } => Err(KeyError::invalid(
+                "The PKCS#11 helper named its root key with an identity that is not a \
+                 PKCS#11 URI.",
                 "Run the grdr-keys-pkcs11 helper from the same release as the server.",
             )),
             _ => Err(unexpected_reply()),
@@ -50,9 +61,8 @@ impl Pkcs11Helper {
     }
 
     fn call(&self, request: &HelperRequest) -> Result<HelperReply, KeyError> {
-        let reply = exchange(&self.endpoint, request)?;
-        match reply {
-            HelperReply::Failed(err) => Err(err.into()),
+        match exchange(&self.endpoint, request)? {
+            HelperReply::Failed(err) => Err(helper_failure(err.failure)),
             other => Ok(other),
         }
     }
@@ -113,14 +123,16 @@ impl KeyPort for Pkcs11Helper {
     }
 }
 
+/// One request and its reply, all within `request_timeout_ms` from the connect.
 #[cfg(unix)]
 fn exchange(endpoint: &Pkcs11Endpoint, request: &HelperRequest) -> Result<HelperReply, KeyError> {
     use std::os::unix::net::UnixStream;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use crate::pkcs11_wire::{FrameError, read_frame, write_frame};
+    use crate::pkcs11_wire::{DeadlineStream, FrameError, read_frame, write_frame};
 
-    let mut stream = UnixStream::connect(&endpoint.socket).map_err(|e| {
+    let timeout = Duration::from_millis(endpoint.request_timeout_ms.max(1));
+    let stream = UnixStream::connect(&endpoint.socket).map_err(|e| {
         KeyError::unavailable(
             format!(
                 "Cannot reach the PKCS#11 helper at {}: {e}.",
@@ -129,13 +141,12 @@ fn exchange(endpoint: &Pkcs11Endpoint, request: &HelperRequest) -> Result<Helper
             "Start the grdr-keys-pkcs11 helper; the server retries.",
         )
     })?;
-    let timeout = Some(Duration::from_millis(endpoint.request_timeout_ms.max(1)));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|()| stream.set_write_timeout(timeout))
-        .map_err(|e| frame_failure(&FrameError::Io(e)))?;
-    write_frame(&mut stream, request, endpoint.max_frame_bytes).map_err(|e| frame_failure(&e))?;
-    read_frame(&mut stream, endpoint.max_frame_bytes).map_err(|e| frame_failure(&e))
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| frame_failure(&FrameError::Io(std::io::ErrorKind::InvalidInput.into())))?;
+    let mut io = DeadlineStream::new(&stream, deadline);
+    write_frame(&mut io, request, endpoint.max_frame_bytes).map_err(|e| frame_failure(&e))?;
+    read_frame(&mut io, endpoint.max_frame_bytes).map_err(|e| frame_failure(&e))
 }
 
 #[cfg(not(unix))]
@@ -155,9 +166,36 @@ fn frame_failure(err: &crate::pkcs11_wire::FrameError) -> KeyError {
     )
 }
 
+/// The server's own wording for a failure the helper reported; the detail is in its log.
+fn helper_failure(failure: WireFailure) -> KeyError {
+    match failure {
+        WireFailure::Unavailable => KeyError::unavailable(
+            "The PKCS#11 helper cannot use the HSM right now.",
+            "Check the grdr-keys-pkcs11 helper's log and that the HSM is reachable; the \
+             server retries.",
+        ),
+        WireFailure::Denied => KeyError::denied(
+            "The HSM refused to use the root key.",
+            "Check the root key in the HSM and the grdr-keys-pkcs11 helper's log.",
+        ),
+        WireFailure::Integrity => KeyError::integrity(
+            "A wrapped key did not authenticate under the HSM root key.",
+            "Check that the record belongs to this organisation and was not altered.",
+        ),
+        WireFailure::Invalid => KeyError::invalid(
+            "The PKCS#11 helper refused the request.",
+            "Fix the problem the grdr-keys-pkcs11 helper's log names.",
+        ),
+    }
+}
+
 fn unexpected_reply() -> KeyError {
     KeyError::unavailable(
         "The PKCS#11 helper answered with the wrong kind of reply.",
         "Run the grdr-keys-pkcs11 helper from the same release as the server.",
     )
 }
+
+#[cfg(all(test, unix))]
+#[path = "pkcs11_tests.rs"]
+mod tests;

@@ -10,13 +10,15 @@ pub fn root_envelope(version: u32, token: &str) -> String {
     format!("v{version}.{token}")
 }
 
+pub fn malformed_envelope_error() -> KeyError {
+    KeyError::integrity(
+        "Wrapped key envelope is malformed.",
+        "Check that the record was not altered.",
+    )
+}
+
 pub fn split_root_envelope(ciphertext: &str) -> Result<(u32, &str), KeyError> {
-    let malformed = || {
-        KeyError::integrity(
-            "Wrapped key envelope is malformed.",
-            "Check that the record was not altered.",
-        )
-    };
+    let malformed = malformed_envelope_error;
     let rest = ciphertext.strip_prefix('v').ok_or_else(malformed)?;
     let (version, token) = rest.split_once('.').ok_or_else(malformed)?;
     let version: u32 = version.parse().map_err(|_| malformed())?;

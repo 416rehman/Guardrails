@@ -41,4 +41,4 @@ COPY --from=rust-builder --chown=65532:65532 /rootfs/run/grdr/keys /run/grdr/key
 
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/grdr-keys-pkcs11"]
-CMD ["--socket", "/run/grdr/keys/pkcs11.sock"]
+CMD ["serve", "--socket", "/run/grdr/keys/pkcs11.sock"]

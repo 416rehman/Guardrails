@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The root key inside the HSM. Each root key version is a token AES-256 key labelled with
-//! the configured key label, its version in `CKA_ID` as four big-endian bytes, created
-//! sensitive and never extractable. Wraps use AES-GCM inside the HSM, with a 96-bit IV from
-//! the HSM's generator and the caller's binding as associated data.
+//! The root key inside the HSM. Wraps use AES-GCM inside the HSM, with a 96-bit IV from the
+//! HSM's generator and the caller's binding as associated data; the envelope names the exact
+//! key version and ID that sealed it. The helper holds one connection to the token (module,
+//! slot, logged-in session and the table of root keys). Any failure that means the module,
+//! token, session or a handle is gone drops the whole connection, finalising the module, so
+//! the next call loads it, finds the token and logs in again.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,85 +16,81 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use cryptoki::error::{Error, RvError};
-use cryptoki::mechanism::Mechanism;
-use cryptoki::mechanism::aead::GcmParams;
-use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass, ObjectHandle};
 use cryptoki::session::{Session, UserType};
 use cryptoki::slot::Slot;
-use cryptoki::types::{AuthPin, Ulong};
 use zeroize::Zeroizing;
 
-use grdr_keys::pkcs11_wire::wrap_aad;
-use grdr_keys::{root_envelope, split_root_envelope};
+use grdr_keys::pkcs11_wire::{is_valid_key_ref, wrap_aad};
+use grdr_keys::{malformed_envelope_error, root_envelope, split_root_envelope};
 use grdr_ports::{KeyError, KeyFailure};
 
-use crate::rv::{hsm_error, is_ambiguous};
+use crate::gcm::{open, round_trips, seal};
+use crate::pin::PinFile;
+use crate::rv::{hsm_error, is_ambiguous, is_pin_refused};
+use crate::table::{KeyId, KeyTable, NONCE_BYTES, create_version, unsafe_token};
 
-const KEY_BYTES: usize = 32;
-const IV_BYTES: usize = 12;
-const TAG_BITS: usize = 128;
-/// Attributes `check_key` reads.
-const CHECKED_ATTRIBUTES: &[AttributeType] = &[
-    AttributeType::KeyType,
-    AttributeType::ValueLen,
-    AttributeType::Sensitive,
-    AttributeType::Extractable,
-    AttributeType::Encrypt,
-    AttributeType::Decrypt,
-];
 const PROBE_SECRET: &[u8] = b"grdr.keys.pkcs11.probe.v1";
 const PROBE_AAD: &[u8] = b"grdr.keys.pkcs11.probe.v1\0a";
 const PROBE_OTHER_AAD: &[u8] = b"grdr.keys.pkcs11.probe.v1\0b";
 
-/// How to reach the token and which key on it is the root.
+/// How to reach the token and which keys on it are the root.
 pub struct HsmSettings {
     pub module: PathBuf,
     pub token_label: String,
-    pub pin: AuthPin,
+    pub pin_file: PathBuf,
     pub key_label: String,
     pub max_versions: u32,
 }
 
 pub struct HsmRoot {
-    ctx: Pkcs11,
-    slot: Slot,
-    pin: AuthPin,
+    module: PathBuf,
+    token_label: String,
     key_label: String,
-    key_ref: String,
     max_versions: u32,
-    /// One logged-in session, reopened after the device or session is lost.
-    session: Mutex<Option<Session>>,
-    rotation: Mutex<()>,
+    key_ref: String,
+    state: Mutex<State>,
+}
+
+struct State {
+    link: Option<Link>,
+    pin: PinFile,
+}
+
+/// A loaded module with a logged-in session on the root key's token.
+struct Link {
+    session: Session,
+    ctx: Pkcs11,
+    /// The root keys as this session last read them; dropped after a rotation.
+    table: Option<KeyTable>,
 }
 
 impl HsmRoot {
-    /// Loads the module, finds the token, logs in and checks the root key, creating version 1
-    /// when the token holds none. A probe proves the token enforces associated data.
+    /// Creates root key version 1 on a token that holds no root key, and returns the root
+    /// key's identity. Refuses a token that already holds one.
+    pub fn init(settings: HsmSettings) -> Result<String, KeyError> {
+        let root = Self::new(settings);
+        root.with_link(|link| {
+            if !link.table(&root.key_label, root.max_versions)?.is_empty() {
+                return Err(KeyError::invalid(
+                    format!(
+                        "The token already holds a root key labelled `{}`.",
+                        root.key_label
+                    ),
+                    "Serve it with `grdr-keys-pkcs11 serve`; init runs once per root key.",
+                ));
+            }
+            create_version(&link.session, &root.key_label, 1)?;
+            link.table = None;
+            root.identity(link)
+        })
+    }
+
+    /// Logs in, checks every root key version and proves the token enforces associated data.
+    /// Never creates a key: a token without the root key is refused.
     pub fn open(settings: HsmSettings) -> Result<Self, KeyError> {
-        let ctx = Pkcs11::new(&settings.module).map_err(|e| hsm_error("load", e))?;
-        ctx.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
-            .map_err(|e| hsm_error("initialise", e))?;
-        let slot = find_slot(&ctx, &settings.token_label)?;
-        let root = Self {
-            key_ref: key_ref(&settings.token_label, &settings.key_label),
-            ctx,
-            slot,
-            pin: settings.pin,
-            key_label: settings.key_label,
-            max_versions: settings.max_versions,
-            session: Mutex::new(None),
-            rotation: Mutex::new(()),
-        };
-        root.with_session(|s| {
-            let versions = root.versions(s)?;
-            if versions.is_empty() {
-                root.create_unique_version(s, 1)?;
-            }
-            for handle in versions.values() {
-                check_key(s, *handle)?;
-            }
-            Ok(())
-        })?;
+        let mut root = Self::new(settings);
+        let key_ref = root.with_link(|link| root.identity(link))?;
+        root.key_ref = key_ref;
         root.probe()?;
         Ok(root)
     }
@@ -103,50 +100,120 @@ impl HsmRoot {
     }
 
     pub fn wrap(&self, aad: &[u8], secret: &[u8]) -> Result<String, KeyError> {
-        self.with_session(|s| {
-            let (version, handle) = self
-                .versions(s)?
-                .pop_last()
+        self.with_link(|link| {
+            let (id, handle) = link
+                .fresh_table(&self.key_label, self.max_versions)?
+                .current()
                 .ok_or_else(|| missing_version(1))?;
-            check_key(s, handle)?;
-            let sealed = seal(s, handle, &wrap_aad(aad), secret)?;
-            Ok(root_envelope(version, &B64.encode(&sealed)))
+            let sealed = seal(&link.session, handle, &wrap_aad(aad), secret)?;
+            let mut body = Vec::with_capacity(NONCE_BYTES.saturating_add(sealed.len()));
+            body.extend_from_slice(&id.nonce);
+            body.extend_from_slice(&sealed);
+            Ok(root_envelope(id.version, &B64.encode(&body)))
         })
     }
 
     pub fn unwrap(&self, aad: &[u8], ciphertext: &str) -> Result<Zeroizing<Vec<u8>>, KeyError> {
         let (version, token) = split_root_envelope(ciphertext)?;
-        let sealed = B64.decode(token.as_bytes()).map_err(|_| malformed())?;
+        let body = B64
+            .decode(token.as_bytes())
+            .map_err(|_| malformed_envelope_error())?;
+        let (nonce, sealed) = body
+            .split_at_checked(NONCE_BYTES)
+            .ok_or_else(malformed_envelope_error)?;
+        let id = KeyId {
+            version,
+            nonce: nonce.try_into().map_err(|_| malformed_envelope_error())?,
+        };
         let bound = wrap_aad(aad);
-        self.with_session(|s| {
-            let handle = self.version(s, version)?;
-            match open(s, handle, &bound, &sealed)? {
+        self.with_link(|link| {
+            let handle = match link.table(&self.key_label, self.max_versions)?.get(&id) {
+                Some(handle) => handle,
+                None => link
+                    .fresh_table(&self.key_label, self.max_versions)?
+                    .get(&id)
+                    .ok_or_else(|| missing_version(version))?,
+            };
+            match open(&link.session, handle, &bound, sealed)? {
                 Ok(secret) => Ok(secret),
-                Err(e) if is_ambiguous(&e) && round_trips(s, handle) => Err(KeyError::integrity(
-                    "Wrapped key did not authenticate under the HSM root key.",
-                    "Check that the record belongs to this organisation and was not altered.",
-                )),
+                Err(e)
+                    if is_ambiguous(&e)
+                        && round_trips(&link.session, handle, PROBE_AAD, PROBE_SECRET) =>
+                {
+                    Err(KeyError::integrity(
+                        "Wrapped key did not authenticate under the HSM root key.",
+                        "Check that the record belongs to this organisation and was not altered.",
+                    ))
+                }
                 Err(e) => Err(hsm_error("decrypt", e)),
             }
         })
     }
 
-    /// Adds the next version; earlier versions keep unwrapping.
+    /// Adds the next version; earlier versions keep unwrapping. Two helpers rotating at once
+    /// both add the same version under different IDs, and both keys stay usable.
     pub fn rotate(&self) -> Result<u32, KeyError> {
-        let _one_rotation = self.rotation.lock().map_err(|_| poisoned())?;
-        self.with_session(|s| {
-            let versions = self.versions(s)?;
-            if u32::try_from(versions.len()).unwrap_or(u32::MAX) >= self.max_versions {
+        self.with_link(|link| {
+            let table = link.fresh_table(&self.key_label, self.max_versions)?;
+            let versions = table.versions();
+            if u32::try_from(versions).unwrap_or(u32::MAX) >= self.max_versions {
                 return Err(KeyError::invalid(
-                    format!("The HSM root key already has {} versions.", versions.len()),
+                    format!("The HSM root key already has {versions} versions."),
                     "Raise server.keys.max_root_key_versions, or rewrap and retire old versions.",
                 ));
             }
-            let current = versions.last_key_value().map_or(0, |(v, _)| *v);
-            let next = current.checked_add(1).ok_or_else(|| missing_version(0))?;
-            self.create_unique_version(s, next)?;
+            let next = table
+                .current()
+                .map_or(0, |(id, _)| id.version)
+                .checked_add(1)
+                .ok_or_else(|| unsafe_token("holds a root key version that cannot be followed"))?;
+            create_version(&link.session, &self.key_label, next)?;
+            link.table = None;
             Ok(next)
         })
+    }
+
+    fn new(settings: HsmSettings) -> Self {
+        Self {
+            module: settings.module,
+            token_label: settings.token_label,
+            key_label: settings.key_label,
+            max_versions: settings.max_versions,
+            key_ref: String::new(),
+            state: Mutex::new(State {
+                link: None,
+                pin: PinFile::new(settings.pin_file),
+            }),
+        }
+    }
+
+    /// The root key's lasting identity: token, key label and the ID of version 1, so a token
+    /// that only shares the labels (another partition, a fresh token) names a different key.
+    fn identity(&self, link: &mut Link) -> Result<String, KeyError> {
+        let table = link.table(&self.key_label, self.max_versions)?;
+        let first = table.first().ok_or_else(|| {
+            if table.is_empty() {
+                KeyError::invalid(
+                    format!(
+                        "The token `{}` holds no root key labelled `{}`.",
+                        self.token_label, self.key_label
+                    ),
+                    "Check --token-label and --key-label; for a new root key, run \
+                     `grdr-keys-pkcs11 init` once.",
+                )
+            } else {
+                missing_version(1)
+            }
+        })?;
+        let key_ref = key_ref(&self.token_label, &self.key_label, first);
+        if is_valid_key_ref(&key_ref) {
+            Ok(key_ref)
+        } else {
+            Err(KeyError::invalid(
+                "The token and key labels are too long for the root key's identity.",
+                "Use shorter --token-label and --key-label values.",
+            ))
+        }
     }
 
     fn probe(&self) -> Result<(), KeyError> {
@@ -161,146 +228,104 @@ impl HsmRoot {
         }
     }
 
-    /// Runs `op` on the logged-in session, opening one first if needed. A failure that means
-    /// the session or device is gone drops the session so the next call starts afresh.
-    fn with_session<T>(
+    /// Runs `op` on the connection, making one first if needed. A failure that means the
+    /// module, token, session or a handle is gone closes the connection.
+    fn with_link<T>(
         &self,
-        op: impl FnOnce(&Session) -> Result<T, KeyError>,
+        op: impl FnOnce(&mut Link) -> Result<T, KeyError>,
     ) -> Result<T, KeyError> {
-        let mut guard = self.session.lock().map_err(|_| poisoned())?;
-        let session = match guard.take() {
-            Some(session) => session,
-            None => self.login()?,
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let mut link = match state.link.take() {
+            Some(link) => link,
+            None => self.connect(&mut state.pin)?,
         };
-        let result = op(&session);
-        if !matches!(&result, Err(e) if e.failure == KeyFailure::Unavailable) {
-            *guard = Some(session);
+        let result = op(&mut link);
+        if matches!(&result, Err(e) if e.failure == KeyFailure::Unavailable) {
+            link.close();
+        } else {
+            state.link = Some(link);
         }
         result
     }
 
-    fn login(&self) -> Result<Session, KeyError> {
-        let session = self
-            .ctx
-            .open_rw_session(self.slot)
-            .map_err(|e| hsm_error("open a session", e))?;
-        match session.login(UserType::User, Some(&self.pin)) {
-            Ok(()) | Err(Error::Pkcs11(RvError::UserAlreadyLoggedIn, _)) => Ok(session),
-            Err(e) => Err(hsm_error("log in", e)),
-        }
-    }
-
-    fn template(&self, version: Option<u32>) -> Vec<Attribute> {
-        let mut template = vec![
-            Attribute::Class(ObjectClass::SECRET_KEY),
-            Attribute::Token(true),
-            Attribute::Label(self.key_label.as_bytes().to_vec()),
-        ];
-        if let Some(v) = version {
-            template.push(Attribute::Id(v.to_be_bytes().to_vec()));
-        }
-        template
-    }
-
-    fn find(&self, s: &Session, version: Option<u32>) -> Result<Vec<ObjectHandle>, KeyError> {
-        s.find_objects(&self.template(version))
-            .map_err(|e| hsm_error("search for the root key", e))
-    }
-
-    fn versions(&self, s: &Session) -> Result<BTreeMap<u32, ObjectHandle>, KeyError> {
-        let handles = self.find(s, None)?;
-        if u32::try_from(handles.len()).unwrap_or(u32::MAX) > self.max_versions {
-            return Err(KeyError::invalid(
-                format!(
-                    "The token holds {} keys labelled `{}`, more than server.keys.max_root_key_versions.",
-                    handles.len(),
-                    self.key_label
-                ),
-                "Remove keys that are not root key versions, or raise the limit.",
-            ));
-        }
-        let mut versions = BTreeMap::new();
-        for handle in handles {
-            let attrs = s
-                .get_attributes(handle, &[AttributeType::Id])
-                .map_err(|e| hsm_error("read a key ID", e))?;
-            let version = attrs
-                .iter()
-                .find_map(|a| match a {
-                    Attribute::Id(id) => <[u8; 4]>::try_from(id.as_slice()).ok(),
-                    _ => None,
+    /// Loads the module, finds the token and logs in with the PIN file's current PIN.
+    fn connect(&self, pins: &mut PinFile) -> Result<Link, KeyError> {
+        let pin = pins.read()?;
+        let ctx = Pkcs11::new(&self.module).map_err(|e| hsm_error("load", e))?;
+        let session = ctx
+            .initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
+            .map_err(|e| hsm_error("initialise", e))
+            .and_then(|()| find_slot(&ctx, &self.token_label))
+            .and_then(|slot| {
+                ctx.open_rw_session(slot)
+                    .map_err(|e| hsm_error("open a session", e))
+            });
+        let session = match session {
+            Ok(session) => session,
+            Err(e) => {
+                let _ = ctx.finalize();
+                return Err(e);
+            }
+        };
+        match session.login(UserType::User, Some(&pin.auth())) {
+            Ok(()) | Err(Error::Pkcs11(RvError::UserAlreadyLoggedIn, _)) => {
+                pins.accept();
+                Ok(Link {
+                    session,
+                    ctx,
+                    table: None,
                 })
-                .map(u32::from_be_bytes)
-                .filter(|v| *v > 0)
-                .ok_or_else(|| {
-                    unsafe_token(&format!(
-                        "holds a key labelled `{}` whose CKA_ID is not a version number",
-                        self.key_label
-                    ))
-                })?;
-            if versions.insert(version, handle).is_some() {
-                return Err(unsafe_token(&format!(
-                    "holds two keys for root key version {version}"
-                )));
+            }
+            Err(e) => {
+                if is_pin_refused(&e) {
+                    pins.refuse(pin);
+                }
+                drop(session);
+                let _ = ctx.finalize();
+                Err(hsm_error("log in", e))
             }
         }
-        Ok(versions)
-    }
-
-    fn version(&self, s: &Session, version: u32) -> Result<ObjectHandle, KeyError> {
-        match self.find(s, Some(version))?.as_slice() {
-            [handle] => Ok(*handle),
-            [] => Err(missing_version(version)),
-            _ => Err(unsafe_token(&format!(
-                "holds two keys for root key version {version}"
-            ))),
-        }
-    }
-
-    /// Creates `version`. When another helper on the token created it at the same moment, this
-    /// one's key is destroyed unused and the caller is asked to retry.
-    fn create_unique_version(&self, s: &Session, version: u32) -> Result<(), KeyError> {
-        let created = self.create_version(s, version)?;
-        if self.find(s, Some(version))?.len() <= 1 {
-            return Ok(());
-        }
-        s.destroy_object(created)
-            .map_err(|e| hsm_error("remove a duplicate key version", e))?;
-        Err(KeyError::unavailable(
-            format!("Another helper created root key version {version} at the same time."),
-            "Retry; the helper uses the version the other one created.",
-        ))
-    }
-
-    fn create_version(&self, s: &Session, version: u32) -> Result<ObjectHandle, KeyError> {
-        let len = Ulong::try_from(KEY_BYTES).map_err(|e| hsm_error("size a key", e))?;
-        let mut template = self.template(Some(version));
-        template.extend([
-            Attribute::KeyType(KeyType::AES),
-            Attribute::ValueLen(len),
-            Attribute::Private(true),
-            Attribute::Sensitive(true),
-            Attribute::Extractable(false),
-            Attribute::Encrypt(true),
-            Attribute::Decrypt(true),
-            Attribute::Wrap(false),
-            Attribute::Unwrap(false),
-            Attribute::Sign(false),
-            Attribute::Verify(false),
-            Attribute::Derive(false),
-        ]);
-        s.generate_key(&Mechanism::AesKeyGen, &template)
-            .map_err(|e| hsm_error("create a root key version", e))
     }
 }
 
-/// The token's identity as an RFC 7512 PKCS#11 URI.
-fn key_ref(token_label: &str, key_label: &str) -> String {
-    format!(
-        "pkcs11:token={};object={}",
+impl Link {
+    /// The root keys, read once per session.
+    fn table(&mut self, label: &str, max_versions: u32) -> Result<&KeyTable, KeyError> {
+        let table = match self.table.take() {
+            Some(table) => table,
+            None => KeyTable::load(&self.session, label, max_versions)?,
+        };
+        Ok(self.table.insert(table))
+    }
+
+    /// The root keys, read again when another helper on the token added one.
+    fn fresh_table(&mut self, label: &str, max_versions: u32) -> Result<&KeyTable, KeyError> {
+        let table = match self.table.take() {
+            Some(table) if table.is_current(&self.session, label)? => table,
+            _ => KeyTable::load(&self.session, label, max_versions)?,
+        };
+        Ok(self.table.insert(table))
+    }
+
+    /// Closes the session, then finalises the module so the next connection starts clean.
+    fn close(self) {
+        let Self { session, ctx, .. } = self;
+        drop(session);
+        let _ = ctx.finalize();
+    }
+}
+
+/// The root key's identity as an RFC 7512 PKCS#11 URI.
+fn key_ref(token_label: &str, key_label: &str, first: KeyId) -> String {
+    let mut uri = format!(
+        "pkcs11:token={};object={};id=",
         pct_encode(token_label),
         pct_encode(key_label)
-    )
+    );
+    for b in first.to_bytes() {
+        let _ = write!(uri, "%{b:02X}");
+    }
+    uri
 }
 
 fn pct_encode(value: &str) -> String {
@@ -315,6 +340,8 @@ fn pct_encode(value: &str) -> String {
     out
 }
 
+/// The slot holding the token. A token that is missing may be restarting, so it is
+/// `Unavailable`; two tokens with one label are a setup error.
 fn find_slot(ctx: &Pkcs11, token_label: &str) -> Result<Slot, KeyError> {
     let slots = ctx
         .get_slots_with_token()
@@ -330,9 +357,9 @@ fn find_slot(ctx: &Pkcs11, token_label: &str) -> Result<Slot, KeyError> {
     }
     match found.as_slice() {
         [slot] => Ok(*slot),
-        [] => Err(KeyError::invalid(
-            format!("No HSM token is labelled `{token_label}`."),
-            "Check --token-label against the token's label in the HSM.",
+        [] => Err(KeyError::unavailable(
+            format!("No HSM token labelled `{token_label}` is present."),
+            "Check --token-label against the token's label and that the HSM is reachable.",
         )),
         _ => Err(KeyError::invalid(
             format!("More than one HSM token is labelled `{token_label}`."),
@@ -341,92 +368,10 @@ fn find_slot(ctx: &Pkcs11, token_label: &str) -> Result<Slot, KeyError> {
     }
 }
 
-/// The key must be an AES-256 key that can encrypt and decrypt and can never leave the HSM.
-fn check_key(s: &Session, handle: ObjectHandle) -> Result<(), KeyError> {
-    let attrs = s
-        .get_attributes(handle, CHECKED_ATTRIBUTES)
-        .map_err(|e| hsm_error("read root key attributes", e))?;
-    let satisfied = attrs
-        .iter()
-        .filter(|attr| match attr {
-            Attribute::KeyType(t) => *t == KeyType::AES,
-            Attribute::ValueLen(len) => usize::from(*len) == KEY_BYTES,
-            Attribute::Sensitive(v) | Attribute::Encrypt(v) | Attribute::Decrypt(v) => *v,
-            Attribute::Extractable(v) => !*v,
-            _ => false,
-        })
-        .count();
-    if satisfied == CHECKED_ATTRIBUTES.len() {
-        Ok(())
-    } else {
-        Err(unsafe_token(
-            "holds a root key version that is not a sensitive, non-extractable AES-256 key \
-             allowed to encrypt and decrypt",
-        ))
-    }
-}
-
-/// Encrypts under `handle` with a fresh IV from the HSM; returns IV then ciphertext and tag.
-fn seal(s: &Session, handle: ObjectHandle, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>, KeyError> {
-    let mut iv = [0u8; IV_BYTES];
-    s.generate_random_slice(&mut iv)
-        .map_err(|e| hsm_error("generate an IV", e))?;
-    let mut sealed = iv.to_vec();
-    let params = gcm(&mut iv, aad)?;
-    let ciphertext = s
-        .encrypt(&Mechanism::AesGcm(params), handle, secret)
-        .map_err(|e| hsm_error("encrypt", e))?;
-    sealed.extend_from_slice(&ciphertext);
-    Ok(sealed)
-}
-
-/// Decrypts IV, ciphertext and tag. The outer error is a malformed envelope; the inner one is
-/// the HSM's answer, left raw so the caller can tell a bad tag from a failing device.
-fn open(
-    s: &Session,
-    handle: ObjectHandle,
-    aad: &[u8],
-    sealed: &[u8],
-) -> Result<Result<Zeroizing<Vec<u8>>, Error>, KeyError> {
-    let (iv, body) = sealed.split_at_checked(IV_BYTES).ok_or_else(malformed)?;
-    let mut iv: [u8; IV_BYTES] = iv.try_into().map_err(|_| malformed())?;
-    let params = gcm(&mut iv, aad)?;
-    Ok(s.decrypt(&Mechanism::AesGcm(params), handle, body)
-        .map(Zeroizing::new))
-}
-
-/// Whether the key still encrypts and decrypts a probe. Tokens that report a failed tag check
-/// as a general error are told apart from a failing device this way.
-fn round_trips(s: &Session, handle: ObjectHandle) -> bool {
-    seal(s, handle, PROBE_AAD, PROBE_SECRET)
-        .and_then(|sealed| open(s, handle, PROBE_AAD, &sealed))
-        .is_ok_and(|opened| opened.is_ok_and(|secret| secret.as_slice() == PROBE_SECRET))
-}
-
-fn gcm<'a>(iv: &'a mut [u8; IV_BYTES], aad: &'a [u8]) -> Result<GcmParams<'a>, KeyError> {
-    let tag_bits = Ulong::try_from(TAG_BITS).map_err(|e| hsm_error("size the tag", e))?;
-    GcmParams::new(iv, aad, tag_bits).map_err(|e| hsm_error("prepare AES-GCM", e))
-}
-
-fn malformed() -> KeyError {
-    KeyError::integrity(
-        "Wrapped key envelope is malformed.",
-        "Check that the record was not altered.",
-    )
-}
-
 fn missing_version(version: u32) -> KeyError {
     KeyError::invalid(
         format!("HSM root key version {version} does not exist."),
         "Restore the HSM key that holds this version, or point the helper at its token.",
-    )
-}
-
-fn unsafe_token(detail: &str) -> KeyError {
-    KeyError::invalid(
-        format!("The HSM token {detail}."),
-        "Use a token whose root key versions are sensitive, non-extractable AES-256 keys \
-         with AES-GCM support.",
     )
 }
 
@@ -442,11 +387,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn key_refs_are_pkcs11_uris() {
+    fn key_refs_are_pkcs11_uris_naming_version_1() {
+        let first = KeyId {
+            version: 1,
+            nonce: [0xAB; NONCE_BYTES],
+        };
+        let uri = key_ref("Root Token", "grdr-root", first);
         assert_eq!(
-            key_ref("Root Token", "grdr-root"),
-            "pkcs11:token=Root%20Token;object=grdr-root"
+            uri,
+            format!(
+                "pkcs11:token=Root%20Token;object=grdr-root;id=%00%00%00%01{}",
+                "%AB".repeat(NONCE_BYTES)
+            )
         );
-        assert_ne!(key_ref("a;object=b", "c"), key_ref("a", "b;object=c"));
+        assert!(is_valid_key_ref(&uri));
+        assert_ne!(
+            key_ref("a;object=b", "c", first),
+            key_ref("a", "b;object=c", first)
+        );
+        let other = KeyId {
+            nonce: [0xCD; NONCE_BYTES],
+            ..first
+        };
+        assert_ne!(key_ref("t", "k", first), key_ref("t", "k", other));
     }
 }

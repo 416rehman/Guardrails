@@ -23,7 +23,7 @@ mod retry;
 mod slot;
 
 pub use config::{KeyBackendConfig, open_key_port};
-pub use envelope::{root_envelope, split_root_envelope};
+pub use envelope::{malformed_envelope_error, root_envelope, split_root_envelope};
 pub use kek::{KekVersionRecord, KekWrappedSecret, KeyMode, data_key_purpose};
 pub use keyring::KeyRing;
 pub use local::{LocalRootKeys, LocalRootSource};

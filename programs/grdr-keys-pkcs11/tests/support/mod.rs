@@ -18,10 +18,13 @@ use grdr_keys::{Pkcs11Endpoint, Pkcs11Helper};
 use grdr_ports::Clock;
 
 pub const TOKEN_LABEL: &str = "grdr-test";
+pub const KEY_LABEL: &str = "grdr-root";
 const USER_PIN: &str = "123456";
 const SO_PIN: &str = "654321";
 const MAX_FRAME: usize = 65_536;
 const START_WAIT: Duration = Duration::from_secs(20);
+/// Version 1 followed by a 16-byte random part, in hex.
+const VERSION_1_ID: &str = "000000015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 
 pub struct Token {
     dir: PathBuf,
@@ -37,9 +40,21 @@ pub struct RunningHelper {
 pub struct TestClock(Mutex<Timestamp>);
 
 impl Token {
-    /// Initialises a token in a private SoftHSM2 store. Panics with `why` when the module
-    /// is not configured, so an ignored test run without SoftHSM2 fails loudly.
+    /// A token whose root key the helper created with `init`.
     pub fn init(why: &str) -> Self {
+        let token = Self::empty(why);
+        let out = token.helper("init", TOKEN_LABEL, None).output().unwrap();
+        assert!(
+            out.status.success(),
+            "init failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        token
+    }
+
+    /// Initialises a token in a private SoftHSM2 store, with no root key. Panics with `why`
+    /// when the module is not configured, so an ignored test run without SoftHSM2 fails loudly.
+    pub fn empty(why: &str) -> Self {
         let module = PathBuf::from(std::env::var_os("GRDR_TEST_PKCS11_MODULE").expect(why));
         let dir = std::env::temp_dir().join(format!("grdr-pkcs11-{}", uuid::Uuid::now_v7()));
         let tokens = dir.join("tokens");
@@ -76,8 +91,18 @@ impl Token {
     }
 
     pub fn start(&self) -> RunningHelper {
-        let mut child = self.command(TOKEN_LABEL, None).spawn().unwrap();
-        let socket = self.socket();
+        self.start_at(&self.socket())
+    }
+
+    /// Starts a helper on its own socket, as a second replica beside the first.
+    pub fn start_at(&self, socket: &Path) -> RunningHelper {
+        let mut child = self
+            .serve(socket, TOKEN_LABEL, None)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let socket = socket.to_path_buf();
         let deadline = Instant::now() + START_WAIT;
         while UnixStream::connect(&socket).is_err() {
             if let Some(status) = child.try_wait().unwrap() {
@@ -98,28 +123,45 @@ impl Token {
 
     /// Runs the helper to its exit and returns what it printed; it must fail.
     pub fn start_with_expecting_failure(&self, token_label: &str, pin: Option<&[u8]>) -> String {
-        let out = self.command(token_label, pin).output().unwrap();
+        let out = self
+            .serve(&self.socket(), token_label, pin)
+            .output()
+            .unwrap();
         assert!(!out.status.success(), "helper started");
         String::from_utf8_lossy(&out.stderr).into_owned()
     }
 
-    /// Imports an AES-128 key as root key version 1, as a careless ceremony might.
-    pub fn import_short_root_key(&self) {
+    /// Runs `init` again and returns what it printed; it must fail.
+    pub fn init_expecting_failure(&self) -> String {
+        let out = self.helper("init", TOKEN_LABEL, None).output().unwrap();
+        assert!(!out.status.success(), "init ran twice");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    /// Imports a known AES key of `len` bytes as root key version 1, as a careless ceremony
+    /// might. Its value is known outside the HSM, so the helper must refuse it.
+    pub fn import_root_key(&self, len: usize) {
         let key = self.dir.join("imported.key");
-        std::fs::write(&key, [7u8; 16]).unwrap();
+        std::fs::write(&key, vec![7u8; len]).unwrap();
         let status = Command::new("softhsm2-util")
             .env("SOFTHSM2_CONF", &self.conf)
             .arg("--import")
             .arg(&key)
             .args(["--aes", "--token", TOKEN_LABEL, "--pin", USER_PIN])
-            .args(["--label", "grdr-root", "--id", "00000001"])
+            .args(["--label", KEY_LABEL, "--id", VERSION_1_ID])
             .stdout(Stdio::null())
             .status()
             .unwrap();
         assert!(status.success(), "softhsm2-util --import failed");
     }
 
-    fn command(&self, token_label: &str, pin: Option<&[u8]>) -> Command {
+    fn serve(&self, socket: &Path, token_label: &str, pin: Option<&[u8]>) -> Command {
+        let mut cmd = self.helper("serve", token_label, pin);
+        cmd.arg("--socket").arg(socket);
+        cmd
+    }
+
+    fn helper(&self, subcommand: &str, token_label: &str, pin: Option<&[u8]>) -> Command {
         let pin_file = match pin {
             Some(pin) => {
                 let path = self.dir.join("other-pin");
@@ -130,14 +172,13 @@ impl Token {
         };
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_grdr-keys-pkcs11"));
         cmd.env("SOFTHSM2_CONF", &self.conf)
-            .arg("--socket")
-            .arg(self.socket())
+            .arg(subcommand)
             .arg("--module")
             .arg(&self.module)
             .args(["--token-label", token_label])
             .arg("--pin-file")
             .arg(pin_file)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
     }

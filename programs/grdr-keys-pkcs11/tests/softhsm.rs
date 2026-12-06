@@ -3,14 +3,15 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! The helper against a real PKCS#11 token (SoftHSM2). Run with
+//! The helper against a real PKCS#11 token (SoftHSM2). CI runs them in the `pkcs11-softhsm`
+//! job of `verify.yml`; locally:
 //! `GRDR_TEST_PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so cargo test -p grdr-keys-pkcs11 -- --ignored`.
 
 mod support;
 
 use std::sync::Arc;
 
-use grdr_keys::pkcs11_wire::{HelperReply, HelperRequest, WireBytes};
+use grdr_keys::pkcs11_wire::{HelperReply, HelperRequest, WireBytes, WireFailure};
 use grdr_keys::{KeyMode, KeyRing, OrgKeyState};
 use grdr_ports::{KeyBackendKind, KeyFailure, KeyPort, OrgId, SingleCtx};
 use grdr_ports_testkit::assert_key_port_contract;
@@ -27,7 +28,12 @@ fn the_port_contract_passes_through_the_helper() {
     let helper = token.start();
     let port = helper.port();
     assert_eq!(port.backend(), KeyBackendKind::Pkcs11);
-    assert_eq!(port.key_ref(), "pkcs11:token=grdr-test;object=grdr-root");
+    assert!(
+        port.key_ref()
+            .starts_with("pkcs11:token=grdr-test;object=grdr-root;id=%00%00%00%01"),
+        "{}",
+        port.key_ref()
+    );
     assert_key_port_contract(&port).unwrap();
 }
 
@@ -97,7 +103,7 @@ fn the_helper_refuses_requests_for_another_root_key() {
     let HelperReply::Failed(err) = reply else {
         panic!("a foreign key_ref was served");
     };
-    assert_eq!(grdr_ports::KeyError::from(err).failure, KeyFailure::Invalid);
+    assert_eq!(err.failure, WireFailure::Invalid);
 }
 
 #[test]
@@ -115,6 +121,7 @@ fn rotation_survives_a_restart_and_old_versions_still_open() {
     let port = restarted.port();
     let after = port.root_wrap(b"aad", b"v2 secret").unwrap();
     assert!(after.ciphertext.starts_with("v2."));
+    assert_eq!(after.key_ref, before.key_ref);
     assert_eq!(
         port.root_unwrap(b"aad", &before).unwrap().expose(),
         b"v1 secret"
@@ -123,11 +130,54 @@ fn rotation_survives_a_restart_and_old_versions_still_open() {
 
 #[test]
 #[ignore = "needs SoftHSM2: set GRDR_TEST_PKCS11_MODULE"]
-fn the_helper_will_not_start_on_a_root_key_that_is_not_aes_256() {
+fn replicas_on_one_token_follow_each_others_rotations() {
     let token = Token::init(NEEDS_SOFTHSM);
-    token.import_short_root_key();
+    let first = token.start();
+    let second = token.start_at(&token.socket().with_extension("2.sock"));
+    let (a, b) = (first.port(), second.port());
+    assert_eq!(a.key_ref(), b.key_ref());
+    assert_eq!(a.rotate_root().unwrap(), 2);
+    let wrapped = b.root_wrap(b"aad", b"after rotation").unwrap();
+    assert!(
+        wrapped.ciphertext.starts_with("v2."),
+        "{}",
+        wrapped.ciphertext
+    );
+    assert_eq!(
+        a.root_unwrap(b"aad", &wrapped).unwrap().expose(),
+        b"after rotation"
+    );
+    assert_eq!(b.rotate_root().unwrap(), 3);
+}
+
+#[test]
+#[ignore = "needs SoftHSM2: set GRDR_TEST_PKCS11_MODULE"]
+fn the_helper_never_creates_a_root_key_when_it_serves() {
+    let token = Token::empty(NEEDS_SOFTHSM);
+    let failure = token.start_expecting_failure();
+    assert!(failure.contains("grdr-keys-pkcs11 init"), "{failure}");
+
+    let token = Token::init(NEEDS_SOFTHSM);
+    let failure = token.init_expecting_failure();
+    assert!(failure.contains("already holds"), "{failure}");
+}
+
+#[test]
+#[ignore = "needs SoftHSM2: set GRDR_TEST_PKCS11_MODULE"]
+fn the_helper_will_not_start_on_a_root_key_that_is_not_aes_256() {
+    let token = Token::empty(NEEDS_SOFTHSM);
+    token.import_root_key(16);
     let failure = token.start_expecting_failure();
     assert!(failure.contains("AES-256"), "{failure}");
+}
+
+#[test]
+#[ignore = "needs SoftHSM2: set GRDR_TEST_PKCS11_MODULE"]
+fn the_helper_will_not_start_on_an_imported_root_key() {
+    let token = Token::empty(NEEDS_SOFTHSM);
+    token.import_root_key(32);
+    let failure = token.start_expecting_failure();
+    assert!(failure.contains("generated inside the HSM"), "{failure}");
 }
 
 #[test]

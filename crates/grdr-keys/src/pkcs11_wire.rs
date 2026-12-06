@@ -4,7 +4,8 @@
 //! Protocol between the server and the `grdr-keys-pkcs11` helper. A connection carries one
 //! request and one reply, each a 4-byte big-endian length followed by a JSON document of at
 //! most `server.keys.kms_max_response_bytes`. Byte fields travel as base64 and are wiped when
-//! dropped.
+//! dropped. A failure crosses as its class alone: the helper loads vendor code, so its text
+//! stays in the helper's log and the server words the error itself.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -23,6 +24,10 @@ use crate::cipher::bound_aad;
 pub const PROTOCOL_VERSION: u32 = 1;
 const LEN_PREFIX_BYTES: usize = 4;
 const WRAP_DOMAIN: &[u8] = b"grdr.keys.pkcs11.root.v1";
+const KEY_REF_SCHEME: &str = "pkcs11:";
+/// Longest root key identity either side accepts: a token label, a key label and a key ID,
+/// percent-encoded.
+pub const MAX_KEY_REF_BYTES: usize = 512;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -54,13 +59,11 @@ pub enum HelperReply {
     Failed(WireError),
 }
 
-/// A `KeyError` as it crosses the socket; the code is derived from `failure` on arrival.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A failed request as it crosses the socket: its class only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireError {
     pub failure: WireFailure,
-    pub message: String,
-    pub next_step: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +87,21 @@ pub enum FrameError {
     TooLarge { declared: u64, max: usize },
     /// The document is not a message of this protocol.
     Malformed,
+}
+
+/// Counts the bytes a message serialises to without keeping them.
+struct ByteCount(usize);
+
+/// A buffer that refuses to grow past the capacity it was made with, so a secret written
+/// into it is never left behind in a freed copy.
+struct FixedBuffer(Zeroizing<Vec<u8>>);
+
+/// A Unix stream whose reads and writes share one deadline, so a peer that trickles bytes
+/// cannot stretch a call past it.
+#[cfg(unix)]
+pub struct DeadlineStream<'a> {
+    stream: &'a std::os::unix::net::UnixStream,
+    deadline: std::time::Instant,
 }
 
 impl WireBytes {
@@ -141,24 +159,6 @@ impl From<&KeyError> for WireError {
     fn from(err: &KeyError) -> Self {
         Self {
             failure: err.failure.into(),
-            message: err.error.message.clone(),
-            next_step: err.error.next_step.clone(),
-        }
-    }
-}
-
-impl From<WireError> for KeyError {
-    fn from(err: WireError) -> Self {
-        let WireError {
-            failure,
-            message,
-            next_step,
-        } = err;
-        match failure {
-            WireFailure::Unavailable => KeyError::unavailable(message, next_step),
-            WireFailure::Denied => KeyError::denied(message, next_step),
-            WireFailure::Integrity => KeyError::integrity(message, next_step),
-            WireFailure::Invalid => KeyError::invalid(message, next_step),
         }
     }
 }
@@ -175,28 +175,104 @@ impl fmt::Display for FrameError {
     }
 }
 
+impl Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Write for FixedBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.0.spare_capacity_mut().len() {
+            return Err(io::Error::other("message grew while it was written"));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl<'a> DeadlineStream<'a> {
+    pub fn new(stream: &'a std::os::unix::net::UnixStream, deadline: std::time::Instant) -> Self {
+        Self { stream, deadline }
+    }
+
+    fn time_left(&self) -> io::Result<std::time::Duration> {
+        self.deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
+    }
+}
+
+#[cfg(unix)]
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.time_left()?))?;
+        let mut stream = self.stream;
+        stream.read(buf)
+    }
+}
+
+#[cfg(unix)]
+impl Write for DeadlineStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.time_left()?))?;
+        let mut stream = self.stream;
+        stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut stream = self.stream;
+        stream.flush()
+    }
+}
+
 /// The associated data the helper authenticates: the caller's binding under a domain of its
 /// own, so a PKCS#11 wrap can never be confused with another use of the same HSM key.
 pub fn wrap_aad(aad: &[u8]) -> Vec<u8> {
     bound_aad(&[WRAP_DOMAIN, aad])
 }
 
+/// Whether `key_ref` can name a PKCS#11 root key: a `pkcs11:` URI of printable ASCII within
+/// `MAX_KEY_REF_BYTES`.
+pub fn is_valid_key_ref(key_ref: &str) -> bool {
+    key_ref.len() <= MAX_KEY_REF_BYTES
+        && key_ref.len() > KEY_REF_SCHEME.len()
+        && key_ref.starts_with(KEY_REF_SCHEME)
+        && key_ref.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Writes one frame. The body is measured first and then serialised into a buffer of exactly
+/// that size, so the secret it may carry is never copied by a growing buffer.
 pub fn write_frame<W: Write, T: Serialize>(
     writer: &mut W,
     message: &T,
     max_bytes: usize,
 ) -> Result<(), FrameError> {
-    let body = Zeroizing::new(serde_json::to_vec(message).map_err(|_| FrameError::Malformed)?);
-    let len = u32::try_from(body.len())
+    let mut count = ByteCount(0);
+    serde_json::to_writer(&mut count, message).map_err(|_| FrameError::Malformed)?;
+    let len = u32::try_from(count.0)
         .ok()
-        .filter(|_| body.len() <= max_bytes)
+        .filter(|_| count.0 <= max_bytes)
         .ok_or(FrameError::TooLarge {
-            declared: u64::try_from(body.len()).unwrap_or(u64::MAX),
+            declared: u64::try_from(count.0).unwrap_or(u64::MAX),
             max: max_bytes,
         })?;
+    let mut body = FixedBuffer(Zeroizing::new(Vec::with_capacity(count.0)));
+    serde_json::to_writer(&mut body, message).map_err(|_| FrameError::Malformed)?;
     writer
         .write_all(&len.to_be_bytes())
-        .and_then(|()| writer.write_all(&body))
+        .and_then(|()| writer.write_all(&body.0))
         .and_then(|()| writer.flush())
         .map_err(FrameError::Io)
 }
@@ -251,9 +327,59 @@ mod tests {
         let HelperReply::Failed(err) = reply else {
             panic!("wrong reply");
         };
-        let err = KeyError::from(err);
-        assert_eq!(err.failure, KeyFailure::Denied);
-        assert_eq!(err.error.code, grdr_ports::CODE_KEYS_DENIED);
+        assert_eq!(err.failure, WireFailure::Denied);
+    }
+
+    #[test]
+    fn failures_carry_no_text() {
+        let mut buf = Vec::new();
+        let err = KeyError::invalid("\u{1b}[31mspoofed\nline", "next");
+        write_frame(&mut buf, &HelperReply::Failed(WireError::from(&err)), MAX).unwrap();
+        let body = String::from_utf8(buf.split_off(LEN_PREFIX_BYTES)).unwrap();
+        assert_eq!(body, r#"{"result":"failed","failure":"invalid"}"#);
+        let text = br#"{"result":"failed","failure":"invalid","message":"x"}"#;
+        let mut frame = u32::try_from(text.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend_from_slice(text);
+        assert!(matches!(
+            read_frame::<_, HelperReply>(&mut frame.as_slice(), MAX),
+            Err(FrameError::Malformed)
+        ));
+    }
+
+    #[test]
+    fn frames_are_written_without_regrowing_their_buffer() {
+        let reply = HelperReply::Unwrapped {
+            secret: WireBytes::new(vec![0xA5; 3_000]),
+        };
+        let mut count = ByteCount(0);
+        serde_json::to_writer(&mut count, &reply).unwrap();
+        let mut exact = FixedBuffer(Zeroizing::new(Vec::with_capacity(count.0)));
+        serde_json::to_writer(&mut exact, &reply).unwrap();
+        assert_eq!(exact.0.len(), count.0);
+        let mut short = FixedBuffer(Zeroizing::new(Vec::with_capacity(count.0 - 1)));
+        assert!(serde_json::to_writer(&mut short, &reply).is_err());
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &reply, MAX).unwrap();
+        let HelperReply::Unwrapped { secret } = read_frame(&mut buf.as_slice(), MAX).unwrap()
+        else {
+            panic!("wrong reply");
+        };
+        assert_eq!(secret.expose(), &[0xA5; 3_000][..]);
+    }
+
+    #[test]
+    fn key_refs_must_be_bounded_printable_pkcs11_uris() {
+        assert!(is_valid_key_ref("pkcs11:token=t;object=k;id=%01"));
+        for bad in [
+            String::new(),
+            "pkcs11:".to_owned(),
+            "file:/etc/key".to_owned(),
+            "pkcs11:token=t\u{1b}[0m".to_owned(),
+            "pkcs11:token=a b".to_owned(),
+            format!("pkcs11:{}", "a".repeat(MAX_KEY_REF_BYTES)),
+        ] {
+            assert!(!is_valid_key_ref(&bad), "{bad:?}");
+        }
     }
 
     #[test]
