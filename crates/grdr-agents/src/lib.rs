@@ -76,8 +76,8 @@ pub use endpoints_creds::{
 };
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, HOOK_DIALECTS_SCHEMA, HookDialectSpec, HookDialectTable,
-    HookFormatState, HookResponseFormat,
+    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_DIALECTS_SCHEMA, HookDialectSpec,
+    HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat, SESSION_SLOT,
 };
 pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,

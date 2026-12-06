@@ -11,6 +11,7 @@ pub mod floor_fallback;
 mod handover;
 pub mod ipc_client;
 mod ipc_transport;
+mod json_fields;
 mod json_lexer;
 pub mod json_scan;
 pub mod offline_spool;

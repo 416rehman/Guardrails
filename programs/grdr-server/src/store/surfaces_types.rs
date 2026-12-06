@@ -273,6 +273,7 @@ pub struct OperatorRevisionRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetHealthLifecycle {
+    Unchecked,
     Healthy,
     Degraded,
     OpenCircuit,
@@ -329,7 +330,6 @@ pub struct SurfacesGovernanceState {
     pub first_run: FirstRunPersistedState,
     pub compliance: Option<ComplianceGovernanceState>,
     pub provider: Option<ProviderGovernanceState>,
-    pub operator: Option<OperatorGovernanceState>,
 }
 
 impl Default for FirstRunPersistedState {

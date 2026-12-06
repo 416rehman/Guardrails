@@ -207,7 +207,7 @@
       <Custom Action="GrdrUninstall" Before="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
-    <Feature Id="Core"Title="Core Sensor and Daemon" Level="1" AllowAbsent="no">
+    <Feature Id="Core" Title="Core Sensor and Daemon" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="CoreComponents" />
     </Feature>
     <Feature Id="Proxy" Title="Explicit Local LLM and MCP Proxy" Level="1">
