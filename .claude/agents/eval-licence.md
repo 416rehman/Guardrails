@@ -46,7 +46,7 @@ Your prompt names the issue `<n>`, its branch `issue/<n>` and your round, at mos
 ## Rules
 - A licence missing from `security/supply-chain/licences.toml` is a `blocker`.
 - A check you could not run is `cannot-evaluate`, never `pass`.
-- On round 3 report every remaining finding at once.
+- From round 2 check only newly modified commits (`node .claude/hooks/review-check.mjs --scope`) and closure of prior findings; flag similar licence or provenance gaps together in one grouped finding. After round 3 fails, stop incremental patching and require reconsidering the approach (`--reconsider`).
 - A licence or provenance problem in code this change did not touch is not a finding against it:
   search open issues, comment on a match or file it with `gh issue create` and its evidence, and
   name its number in your verdict.

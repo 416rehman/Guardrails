@@ -10,7 +10,7 @@ use grdr_wire::frame::{WireFrame, WirePayload, fits_after_send_stamp};
 use grdr_wire::messages::{EngineResultFrame, WireVerdict};
 
 pub(crate) const RULE_REQUEST_TOO_LARGE: &str = "system.request-too-large";
-const REASON_REPLY_TOO_LARGE: &str = "GRDR-ENGINE-0007: the decision record for this action is \
+const REASON_REPLY_TOO_LARGE: &str = "GRDR-ENGINE-0008: the decision record for this action is \
 larger than one message to the daemon, so the action is blocked whole";
 
 pub(crate) fn fit_engine_result(
@@ -74,7 +74,7 @@ mod tests {
         let fitted = engine_result(fit_engine_result(1, result(8192), 4096));
         assert_eq!(fitted.verdict, WireVerdict::Block as i32);
         assert_eq!(fitted.rule_id, RULE_REQUEST_TOO_LARGE);
-        assert!(fitted.reason.starts_with("GRDR-ENGINE-0007"));
+        assert!(fitted.reason.starts_with("GRDR-ENGINE-0008"));
         assert_eq!(
             (
                 fitted.request_id.as_str(),

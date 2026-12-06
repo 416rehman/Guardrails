@@ -347,6 +347,7 @@ fn child_spec(role: ChildRole, base: &std::path::Path) -> RestartSpec {
         work_dir: base.join(format!("{}-work", role.label())),
         ladder_path: base.join(format!("{}-ladder.bin", role.label())),
         protected_profile: false,
+        helper_bins: Vec::new(),
         uplink_origin: None,
     }
 }

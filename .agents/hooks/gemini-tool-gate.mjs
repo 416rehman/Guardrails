@@ -2,12 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Gemini CLI BeforeTool and AfterTool hook. Maps the Gemini payload onto the Claude Code shape
 // (gemini-tools.json) and runs the same checks Claude Code runs: the shell rules of
-// pre-tool-use.mjs (fail closed), the structure rules on file writes, and the skill gate (fail
-// open). Gemini has no additional-context reply, so a skill reminder refuses the first edit once.
+// pre-tool-use.mjs (fail closed), the structure and 3-round review rules on file writes, and
+// the skill gate (fail open). Gemini has no additional-context reply, so a skill reminder refuses the first edit once.
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateShellPayload } from "../../.claude/hooks/pre-tool-use.mjs";
+import { evaluateReviewEditPayload } from "../../.claude/hooks/review-check.mjs";
 import { printableText } from "../../.claude/hooks/security-audit-git.mjs";
 import { handleClaude, loadGates } from "../../.claude/hooks/skill-gate.mjs";
 import { evaluateStructurePayload } from "../../.claude/hooks/structure-check.mjs";
@@ -59,11 +60,16 @@ export function handleGeminiPayload(payload, map = loadToolMap()) {
     return findings.length > 0 ? deny(findings) : ALLOW;
   }
   if (claude.tool_name === "Write" || claude.tool_name === "Edit") {
-    let findings = [];
+    const findings = [];
     try {
-      findings = evaluateStructurePayload(claude, claude.cwd);
+      findings.push(...evaluateStructurePayload(claude, claude.cwd));
     } catch {
-      findings = [];
+      // Structure check fails open in Gemini edit hooks.
+    }
+    try {
+      findings.push(...evaluateReviewEditPayload(claude, claude.cwd));
+    } catch {
+      // Review reconsider gate fails open on unreadable state.
     }
     return findings.length > 0 ? deny(findings) : skillReply(claude);
   }

@@ -95,7 +95,7 @@ use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence};
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
-use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
+use crate::sensor_loop::SensorThread;
 use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_launch::UplinkLauncher;
@@ -347,6 +347,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             work_dir: state_dir.join("engine-work"),
             ladder_path: data_dir.join("engine-ladder.bin"),
             protected_profile: is_protected,
+            helper_bins: infer_bin.iter().cloned().collect(),
         };
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
@@ -409,6 +410,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         &stop,
     )?;
 
+    let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
     proxy_slot.start_or_supervise(now_wall().as_second());
 
     let mut loop_err = notify_systemd_msg("READY=1\n")
@@ -419,15 +421,16 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .err();
 
     let clock = SystemClock::new();
-    let mut sensor = PlatformSensor::initialize(&device_id, &hostname, &state);
     let mut scheduler = SchedulerCadence::new(&device_id);
     let mut hb_seq = 1u64;
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
-        if listeners.iter().any(std::thread::JoinHandle::is_finished) {
-            stop.store(true, Ordering::SeqCst);
-            loop_err = Some(DaemonError::RuntimeFailed(
-                "IPC listener thread exited unexpectedly".to_string(),
-            ));
+        let failure = listeners
+            .iter()
+            .any(std::thread::JoinHandle::is_finished)
+            .then(|| "IPC listener thread exited unexpectedly".to_owned())
+            .or_else(|| sensor.failure());
+        if let Some(err) = failure {
+            loop_err = Some(DaemonError::RuntimeFailed(err));
             break;
         }
         if take_reload_requested() {
@@ -461,7 +464,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         }
         supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(now_wall().as_second());
-        poll_and_dispatch_sensors(&state, &mut sensor);
         scheduler.tick(hb_seq, &state, &state_dir);
         if scheduler.handover_requested {
             if let Err(err) = notify_systemd_msg("STOPPING=1\n") {
@@ -474,10 +476,12 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
 
     stop.store(true, Ordering::SeqCst);
-    let stopping = report_scm_state(ScmState::StopPending, 0)
-        .map_err(|err| DaemonError::RuntimeFailed(err.to_string()));
-    proxy_slot.kill_and_wait();
-    kill_slot(&state.engine);
+    let stopping = sensor.stop_after(|| {
+        let reported = report_scm_state(ScmState::StopPending, 0);
+        proxy_slot.kill_and_wait();
+        kill_slot(&state.engine);
+        reported.map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
+    });
     state.finish_bundle_resend();
     kill_slot(&state.uplink_child);
     scheduler.finish_checkin();
@@ -501,115 +505,5 @@ fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
 }
 
 #[cfg(test)]
-mod chart_tests {
-    use super::*;
-
-    const NODE_SENSOR_DAEMONSET: &str =
-        include_str!("../../../deploy/helm/grdr-node-sensor/templates/daemonset.yaml");
-
-    const RELEASE_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-
-    /// One arg line of the chart as it renders with a kernel object configured: a `printf`
-    /// template gets the release key for its `%s`, any other line is its literal text.
-    fn rendered(line: &str) -> String {
-        let arg = line.trim_start_matches("- ").trim();
-        match arg
-            .strip_prefix("{{ printf \"")
-            .and_then(|template| template.split_once('"'))
-        {
-            Some((format, _)) => format.replace("%s", RELEASE_KEY),
-            None => arg.trim_matches('"').to_string(),
-        }
-    }
-
-    /// The `args:` entries of the node sensor container as the chart renders them with a kernel
-    /// object set and the given `server.pinnedKeys` list. The `if` and `end` lines are dropped,
-    /// while the `range .Values.server.pinnedKeys` block expands once per supplied pin.
-    fn chart_args_with_server_pins(server_pins: &[&str]) -> Vec<String> {
-        let mut args = Vec::new();
-        let mut in_server_pins = false;
-        let mut range_body: Vec<&str> = Vec::new();
-        for line in NODE_SENSOR_DAEMONSET
-            .lines()
-            .skip_while(|line| line.trim() != "args:")
-            .skip(1)
-            .map(str::trim)
-            .take_while(|line| line.starts_with("- ") || line.starts_with("{{-"))
-        {
-            if line.starts_with("{{- range .Values.server.pinnedKeys") {
-                in_server_pins = true;
-                range_body.clear();
-                continue;
-            }
-            if in_server_pins {
-                if line == "{{- end }}" {
-                    in_server_pins = false;
-                    for pin in server_pins {
-                        for body_line in &range_body {
-                            let arg = body_line.trim_start_matches("- ").trim();
-                            if arg == "{{ . | quote }}" {
-                                args.push((*pin).to_string());
-                            } else {
-                                args.push(rendered(body_line));
-                            }
-                        }
-                    }
-                } else if line.starts_with("- ") {
-                    range_body.push(line);
-                }
-                continue;
-            }
-            if line.starts_with("- ") {
-                args.push(rendered(line));
-            }
-        }
-        args
-    }
-
-    fn chart_args() -> Vec<String> {
-        chart_args_with_server_pins(&[])
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_chart_pins_the_kernel_object_key_for_that_purpose_alone() {
-        let mut argv = vec!["grdr-daemon".to_string()];
-        argv.extend(chart_args());
-        let parsed = Args::try_parse_from(&argv).expect("the chart args parse");
-        let keys = pinned_keys::parse_cli_pinned_keys(&parsed.pinned_key)
-            .expect("the chart's --pinned-key parses");
-        assert_eq!(keys.len(), 1, "{argv:?}");
-        assert_eq!(keys[0].key_id, node_settings::KERNEL_OBJECT_KEY_ID);
-        assert_eq!(keys[0].public_key_b64, RELEASE_KEY);
-        assert_eq!(keys[0].purposes, [grdr_model::KeyPurpose::KernelObject]);
-
-        let server_pin = "checkin-reply:fleet-key=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=";
-        let mut with_server = vec!["grdr-daemon".to_string()];
-        with_server.extend(chart_args_with_server_pins(&[server_pin]));
-        let parsed_with_server =
-            Args::try_parse_from(&with_server).expect("chart args with server pins parse");
-        let all_keys = pinned_keys::parse_cli_pinned_keys(&parsed_with_server.pinned_key)
-            .expect("server and kernel-object --pinned-key values parse");
-        assert_eq!(all_keys.len(), 2, "{with_server:?}");
-        assert_eq!(all_keys[0].key_id, "fleet-key");
-        assert_eq!(all_keys[0].purposes, [grdr_model::KeyPurpose::CheckinReply]);
-        assert_eq!(all_keys[1].key_id, node_settings::KERNEL_OBJECT_KEY_ID);
-    }
-
-    #[test]
-    fn the_node_sensor_chart_args_start_the_daemon_in_the_protected_profile() {
-        let mut argv = vec!["grdr-daemon".to_string()];
-        argv.extend(chart_args());
-        let parsed = Args::try_parse_from(&argv).expect("the chart args parse");
-        assert_eq!(parsed.profile, CliProfile::Protected);
-        assert!(
-            !has_protected_override(&parsed),
-            "the protected profile refuses overrides, so the chart must not pass any: {argv:?}"
-        );
-    }
-
-    #[test]
-    fn the_chart_mounts_the_state_directory_the_protected_profile_uses() {
-        assert!(NODE_SENSOR_DAEMONSET.contains("mountPath: /var/lib/grdr"));
-    }
-}
+#[path = "main_tests.rs"]
+mod chart_tests;

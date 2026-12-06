@@ -507,6 +507,8 @@ default_cgroup_pids_max = 256
 bridge_io_timeout_s = 30
 bridge_accept_poll_ms = 10
 bridge_connections_max = 32
+# How long a launcher waits for the macOS Seatbelt helper to exec the contained program.
+helper_exec_wait_ms = 2000
 
 [endpoint.proxy_mitm]
 body_read_deadline_s = 60
