@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Directory security guards, P8 capture-level redaction, and local caller privilege checks.
+//! Directory security guards and local caller privilege checks.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -25,12 +25,22 @@ use crate::types::LocalAccess;
 const MIN_PROTECTED_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x3000;
 const MIN_USER_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x2000;
 
+/// Who must own the daemon's directories, fixed once by the install profile: the daemon's own
+/// user in a User install, a privileged principal in a Protected one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirTrust {
+    UserOwned,
+    PrivilegedOwned,
+}
+
 pub(crate) struct LocalCallerClaims<'a> {
     pub profile: Profile,
     pub integrity_rid: Option<u32>,
     pub windows_sid: Option<&'a str>,
     pub uid: Option<u32>,
     pub win_elevated_admin: Option<bool>,
+    /// RID 500 of the local account domain and of the joined domain, from LSA.
+    pub trusted_administrator_sids: &'a [String],
 }
 
 #[must_use]
@@ -38,6 +48,16 @@ pub(crate) const fn key_scope_for_profile(profile: InstallProfile) -> KeyFileSco
     match profile {
         InstallProfile::User => KeyFileScope::User,
         InstallProfile::Protected => KeyFileScope::Protected,
+    }
+}
+
+impl DirTrust {
+    #[must_use]
+    pub(crate) const fn for_profile(profile: InstallProfile) -> Self {
+        match profile {
+            InstallProfile::User => Self::UserOwned,
+            InstallProfile::Protected => Self::PrivilegedOwned,
+        }
     }
 }
 
@@ -71,7 +91,12 @@ pub(crate) fn private_ephemeral_base_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-pub(crate) fn ensure_dir_secure(dir: &Path, public_readable: bool) -> Result<(), String> {
+pub(crate) fn ensure_dir_secure(
+    dir: &Path,
+    public_readable: bool,
+    trust: DirTrust,
+) -> Result<(), String> {
+    let protected = trust == DirTrust::PrivilegedOwned;
     check_no_ancestor_symlinks(dir).map_err(|e| format!("{}: {e}", redact_path_label(dir)))?;
     if !public_readable {
         create_private_dir_all(dir)
@@ -83,7 +108,7 @@ pub(crate) fn ensure_dir_secure(dir: &Path, public_readable: bool) -> Result<(),
             restrict_dir_mode_value(&handle, 0o700)
                 .map_err(|e| format!("chmod 0700 {}: {e}", redact_path_label(dir)))?;
         }
-        verify_open_dir_trust(&handle, dir, false)
+        verify_open_dir_trust(&handle, dir, protected)
             .map_err(|e| format!("verify private dir {}: {e}", redact_path_label(dir)))?;
         return Ok(());
     }
@@ -97,7 +122,7 @@ pub(crate) fn ensure_dir_secure(dir: &Path, public_readable: bool) -> Result<(),
             .map_err(|e| format!("chmod 0755 {}: {e}", redact_path_label(dir)))?;
         verify_shared_unix_dir(&handle, dir)?;
     }
-    verify_open_dir_trust(&handle, dir, false)
+    verify_open_dir_trust(&handle, dir, protected)
         .map_err(|e| format!("verify state dir {}: {e}", redact_path_label(dir)))?;
     Ok(())
 }
@@ -179,137 +204,6 @@ pub(crate) fn session_recorder_key(device_id: &str, session_id: &str) -> String 
     format!("sess-{short}")
 }
 
-#[must_use]
-pub(crate) fn scrub_p8_text(raw: &str) -> String {
-    scrub_p8_text_capped(raw, 256)
-}
-
-#[must_use]
-pub(crate) fn scrub_p8_json_bytes(raw: &[u8]) -> Vec<u8> {
-    match serde_json::from_slice::<serde_json::Value>(raw) {
-        Ok(mut value) => {
-            scrub_json_value(&mut value);
-            serde_json::to_vec(&value).unwrap_or_else(|_| {
-                scrub_p8_text_capped(&String::from_utf8_lossy(raw), 1024).into_bytes()
-            })
-        }
-        Err(_) => scrub_p8_text_capped(&String::from_utf8_lossy(raw), 1024).into_bytes(),
-    }
-}
-
-fn scrub_json_value(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::String(text) => {
-            let scrubbed = scrub_p8_text_capped(text, 1024);
-            if scrubbed != *text {
-                *text = scrubbed;
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                scrub_json_value(item);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for (_, v) in map.iter_mut() {
-                scrub_json_value(v);
-            }
-        }
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
-    }
-}
-
-fn scrub_p8_text_capped(raw: &str, max_len: usize) -> String {
-    let mut out = String::with_capacity(raw.len().min(max_len));
-    for word in raw.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&scrub_p8_word(word));
-        if out.len() >= max_len {
-            break;
-        }
-    }
-    out
-}
-
-fn scrub_p8_word(word: &str) -> String {
-    let lower = word.to_ascii_lowercase();
-    if lower.contains("/users/")
-        || lower.contains("\\users\\")
-        || lower.contains("/home/")
-        || lower.contains(":/users/")
-    {
-        return "<redacted-path>".to_owned();
-    }
-    if let Some((scheme, rest)) = word.split_once("://").filter(|(s, _)| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
-    }) {
-        let without_frag = rest.split('#').next().unwrap_or(rest);
-        let (before_query, had_query) = match without_frag.split_once('?') {
-            Some((prefix, _)) => (prefix, true),
-            None => (without_frag, false),
-        };
-        let (authority, path) = match before_query.split_once('/') {
-            Some((auth, tail)) => (auth, Some(tail)),
-            None => (before_query, None),
-        };
-        let safe_auth = match authority.rsplit_once('@') {
-            Some((_, host)) => format!("<redacted-userinfo>@{host}"),
-            None => authority.to_owned(),
-        };
-        let mut rebuilt = format!("{scheme}://{safe_auth}");
-        if let Some(tail) = path {
-            rebuilt.push('/');
-            rebuilt.push_str(&scrub_p8_path_segments(tail));
-        }
-        if had_query {
-            rebuilt.push_str("?<redacted-query>");
-        }
-        return rebuilt;
-    }
-    for marker in [
-        "sk-",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "glpat-",
-        "akia",
-        "xoxb-",
-        "xoxp-",
-        "token=",
-        "password=",
-        "secret=",
-        "api_key=",
-    ] {
-        if lower.contains(marker) {
-            return "<redacted-secret>".to_owned();
-        }
-    }
-    word.to_owned()
-}
-
-fn scrub_p8_path_segments(tail: &str) -> String {
-    let lower = tail.to_ascii_lowercase();
-    for marker in [
-        "sk-", "ghp_", "gho_", "ghs_", "glpat-", "akia", "xoxb-", "xoxp-",
-    ] {
-        if lower.contains(marker) {
-            return "<redacted-secret>".to_owned();
-        }
-    }
-    tail.to_owned()
-}
-
-pub(crate) fn caller_principal_from_peer(peer: &VerifiedPeer) -> crate::state::CallerPrincipal {
-    crate::state::CallerPrincipal {
-        uid: peer.uid(),
-        windows_sid: peer.windows_sid().map(ToOwned::to_owned),
-    }
-}
-
 pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
     #[cfg(unix)]
     let uid = grdr_peer_os::unix_peer::current_effective_ids().map(|ids| ids.0);
@@ -319,7 +213,11 @@ pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
     let windows_sid = grdr_peer_os::win_peer::current_process_sid().ok();
     #[cfg(not(windows))]
     let windows_sid = None;
-    crate::state::CallerPrincipal { uid, windows_sid }
+    crate::state::CallerPrincipal {
+        uid,
+        windows_sid,
+        containment: crate::types::Containment::Standard,
+    }
 }
 
 pub(crate) fn local_caller_access(
@@ -339,12 +237,14 @@ pub(crate) fn local_caller_access(
         }
         None => caller_has_agent_ancestry(peer.pid()),
     };
+    let administrator_sids = crate::admin_accounts::trusted_administrator_sids();
     let claims = LocalCallerClaims {
         profile: peer.profile(),
         integrity_rid: peer.integrity_rid(),
         windows_sid: peer.windows_sid(),
         uid: peer.uid(),
         win_elevated_admin,
+        trusted_administrator_sids: &administrator_sids,
     };
     if is_privileged_local_caller_with_context(
         &claims,
@@ -378,7 +278,12 @@ pub(crate) fn is_privileged_local_caller_with_context(
                 return false;
             }
             if let Some(sid) = claims.windows_sid
-                && !is_protected_local_admin_sid(sid, expected_win_sid, claims.win_elevated_admin)
+                && !is_protected_local_admin_sid(
+                    sid,
+                    expected_win_sid,
+                    claims.win_elevated_admin,
+                    claims.trusted_administrator_sids,
+                )
             {
                 return false;
             }
@@ -413,9 +318,12 @@ pub(crate) fn is_protected_local_admin_sid(
     sid: &str,
     daemon_sid: Option<&str>,
     win_elevated_admin: Option<bool>,
+    trusted_administrator_sids: &[String],
 ) -> bool {
     matches!(sid, "S-1-5-18")
-        || sid.ends_with("-500")
+        || trusted_administrator_sids
+            .iter()
+            .any(|trusted| trusted == sid)
         || daemon_sid.is_some_and(|d| d == sid)
         || win_elevated_admin == Some(true)
 }
@@ -425,6 +333,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rid_500_is_trusted_only_under_a_trusted_domain_authority() {
+        let trusted = vec!["S-1-5-21-11-22-33-500".to_owned()];
+        assert!(is_protected_local_admin_sid(
+            "S-1-5-21-11-22-33-500",
+            None,
+            None,
+            &trusted
+        ));
+        for foreign in ["S-1-5-21-99-98-97-500", "S-1-5-80-500", "S-1-1-0-500"] {
+            assert!(!is_protected_local_admin_sid(foreign, None, None, &trusted));
+            assert!(!is_protected_local_admin_sid(
+                foreign,
+                None,
+                Some(false),
+                &[]
+            ));
+        }
+        let foreign_admin = LocalCallerClaims {
+            profile: Profile::Protected,
+            integrity_rid: Some(0x3000),
+            windows_sid: Some("S-1-5-21-99-98-97-500"),
+            uid: None,
+            win_elevated_admin: Some(false),
+            trusted_administrator_sids: &trusted,
+        };
+        assert!(!is_privileged_local_caller_with_context(
+            &foreign_admin,
+            Some("S-1-5-18"),
+            0,
+            false
+        ));
+        let local_admin = LocalCallerClaims {
+            windows_sid: Some("S-1-5-21-11-22-33-500"),
+            ..foreign_admin
+        };
+        assert!(is_privileged_local_caller_with_context(
+            &local_admin,
+            Some("S-1-5-18"),
+            0,
+            false
+        ));
+    }
+
+    #[test]
+    fn protected_install_verifies_directories_with_protected_trust() {
+        assert_eq!(
+            DirTrust::for_profile(InstallProfile::Protected),
+            DirTrust::PrivilegedOwned
+        );
+        assert_eq!(
+            DirTrust::for_profile(InstallProfile::User),
+            DirTrust::UserOwned
+        );
+        let dir = private_ephemeral_base_dir()
+            .join(format!(".grdr-dir-trust-{}", uuid::Uuid::now_v7().simple()));
+        ensure_dir_secure(&dir, false, DirTrust::UserOwned).expect("user-owned private dir");
+        let as_privileged = ensure_dir_secure(&dir, false, DirTrust::PrivilegedOwned);
+        let privileged_process = grdr_peer_os::unix_peer::current_effective_ids()
+            .is_some_and(|ids| ids.0 == 0)
+            || grdr_peer_os::windows_pid_is_elevated_admin(std::process::id()).unwrap_or(false);
+        if !privileged_process {
+            assert!(
+                as_privileged.is_err(),
+                "a user-owned dir fails privileged trust"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn rejects_empty_inherited_claims_non_root_missing_exe_and_medium_integrity() {
         let inherited_empty = LocalCallerClaims {
             profile: Profile::User,
@@ -432,6 +410,7 @@ mod tests {
             windows_sid: None,
             uid: None,
             win_elevated_admin: None,
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &inherited_empty,
@@ -446,6 +425,7 @@ mod tests {
             windows_sid: Some("S-1-5-32-544"),
             uid: None,
             win_elevated_admin: Some(true),
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &med_win,
@@ -460,6 +440,7 @@ mod tests {
             windows_sid: Some("S-1-5-32-544"),
             uid: None,
             win_elevated_admin: Some(false),
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &non_elevated_admin_claim,
@@ -474,6 +455,7 @@ mod tests {
             windows_sid: Some("S-1-5-32-544"),
             uid: None,
             win_elevated_admin: None,
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &unknown_elevation_admin,
@@ -488,6 +470,7 @@ mod tests {
             windows_sid: Some("S-1-5-21-9-9-9-1001"),
             uid: None,
             win_elevated_admin: Some(true),
+            trusted_administrator_sids: &[],
         };
         assert!(is_privileged_local_caller_with_context(
             &high_elevated,
@@ -508,6 +491,7 @@ mod tests {
             windows_sid: Some("S-1-5-21-9-9-9-1002"),
             uid: None,
             win_elevated_admin: None,
+            trusted_administrator_sids: &[],
         };
         assert!(!is_privileged_local_caller_with_context(
             &user_wrong_sid,
@@ -515,17 +499,5 @@ mod tests {
             1000,
             false
         ));
-
-        let url_json = serde_json::json!({
-            "target": "https://alice:pw123@evil.test/hook?token=ghp_SecretToken99999",
-            "summary": "token in query and userinfo plus /Users/bob/project/key"
-        });
-        let raw_bytes = serde_json::to_vec(&url_json).expect("json");
-        let scrubbed_bytes = scrub_p8_json_bytes(&raw_bytes);
-        let scrubbed_str = String::from_utf8(scrubbed_bytes).expect("utf8");
-        assert!(!scrubbed_str.contains("pw123"), "{scrubbed_str}");
-        assert!(!scrubbed_str.contains("ghp_"), "{scrubbed_str}");
-        assert!(!scrubbed_str.contains("/Users/bob"), "{scrubbed_str}");
-        assert!(scrubbed_str.contains("<redacted-userinfo>@evil.test/hook?<redacted-query>"));
     }
 }

@@ -9,16 +9,17 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{SigningKeypair, constant_time_eq, domain_sha256_digest};
 use grdr_model::TrustedKeyInfo;
 use grdr_update::{
-    AdmissionDecision, CohortTelemetrySnapshot, DualSignedPayload, FailClosedPqBackend, FipsMode,
-    FipsSelfTestState, FreshnessVouchRequest, HaltReason, HandshakeContractOffer, HandshakePolicy,
-    HandshakeResolution, HostOsProfile, KatOutcome, LatencyDdSketch, ML_DSA_65_PUBKEY_BYTES,
-    ML_DSA_65_SIG_BYTES, MirrorExportKind, OperatorResumeStatement, PackKind, PqPolicyActivation,
-    PqPublicKeyRecord, PqSignatureEntry, PqVerifierBackend, ROLE_REBUILDER, ROLE_RELEASE_OPS,
-    ROLE_RELEASE_SIGNER, ReleasePublishStatus, ResumeAuthorization, RollbackTargetKind,
-    RolloutCoordinator, RolloutGatePolicy, RolloutPhase, RolloutScope, RootCeremonyBundle,
-    RootKeyRole, RootMetadata, SignatureAlgorithm, SignerClass, SnapshotMetadata,
-    SnapshotTargetRef, TargetDescriptor, TargetsMetadata, TufRole, TufRootKind, UpdateError,
-    YankReason, admit_device_at, canonical_sha256, combine_draft, contribute, default_canary_rings,
+    AdmissionDecision, CeremonyContribution, CohortTelemetrySnapshot, DraftSignature,
+    DualSignedPayload, FailClosedPqBackend, FipsMode, FipsSelfTestState, FreshnessVouchRequest,
+    HaltReason, HandshakeContractOffer, HandshakePolicy, HandshakeResolution, HostOsProfile,
+    KatOutcome, LatencyDdSketch, ML_DSA_65_PUBKEY_BYTES, ML_DSA_65_SIG_BYTES, MirrorExportKind,
+    OperatorResumeStatement, PROJECT_ROOT_KEYS, PackKind, PqPolicyActivation, PqPublicKeyRecord,
+    PqSignatureEntry, PqVerifierBackend, ProjectCustodian, ReleasePublishStatus,
+    ResumeAuthorization, RollbackTargetKind, RolloutCoordinator, RolloutGatePolicy, RolloutPhase,
+    RolloutScope, RootCeremonyBundle, RootDraft, RootKeyRole, RootMetadata, SignatureAlgorithm,
+    SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor, TargetsMetadata, TufRole,
+    TufRootKind, UpdateError, YankReason, admit_device_at, canonical_sha256,
+    check_project_root_separation, combine_draft, contribute, default_canary_rings,
     draft_deployment_root, draft_project_root, evaluate_mirror_convergence,
     evaluate_mirror_convergence_scoped, evaluate_offer_handshake, issue_freshness_vouch,
     ml_dsa_65_signing_message, plan_mirror_export, run_fips_startup_self_test, sign_draft,
@@ -308,38 +309,131 @@ fn deployment_root(
     let draft = draft_deployment_root(ceremony_id, &contributions, threshold, expires, now)?;
     let signatures = custodians
         .iter()
-        .map(|kp| sign_draft(&draft, kp))
+        .enumerate()
+        .map(|(idx, kp)| {
+            sign_draft(
+                &draft,
+                &draft,
+                &format!("custodian-{idx}"),
+                &format!("site-{idx}"),
+                kp,
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(combine_draft(&draft, &signatures, now)?)
+}
+
+type ProjectKeys = BTreeMap<&'static str, SigningKeypair>;
+
+fn project_keys() -> Result<ProjectKeys, Box<dyn Error>> {
+    PROJECT_ROOT_KEYS
+        .iter()
+        .map(|k| Ok((k.role, SigningKeypair::generate()?)))
+        .collect()
+}
+
+fn project_key<'a>(
+    keys: &'a ProjectKeys,
+    role: &str,
+) -> Result<&'a SigningKeypair, Box<dyn Error>> {
+    keys.get(role)
+        .ok_or_else(|| format!("no test key for `{role}`").into())
+}
+
+fn custodian_env<'a>(
+    custodian: ProjectCustodian,
+    signer_env: &'a str,
+    rebuilder_env: &'a str,
+) -> &'a str {
+    match custodian {
+        ProjectCustodian::ReleaseSigner => signer_env,
+        ProjectCustodian::Rebuilder => rebuilder_env,
+    }
+}
+
+/// One contribution per project root key, the release signer's from `signer_env` and the
+/// rebuilder's from `rebuilder_env`.
+fn project_contributions(
+    ceremony_id: &str,
+    signer_env: &str,
+    rebuilder_env: &str,
+    keys: &ProjectKeys,
+) -> Result<Vec<CeremonyContribution>, Box<dyn Error>> {
+    PROJECT_ROOT_KEYS
+        .iter()
+        .map(|k| {
+            let env = custodian_env(k.custodian, signer_env, rebuilder_env);
+            Ok(contribute(
+                ceremony_id,
+                TufRootKind::Project,
+                k.role,
+                env,
+                project_key(keys, k.role)?,
+            )?)
+        })
+        .collect()
+}
+
+fn sign_as(
+    draft: &RootDraft,
+    role: &str,
+    env: &str,
+    keys: &ProjectKeys,
+) -> Result<DraftSignature, Box<dyn Error>> {
+    Ok(sign_draft(
+        draft,
+        draft,
+        role,
+        env,
+        project_key(keys, role)?,
+    )?)
 }
 
 fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let now = ts(1_750_000_000);
     let expires = ts(1_781_536_000);
-    let rel_signer = SigningKeypair::generate()?;
-    let rebuilder = SigningKeypair::generate()?;
-    let ops = SigningKeypair::generate()?;
+    let keys = project_keys()?;
 
-    let contribution = |role: &str, env: &str, kp: &SigningKeypair| {
-        contribute("ceremony-2026", TufRootKind::Project, role, env, kp)
-    };
-    let same_env = [
-        contribution(ROLE_RELEASE_SIGNER, "ci", &rel_signer)?,
-        contribution(ROLE_REBUILDER, "ci", &rebuilder)?,
-        contribution(ROLE_RELEASE_OPS, "ops", &ops)?,
-    ];
     check(
         matches!(
-            draft_project_root("ceremony-2026", &same_env, expires, now),
+            draft_project_root(
+                "ceremony-2026",
+                &project_contributions("ceremony-2026", "ci", "ci", &keys)?,
+                expires,
+                now
+            ),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "custodians sharing one environment rejected",
     )?;
-    let duplicate_key = [
-        contribution(ROLE_RELEASE_SIGNER, "env-a", &rel_signer)?,
-        contribution(ROLE_REBUILDER, "env-b", &rel_signer)?,
-        contribution(ROLE_RELEASE_OPS, "ops", &ops)?,
-    ];
+    let mut split_custodian = project_contributions("ceremony-2026", "env-a", "env-b", &keys)?;
+    if let Some(binaries) = split_custodian
+        .iter_mut()
+        .find(|c| c.role == "release-signer-binaries")
+    {
+        binaries.environment = "env-b".into();
+    }
+    check(
+        matches!(
+            draft_project_root("ceremony-2026", &split_custodian, expires, now),
+            Err(UpdateError::UnauthorizedRoot(_))
+        ),
+        "one custodian's keys spread over two environments rejected",
+    )?;
+    let mut duplicate_key = project_contributions("ceremony-2026", "env-a", "env-b", &keys)?;
+    let reused = contribute(
+        "ceremony-2026",
+        TufRootKind::Project,
+        "rebuilder-root",
+        "env-b",
+        project_key(&keys, "release-signer-root")?,
+    )?;
+    if let Some(slot) = duplicate_key
+        .iter_mut()
+        .find(|c| c.role == "rebuilder-root")
+    {
+        *slot = reused;
+    }
     check(
         matches!(
             draft_project_root("ceremony-2026", &duplicate_key, expires, now),
@@ -348,17 +442,81 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
         "duplicate root ceremony key rejected",
     )?;
 
-    let contributions = [
-        contribution(ROLE_RELEASE_SIGNER, "release-signer", &rel_signer)?,
-        contribution(ROLE_REBUILDER, "rebuilder", &rebuilder)?,
-        contribution(ROLE_RELEASE_OPS, "release-ops", &ops)?,
-    ];
+    let contributions =
+        project_contributions("ceremony-2026", "release-signer", "rebuilder", &keys)?;
     let draft = draft_project_root("ceremony-2026", &contributions, expires, now)?;
-    let signer_sig = sign_draft(&draft, &rel_signer)?;
-    let rebuilder_sig = sign_draft(&draft, &rebuilder)?;
+    check_project_root_separation(&draft.root)?;
+    for role in [TufRole::Root, TufRole::Targets, TufRole::Binaries] {
+        check(
+            draft
+                .root
+                .roles
+                .get(&role)
+                .map(|r| (r.key_ids.len(), r.threshold))
+                == Some((2, 2)),
+            &format!("{role:?} is 2 of 2 across both environments"),
+        )?;
+    }
+    let signer_sig = sign_as(&draft, "release-signer-root", "release-signer", &keys)?;
+    let rebuilder_sig = sign_as(&draft, "rebuilder-root", "rebuilder", &keys)?;
     check(
-        sign_draft(&draft, &SigningKeypair::generate()?).is_err(),
+        sign_draft(
+            &draft,
+            &draft,
+            "release-signer-root",
+            "release-signer",
+            &SigningKeypair::generate()?,
+        )
+        .is_err(),
         "non-contributor cannot sign the draft",
+    )?;
+    check(
+        sign_as(&draft, "release-signer-binaries", "release-signer", &keys).is_err(),
+        "a key outside the root role does not sign the root",
+    )?;
+    check(
+        sign_as(&draft, "release-signer-root", "rebuilder", &keys).is_err(),
+        "a custodian signs only as the environment it contributed from",
+    )?;
+    check(
+        sign_draft(
+            &draft,
+            &draft,
+            "rebuilder-root",
+            "rebuilder",
+            project_key(&keys, "release-signer-root")?,
+        )
+        .is_err(),
+        "a substituted key does not sign as another custodian",
+    )?;
+    let mut weakened = draft.clone();
+    if let Some(root_role) = weakened.root.roles.get_mut(&TufRole::Root) {
+        root_role.threshold = 1;
+    }
+    check(
+        matches!(
+            sign_draft(
+                &weakened,
+                &draft,
+                "release-signer-root",
+                "release-signer",
+                project_key(&keys, "release-signer-root")?,
+            ),
+            Err(UpdateError::MixAndMatchDetected(_))
+        ),
+        "a tampered draft is never signed",
+    )?;
+    let longer = draft_project_root("ceremony-2026", &contributions, ts(1_790_000_000), now)?;
+    check(
+        sign_draft(
+            &longer,
+            &draft,
+            "release-signer-root",
+            "release-signer",
+            project_key(&keys, "release-signer-root")?,
+        )
+        .is_err(),
+        "a draft with another expiry is never signed",
     )?;
     check(
         combine_draft(&draft, std::slice::from_ref(&signer_sig), now).is_err(),
@@ -377,7 +535,8 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     )?;
     let transcript_json = serde_json::to_string(&proj.transcript)?;
     check(
-        !transcript_json.contains(&rel_signer.seed_b64())
+        keys.values()
+            .all(|k| !transcript_json.contains(&k.seed_b64()))
             && !transcript_json.contains("PRIVATE KEY"),
         "no private keys in transcript",
     )?;
@@ -743,18 +902,15 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         "2-of-3 with single normalized environment holding >= threshold must be rejected",
     )?;
 
-    let p_extra = [
-        contribute("p-ex", TufRootKind::Project, ROLE_RELEASE_SIGNER, "e1", &k1)?,
-        contribute("p-ex", TufRootKind::Project, ROLE_REBUILDER, "e2", &k2)?,
-        contribute("p-ex", TufRootKind::Project, ROLE_RELEASE_OPS, "e3", &k3)?,
-        contribute(
-            "p-ex",
-            TufRootKind::Project,
-            "extra-role",
-            "e4",
-            &SigningKeypair::generate()?,
-        )?,
-    ];
+    let pk = project_keys()?;
+    let mut p_extra = project_contributions("p-ex", "e1", "e2", &pk)?;
+    p_extra.push(contribute(
+        "p-ex",
+        TufRootKind::Project,
+        "extra-role",
+        "e1",
+        &SigningKeypair::generate()?,
+    )?);
     check(
         matches!(
             draft_project_root("p-ex", &p_extra, expires, now),
@@ -763,14 +919,10 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         "project root draft must reject extraneous contributions",
     )?;
 
-    let valid_proj_c = [
-        contribute("p-ok", TufRootKind::Project, ROLE_RELEASE_SIGNER, "e1", &k1)?,
-        contribute("p-ok", TufRootKind::Project, ROLE_REBUILDER, "e2", &k2)?,
-        contribute("p-ok", TufRootKind::Project, ROLE_RELEASE_OPS, "e3", &k3)?,
-    ];
+    let valid_proj_c = project_contributions("p-ok", "e1", "e2", &pk)?;
     let proj_draft = draft_project_root("p-ok", &valid_proj_c, expires, now)?;
-    let s1 = sign_draft(&proj_draft, &k1)?;
-    let s2 = sign_draft(&proj_draft, &k2)?;
+    let s1 = sign_as(&proj_draft, "release-signer-root", "e1", &pk)?;
+    let s2 = sign_as(&proj_draft, "rebuilder-root", "e2", &pk)?;
     check(
         matches!(
             combine_draft(&proj_draft, &[s1.clone(), s2.clone()], expires),
@@ -785,7 +937,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         ),
         "combine_draft must reject duplicate signature keyids",
     )?;
-    let mut forged = sign_draft(&proj_draft, &k2)?;
+    let mut forged = sign_as(&proj_draft, "rebuilder-root", "e2", &pk)?;
     forged.signature.sig = B64.encode([0u8; 64]);
     check(
         matches!(
@@ -794,6 +946,21 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         ),
         "combine_draft must reject forged signature",
     )?;
+    let root_keys = [
+        project_key(&pk, "release-signer-root")?,
+        project_key(&pk, "rebuilder-root")?,
+    ];
+    let targets_keys = [
+        project_key(&pk, "release-signer-targets")?,
+        project_key(&pk, "rebuilder-targets")?,
+    ];
+    let binaries_keys = [
+        project_key(&pk, "release-signer-binaries")?,
+        project_key(&pk, "rebuilder-binaries")?,
+    ];
+    let rollout_key = project_key(&pk, "release-signer-rollout")?;
+    let snapshot_key = project_key(&pk, "release-signer-snapshot")?;
+    let timestamp_key = project_key(&pk, "release-signer-timestamp")?;
 
     let mut bad_sketch = LatencyDdSketch::new();
     for _ in 0..10 {
@@ -855,7 +1022,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         issued_at: now,
         expires: ts(now.as_second() + 3600),
     };
-    let proj_signed = sign_metadata(stmt.clone(), &[&k3])?;
+    let proj_signed = sign_metadata(stmt.clone(), &[rollout_key])?;
     check(
         coord
             .resume_after_halt(
@@ -916,7 +1083,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
     let mut trust = UpdateTrust::new(proj_bundle.signed_root.clone(), now)?;
     let mut root_v3 = proj_bundle.signed_root.signed.clone();
     root_v3.version = 3;
-    let signed_v3 = sign_metadata(root_v3, &[&k1, &k2])?;
+    let signed_v3 = sign_metadata(root_v3, &root_keys)?;
     check(
         trust
             .rotate_root(TufRootKind::Project, signed_v3, now)
@@ -939,7 +1106,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         yanked: None,
     };
     let (plan_sha, plan_len) = plan.snapshot_reference()?;
-    let signed_plan = sign_metadata(plan, &[&k3])?;
+    let signed_plan = sign_metadata(plan, &[rollout_key])?;
     let snap_wrong_ver = sign_metadata(
         SnapshotMetadata {
             version: 5,
@@ -953,7 +1120,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                 },
             )]),
         },
-        &[&k3],
+        &[snapshot_key],
     )?;
     check(
         trust
@@ -974,7 +1141,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                 },
             )]),
         },
-        &[&k3],
+        &[snapshot_key],
     )?;
     let snap_v5_canon = grdr_update::tuf_types::canonical_json(&snap_v5.signed)?;
     let ts_v5 = sign_metadata(
@@ -987,7 +1154,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                 length: u64::try_from(snap_v5_canon.len())?,
             },
         },
-        &[&k3],
+        &[timestamp_key],
     )?;
     trust.verify_project_timestamp_snapshot(&ts_v5, &snap_v5, None, now)?;
     let snap_v4 = sign_metadata(
@@ -996,7 +1163,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
             expires,
             meta: BTreeMap::new(),
         },
-        &[&k3],
+        &[snapshot_key],
     )?;
     let snap_v4_canon = grdr_update::tuf_types::canonical_json(&snap_v4.signed)?;
     let ts_v6 = sign_metadata(
@@ -1009,7 +1176,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                 length: u64::try_from(snap_v4_canon.len())?,
             },
         },
-        &[&k3],
+        &[timestamp_key],
     )?;
     check(
         matches!(
@@ -1051,7 +1218,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                 },
             )]),
         },
-        &[&k3],
+        &targets_keys,
     )?;
     let tgt_airgap_raw = grdr_update::tuf_types::canonical_json(&tgt_airgap.signed)?;
     let snap_v6 = sign_metadata(
@@ -1067,7 +1234,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                 },
             )]),
         },
-        &[&k3],
+        &[snapshot_key],
     )?;
     let snap_v6_raw = grdr_update::tuf_types::canonical_json(&snap_v6.signed)?;
     let ts_v7 = sign_metadata(
@@ -1080,7 +1247,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                 length: u64::try_from(snap_v6_raw.len())?,
             },
         },
-        &[&k3],
+        &[timestamp_key],
     )?;
     let airgap_chain = AirgapTufChain {
         timestamp: &ts_v7,
@@ -1090,8 +1257,11 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         freshness: None,
     };
     let mut journal = AirgapStateJournal::default();
-    let wrong_type_env =
-        sign_dsse_envelope("application/vnd.wrong+json", &manifest_bytes, &[&k1, &k2])?;
+    let wrong_type_env = sign_dsse_envelope(
+        "application/vnd.wrong+json",
+        &manifest_bytes,
+        &binaries_keys,
+    )?;
     let approval = BundleApprovalState::TermsAccepted {
         operator_id: "op".into(),
         accepted_at: now,
@@ -1117,7 +1287,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         "wrong DSSE payload_type must be rejected",
     )?;
     let payload_type = airgap_manifest_payload_type()?;
-    let ok_env = sign_dsse_envelope(&payload_type, &manifest_bytes, &[&k1, &k2])?;
+    let ok_env = sign_dsse_envelope(&payload_type, &manifest_bytes, &binaries_keys)?;
     let halt_bundle = [RolloutHaltEntry {
         pack_id: "bundle-alpha".into(),
         version: "1.0.0".into(),

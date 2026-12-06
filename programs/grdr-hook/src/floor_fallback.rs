@@ -20,6 +20,7 @@ use grdr_wire::floor_bin::{
 };
 use grdr_wire::messages::WireVerdict;
 
+use crate::dialect::POST_ACTION_POINT;
 use crate::json_scan::ScannedHookInput;
 use crate::offline_spool::system_state_dir;
 
@@ -149,7 +150,7 @@ pub fn evaluate_signed_floor_fallback(
         };
     }
 
-    if input.control_point == 2 {
+    if input.control_point == POST_ACTION_POINT {
         HookVerdictOutcome {
             verdict: WireVerdict::Allow,
             rule_id: "FLOOR-POST-ALLOW".to_string(),
@@ -210,7 +211,7 @@ fn read_trusted_bounded_file(
 }
 
 pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdictOutcome {
-    if control_point == 2 {
+    if control_point == POST_ACTION_POINT {
         return HookVerdictOutcome {
             verdict: WireVerdict::Allow,
             rule_id: "HOOK-POST-AUDIT".to_string(),

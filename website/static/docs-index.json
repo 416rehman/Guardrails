@@ -47,8 +47,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "6129e03aee7630b62f65f2e2efa1daaddee39abed5270b2738fb348adc573852",
-      "bytes": 4509
+      "sha256": "7cfc0a0be2f4f06e37afd5c488bd81502f55786faf2c1d2a652817eb439d7edb",
+      "bytes": 6794
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -83,8 +83,8 @@
     {
       "path": "docs/runbooks/RB-02-release-upgrade-rollback.md",
       "title": "RB-02: Release Upgrade and Minor Rollback",
-      "sha256": "dadbcd6df1abefa94bd9fb68e2221069b9d68f4d71539950a5341401fedb3de2",
-      "bytes": 4573
+      "sha256": "26a26b77200b3955be6a5e4d362311d1ac0c880719a2197ede63f45bdef8318e",
+      "bytes": 4870
     },
     {
       "path": "docs/runbooks/RB-03-org-cell-migration-and-export.md",
@@ -113,8 +113,8 @@
     {
       "path": "docs/runbooks/RB-07-key-rotation-and-custody.md",
       "title": "RB-07: Key Rotation, Custody Ceremony, and Compromise Yank",
-      "sha256": "87c9d26c99a20312d2f56e73dfd93d0457d9986d221083b8af298d3e6cdde169",
-      "bytes": 1285
+      "sha256": "3ec1c9ee5e7843445c2ed04d807ebf035eef08ae0536bf11cf17a96be9672e48",
+      "bytes": 3164
     },
     {
       "path": "docs/runbooks/RB-08-kill-switch-and-emergency-contain.md",
@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "84c8b7fc0cda9f27123470ef193cfdb9d154655fd1e736481df3003148496b88",
-      "bytes": 45949
+      "sha256": "092ebd331294b2f27fa785d6f62efca1a542d713e1b106df505bf23df3d6e489",
+      "bytes": 46643
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

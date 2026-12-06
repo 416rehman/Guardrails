@@ -711,6 +711,7 @@ mod tests {
                     "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
                     &[KeyPurpose::Grant],
                 )],
+                tls_pins: Vec::new(),
             };
             let bytes =
                 serde_json::to_vec(&checkin_reply_to_proto(&reply)).expect("encode check-in reply");

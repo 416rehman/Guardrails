@@ -14,8 +14,8 @@ use jiff::Timestamp;
 
 use grdr_keys::{KekVersionRecord, KeyMode, KeyRing, LocalRootKeys, LocalRootSource, OrgKeyState};
 use grdr_ports::{
-    Clock, KeyBackendKind, KeyError, KeyFailure, KeyPort, OrgId, SecretBytes, SingleCtx,
-    WrappedRootSecret,
+    Clock, KeyBackendKind, KeyError, KeyFailure, KeyPort, OrgId, RootBinding, SecretBytes,
+    SingleCtx, WrappedRootSecret,
 };
 use grdr_schema::limits::{RetryPolicy, ServerKeysLimits, load_embedded_limits};
 
@@ -35,10 +35,14 @@ impl KeyPort for Shared {
     fn key_ref(&self) -> &str {
         self.0.key_ref()
     }
-    fn root_wrap(&self, aad: &[u8], secret: &[u8]) -> Result<WrappedRootSecret, KeyError> {
-        self.0.root_wrap(aad, secret)
+    fn root_wrap(&self, aad: &RootBinding<'_>, s: &[u8]) -> Result<WrappedRootSecret, KeyError> {
+        self.0.root_wrap(aad, s)
     }
-    fn root_unwrap(&self, aad: &[u8], w: &WrappedRootSecret) -> Result<SecretBytes, KeyError> {
+    fn root_unwrap(
+        &self,
+        aad: &RootBinding<'_>,
+        w: &WrappedRootSecret,
+    ) -> Result<SecretBytes, KeyError> {
         self.0.root_unwrap(aad, w)
     }
     fn rotate_root(&self) -> Result<u32, KeyError> {

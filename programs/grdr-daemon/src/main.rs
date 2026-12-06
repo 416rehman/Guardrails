@@ -6,6 +6,7 @@
 //! inherited child supervision (`grdr-engine`/`grdr-uplink`/`grdr-updater`/`grdr-proxy`),
 //! live OS sensor telemetry, snapshot sync, and signed binary floor cache (`docs/design/11`).
 
+mod admin_accounts;
 mod approval_mutations;
 mod approval_ops;
 mod approval_streaks;
@@ -17,6 +18,7 @@ mod child_loop;
 mod decision;
 mod decision_outcome;
 mod dir_guard;
+mod engine_bundle;
 mod engine_findings;
 mod engine_snapshot;
 mod enrolment_record;
@@ -36,17 +38,22 @@ mod node_sensor;
 mod node_sensor_sync;
 #[cfg(target_os = "linux")]
 mod node_settings;
+mod p8_scrub;
 mod peer_lineage;
 mod peer_transport;
 mod pinned_keys;
 mod queued_proofs;
 mod receipt_audit;
+#[cfg(test)]
+mod receipt_ownership_tests;
 mod rule_ops;
 mod runtime_loops;
 mod self_test;
 mod sensor_health;
 mod sensor_ingest;
 mod sensor_loop;
+mod server_pins;
+mod session_owners;
 mod snapshot_custody;
 mod state;
 mod state_health;
@@ -275,6 +282,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         state_dir.clone(),
         install_profile,
         key_scope,
+        crate::dir_guard::DirTrust::for_profile(install_profile),
         None,
     )
     .map_err(DaemonError::InitFailed)?;

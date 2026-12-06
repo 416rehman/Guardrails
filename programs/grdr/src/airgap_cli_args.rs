@@ -42,17 +42,22 @@ pub struct AirgapBuildArgs {
     #[arg(long)]
     pub created_at: String,
     /// Ceremony `1.root.json`. Without it the manifest is only staged for signing.
-    #[arg(long, requires_all = ["expected_root_fingerprint", "ops_key", "manifest_signatures"])]
+    #[arg(long, requires_all = [
+        "expected_root_fingerprint", "tuf_keys", "manifest_signatures", "targets_signatures"
+    ])]
     pub project_root: Option<PathBuf>,
     /// Fingerprint of the ceremony root, confirmed out of band.
     #[arg(long)]
     pub expected_root_fingerprint: Option<String>,
-    /// The `release-ops` private key that signs timestamp, snapshot and targets.
-    #[arg(long)]
-    pub ops_key: Option<PathBuf>,
+    /// A snapshot or timestamp private key the ceremony root names, each in its own directory.
+    #[arg(long = "tuf-key")]
+    pub tuf_keys: Vec<PathBuf>,
     /// Custodian envelopes made by `grdr airgap sign-manifest`.
     #[arg(long = "manifest-signature")]
     pub manifest_signatures: Vec<PathBuf>,
+    /// Custodian `targets` signatures made by `grdr airgap sign-targets`.
+    #[arg(long = "targets-signature")]
+    pub targets_signatures: Vec<PathBuf>,
     #[arg(long)]
     pub binaries_dir: Option<PathBuf>,
     #[arg(long)]
@@ -140,7 +145,8 @@ pub struct SignManifestArgs {
     /// SHA-256 of the staged manifest, confirmed out of band (printed by the staging run).
     #[arg(long)]
     pub expected_manifest_sha256: String,
-    /// This custodian's private key file (`release-signer.key` or `rebuilder.key`).
+    /// This custodian's `binaries` private key file (`release-signer-binaries.key` or
+    /// `rebuilder-binaries.key`).
     #[arg(long)]
     pub key: PathBuf,
     #[arg(long)]
@@ -202,19 +208,17 @@ fn build_signing(args: &AirgapBuildArgs) -> Result<BuildSigning<'_>, AirgapCliEr
     let Some(project_root) = args.project_root.as_deref() else {
         return Ok(BuildSigning::Stage);
     };
-    let (Some(expected), Some(ops_key)) = (
-        args.expected_root_fingerprint.as_deref(),
-        args.ops_key.as_deref(),
-    ) else {
+    let Some(expected) = args.expected_root_fingerprint.as_deref() else {
         return Err(AirgapCliError::InvalidInput(
-            "--project-root needs --expected-root-fingerprint and --ops-key".into(),
+            "--project-root needs --expected-root-fingerprint".into(),
         ));
     };
     Ok(BuildSigning::Assemble(AssembleSigning {
         project_root,
         expected_root_fingerprint: expected,
-        ops_key,
+        tuf_keys: &args.tuf_keys,
         manifest_signatures: &args.manifest_signatures,
+        targets_signatures: &args.targets_signatures,
     }))
 }
 
@@ -265,8 +269,8 @@ fn emit_build_outcome(outcome: AirgapBuildOutcome, json: bool) -> Result<ExitCod
                 print_json_pretty(&staged)?;
             } else {
                 println!(
-                    "Staged manifest {} (sha256={}); each custodian reproduces it, then runs `grdr airgap sign-manifest`",
-                    staged.manifest_path, staged.manifest_sha256
+                    "Staged manifest {} (sha256={}) and targets {}; each custodian reproduces them, then runs `grdr airgap sign-manifest` and `grdr airgap sign-targets`",
+                    staged.manifest_path, staged.manifest_sha256, staged.targets_path
                 );
             }
         }
@@ -425,8 +429,9 @@ mod tests {
             created_at: fixed_ts.clone(),
             project_root: None,
             expected_root_fingerprint: None,
-            ops_key: None,
+            tuf_keys: Vec::new(),
             manifest_signatures: Vec::new(),
+            targets_signatures: Vec::new(),
             binaries_dir: None,
             images_dir: None,
             charts_dir: None,
@@ -461,30 +466,17 @@ mod tests {
         let staged_manifest = PathBuf::from(format!("{}.manifest.json", out_tar.display()));
         let staged_sha = grdr_update::canonical_sha256(&std::fs::read(&staged_manifest).unwrap());
 
-        let sig1 = work.join("s1.json");
-        let sig2 = work.join("s2.json");
-        sign_manifest_file(
-            &staged_manifest,
-            &staged_sha,
-            &authority.release_signer_key,
-            &sig1,
-            &|_| {},
-        )
-        .unwrap();
-        sign_manifest_file(
-            &staged_manifest,
-            &staged_sha,
-            &authority.rebuilder_key,
-            &sig2,
-            &|_| {},
-        )
-        .unwrap();
+        let staged_targets = PathBuf::from(format!("{}.targets.json", out_tar.display()));
+        let signed = authority
+            .sign_staged(&staged_manifest, &staged_sha, &staged_targets)
+            .unwrap();
 
         let assemble_args = AirgapBuildArgs {
             project_root: Some(authority.root_path),
             expected_root_fingerprint: Some(authority.fingerprint),
-            ops_key: Some(authority.ops_key),
-            manifest_signatures: vec![sig1, sig2],
+            tuf_keys: signed.tuf_keys,
+            manifest_signatures: signed.manifest,
+            targets_signatures: signed.targets,
             ..stage_args
         };
         let assemble_exit = handle_build_args(&assemble_args).unwrap();

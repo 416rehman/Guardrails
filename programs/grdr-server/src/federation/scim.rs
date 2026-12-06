@@ -69,7 +69,7 @@ pub async fn list_scim_users(
 ) -> Result<Json<ScimListResponse<ScimUserWire>>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
-    let identity_mode = st.app.inner.read().await.privacy.identity_mode;
+    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -116,7 +116,7 @@ pub async fn create_scim_user(
         active: req.active.unwrap_or(true),
         updated_at: Timestamp::now(),
     };
-    let identity_mode = st.app.inner.read().await.privacy.identity_mode;
+    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let mut rt = st.runtime.write().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -147,7 +147,7 @@ pub async fn get_scim_user(
 ) -> Result<Json<ScimUserWire>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
-    let identity_mode = st.app.inner.read().await.privacy.identity_mode;
+    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;

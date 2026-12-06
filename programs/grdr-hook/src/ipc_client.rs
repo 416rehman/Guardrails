@@ -37,7 +37,7 @@ use crate::ipc_transport::{
 use crate::json_scan::ScannedHookInput;
 
 pub const DEFAULT_ACK_TIMEOUT_MS: u64 = 250;
-const CODE_HOOK_REQUEST_TOO_LARGE: &str = "GRDR-HOOK-0006";
+const CODE_HOOK_REQUEST_TOO_LARGE: &str = "GRDR-HOOK-0008";
 pub const MAX_VERDICT_BUDGET_MS: u64 = 1800;
 const HANDOVER_RETRY_SLEEP_MS: u64 = 20;
 const MAX_CREDIT_FRAMES_PER_WAIT: usize = 16;
