@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::dir_guard::{DirTrust, derive_device_id};
 use crate::snapshot_custody::SNAPSHOT_HWM_FILE;
 
-pub(crate) const STATE_RESET_LEDGER_FILE: &str = "state-reset-ledger.sig";
+pub(crate) const STATE_RESET_LEDGER_FILE: &str = "state-reset.ledger.sig";
 const STATE_RESET_LEDGER_DOMAIN: &str = "grdr.daemon.state-reset-ledger.v1";
 const LEDGER_SCHEMA_VERSION: u32 = 1;
 

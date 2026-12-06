@@ -269,11 +269,12 @@ fn write_request(dirs: &Dirs, bytes: &[u8]) {
 
 fn has_backup_dir(dirs: &Dirs) -> bool {
     std::fs::read_dir(&dirs.data).unwrap().any(|entry| {
-        entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with(BACKUP_DIR_PREFIX)
+        let entry = entry.unwrap();
+        entry.file_type().unwrap().is_dir()
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(BACKUP_DIR_PREFIX)
     })
 }
 
