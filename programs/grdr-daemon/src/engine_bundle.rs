@@ -167,9 +167,7 @@ impl DaemonState {
         {
             return false;
         }
-        if let Some(done) = worker.take() {
-            let _ = done.join();
-        }
+        join_bundle_resend(worker.take());
         let state = self.clone();
         let spawned = std::thread::Builder::new()
             .name("engine-bundle-resend".into())
@@ -208,8 +206,119 @@ impl DaemonState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if worker.is_some_and(|running| running.join().is_err()) {
-            tracing::warn!("engine bundle resend ended abnormally");
+        join_bundle_resend(worker);
+    }
+}
+
+fn join_bundle_resend(worker: Option<std::thread::JoinHandle<()>>) {
+    if worker.is_some_and(|running| running.join().is_err()) {
+        tracing::warn!("engine bundle resend ended abnormally");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use grdr_model::InstallProfile;
+
+    use crate::state::DaemonState;
+
+    #[derive(Clone, Default)]
+    struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLog {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
         }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn capture_warn_logs<F, R>(run: F) -> (R, String)
+    where
+        F: FnOnce() -> R,
+    {
+        let log_buf = CapturedLog::default();
+        let writer = log_buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, run);
+        let logged =
+            String::from_utf8_lossy(&log_buf.0.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned();
+        (result, logged)
+    }
+
+    fn finished_panicking_worker() -> std::thread::JoinHandle<()> {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("test-resend-panic".into())
+            .spawn(move || {
+                started_tx.send(()).expect("notify worker started");
+                panic!("simulated resend panic");
+            })
+            .expect("spawn test resend worker");
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("test resend worker started");
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .expect("deadline");
+        while !handle.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "panicked test resend worker must finish"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        handle
+    }
+
+    #[test]
+    fn resend_bundle_in_background_warns_when_reaping_abnormally_ended_worker() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-resend-reap-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init daemon state");
+        *state
+            .bundle_resend
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(finished_panicking_worker());
+
+        let (started, reap_logged) = capture_warn_logs(|| state.resend_bundle_in_background());
+        assert!(
+            started,
+            "new resend worker must start after reaping finished worker"
+        );
+        assert!(
+            reap_logged.contains("WARN")
+                && reap_logged.contains("engine bundle resend ended abnormally"),
+            "expected abnormal termination warning on reap, got: {reap_logged}"
+        );
+
+        let ((), finish_logged) = capture_warn_logs(|| state.finish_bundle_resend());
+        assert!(
+            !finish_logged.contains("engine bundle resend ended abnormally"),
+            "abnormal termination should have been surfaced at reap, not shutdown: {finish_logged}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
