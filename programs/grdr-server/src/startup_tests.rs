@@ -307,7 +307,7 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
     );
 
     state.kv.delete(credentials, tenant).unwrap();
-    let token = prepare_runtime_services(
+    let Some(crate::bff::Notice::Terminal { token, .. }) = prepare_runtime_services(
         &state,
         operator,
         Some("enrol-token-878"),
@@ -315,8 +315,9 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
     )
     .await
     .unwrap()
-    .start(&state)
-    .unwrap();
+    .start(&state) else {
+        panic!("the restarted start shows the token on its terminal");
+    };
     let stored = state
         .operator_kv
         .get::<serde_json::Value>(BFF_OPERATOR_REALM, "bootstrap")

@@ -6,10 +6,9 @@ use std::sync::Arc;
 
 use grdr_model::CodedError;
 use tracing::{error, info};
-use zeroize::Zeroizing;
 
 use crate::CODE_STARTUP_AUTH;
-use crate::bff::Bff;
+use crate::bff::{Bff, Notice};
 use crate::chat::{ChatCallbackSpec, declared_callbacks};
 use crate::pollers::{Poller, PollerSourceSpec};
 use crate::store::AppState;
@@ -32,7 +31,7 @@ pub(crate) struct Integrations {
 pub(crate) struct RuntimeServices {
     outbox: Option<Arc<OutboxWorker>>,
     pollers: Option<Poller>,
-    bootstrap_token: Option<Zeroizing<String>>,
+    bootstrap_notice: Option<Notice>,
 }
 
 /// Logs why `step` failed and fails the start.
@@ -102,10 +101,9 @@ pub(crate) async fn prepare_runtime_services(
         .build_pollers(outbox.clone(), integrations.poller_sources)
         .map_err(failed("Failed starting the pollers"))?;
     info!(count, "Poller sources loaded");
-    // Last fallible step: a token stored by a start that then fails is never shown, and later
-    // starts do not issue another.
-    let bootstrap_token = operator
-        .map(Bff::bootstrap_token)
+    // Last fallible step, so a start that fails after bind never issues a token it cannot show.
+    let bootstrap_notice = operator
+        .map(Bff::bootstrap_notice)
         .transpose()
         .map(Option::flatten)
         .map_err(|_| {
@@ -118,14 +116,14 @@ pub(crate) async fn prepare_runtime_services(
     Ok(RuntimeServices {
         outbox,
         pollers,
-        bootstrap_token,
+        bootstrap_notice,
     })
 }
 
 impl RuntimeServices {
     /// Starts outbox delivery, the server certificate pin gate and the pollers, and hands back
-    /// the bootstrap credential to show, if one was issued.
-    pub(crate) fn start(self, state: &AppState) -> Option<Zeroizing<String>> {
+    /// where to find the bootstrap credential, if one is open.
+    pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
         state.start_outbox_delivery(self.outbox.as_ref());
         tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
             state.clone(),
@@ -133,6 +131,6 @@ impl RuntimeServices {
         if let Some(pollers) = self.pollers {
             pollers.spawn();
         }
-        self.bootstrap_token
+        self.bootstrap_notice
     }
 }

@@ -489,7 +489,10 @@ async fn main() -> ExitCode {
         Ok(services) => services,
         Err(code) => return code,
     };
-    let bootstrap_token = services.start(&state);
+    let bootstrap_notice = services.start(&state);
+    if let Some(operator) = &browser.operator {
+        operator.start_bootstrap_worker();
+    }
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
@@ -522,11 +525,8 @@ async fn main() -> ExitCode {
         demo_seed = args.demo_seed,
         "Guardrails ADR Console and isolated Operator Plane listeners ready"
     );
-    if let Some(token) = bootstrap_token {
-        eprintln!(
-            "Register the first Operator passkey with this one-time token: {}",
-            token.as_str()
-        );
+    if let Some(notice) = bootstrap_notice {
+        notice.announce();
     }
     if let Some(link) = launch_link {
         eprintln!(
