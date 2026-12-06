@@ -176,7 +176,7 @@ async fn audit_or_undo(
     undo: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     match state
-        .audit_endpoint(AUDIT_KIND, &auth.principal_id, id, summary)
+        .audit_org_endpoint(&auth.tenant_id, AUDIT_KIND, &auth.principal_id, id, summary)
         .await
     {
         Ok(()) => {

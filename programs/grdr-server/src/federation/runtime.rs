@@ -152,6 +152,7 @@ impl FederationState {
                 summary,
                 target,
                 timestamp: Timestamp::now(),
+                org_id: None,
             },
         );
         self.app.persist_store(&guard).map_err(|err| {

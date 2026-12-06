@@ -22,14 +22,23 @@ pub struct DeviceOwner {
     pub bound_at: Timestamp,
 }
 
-/// What the store has let go of to stay within `MAX_RETAINED_EVENTS`, so Activity reads can say
-/// which stretch they could not read and carry a revision that never goes backwards.
+/// What the store has let go of for one organisation to stay within `MAX_RETAINED_EVENTS`, so
+/// its Activity reads can say which stretch they could not read and carry a revision that never
+/// goes backwards.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetainedHorizon {
     /// Receipts dropped since the store began.
     pub dropped_receipts: u64,
-    /// Newest decision time among the dropped receipts.
+    /// Newest decision time among the dropped receipts, never later than when each was dropped.
     pub dropped_through: Option<Timestamp>,
+}
+
+/// Each organisation's [`RetainedHorizon`], so one organisation's receipts never move another's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetainedHorizons {
+    pub by_org: BTreeMap<String, RetainedHorizon>,
+    /// Receipts no organisation owned when they were dropped.
+    pub unassigned: RetainedHorizon,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,7 +65,7 @@ pub struct StoreData {
     pub kill_switch: KillSwitchState,
     pub audit: Vec<AuditEntry>,
     #[serde(default)]
-    pub retained: RetainedHorizon,
+    pub retained: RetainedHorizons,
     #[serde(default)]
     pub surfaces: surfaces_types::SurfacesGovernanceState,
     #[serde(default)]
@@ -121,10 +130,47 @@ impl Default for StoreData {
             device_owners: BTreeMap::new(),
             kill_switch: KillSwitchState::Inactive,
             audit: Vec::new(),
-            retained: RetainedHorizon::default(),
+            retained: RetainedHorizons::default(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
             respond: surfaces_respond::RespondOperationsState::default(),
             operator_ceiling: OperatorCeiling::default(),
+        }
+    }
+}
+
+impl RetainedHorizon {
+    /// Counts a receipt decided at `decided_at` and dropped at `now`. A device dates its own
+    /// receipts, so a decision time past the drop is taken as the drop time.
+    fn record(&mut self, decided_at: Timestamp, now: Timestamp) {
+        self.dropped_receipts = self.dropped_receipts.saturating_add(1);
+        self.dropped_through = self.dropped_through.max(Some(decided_at.min(now)));
+    }
+
+    fn merge(self, other: Self) -> Self {
+        Self {
+            dropped_receipts: self.dropped_receipts.saturating_add(other.dropped_receipts),
+            dropped_through: self.dropped_through.max(other.dropped_through),
+        }
+    }
+}
+
+impl RetainedHorizons {
+    /// Counts a dropped receipt against `owner`, or against no organisation.
+    pub(crate) fn record(&mut self, owner: Option<&str>, decided_at: Timestamp, now: Timestamp) {
+        let horizon = match owner {
+            Some(org) => self.by_org.entry(org.to_owned()).or_default(),
+            None => &mut self.unassigned,
+        };
+        horizon.record(decided_at, now);
+    }
+
+    /// The horizon of `org`, with the unassigned receipts when it owns those.
+    pub(crate) fn for_org(&self, org: &str, owns_unassigned: bool) -> RetainedHorizon {
+        let own = self.by_org.get(org).copied().unwrap_or_default();
+        if owns_unassigned {
+            own.merge(self.unassigned)
+        } else {
+            own
         }
     }
 }

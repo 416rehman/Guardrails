@@ -131,6 +131,7 @@ impl AppState {
                             decided.agent_name
                         ),
                         target: decided.id.clone(),
+                        org_id: None,
                     },
                 );
 
@@ -184,6 +185,7 @@ impl AppState {
                             .unwrap_or_default()
                     ),
                     target: updated.id.clone(),
+                    org_id: None,
                 },
             );
             self.persist_store(&guard)?;
@@ -238,6 +240,7 @@ impl AppState {
                     actor: "console-operator".into(),
                     summary: format!("Updated kill switch state: {next:?}"),
                     target: "kill-switch".into(),
+                    org_id: None,
                 },
             );
             self.persist_store(&guard)?;

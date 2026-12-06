@@ -318,6 +318,13 @@ fn one_account_never_reads_another_accounts_receipts() {
         "account B sees none of account A's events"
     );
     assert_eq!(seen.total_size_estimate, 0);
+    assert_eq!(
+        other.revision(),
+        0,
+        "account B's revision does not count account A's receipts"
+    );
+    let own = LocalActivitySource::for_account(&db, ACCOUNT_A).expect("account");
+    assert!(own.revision() > 0);
 
     let get = GetEventRequest {
         id: receipts[0].attempt_id.clone(),

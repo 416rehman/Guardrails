@@ -27,16 +27,19 @@ use grdr_proto::common::{CollectionKind, Coverage};
 use crate::aip::collections::{SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT};
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
-use crate::rpc::activity_reads::read_activity;
+use crate::rpc::activity_reads::{audit_access, read_activity};
 use crate::rpc::{
     CollectionPageSpec, PageBinding, PageParams, page_collection_bound, revision_for_ctx, run_rpc,
     run_rpc_ctx,
 };
 use crate::store::AppState;
 
+const LIST_SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/ListSessions";
+const GET_SESSION: &str = "/grdr.api.activity.v1alpha1.SessionService/GetSession";
+
 pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
-        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        LIST_SESSIONS,
         state,
         request,
         |state, auth, req: ListSessionsRequest| async move {
@@ -88,6 +91,7 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                     etag: &answer_digest,
                 },
             )?;
+            audit_access(&state, &auth, LIST_SESSIONS).await?;
             Ok((
                 ListSessionsResponse {
                     sessions: paged.items.iter().map(session_to_proto).collect(),
@@ -127,7 +131,7 @@ async fn session_matches(
 
 pub async fn get_session(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
-        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        GET_SESSION,
         state,
         request,
         |state, auth, req: GetSessionRequest| async move {
@@ -138,6 +142,7 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
                 &format!("session={}", req.id),
             );
             let detail = state.session_detail(&req.id).await?;
+            audit_access(&state, &auth, GET_SESSION).await?;
             Ok((
                 GetSessionResponse {
                     session: Some(session_to_proto(&detail.session)),

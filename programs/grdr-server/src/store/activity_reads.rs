@@ -11,7 +11,7 @@ use grdr_model::{IdentityMode, summarize_sessions};
 use grdr_ports::SingleCtx;
 
 use super::AppState;
-use super::surfaces_exports::{OutboxMode, tenant_evidence};
+use super::surfaces_exports::{OutboxMode, owns_unassigned, tenant_evidence};
 use super::users;
 
 /// Activity reads in flight per organisation, bounded by `[activity] concurrent_reads_per_org`.
@@ -101,8 +101,9 @@ impl AppState {
     /// Activity rows over the receipts, attempts and Findings this server holds for `tenant`,
     /// with people shown the way the organisation's privacy settings say. Only records the
     /// organisation owns are read, the same ownership every other tenant read uses (D-35). The
-    /// store keeps the newest `MAX_RETAINED_EVENTS` receipts; what it dropped is reported as a
-    /// gap, and the revision counts every receipt it ever took in, so it only moves forward.
+    /// store keeps the newest `MAX_RETAINED_EVENTS` receipts; what it dropped of this
+    /// organisation's is reported as a gap, and the revision counts every receipt and Finding
+    /// the organisation ever had, so it only moves forward and says nothing of other tenants.
     pub(crate) async fn org_activity(&self, tenant: &SingleCtx) -> OrgActivity {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
@@ -112,15 +113,17 @@ impl AppState {
         session::attach_session_labels(&mut sessions, &states);
         users::mask_sessions(&mut sessions, &guard);
         users::mask_attempts(&mut owned.attempts, &guard);
-        let taken_in = u64::try_from(guard.receipts.len().saturating_add(guard.findings.len()))
+        let org = tenant.organisation_id().as_str();
+        let horizon = guard.retained.for_org(org, owns_unassigned(org, local));
+        let held = u64::try_from(owned.receipts.len().saturating_add(owned.findings.len()))
             .unwrap_or(u64::MAX);
         let source = SnapshotSource::new(&SnapshotRecords {
             receipts: &owned.receipts,
             attempts: &owned.attempts,
             findings: &owned.findings,
             sessions: &sessions,
-            revision: taken_in.saturating_add(guard.retained.dropped_receipts),
-            dropped_through: guard.retained.dropped_through,
+            revision: held.saturating_add(horizon.dropped_receipts),
+            dropped_through: horizon.dropped_through,
         });
         OrgActivity {
             source,

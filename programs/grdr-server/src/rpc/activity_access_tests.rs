@@ -6,9 +6,11 @@
 use std::collections::BTreeMap;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use tower::ServiceExt as _;
 
 use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, IdentityMode, Verdict,
@@ -43,7 +45,7 @@ fn other_org_principal() -> PrincipalIdentity {
         principal_id: "acc_carol".into(),
         tenant_id: "org_other".into(),
         plane: AuthPlane::Console,
-        scopes: vec!["activity:read".into()],
+        scopes: vec!["activity:read".into(), "activity:write".into()],
         assurance: ConfirmAssertion::None,
     }
 }
@@ -81,7 +83,11 @@ fn security() -> ServerSecurityConfig {
 }
 
 async fn app() -> (AppState, Router) {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    app_on(StorageBackend::Memory).await
+}
+
+async fn app_on(backend: StorageBackend) -> (AppState, Router) {
+    let state = AppState::init(backend, false).unwrap();
     seed(&state).await;
     let app = routes::build_router_with_security(state.clone(), None, security());
     (state, app)
@@ -269,16 +275,111 @@ async fn sensitive_reads_are_audited_without_the_filter() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let (status, body) = post_as(
+        &app,
+        ALICE,
+        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        &json!({ "lens": window() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let audit = state.inner.read().await.audit.clone();
-    let access: Vec<_> = audit.iter().filter(|e| e.kind == "audit.access").collect();
+    let mut access: Vec<_> = audit.iter().filter(|e| e.kind == "audit.access").collect();
+    access.sort_by_key(|e| e.timestamp);
     assert_eq!(
         access.len(),
-        1,
-        "only the sensitive read is recorded: {access:?}"
+        2,
+        "only the sensitive reads are recorded: {access:?}"
     );
-    assert_eq!(access[0].actor, "acc_alice");
+    assert!(access.iter().all(|e| e.actor == "acc_alice"));
+    assert!(
+        access
+            .iter()
+            .all(|e| e.org_id.as_deref() == Some(crate::auth::DEFAULT_TENANT)),
+        "{access:?}"
+    );
     assert!(access[0].target.ends_with("SearchEvents"));
+    assert!(access[1].target.ends_with("ListSessions"));
     assert!(!format!("{access:?}").contains("claude-code"), "{access:?}");
+
+    let (status, body) = post_as(
+        &app,
+        OTHER_ORG,
+        &format!("{ACTIVITY}SearchEvents"),
+        &json!({ "lens": window() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, listed) = post_as(
+        &app,
+        ADMIN,
+        "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+        &json!({ "page_size": 100 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let listed = listed.to_string();
+    assert!(listed.contains("acc_alice"), "{listed}");
+    assert!(
+        !listed.contains("acc_carol"),
+        "another organisation's reads are not listed: {listed}"
+    );
+}
+
+#[tokio::test]
+async fn reads_never_push_changes_out_of_the_audit_log() {
+    let dir = std::env::temp_dir().join(format!("grdr-audit-budget-{}", uuid::Uuid::now_v7()));
+    let (state, app) = app_on(StorageBackend::Disk(dir.clone())).await;
+    state
+        .audit_endpoint("policy.rule.mode_updated", "acc_admin", "rule-1", "Changed")
+        .await
+        .unwrap();
+    let view = create_view(&app, ALICE, "Kept", "organisation").await;
+    for _ in 0..600 {
+        state
+            .audit_org_endpoint(
+                crate::auth::DEFAULT_TENANT,
+                crate::store::AUDIT_ACCESS,
+                "acc_reader",
+                "SearchEvents",
+                "Read Activity",
+            )
+            .await
+            .unwrap();
+    }
+    let (status, body) = post_as(
+        &app,
+        READ_ONLY,
+        &format!("{ACTIVITY}SearchEvents"),
+        &json!({ "lens": window() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let in_memory = state.inner.read().await.audit.clone();
+    let persisted = {
+        let data = state.inner.read().await;
+        state.audit_snapshot(&data).unwrap()
+    };
+    for audit in [&in_memory, &persisted] {
+        assert!(
+            audit.iter().any(|e| e.kind == "policy.rule.mode_updated"),
+            "a policy change survives the reads"
+        );
+        assert!(
+            audit.iter().any(|e| e.target == view),
+            "a saved view change survives the reads"
+        );
+        let reads = audit.iter().filter(|e| e.kind == "audit.access").count();
+        assert_eq!(
+            reads,
+            MAX_RETAINED_EVENTS / 4,
+            "reads keep their own budget"
+        );
+    }
+    drop(app);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -341,7 +442,8 @@ async fn pseudonymous_organisations_never_show_or_filter_by_person() {
 #[tokio::test]
 async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
     let (state, app) = app().await;
-    let tenant = grdr_ports::SingleCtx::new(grdr_ports::OrgId::new("default").unwrap());
+    let tenant =
+        grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap());
     let before = {
         use grdr_model::activity::ActivitySource as _;
         state.org_activity(&tenant).await.source.revision()
@@ -393,7 +495,7 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
             crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, at);
         }
         assert_eq!(data.receipts.len(), MAX_RETAINED_EVENTS);
-        assert!(data.retained.dropped_receipts > 0);
+        assert!(data.retained.unassigned.dropped_receipts > 0);
     }
     let after = {
         use grdr_model::activity::ActivitySource as _;
@@ -568,5 +670,178 @@ async fn saved_views_are_listed_a_page_at_a_time() {
         status,
         StatusCode::BAD_REQUEST,
         "a token stays with its route: {body}"
+    );
+}
+
+#[tokio::test]
+async fn another_organisation_cannot_list_change_or_delete_a_shared_view() {
+    let (_, app) = app().await;
+    let shared = create_view(&app, ALICE, "Alice shared", "organisation").await;
+    assert!(view_names(&app, OTHER_ORG).await.is_empty());
+    for (method, req) in [
+        (
+            "UpdateSavedView",
+            json!({ "view": {
+                "id": shared,
+                "name": "Taken",
+                "route_id": "activity",
+                "visibility": "organisation",
+            } }),
+        ),
+        ("DeleteSavedView", json!({ "id": shared })),
+    ] {
+        let (status, body) = post_as(&app, OTHER_ORG, &format!("{VIEWS}{method}"), &req).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{method}: a view of another organisation reads as missing: {body}"
+        );
+    }
+    assert_eq!(view_names(&app, BOB).await, vec!["Alice shared".to_owned()]);
+}
+
+async fn get_views(app: &Router, etag: Option<&str>) -> (StatusCode, Option<String>, String) {
+    let mut req = Request::get(format!("{VIEWS}ListSavedViews?encoding=json"))
+        .header(header::AUTHORIZATION, format!("Bearer {ALICE}"));
+    if let Some(etag) = etag {
+        req = req.header(header::IF_NONE_MATCH, etag);
+    }
+    let resp = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let etag = resp
+        .headers()
+        .get(header::ETAG)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, etag, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn a_saved_view_change_ends_the_cached_list() {
+    let (_, app) = app().await;
+    let id = create_view(&app, ALICE, "Soon gone", "private").await;
+    let (status, etag, body) = get_views(&app, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("Soon gone"), "{body}");
+    let etag = etag.unwrap();
+    let (status, _, _) = get_views(&app, Some(&etag)).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+
+    let (status, body) = post_as(
+        &app,
+        ALICE,
+        &format!("{VIEWS}DeleteSavedView"),
+        &json!({ "id": id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = get_views(&app, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a deleted view is not served from cache"
+    );
+    assert!(!body.contains("Soon gone"), "{body}");
+}
+
+fn far_receipt(i: usize, at: Timestamp) -> DecisionReceipt {
+    DecisionReceipt {
+        receipt_id: format!("rcp_far_{i:04}"),
+        attempt_id: format!("far_{i:04}"),
+        session_id: "ses_far".into(),
+        device_id: "dev_far".into(),
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::FileRead,
+        control_point: ControlPoint::Hook,
+        target: "/tmp/x".into(),
+        verdict: Verdict::Allow,
+        would_be: None,
+        rule_id: None,
+        pack_id: None,
+        mode_applied: None,
+        grant_id: None,
+        reason: String::new(),
+        next_step: String::new(),
+        receipt_digest: String::new(),
+        decided_at: at,
+        key_id: None,
+        signature: None,
+        signature_verified: None,
+    }
+}
+
+async fn default_revision(state: &AppState) -> u64 {
+    use grdr_model::activity::ActivitySource as _;
+    let tenant =
+        grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap());
+    state.org_activity(&tenant).await.source.revision()
+}
+
+#[tokio::test]
+async fn one_organisations_dropped_receipts_leave_others_coverage_alone() {
+    let (state, app) = app().await;
+    let before = default_revision(&state).await;
+    {
+        let mut data = state.inner.write().await;
+        data.respond
+            .device_orgs
+            .insert("dev_far".into(), "org_other".into());
+        let now = Timestamp::now();
+        let far_future: Timestamp = "2099-01-01T00:00:00Z".parse().unwrap();
+        data.receipts.insert(0, far_receipt(0, far_future));
+        let room = MAX_RETAINED_EVENTS.saturating_sub(data.receipts.len());
+        for i in 1..=room.saturating_add(1) {
+            let attempt = ActionAttempt {
+                id: format!("far_{i:04}"),
+                session_id: "ses_far".into(),
+                device_id: "dev_far".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileRead,
+                control_point: ControlPoint::Hook,
+                target: "/tmp/x".into(),
+                timestamp: now,
+                ..Default::default()
+            };
+            crate::store::record_attempt_and_receipt(&mut data, attempt, far_receipt(i, now), now);
+        }
+        assert!(
+            !data.receipts.iter().any(|r| r.decided_at == far_future),
+            "the far-future receipt was dropped"
+        );
+        assert!(data.retained.by_org["org_other"].dropped_through <= Some(Timestamp::now()));
+        assert_eq!(data.retained.unassigned.dropped_receipts, 0);
+    }
+    assert_eq!(
+        default_revision(&state).await,
+        before,
+        "another organisation's ingest does not move this revision"
+    );
+
+    let aggregate = json!({ "lens": window(), "group_by": ["verdict"] });
+    let path = format!("{ACTIVITY}AggregateEvents");
+    let (status, mine) = post_as(&app, ALICE, &path, &aggregate).await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    assert!(
+        mine["coverage"]["gaps"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{mine}"
+    );
+    let (status, theirs) = post_as(&app, OTHER_ORG, &path, &aggregate).await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    let end: Timestamp = theirs["coverage"]["gaps"][0]["endTime"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{theirs}"))
+        .parse()
+        .unwrap();
+    assert!(
+        end <= Timestamp::now(),
+        "a device clock cannot push the gap past now: {theirs}"
     );
 }

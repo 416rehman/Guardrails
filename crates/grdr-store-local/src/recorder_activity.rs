@@ -194,6 +194,19 @@ impl FlightRecorderDb {
             .transpose()
     }
 
+    /// The id of the newest record of `kind` owned by `owner`, or 0 when it holds none.
+    pub fn head_seq_owned(&self, kind: &str, owner: &str) -> Result<u64, RecorderError> {
+        let max_id: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM recorder_events WHERE kind = ?1 AND owner = ?2",
+                params![kind, owner],
+                |r| r.get(0),
+            )
+            .map_err(sqlite)?;
+        Ok(u64::try_from(max_id).unwrap_or(0))
+    }
+
     /// How many records of `kind` owned by `owner` have `since <= ts <= until`, from the index.
     pub fn count_owned(
         &self,

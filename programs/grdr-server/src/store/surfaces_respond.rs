@@ -470,5 +470,6 @@ fn build_audit(kind: &str, target: &str, summary: &str) -> AuditEntry {
         actor: "respond-control".to_owned(),
         summary: summary.to_owned(),
         target: target.to_owned(),
+        org_id: None,
     }
 }

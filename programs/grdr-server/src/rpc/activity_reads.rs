@@ -31,11 +31,9 @@ use grdr_proto::common::{AuditClass, ErrorClass, find_method};
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::rpc::run_rpc_ctx;
-use crate::store::AppState;
 use crate::store::activity_reads::ActivityReadPermit;
+use crate::store::{AUDIT_ACCESS, AppState};
 
-/// Audit kind of a read that returns events, sessions or people.
-const AUDIT_ACCESS: &str = "audit.access";
 const TAIL_METHOD: &str = "/grdr.api.activity.v1alpha1.ActivityService/TailEvents";
 
 fn activity_error(err: ActivityError) -> ApiError {
@@ -132,8 +130,13 @@ fn admit_tail(state: &AppState, auth: &AuthContext) -> Result<(), ApiError> {
 }
 
 /// Records who read events, sessions or people, for the methods the descriptor marks as
-/// sensitive reads. The filter is not recorded: it may name a person.
-async fn audit_access(state: &AppState, auth: &AuthContext, method: &str) -> Result<(), ApiError> {
+/// sensitive reads, in the caller's organisation. The filter is not recorded: it may name a
+/// person.
+pub(crate) async fn audit_access(
+    state: &AppState,
+    auth: &AuthContext,
+    method: &str,
+) -> Result<(), ApiError> {
     let Some(desc) = find_method(method) else {
         return Ok(());
     };
@@ -141,7 +144,8 @@ async fn audit_access(state: &AppState, auth: &AuthContext, method: &str) -> Res
         return Ok(());
     }
     state
-        .audit_endpoint(
+        .audit_org_endpoint(
+            &auth.tenant_id,
             AUDIT_ACCESS,
             &auth.principal_id,
             desc.method,
@@ -183,11 +187,14 @@ pub(crate) async fn read_activity<T: Send + 'static>(
     read: impl FnOnce(&ActivityContext<'_>) -> Result<T, ActivityError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let tenant = tenant_ctx(auth)?;
-    let _permit = admit_read(state, &tenant)?;
+    let permit = admit_read(state, &tenant)?;
     let org = state.org_activity(&tenant).await;
     let limits = Arc::clone(&state.limits);
     let now_ms = Timestamp::now().as_millisecond();
+    // The permit is held by the scan, not the request, so a caller who hangs up cannot free
+    // the slot while the scan still runs.
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let ctx = ActivityContext {
             source: &org.source,
             limits: &limits.activity,

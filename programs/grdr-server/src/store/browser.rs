@@ -131,6 +131,7 @@ impl AppState {
                 ),
                 target: updated.id.clone(),
                 timestamp: now,
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;

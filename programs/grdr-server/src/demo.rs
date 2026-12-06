@@ -297,6 +297,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
         actor: "system".into(),
         summary: "Loaded Essentials baseline pack (7 rules)".into(),
         target: "pack-essentials-slice0".into(),
+        org_id: None,
     }];
 
     SeedSnapshot {

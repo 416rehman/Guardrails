@@ -12,6 +12,7 @@ mod decision_state;
 pub(crate) use decision_state::record_attempt_and_receipt;
 mod deployment_credentials;
 mod device_audit;
+pub(crate) use device_audit::AUDIT_ACCESS;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]

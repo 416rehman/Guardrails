@@ -283,10 +283,11 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
         request,
         |state, auth, req: ListAuditEventsRequest| async move {
             require_tenant_console(&auth)?;
-            let entries = {
+            let mut entries = {
                 let data = state.inner.read().await;
                 state.audit_snapshot(&data)?
             };
+            entries.retain(|e| e.org_id.as_ref().is_none_or(|org| *org == auth.tenant_id));
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,

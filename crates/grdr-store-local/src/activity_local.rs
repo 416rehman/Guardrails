@@ -222,7 +222,9 @@ impl ActivitySource for LocalActivitySource<'_> {
         Ok(Vec::new())
     }
 
-    /// Stretches the recorder dropped (a full cache or a missed write) inside the window.
+    /// Stretches the recorder dropped (a full cache or a missed write) inside the window. A drop
+    /// is not attributed to an account, so how many records went is left out: on a shared
+    /// machine it would count other accounts' activity.
     fn gaps(&self, window: &TimeWindow) -> Result<Vec<CoverageGap>, ActivityError> {
         let since = window.start_ms.div_euclid(MS_PER_SEC);
         let until = window.end_ms.saturating_sub(1).div_euclid(MS_PER_SEC);
@@ -236,7 +238,7 @@ impl ActivitySource for LocalActivitySource<'_> {
                 start_time: time(g.first_dropped_ts),
                 end_time: time(g.last_dropped_ts.saturating_add(1)),
                 reason: CouldNotLookReason::DeviceGap as i32,
-                missing_events: g.dropped_count,
+                missing_events: 0,
             })
             .collect())
     }
@@ -246,7 +248,9 @@ impl ActivitySource for LocalActivitySource<'_> {
     }
 
     fn revision(&self) -> u64 {
-        self.db.head_seq().unwrap_or(0)
+        self.db
+            .head_seq_owned(RECEIPT_KIND, self.owner)
+            .unwrap_or(0)
     }
 
     fn decorate_session(&self, _: &mut SessionSummary) {}

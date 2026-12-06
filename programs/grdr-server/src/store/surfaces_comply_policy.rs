@@ -96,6 +96,7 @@ pub(crate) fn stage_or_complete_downgrade(
                 summary: "Proposed works-council privacy downgrade (1/2 co-approver quorum)"
                     .to_owned(),
                 target: "compliance-retention".to_owned(),
+                org_id: None,
             },
         );
     }

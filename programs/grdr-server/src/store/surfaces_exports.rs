@@ -54,9 +54,14 @@ impl OutboxMode {
     }
 }
 
+/// Only the default organisation of a server with a local outbox owns unassigned records.
+pub(super) fn owns_unassigned(org: &str, local: bool) -> bool {
+    local && org == DEFAULT_TENANT
+}
+
 pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
-    let owns_unassigned = local && org == DEFAULT_TENANT;
+    let owns_unassigned = owns_unassigned(org, local);
     let owns = |session: &str, device: &str| {
         if data
             .respond

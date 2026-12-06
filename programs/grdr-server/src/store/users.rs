@@ -410,6 +410,7 @@ impl AppState {
                     updated.identity_mode, updated.user_risk_scoring
                 ),
                 target: "org-privacy".into(),
+                org_id: None,
             },
         );
         self.persist_store(&guard)?;
