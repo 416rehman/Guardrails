@@ -287,7 +287,8 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 }
                 JournalKeyRemoval::StoreNotChecked { reason } => tracing::warn!(
                     %reason,
-                    "removed the updater state and the key file, but the hardware key store did                      not answer; a journal key it holds is left behind"
+                    "removed the updater state and the key file, but the hardware key store did \
+                     not answer; a journal key it holds is left behind"
                 ),
             }
             Ok(())
