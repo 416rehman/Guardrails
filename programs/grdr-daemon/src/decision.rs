@@ -164,20 +164,21 @@ impl DaemonState {
                 now,
             )
             .or(pre_kill_reason);
-            if let Ok(result) = &engine_outcome
-                && result.epoch != epoch
-            {
-                tracing::debug!(
-                    engine_epoch = result.epoch,
+            let engine_epoch = engine_outcome
+                .as_ref()
+                .ok()
+                .map(|result| result.epoch)
+                .filter(|engine_epoch| *engine_epoch != epoch);
+            if let Some(engine_epoch) = engine_epoch {
+                tracing::warn!(
+                    engine_epoch,
                     decision_epoch = epoch,
                     daemon_epoch = guard.epoch,
-                    "engine answered a decision at another policy epoch"
+                    "engine answered a decision at another policy epoch; refusing it"
                 );
             }
             if guard.epoch != epoch
-                || engine_outcome
-                    .as_ref()
-                    .is_ok_and(|result| result.epoch != epoch)
+                || engine_epoch.is_some()
                 || (approval_retry && engine_outcome.is_err() && live_ks.is_none() && !pre_frozen)
             {
                 return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());

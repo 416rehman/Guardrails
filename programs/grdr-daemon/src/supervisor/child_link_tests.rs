@@ -15,6 +15,8 @@ use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy, accept};
 use super::*;
 use crate::child_loop::supervise_children;
 use crate::state::DaemonState;
+use crate::supervisor::bundle_delivery::ENGINE_POLICY_BEHIND;
+use crate::supervisor::link_fault::CHILD_UNRESPONSIVE;
 use crate::supervisor::{RestartSpec, SupervisedChild, open_child_channel};
 use crate::uplink_transport::{UplinkOrigin, UplinkSession};
 
@@ -45,6 +47,8 @@ struct FakeEngine {
     thread: JoinHandle<()>,
     release: SyncSender<()>,
     bundle_epochs: Receiver<u64>,
+    /// How many grants each bundle carried, in the order the bundles arrived.
+    bundle_grants: Receiver<usize>,
 }
 
 fn budget(frame_io: Duration) -> LinkBudget {
@@ -75,6 +79,7 @@ fn connect_fake(
     let (daemon_r, engine_w) = std::io::pipe().expect("pipe");
     let (release, release_rx) = sync_channel::<()>(1);
     let (bundle_tx, bundle_epochs) = mpsc::channel::<u64>();
+    let (grants_tx, bundle_grants) = mpsc::channel::<usize>();
     let thread = std::thread::spawn(move || {
         run_fake_engine(
             role,
@@ -82,6 +87,7 @@ fn connect_fake(
             behaviour,
             &release_rx,
             &bundle_tx,
+            &grants_tx,
         );
     });
     let channel = open_child_channel(role, pipe_stream(daemon_r, daemon_w, daemon_timeout))
@@ -92,6 +98,7 @@ fn connect_fake(
             thread,
             release,
             bundle_epochs,
+            bundle_grants,
         },
     )
 }
@@ -109,6 +116,7 @@ fn run_fake_engine(
     behaviour: EngineBehaviour,
     release: &Receiver<()>,
     bundles: &mpsc::Sender<u64>,
+    grants: &mpsc::Sender<usize>,
 ) {
     let policy = ServerIdentityPolicy {
         profile: Profile::Inherited,
@@ -172,6 +180,7 @@ fn run_fake_engine(
                     own_epoch = Some(bundle.epoch);
                 }
                 let _ = bundles.send(bundle.epoch);
+                let _ = grants.send(bundle.grant_blobs.len());
                 continue;
             }
             Some(WirePayload::EngineForward(fwd)) => {
@@ -984,7 +993,7 @@ fn engine_pid(state: &DaemonState) -> Option<u32> {
 fn link_epoch_behind(state: &DaemonState) -> bool {
     let current = state.inner.lock().expect("state").epoch;
     crate::child_loop::live_link(&state.engine)
-        .is_some_and(|link| link.delivered_bundle_epoch() < current)
+        .is_some_and(|link| link.bundle().written_epoch() < current)
 }
 
 fn engine_link_pending(state: &DaemonState) -> u32 {
@@ -1111,6 +1120,82 @@ fn a_bundle_refused_as_busy_is_sent_again_at_the_next_supervision_tick() {
         !verdict.floor_fallback,
         "the engine, not the floor, must decide: {verdict:?}"
     );
+    assert_eq!(engine_pid(&state), Some(pid), "the engine must not restart");
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_grant_refused_as_busy_still_reaches_the_engine() {
+    let (base, state) = test_state("grant-busy");
+    let current = state.inner.lock().expect("state").epoch;
+    let budget = LinkBudget {
+        pending_max: 1,
+        ..budget(Duration::from_secs(5))
+    };
+    let (engine, link, pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: current,
+            applies_bundles: true,
+            hold_first: true,
+        },
+        budget,
+    );
+    let approver = crate::state::CallerPrincipal {
+        uid: Some(101),
+        windows_sid: None,
+        containment: crate::types::Containment::Standard,
+    };
+    let answer = crate::approvals::tests::approvable(&state, &approver);
+
+    let held = std::thread::spawn(move || link.forward_to_engine(forward(current)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while engine_link_pending(&state) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let reply = crate::local_dispatch::dispatch_local_command(
+        &grdr_wire::messages::LocalRequestFrame {
+            kind: grdr_wire::messages::LocalCommandKind::AnswerApproval as i32,
+            payload: answer,
+            ..Default::default()
+        },
+        &state,
+        true,
+        &approver,
+    );
+    assert!(reply.ok, "the committed approval succeeds: {reply:?}");
+    assert_eq!(state.inner.lock().expect("state").epoch, current);
+    assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+    {
+        let _push = state.bundle_push.lock().expect("push lock");
+        assert!(
+            !state.resend_bundle_in_background(),
+            "no resend may start while another push is under way"
+        );
+    }
+
+    let _ = engine.release.try_send(());
+    held.join().expect("held").expect("answered");
+    let clock = SystemClock::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seq = 0u64;
+    let grants = loop {
+        assert!(
+            Instant::now() < deadline,
+            "the refused bundle must be sent again"
+        );
+        seq = seq.saturating_add(1);
+        supervise_children(&state, &clock, seq);
+        if let Ok(grants) = engine.bundle_grants.recv_timeout(Duration::from_millis(20)) {
+            break grants;
+        }
+    };
+    assert_eq!(grants, 1, "the engine must receive the approval's grant");
+    assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
     assert_eq!(engine_pid(&state), Some(pid), "the engine must not restart");
 
     state.engine.lock().expect("slot").child = None;

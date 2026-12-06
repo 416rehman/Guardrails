@@ -487,7 +487,7 @@ pub(crate) fn dispatch(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use grdr_crypto::approver_test_keys::TestApproverKey;
     use grdr_fastpath::{FastActionClass, FastVerdict};
@@ -558,6 +558,85 @@ mod tests {
             },
             daemon_challenge: prepared.statement.daemon_challenge,
         }
+    }
+
+    /// Queues an approval `caller` may answer, and returns the answer that approves it with a
+    /// valid proof.
+    pub(crate) fn approvable(state: &DaemonState, caller: &CallerPrincipal) -> Vec<u8> {
+        let now = now_wall_checked().unwrap();
+        let req = DecideRequestFrame {
+            request_id: "approvable".into(),
+            agent: "test-agent".into(),
+            session_id: "approvable-session".into(),
+            target: "/work/approvable".into(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            ..DecideRequestFrame::default()
+        };
+        let verdict = DecideVerdictFrame {
+            verdict: WireVerdict::Ask as i32,
+            rule_id: "local.review".into(),
+            receipt_id: "rcp-approvable".into(),
+            ..DecideVerdictFrame::default()
+        };
+        let mut data = state.inner.lock().unwrap();
+        data.floor.doc.rules.push(FloorRuleRecord {
+            action_class: FastActionClass::FileRead,
+            verdict: FastVerdict::StepUp,
+            match_kind: FloorMatchKind::Prefix,
+            rule_id: verdict.rule_id.clone(),
+            pattern: req.target.clone(),
+            agents: vec![],
+        });
+        data.packs.push(PolicyPack {
+            id: "local.approvable".into(),
+            name: "Approvable pack".into(),
+            description: String::new(),
+            version: "1".into(),
+            channel: "local".into(),
+            rules: vec![PolicyRule {
+                id: verdict.rule_id.clone(),
+                title: "Review reads".into(),
+                description: String::new(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G0,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: vec![req.target.clone()],
+                    target_contains: vec![],
+                    agents: vec![],
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: String::new(),
+                cedar: None,
+            }],
+            key_id: None,
+            signature: None,
+        });
+        let key = crate::approval_ops::tests::install_approver(&mut data, ApprovalGrade::G1);
+        let requirement = ApprovalRequirement {
+            min_grade: Some(ApprovalGrade::G0),
+            policy_context: Some("a".repeat(64)),
+            ..ApprovalRequirement::default()
+        };
+        let approval = queue(&mut data, &req, &verdict, caller, requirement, now).unwrap();
+        let proof = prove(
+            &mut data,
+            &approval.request.id,
+            caller,
+            &req.target,
+            &key,
+            now,
+        );
+        AnswerApprovalFrame::request_payload_with_proof(
+            approval.request.id,
+            ApprovalAnswer::ApproveOnce,
+            serde_json::to_vec(&proof).unwrap(),
+        )
     }
 
     #[test]

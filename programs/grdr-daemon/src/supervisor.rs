@@ -23,12 +23,15 @@ use grdr_wire::peer_auth::{
 use jiff::Timestamp;
 use thiserror::Error;
 
-use self::child_link::{ChildLink, LinkBudget, LinkFault, LinkHealth};
+use self::child_link::{ChildLink, LinkBudget, LinkHealth};
+use self::link_fault::{CHILD_UNRESPONSIVE, LinkFault};
 use crate::child_loop::{PreparedChild, build_child_command};
 use crate::ladder_codec::{load_ladder_state, persist_ladder_state};
 use crate::uplink_transport::TransportLease;
 
+pub(crate) mod bundle_delivery;
 pub(crate) mod child_link;
+pub(crate) mod link_fault;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupervisorError {
@@ -323,11 +326,16 @@ impl SupervisedChild {
         true
     }
 
-    /// The epoch the engine last reported when it runs a policy older than `epoch` and no bundle
-    /// for `epoch` reached it, so the push was refused and must be sent again.
-    pub(crate) fn missed_policy_epoch(&self, epoch: u64) -> Option<u64> {
-        let acked = self.acked_epoch?;
-        (acked < epoch && self.link.delivered_bundle_epoch() < epoch).then_some(acked)
+    /// Whether the engine lacks the bundle for the daemon's `epoch` and must be sent it again.
+    #[must_use]
+    pub(crate) fn owes_bundle(&self, epoch: u64) -> bool {
+        self.link.bundle().missing(epoch, self.acked_epoch)
+    }
+
+    /// The policy epoch the engine last reported in a heartbeat.
+    #[must_use]
+    pub(crate) const fn acked_epoch(&self) -> Option<u64> {
+        self.acked_epoch
     }
 
     pub fn kill_and_wait(&mut self) {
@@ -368,7 +376,7 @@ impl SupervisedChild {
             self.unhealthy_reason = Some(
                 decision
                     .health_condition
-                    .unwrap_or(child_link::CHILD_UNRESPONSIVE)
+                    .unwrap_or(CHILD_UNRESPONSIVE)
                     .to_string(),
             );
             self.link.close(LinkFault::Unresponsive);

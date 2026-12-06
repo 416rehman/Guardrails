@@ -8,8 +8,7 @@
 //! supervision (design 11 section 1: heartbeats bypass credit). Callers wait only on their own
 //! reply.
 
-use std::process::ExitStatus;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,10 +21,9 @@ use grdr_wire::messages::{
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 
+use super::bundle_delivery::BundleDelivery;
+use super::link_fault::LinkFault;
 use crate::supervisor::{ChildRole, SupervisorError};
-
-/// The health condition for a child that stopped answering, shared with the tamper table.
-pub(crate) const CHILD_UNRESPONSIVE: &str = "child-unresponsive";
 
 /// The reply a queued frame must receive before the next request may use the channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,23 +45,6 @@ pub(crate) enum ReplyExpectation {
     UpdaterEvent {
         command_id: String,
     },
-}
-
-/// Why a link stopped answering. Every fault is final: the child is restarted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LinkFault {
-    SendFailed,
-    ReplyFailed,
-    StreamDesync,
-    UnexpectedFrame,
-    /// A heartbeat went unanswered or a request stayed in flight past its budget.
-    Unresponsive,
-    /// The child process ended on its own.
-    Exited(ExitStatus),
-    /// Supervision stopped the child for crossing the named memory rung.
-    MemoryLimit(&'static str),
-    /// Supervision closed the link to stop or replace the child.
-    Closed,
 }
 
 /// What supervision sees when it checks a link.
@@ -142,32 +123,7 @@ struct LinkShared {
     heartbeat: Mutex<HeartbeatSlot>,
     pending: AtomicU32,
     wake_queued: AtomicBool,
-    /// The epoch of the newest bundle written to the child.
-    bundle_epoch: AtomicU64,
-}
-
-impl LinkFault {
-    #[must_use]
-    pub(crate) fn reason(self, role: ChildRole) -> String {
-        let what = match self {
-            Self::Unresponsive => return CHILD_UNRESPONSIVE.to_string(),
-            Self::Exited(status) => return format!("{}-exited:{status}", role.label()),
-            Self::MemoryLimit(rung) => return rung.to_string(),
-            Self::SendFailed => "pipe-send-failed",
-            Self::ReplyFailed => "reply-timeout-or-eof",
-            Self::StreamDesync => "stream-desync",
-            Self::UnexpectedFrame => "unexpected-frame",
-            Self::Closed => "link-closed",
-        };
-        format!("{}-{what}", role.label())
-    }
-
-    fn error(self, role: ChildRole) -> SupervisorError {
-        SupervisorError::LinkFailed {
-            role: role.name(),
-            reason: self.reason(role),
-        }
-    }
+    bundle: BundleDelivery,
 }
 
 impl LinkBudget {
@@ -278,7 +234,7 @@ impl ChildLink {
             heartbeat: Mutex::new(HeartbeatSlot::Empty),
             pending: AtomicU32::new(0),
             wake_queued: AtomicBool::new(false),
-            bundle_epoch: AtomicU64::new(0),
+            bundle: BundleDelivery::default(),
         });
         let worker_shared = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -406,15 +362,18 @@ impl ChildLink {
     pub(crate) fn send_bundle(&self, bundle: BundleLoadFrame) -> Result<(), SupervisorError> {
         let epoch = bundle.epoch;
         let frame = WireFrame::with_payload(1, 0, WirePayload::BundleLoad(bundle));
-        self.submit(frame, ReplyExpectation::NoReply, Delivery::Required)?;
-        self.shared.bundle_epoch.fetch_max(epoch, Ordering::AcqRel);
-        Ok(())
+        let sent = self.submit(frame, ReplyExpectation::NoReply, Delivery::Required);
+        match &sent {
+            Ok(_) => self.shared.bundle.record_written(epoch),
+            Err(SupervisorError::Overloaded { .. }) => self.shared.bundle.record_refused(),
+            Err(_) => {}
+        }
+        sent.map(|_| ())
     }
 
-    /// The epoch of the newest bundle written to the child.
     #[must_use]
-    pub(crate) fn delivered_bundle_epoch(&self) -> u64 {
-        self.shared.bundle_epoch.load(Ordering::Acquire)
+    pub(crate) fn bundle(&self) -> &BundleDelivery {
+        &self.shared.bundle
     }
 
     /// Sends an uplink command; an empty command id is replaced so the reply can be matched.

@@ -4,6 +4,7 @@
 
 //! Pushing the policy bundle to the running engine and keeping the snapshot it exports.
 
+use std::sync::TryLockError;
 use std::sync::atomic::Ordering;
 
 use crate::receipt_audit::build_bundle_frame;
@@ -12,8 +13,8 @@ use crate::supervisor::SupervisorError;
 
 impl DaemonState {
     /// Sends the current bundle to the running engine and persists the snapshot it exports. A
-    /// bundle refused because the engine is busy still counts as applied: the policy is committed,
-    /// and supervision sends it again once the engine's heartbeat shows the older epoch.
+    /// bundle refused because the engine is busy still counts as applied: the change is committed,
+    /// the link records the refusal, and supervision sends the bundle again at its next check.
     pub fn push_bundle_to_engine_slot(&self) -> Result<(), String> {
         let _in_order = self
             .bundle_push
@@ -64,9 +65,12 @@ impl DaemonState {
     }
 
     /// Sends the current bundle again on a worker thread, so supervision never waits on the
-    /// engine. Returns whether it started one: an earlier resend may still be running.
+    /// engine. Returns whether it started one: none starts while another push is under way, since
+    /// that push either delivers the current bundle or records its refusal for the next check.
     pub(crate) fn resend_bundle_in_background(&self) -> bool {
-        if self.bundle_resend.swap(true, Ordering::AcqRel) {
+        if matches!(self.bundle_push.try_lock(), Err(TryLockError::WouldBlock))
+            || self.bundle_resend.swap(true, Ordering::AcqRel)
+        {
             return false;
         }
         let state = self.clone();

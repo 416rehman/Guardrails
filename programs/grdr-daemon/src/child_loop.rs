@@ -152,10 +152,10 @@ fn supervise_engine_slot(
         return;
     };
     let mut respawn_needed = false;
-    let mut missed_epoch = None;
+    let mut owed_bundle = None;
     if let Some(child) = slot.child.as_mut() {
         if child.heartbeat_tick(hb_seq, mono, epoch, now) {
-            missed_epoch = child.missed_policy_epoch(epoch);
+            owed_bundle = child.owes_bundle(epoch).then(|| child.acked_epoch());
         } else {
             let reason = child
                 .unhealthy_reason
@@ -185,11 +185,11 @@ fn supervise_engine_slot(
         respawn_needed = true;
     }
 
-    if let Some(engine_epoch) = missed_epoch {
+    if let Some(engine_epoch) = owed_bundle {
         drop(slot);
         if state.resend_bundle_in_background() {
             tracing::warn!(
-                engine_epoch,
+                engine_epoch = ?engine_epoch,
                 daemon_epoch = epoch,
                 "engine missed a policy change; sending the bundle again"
             );
