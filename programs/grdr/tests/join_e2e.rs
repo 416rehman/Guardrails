@@ -116,12 +116,12 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
         .into());
     }
     let reply: serde_json::Value = serde_json::from_slice(&joined.stdout)?;
-    let outcome = &reply["joined"];
-    if outcome["outcome"] != "joined" {
+    if reply.pointer("/joined/outcome").and_then(|o| o.as_str()) != Some("joined") {
         return Err(format!("join did not finish: {reply}").into());
     }
-    let org = outcome["server_org_id"]
-        .as_str()
+    let org = reply
+        .pointer("/joined/server_org_id")
+        .and_then(|o| o.as_str())
         .ok_or("join reply names no organisation")?;
 
     let record = read_record(&state_dir)?;
@@ -283,7 +283,11 @@ fn list_devices_until_one(
             .send()?
             .error_for_status()?
             .json()?;
-        let devices = reply["devices"].as_array().cloned().unwrap_or_default();
+        let devices = reply
+            .get("devices")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
         if !devices.is_empty() || Instant::now() >= deadline {
             return Ok(devices);
         }
