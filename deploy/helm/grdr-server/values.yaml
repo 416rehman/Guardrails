@@ -18,10 +18,16 @@ profile: "ha"
 
 # Public Console origin. A configured Console ingress supplies its HTTPS origin when empty.
 publicUrl: ""
-replicaCount: 2
+# Server pods. contracts/support.toml [platform.replica_safe] says which profiles may run
+# more than one; the chart refuses more than 1 for any other profile.
+replicaCount: 1
 
+# Left empty, the strategy follows the profile: a profile that runs one server replica is
+# recreated (the old pod stops before the new one starts) and a replica-safe profile rolls
+# with maxSurge and maxUnavailable. The embedded StatefulSet always replaces its one pod in
+# order.
 upgrade:
-  strategy: "RollingUpdate"
+  strategy: ""
   maxSurge: 1
   maxUnavailable: 0
 
@@ -151,6 +157,7 @@ secrets:
   privateCAConfigMap: ""
   outboxExistingSecret: ""
 
+# Rendered only when more than one replica runs: a budget over one pod would block node drains.
 podDisruptionBudget:
   enabled: true
   minAvailable: 1

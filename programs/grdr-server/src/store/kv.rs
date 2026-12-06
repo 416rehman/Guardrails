@@ -18,9 +18,18 @@ type ProcessMap = BTreeMap<(String, String), String>;
 /// The records that decode, and how many did not.
 pub type Decodable<T> = (Vec<(String, Versioned<T>)>, usize);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KvRealm {
+    Tenant,
+    Operator,
+}
+
 #[derive(Clone)]
 enum KvBackend {
-    Relational(Arc<EmbeddedStorage>),
+    Relational {
+        store: Arc<EmbeddedStorage>,
+        realm: KvRealm,
+    },
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
@@ -62,8 +71,20 @@ pub struct DurableKv {
 impl DurableKv {
     /// The memory storage backend keeps records in this process only, by design.
     pub(crate) fn new(storage: Option<Arc<EmbeddedStorage>>) -> Result<Self, CodedError> {
+        Self::new_in_realm(storage, KvRealm::Tenant)
+    }
+
+    /// Operator-realm KV handle backed by non-tenant `operator_kv` storage.
+    pub(crate) fn new_operator(storage: Option<Arc<EmbeddedStorage>>) -> Result<Self, CodedError> {
+        Self::new_in_realm(storage, KvRealm::Operator)
+    }
+
+    fn new_in_realm(
+        storage: Option<Arc<EmbeddedStorage>>,
+        realm: KvRealm,
+    ) -> Result<Self, CodedError> {
         let backend = match storage {
-            Some(store) => KvBackend::Relational(store),
+            Some(store) => KvBackend::Relational { store, realm },
             None => KvBackend::Process {
                 map: Arc::new(Mutex::new(BTreeMap::new())),
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
@@ -75,10 +96,10 @@ impl DurableKv {
         })
     }
 
-    pub(crate) fn jobs_journal(&self) -> &grdr_jobs::SqliteJobJournal {
+    pub(crate) fn jobs_journal(&self) -> &(dyn grdr_ports::JobPort + Send + Sync) {
         match &self.backend {
-            KvBackend::Relational(store) => store.jobs(),
-            KvBackend::Process { jobs, .. } => jobs,
+            KvBackend::Relational { store, .. } => store.jobs(),
+            KvBackend::Process { jobs, .. } => jobs.as_ref(),
         }
     }
 
@@ -129,7 +150,16 @@ impl DurableKv {
         key_prefix: &str,
     ) -> Result<Vec<(String, String)>, KvError> {
         let rows = match &self.backend {
-            KvBackend::Relational(store) => store.kv_list(namespace).map_err(KvError::Storage)?,
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store.kv_list(namespace).map_err(KvError::Storage)?,
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_list(namespace)
+                .map_err(KvError::Storage)?,
             KvBackend::Process { map, .. } => {
                 let guard = lock_process(map)?;
                 guard
@@ -209,9 +239,16 @@ impl DurableKv {
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => {
-                store.kv_delete(namespace, key).map_err(KvError::Storage)
-            }
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store.kv_delete(namespace, key).map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_delete(namespace, key)
+                .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => {
                 lock_process(map)?.remove(&(namespace.to_owned(), key.to_owned()));
                 Ok(())
@@ -242,7 +279,16 @@ impl DurableKv {
 
     fn get_raw(&self, namespace: &str, key: &str) -> Result<Option<String>, KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => store.kv_get(namespace, key).map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store.kv_get(namespace, key).map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_get(namespace, key)
+                .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => Ok(lock_process(map)?
                 .get(&(namespace.to_owned(), key.to_owned()))
                 .cloned()),
@@ -257,8 +303,17 @@ impl DurableKv {
         raw: &str,
     ) -> Result<bool, KvError> {
         match &self.backend {
-            KvBackend::Relational(store) => store
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Tenant,
+            } => store
                 .kv_put_if_unchanged(namespace, key, expected, raw)
+                .map_err(KvError::Storage),
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_put_if_unchanged(namespace, key, expected, raw)
                 .map_err(KvError::Storage),
             KvBackend::Process { map, .. } => {
                 let mut guard = lock_process(map)?;

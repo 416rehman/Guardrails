@@ -8,7 +8,8 @@ Platform teams who run the server or the Linux node sensor in a cluster.
 
 ## Charts
 
-- [`grdr-server`](grdr-server/): the server. It has a Console service, a separate Operator service, an optional ingress for each, a pod disruption budget, an optional autoscaler and network policies. The default profile is `ha` with two replicas. The chart refuses to render when:
+- [`grdr-server`](grdr-server/): the server. It has a Console service, a separate Operator service, an optional ingress for each, a pod disruption budget when more than one replica runs, an optional autoscaler and network policies. The default profile is `ha` with one replica, upgraded with the `Recreate` strategy so the old server pod stops before the new one starts. The chart refuses to render when:
+  - `replicaCount` is above 1, `autoscaling.enabled` is set, or `upgrade.strategy` is `RollingUpdate` (which can run the new pod beside the stopping one) for a profile that `[platform.replica_safe]` in `contracts/support.toml` does not mark safe for several replicas. No profile is marked safe yet: replicas do not share all their state, so a second one would overwrite the first one's records ([server profiles](../../docs/product/operate/server-profiles.md#server-replicas)),
   - `image.digest` is empty, all zeros or not a SHA-256 digest (images are pinned by digest, never by tag),
   - `operator.existingSecret` is not set while the Operator plane is on,
   - `secrets.bootstrapExistingSecret` is not set for the Console listener,

@@ -10,9 +10,10 @@ spec:
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
+  {{- $strategy := include "grdr-server.upgradeStrategy" . }}
   strategy:
-    type: {{ .Values.upgrade.strategy }}
-    {{- if eq .Values.upgrade.strategy "RollingUpdate" }}
+    type: {{ $strategy }}
+    {{- if eq $strategy "RollingUpdate" }}
     rollingUpdate:
       maxSurge: {{ .Values.upgrade.maxSurge }}
       maxUnavailable: {{ .Values.upgrade.maxUnavailable }}

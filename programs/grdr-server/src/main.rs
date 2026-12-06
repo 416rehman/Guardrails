@@ -27,10 +27,13 @@ mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod listeners;
+#[cfg(test)]
+mod operator_ha_pg_tests;
 mod pollers;
 mod principals;
 mod routes;
 mod rpc;
+mod shutdown;
 mod startup;
 mod step_up;
 mod store;
@@ -535,14 +538,33 @@ async fn main() -> ExitCode {
         );
     }
 
-    if let Err(err) = tokio::try_join!(
-        console_transport.serve(bound.console, console_router, "console"),
-        operator_transport.serve(bound.operator, operator_router, "operator"),
-        listeners::serve_management(bound.management, state.clone()),
-    ) {
+    let shutdown = shutdown::Shutdown::new();
+    let servers = async {
+        tokio::try_join!(
+            console_transport.serve(
+                bound.console,
+                console_router,
+                "console",
+                shutdown.requested()
+            ),
+            operator_transport.serve(
+                bound.operator,
+                operator_router,
+                "operator",
+                shutdown.requested()
+            ),
+            listeners::serve_management(bound.management, state.clone(), shutdown.requested()),
+        )
+    };
+    let drain = std::time::Duration::from_millis(state.limits.server.rest.shutdown_drain_ms);
+    let served = shutdown.serve(servers, drain).await;
+    // Free the event-store lease however the listeners ended, so the next process writes
+    // at once instead of waiting for the lease to lapse.
+    state.release_store_writer();
+    if let Err(err) = served {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;
     }
-
+    info!("Server stopped");
     ExitCode::SUCCESS
 }

@@ -21,11 +21,11 @@ pub(crate) struct PlatformOutcome {
     pub keep: PlatformKeep,
 }
 
-/// The OS objects that must outlive the started worker.
+/// The OS objects that must outlive the started worker; `_profile_file` only keeps the Seatbelt file alive.
 #[derive(Debug, Default)]
 pub(crate) struct PlatformKeep {
     #[cfg(target_os = "macos")]
-    pub profile_file: Option<crate::macos_profile_file::SeatbeltProfileFile>,
+    pub _profile_file: Option<crate::macos_profile_file::SeatbeltProfileFile>,
     #[cfg(windows)]
     pub job: Option<grdr_sensor_windows::WinJobObjectHandle>,
 }
@@ -186,7 +186,7 @@ pub(crate) fn contain_for_platform(
         mechanisms: built.mechanisms,
         missing,
         keep: PlatformKeep {
-            profile_file: built.profile_file,
+            _profile_file: built.profile_file,
         },
     })
 }

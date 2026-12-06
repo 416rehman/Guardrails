@@ -249,7 +249,8 @@ mod tests {
                 "grdr-enrolment-record-{}",
                 uuid::Uuid::now_v7().simple()
             ));
-            ensure_dir_secure(&dir, false).expect("private test dir");
+            ensure_dir_secure(&dir, false, crate::dir_guard::DirTrust::UserOwned)
+                .expect("private test dir");
             Self(dir)
         }
 

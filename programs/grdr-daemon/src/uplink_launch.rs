@@ -9,7 +9,7 @@ use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label, r
 use grdr_wire::peer_auth::Profile;
 
 use crate::child_loop::{UplinkArgSpec, build_uplink_args};
-use crate::dir_guard::ensure_dir_secure;
+use crate::dir_guard::{DirTrust, ensure_dir_secure};
 use crate::enrolment_record::{
     CODE_ENROLMENT, EnrolledLink, FleetLink, UplinkOverrides, check_overrides_allowed,
     resolve_fleet_link,
@@ -27,6 +27,7 @@ struct LaunchPaths {
     state_dir: PathBuf,
     data_dir: PathBuf,
     device_id: String,
+    dir_trust: DirTrust,
 }
 
 pub(crate) struct UplinkLauncher {
@@ -193,6 +194,7 @@ impl UplinkLauncher {
         };
         let tls_ca_file = match stage_uplink_tls_anchors(
             &paths.state_dir,
+            paths.dir_trust,
             link.trust.server_tls_anchors.as_deref(),
         ) {
             Ok(path) => path,
@@ -240,6 +242,7 @@ impl UplinkLauncher {
 
 fn stage_uplink_tls_anchors(
     state_dir: &Path,
+    dir_trust: DirTrust,
     anchors_pem: Option<&str>,
 ) -> Result<Option<PathBuf>, String> {
     reject_traversal(state_dir)?;
@@ -248,7 +251,7 @@ fn stage_uplink_tls_anchors(
         remove_stale_tls_anchors(state_dir)?;
         return Ok(None);
     };
-    ensure_dir_secure(state_dir, false)?;
+    ensure_dir_secure(state_dir, false, dir_trust)?;
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, pem.as_bytes())?;
     Ok(Some(path))
 }
@@ -319,6 +322,7 @@ fn launch_paths(state: &DaemonState) -> Option<LaunchPaths> {
         state_dir: guard.state_dir.clone(),
         data_dir: guard.data_dir.clone(),
         device_id: guard.device_id.clone(),
+        dir_trust: guard.dir_trust,
     })
 }
 
@@ -640,8 +644,13 @@ mod tests {
             .clone()
             .expect("the device pins");
 
-        crate::server_pins::store_published_pins(&state_dir(&daemon), &basis, &[PIN.to_owned()])
-            .expect("store pins");
+        crate::server_pins::store_published_pins(
+            &state_dir(&daemon),
+            DirTrust::UserOwned,
+            &basis,
+            &[PIN.to_owned()],
+        )
+        .expect("store pins");
         uplink.follow_record(&daemon.state);
         assert_eq!(
             report(&daemon).accepted_pins,
@@ -651,6 +660,7 @@ mod tests {
 
         crate::server_pins::store_published_pins(
             &state_dir(&daemon),
+            DirTrust::UserOwned,
             &basis,
             &[PIN.to_owned(), next.clone()],
         )

@@ -468,12 +468,17 @@ fn grant_applies_to_caller(
     {
         return false;
     }
-    guard
-        .local_grant_owners
-        .get(&grant.grant_id)
-        .is_none_or(|owner| {
-            caller == Some(owner) && grant_action_digest(grant).is_ok_and(|bound| bound == digest)
-        })
+    match guard.local_grant_owners.get(&grant.grant_id) {
+        Some(owner) => {
+            caller.is_some_and(|caller| caller.may_use_grants_of(owner))
+                && grant_action_digest(grant).is_ok_and(|bound| bound == digest)
+        }
+        // A fleet Grant names a session: interactively, only the session's owner may use it.
+        None => {
+            origin != DecisionOrigin::Interactive
+                || caller.is_some_and(|c| guard.session_owners.owned_by(&grant.session_id, c))
+        }
+    }
 }
 
 pub(crate) fn restore_revoked_grant_ids(

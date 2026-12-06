@@ -201,7 +201,7 @@ Detail: [design/03-system-architecture-and-modularity.md](design/03-system-archi
 | Profile | Relational | Events | Bus | Needs |
 |---|---|---|---|---|
 | `embedded` (one process) | SQLite | Parquet on local disk | A log in SQLite | Nothing else |
-| `ha` (replicas of the whole server) | PostgreSQL | Parquet on object storage | A log in PostgreSQL | PostgreSQL and object storage |
+| `ha` (replicas of the whole server; one replica until the profile is replica-safe) | PostgreSQL | Parquet on object storage | A log in PostgreSQL | PostgreSQL and object storage |
 | `distributed` (hosted service, and self-hosted above the `ha` ceiling) | PostgreSQL | Parquet on object storage | NATS | PostgreSQL, object storage, NATS |
 
 Events live in a lake of Parquet files in an open table format, queried in-process, so a customer can read their own data with any tool. At ten million endpoints, hosted or self-hosted, the server runs as several `distributed` cells behind a router, and an organisation larger than one cell spans cells as device shards (principle P15). Detail: [design/20](design/20-server-platform-and-storage.md).
