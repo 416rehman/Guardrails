@@ -134,7 +134,7 @@ export function RespondPage({
   const [feedback, setFeedback] = useState<RespondFeedback>({ kind: "idle" });
   const [refreshKey, setRefreshKey] = useState(0);
   const [scope, setScope] = useState<KillScope>("session");
-  const [targetId, setTargetId] = useState(defaultSessionId || "sess-demo-refactor");
+  const [targetId, setTargetId] = useState(defaultSessionId);
   const [killReason, setKillReason] = useState("Containment triggered by operator during triage");
   const [savedSelection, setSavedSelection] = useState<KillSwitchSelection>(EMPTY_KILL_SELECTION);
   const [killFlow, setKillFlow] = useState<KillSwitchFlow>({ kind: "closed", inlineArmed: false });
@@ -249,6 +249,10 @@ export function RespondPage({
     selection?: KillSwitchSelection,
   ): Promise<boolean> {
     setFeedback({ kind: "idle" });
+    if (action !== "release" && !selection && scope !== "organisation" && !targetId.trim()) {
+      setFeedback({ kind: "error", message: "Choose a session or device to target first." });
+      return false;
+    }
     try {
       const payload = buildKillSwitchPayload(
         action,

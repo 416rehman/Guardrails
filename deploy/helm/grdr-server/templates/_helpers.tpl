@@ -76,9 +76,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (eq (int .Values.probes.port) (int .Values.service.targetPort)) (eq (int .Values.probes.port) (int .Values.operator.listenPort)) (and .Values.metrics.enabled (eq (int .Values.probes.port) (int .Values.metrics.port))) -}}
 {{- fail "probes.port must be distinct from the API, operator, and metrics ports" -}}
 {{- end -}}
-{{- if .Values.pkcs11Sidecar.enabled -}}
-{{- fail "pkcs11Sidecar.enabled requires a server with PKCS#11 Keys support" -}}
-{{- end -}}
 {{- if and .Values.operator.enabled (not (trim .Values.operator.existingSecret)) -}}
 {{- fail "operator.existingSecret must be set when operator.enabled is true" -}}
 {{- end -}}
