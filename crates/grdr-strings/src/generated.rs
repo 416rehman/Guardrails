@@ -199,11 +199,7 @@ pub enum MessageKey {
     DesktopHomeWaitingHeader,
     HomeWaitingNone,
     DesktopHomeWaitingOffline,
-    DesktopKitAssuranceAl0,
-    DesktopKitAssuranceAl1,
-    DesktopKitAssuranceAl2,
-    DesktopKitAssuranceAl3,
-    DesktopKitAssuranceAl4,
+    DesktopKitAssuranceUnknown,
     DesktopKitBannerWithDetail,
     DesktopKitBrandSubtitle,
     DesktopKitCopyFullText,
@@ -1746,11 +1742,7 @@ impl MessageKey {
             Self::DesktopHomeWaitingHeader => "desktop.home.waiting_header",
             Self::HomeWaitingNone => "desktop.home.waiting_none",
             Self::DesktopHomeWaitingOffline => "desktop.home.waiting_offline",
-            Self::DesktopKitAssuranceAl0 => "desktop.kit.assurance_al0",
-            Self::DesktopKitAssuranceAl1 => "desktop.kit.assurance_al1",
-            Self::DesktopKitAssuranceAl2 => "desktop.kit.assurance_al2",
-            Self::DesktopKitAssuranceAl3 => "desktop.kit.assurance_al3",
-            Self::DesktopKitAssuranceAl4 => "desktop.kit.assurance_al4",
+            Self::DesktopKitAssuranceUnknown => "desktop.kit.assurance_unknown",
             Self::DesktopKitBannerWithDetail => "desktop.kit.banner_with_detail",
             Self::DesktopKitBrandSubtitle => "desktop.kit.brand_subtitle",
             Self::DesktopKitCopyFullText => "desktop.kit.copy_full_text",
@@ -2257,11 +2249,7 @@ impl MessageKey {
             Self::DesktopHomeWaitingOffline => {
                 "Waiting approvals cannot be checked while the service is offline."
             }
-            Self::DesktopKitAssuranceAl0 => "Observed",
-            Self::DesktopKitAssuranceAl1 => "App hook",
-            Self::DesktopKitAssuranceAl2 => "Tool proxy",
-            Self::DesktopKitAssuranceAl3 => "Sandboxed",
-            Self::DesktopKitAssuranceAl4 => "Enforced",
+            Self::DesktopKitAssuranceUnknown => "Unknown",
             Self::DesktopKitBannerWithDetail => {
                 ".input {$summary :string}\n.input {$detail :string}\n{{{$summary} ({$detail})}}"
             }
@@ -3097,11 +3085,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "desktop.home.waiting_offline" => {
             Some("Waiting approvals cannot be checked while the service is offline.")
         }
-        "desktop.kit.assurance_al0" => Some("Observed"),
-        "desktop.kit.assurance_al1" => Some("App hook"),
-        "desktop.kit.assurance_al2" => Some("Tool proxy"),
-        "desktop.kit.assurance_al3" => Some("Sandboxed"),
-        "desktop.kit.assurance_al4" => Some("Enforced"),
+        "desktop.kit.assurance_unknown" => Some("Unknown"),
         "desktop.kit.banner_with_detail" => {
             Some(".input {$summary :string}\n.input {$detail :string}\n{{{$summary} ({$detail})}}")
         }

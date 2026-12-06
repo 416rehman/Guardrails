@@ -31,7 +31,6 @@ const REQUIRED_FILES = [
   "deploy/release/release-manifest.schema.json",
   "deploy/docker/Containerfile.server",
   "deploy/docker/Containerfile.node-sensor",
-  "deploy/docker/Containerfile.keys-pkcs11",
   "deploy/compose/embedded.yml",
   "deploy/compose/ha.yml",
   "deploy/helm/grdr-server/Chart.yaml",
@@ -58,6 +57,8 @@ const REQUIRED_FILES = [
   "deploy/packaging/deb/nfpm.yaml",
   "deploy/packaging/deb/scripts/postinstall.sh",
   "deploy/packaging/deb/scripts/preremove.sh",
+  "deploy/packaging/deb/scripts/postrm.sh",
+  "deploy/packaging/uninstall.toml",
   "deploy/packaging/rpm/nfpm.yaml",
   "deploy/packaging/rpm/scripts/postinstall.sh",
   "deploy/packaging/rpm/scripts/preremove.sh",
@@ -256,11 +257,39 @@ json.loads(Path("deploy/packaging/windows/grdr-services.json").read_text("utf-8"
   }
 }
 
+function workspacePackageNames() {
+  const names = new Set();
+  for (const base of ["crates", "programs"]) {
+    const dir = join(ROOT, base);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      const manifest = join(dir, entry, "Cargo.toml");
+      if (!existsSync(manifest)) continue;
+      const name = readFileSync(manifest, "utf8").match(/^\s*name\s*=\s*"([^"]+)"/m);
+      if (name) names.add(name[1]);
+    }
+  }
+  return names;
+}
+
+function checkDanglingReferences(errors) {
+  const dist = readRel("deploy/release/dist.toml");
+  for (const m of dist.matchAll(/^\s*\w+_path\s*=\s*"([^"]+)"/gm)) {
+    if (!existsSync(join(ROOT, m[1]))) errors.push(`deploy/release/dist.toml: path "${m[1]}" does not exist`);
+  }
+  const packages = workspacePackageNames();
+  const dockerDir = join(ROOT, "deploy/docker");
+  for (const file of readdirSync(dockerDir).filter((f) => f.startsWith("Containerfile."))) {
+    for (const m of readRel(`deploy/docker/${file}`).matchAll(/^\s*ARG\s+\w*PACKAGE\w*=(\S+)/gm)) {
+      if (!packages.has(m[1])) errors.push(`deploy/docker/${file}: build package "${m[1]}" is not in the workspace`);
+    }
+  }
+}
+
 function checkContainersAndCompose(errors) {
   for (const cf of [
     "deploy/docker/Containerfile.server",
     "deploy/docker/Containerfile.node-sensor",
-    "deploy/docker/Containerfile.keys-pkcs11",
   ]) {
     const txt = readRel(cf);
     for (const line of txt.split(/\r?\n/)) {
@@ -276,13 +305,6 @@ function checkContainersAndCompose(errors) {
   }
   if (!readRel("deploy/docker/Containerfile.server").includes("FROM scratch")) {
     errors.push("deploy/docker/Containerfile.server: runtime stage must use scratch");
-  }
-  const pkcs11Code = readRel("deploy/docker/Containerfile.keys-pkcs11")
-    .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith("#"))
-    .join("\n");
-  if (pkcs11Code.includes("grdr-server")) {
-    errors.push("deploy/docker/Containerfile.keys-pkcs11: must not alias grdr-server");
   }
 
   for (const comp of ["deploy/compose/embedded.yml", "deploy/compose/ha.yml"]) {
@@ -750,6 +772,80 @@ function checkPackagingUnits(errors) {
   }
 }
 
+const ROOT_CONTEXT_CONTAINERFILES = [
+  "deploy/docker/Containerfile.server",
+  "deploy/docker/Containerfile.node-sensor",
+  "deploy/release/fips/Containerfile.server-fips",
+];
+
+function parentGlobs(path) {
+  const parts = path.split("/");
+  return parts.map((_, i) => `${parts.slice(0, i + 1).join("/")}/**`);
+}
+
+function eventPaths(workflow, event) {
+  const lines = workflow.split(/\r?\n/);
+  const start = lines.indexOf(`  ${event}:`);
+  if (start < 0) return [];
+  const paths = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line !== "" && !line.startsWith("    ")) break;
+    const m = /^\s+- "([^"]+)"$/.exec(line);
+    if (m) paths.push(m[1]);
+  }
+  return paths;
+}
+
+function initCommand(text, origin) {
+  const joined = text.replace(/\\\r?\n\s*/g, " ");
+  const m = joined.match(/server init [^\n|`]*/);
+  return m ? m[0].replaceAll(origin, "<origin>").replace(/\s+/g, " ").trim() : null;
+}
+
+// One list of build inputs: .dockerignore. Every image copies from it as a whole, and the images
+// workflow rebuilds when anything on it changes.
+function checkImageBuildContext(errors) {
+  const allowed = readRel(".dockerignore")
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("!"))
+    .map((line) => line.slice(1).trim());
+  const workflow = readRel(".github/workflows/images.yml");
+  const pull = eventPaths(workflow, "pull_request");
+  const push = eventPaths(workflow, "push");
+  if (JSON.stringify(pull) !== JSON.stringify(push)) {
+    errors.push(".github/workflows/images.yml: pull_request and push must list the same paths");
+  }
+  const required = [
+    ...allowed.map((entry) => [entry, [entry, ...parentGlobs(entry)]]),
+    ...ROOT_CONTEXT_CONTAINERFILES.map((file) => [file, [`${file.replace(/\/[^/]+$/, "")}/**`]]),
+    ["deploy/compose", ["deploy/compose/**"]],
+    [".dockerignore", [".dockerignore"]],
+    [".github/workflows/images.yml", [".github/workflows/images.yml"]],
+  ];
+  for (const [what, accepted] of required) {
+    if (!pull.some((path) => accepted.includes(path))) {
+      errors.push(`.github/workflows/images.yml: no path filter covers ${what}`);
+    }
+  }
+  for (const file of ROOT_CONTEXT_CONTAINERFILES) {
+    const copies = readRel(file)
+      .split(/\r?\n/)
+      .filter((line) => /^COPY\s/.test(line) && !line.includes("--from="));
+    const handKept = copies.filter((line) => /\b(?:Cargo\.toml|crates|programs|contracts|bpf|packs|spec)\b/.test(line));
+    const whole = copies.filter((line) => {
+      const words = line.split(" ");
+      return words.slice(1, -2).every((word) => word.startsWith("--exclude=")) && words.slice(-2).join(" ") === ". ./";
+    });
+    if (handKept.length > 0 || whole.length !== 1) {
+      errors.push(`${file}: the Rust stage must take the build context whole with "COPY . ./", not a hand-kept folder list`);
+    }
+  }
+  const composeInit = initCommand(readRel("deploy/compose/README.md"), "https://guardrails.example.com:8443");
+  const ciInit = initCommand(workflow, '"$SERVER_ORIGIN"');
+  if (!composeInit || composeInit !== ciInit) {
+    errors.push("deploy/compose/README.md: the setup command must match the one in .github/workflows/images.yml");
+  }
+}
 
 function replicaArgs(profile) {
   const args = [
@@ -838,6 +934,8 @@ function main() {
   checkHygiene(errors, targetFiles);
   checkTomlAndSchemas(errors, findPython());
   checkContainersAndCompose(errors);
+  checkDanglingReferences(errors);
+  checkImageBuildContext(errors);
   checkHelmCharts(errors);
   checkReplicaSafety(errors);
   checkTerraformModules(errors);

@@ -399,7 +399,11 @@ mod tests {
                 .find_map(|key| {
                     std::env::var_os(key).and_then(|val| {
                         let p = PathBuf::from(val);
-                        (!p.as_os_str().is_empty() && p.is_absolute() && p.is_dir()).then_some(p)
+                        (!p.as_os_str().is_empty()
+                            && p.is_absolute()
+                            && p.is_dir()
+                            && p.to_string_lossy().len() <= 65)
+                            .then_some(p)
                     })
                 })
                 .unwrap_or_else(std::env::temp_dir);
@@ -410,6 +414,16 @@ mod tests {
                 .create(&dir)
                 .unwrap();
             Self(dir)
+        }
+
+        fn socket(&self, name: &str) -> PathBuf {
+            let path = self.0.join(name);
+            assert!(
+                path.to_string_lossy().len() < 100,
+                "test socket path exceeds 100 bytes: {}",
+                path.display()
+            );
+            path
         }
     }
 
@@ -458,7 +472,7 @@ mod tests {
     #[test]
     fn bind_uses_0600_for_owner_only_and_0660_when_uids_are_allowed() {
         let dir = TestDir::new();
-        let owner_sock = dir.0.join("owner.sock");
+        let owner_sock = dir.socket("owner.sock");
         let l1 = bind(&settings_for(owner_sock.clone(), false)).unwrap();
         let m1 = fs::symlink_metadata(&owner_sock)
             .unwrap()
@@ -469,7 +483,7 @@ mod tests {
         assert_eq!(leftover_stage_dirs(&dir.0), 0);
         drop(l1);
 
-        let group_sock = dir.0.join("group.sock");
+        let group_sock = dir.socket("group.sock");
         let l2 = bind(&settings_for(group_sock.clone(), true)).unwrap();
         let m2 = fs::symlink_metadata(&group_sock)
             .unwrap()
@@ -502,7 +516,7 @@ mod tests {
     #[test]
     fn bind_replaces_connection_refused_stale_socket_and_preserves_active_or_unprobeable_sockets() {
         let dir = TestDir::new();
-        let sock = dir.0.join("k.sock");
+        let sock = dir.socket("k.sock");
 
         let stale_listener = UnixListener::bind(&sock).unwrap();
         drop(stale_listener);
@@ -515,7 +529,7 @@ mod tests {
 
         let (own_uid, _) = current_effective_ids().unwrap();
         if own_uid != 0 {
-            let unprobeable = dir.0.join("denied.sock");
+            let unprobeable = dir.socket("denied.sock");
             let live = UnixListener::bind(&unprobeable).unwrap();
             fs::set_permissions(&unprobeable, fs::Permissions::from_mode(0o000)).unwrap();
             assert!(bind(&settings_for(unprobeable.clone(), false)).is_err());

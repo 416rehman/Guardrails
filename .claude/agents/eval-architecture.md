@@ -92,7 +92,8 @@ names its design issue instead of a branch.
 
 ## Rules
 - Each finding has `at`, `claim` and a `proof` that quotes the code and names the mechanism.
-- From round 2 review only the new commits; on round 3 report every remaining finding at once.
+- Flag similar bugs together: sweep the diff in scope and group every matching `file:line` instance of a hard-coded value or mechanism flaw into one finding with one shared fix instead of drip-feeding instances across rounds.
+- From round 2 review only newly modified code since the previous reviewed commit (`node .claude/hooks/review-check.mjs --scope`), directly affected callers/invariants, and closure of prior findings; never raise new findings on untouched code. After round 3 fails, stop incremental patching and require reconsidering the approach (`node .claude/hooks/review-check.mjs --reconsider`).
 - A defect in code this change did not touch is not a finding against it: search open issues,
   comment on a match or file it with `gh issue create` and its evidence, and name its
   number in your verdict.

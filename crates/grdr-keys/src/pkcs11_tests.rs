@@ -9,7 +9,9 @@
 
 //! The client's failure mapping against a stub helper on a real Unix socket.
 
+use std::fs::DirBuilder;
 use std::io::Write;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,16 +35,22 @@ type Handler = Box<dyn FnOnce(UnixStream) + Send>;
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn short_socket_dir() -> PathBuf {
-    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::path::Path::new("/tmp");
     let base = if tmp.is_dir() {
         tmp.to_path_buf()
     } else {
         std::env::temp_dir()
     };
-    let dir = base.join(format!("gk-{}-{seq}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    for _ in 0..16 {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("gk-{}-{seq}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("failed to create test socket dir {}: {e}", dir.display()),
+        }
+    }
+    panic!("exhausted test socket dir attempts");
 }
 
 struct TempSocketDir(PathBuf);

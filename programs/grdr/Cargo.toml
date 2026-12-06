@@ -29,6 +29,7 @@ grdr-comply = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-egress = { workspace = true }
+grdr-identity = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-jobs = { workspace = true }
 grdr-integrations = { workspace = true }

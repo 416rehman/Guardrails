@@ -36,7 +36,7 @@ This builds the customer Console in `web/dist/` and the isolated Operator interf
 Launch the split control-plane host with distinct Console (`--bind`) and Operator (`--operator-bind`) socket bindings:
 
 ```powershell
-cargo run -p grdr-server -- --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788 --web-dir web/dist --operator-web-dir web/dist-operator --demo-seed --data-dir ./grdr-data
+cargo run -p grdr-server --features demo-seed -- --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788 --web-dir web/dist --operator-web-dir web/dist-operator --demo-seed --data-dir ./grdr-data
 ```
 
 - Customer Console and Connect RPC API (`grdr.api.*`): `http://127.0.0.1:8787/`
