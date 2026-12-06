@@ -240,9 +240,11 @@ fn malformed_marker_lists_are_rejected() {
             yaml, MARKERS_YAML,
             "case `{expected}` did not change the list"
         );
-        let err = pack_from(&yaml).expect_err(expected).to_string();
-        assert!(err.contains(expected), "{expected}: {err}");
-        assert!(err.starts_with("GRDR-EXP-0006"), "{err}");
+        let detail = pack_from(&yaml).expect_err(expected).to_string();
+        let has_expected = detail.contains(expected);
+        let has_code = detail.starts_with("GRDR-EXP-0006");
+        assert!(has_expected, "missing expected detail `{expected}`");
+        assert!(has_code, "missing GRDR-EXP-0006 for `{expected}`");
     }
 }
 
