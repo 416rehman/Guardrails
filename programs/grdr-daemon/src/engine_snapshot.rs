@@ -28,12 +28,6 @@ use crate::p8_scrub::scrub_p8_json_bytes;
 use crate::state::{DaemonData, DaemonState};
 use crate::supervisor::child_link::ChildLink;
 
-mod policy_log;
-
-pub(crate) use self::policy_log::{
-    ENGINE_POLICY_PENDING, log_undelivered_policy, log_unsaved_snapshot,
-};
-
 const ENGINE_STATE_SUBDIR: &str = "engine-state";
 const SNAPSHOT_FILE_NAME: &str = "engine.snapshot";
 const SNAPSHOT_HWM_FILE_NAME: &str = "engine-snapshot-hwm.sig";
@@ -258,7 +252,9 @@ pub(crate) fn initialize_engine_child(
         .map_err(|e| e.to_string())?;
 
     if in_recovery {
-        return child.send_bundle(bundle).map_err(|e| e.to_string());
+        child.send_bundle(bundle).map_err(|e| e.to_string())?;
+        child.bundle().record_confirmed();
+        return Ok(());
     }
 
     sync_org_intel_packs(child, state, &data_dir, &trusted_keys);
@@ -286,7 +282,9 @@ pub(crate) fn initialize_engine_child(
         &device_id,
         epoch,
         dir_trust,
-    )
+    )?;
+    child.bundle().record_confirmed();
+    Ok(())
 }
 
 pub(crate) fn export_and_persist_child_snapshot(
@@ -312,7 +310,7 @@ pub(crate) fn export_and_persist_child_snapshot(
     )
 }
 
-pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> {
+pub(crate) fn sync_child_trust_keys(child: &ChildLink, state: &DaemonState) -> Result<(), String> {
     let engine_keys = {
         let guard = state
             .inner
@@ -325,13 +323,22 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
         enforce_signatures: true,
     })
     .map_err(|e| format!("encode trust_keys_sync: {e}"))?;
-    if let Some(link) = crate::child_loop::live_link(&state.engine)
-        && let Err(err) = link.send_policy_control(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
-    {
-        // Restarting the engine sends it the keys, its snapshot and the bundle again.
-        log_undelivered_policy(Err(err.to_string()));
-        link.close();
-    }
+    child
+        .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, payload)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn sync_engine_trust_keys(
+    state: &DaemonState,
+    _order: &crate::engine_bundle::BundleOrder<'_>,
+) -> Result<(), String> {
+    let Some(link) = crate::child_loop::live_link(&state.engine) else {
+        return Ok(());
+    };
+    link.bundle().record_trust_keys_owed(false);
+    sync_child_trust_keys(&link, state).map_err(crate::engine_bundle::engine_update_pending)?;
+    link.bundle().record_trust_keys_synced();
     Ok(())
 }
 

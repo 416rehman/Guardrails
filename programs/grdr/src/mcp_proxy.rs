@@ -46,9 +46,9 @@ const SAFE_PROXY_ENV_KEYS: &[&str] = &[
 
 pub fn evaluate_via_daemon_or_offline(
     attempt: &ActionAttempt,
-    daemon_override: &str,
+    endpoint_override: Option<&str>,
 ) -> Result<(DecisionReceipt, &'static str), String> {
-    crate::check::evaluate_via_daemon_or_offline(attempt, daemon_override)
+    crate::check::evaluate_via_daemon_or_offline(attempt, endpoint_override)
 }
 
 pub fn run_mcp_proxy(

@@ -42,6 +42,11 @@ mod status;
 mod support_bundle;
 mod support_redact;
 mod tar_archive;
+mod uninstall;
+mod uninstall_auth;
+mod uninstall_host;
+mod uninstall_plan;
+mod uninstall_restore;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -163,9 +168,6 @@ pub(crate) enum Command {
 
         #[arg(long)]
         endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_LOCAL_ENDPOINT", hide = true)]
-        daemon: Option<String>,
     },
     /// Evaluate an action attempt via local daemon OS IPC or offline Essentials policy.
     #[command(visible_alias = "decide")]
@@ -187,9 +189,6 @@ pub(crate) enum Command {
 
         #[arg(long)]
         endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
-        daemon: Option<String>,
     },
     /// Inspect, install, or uninstall agent hooks.
     Hook {
@@ -234,9 +233,6 @@ pub(crate) enum Command {
         #[arg(long)]
         endpoint: Option<String>,
 
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
-        daemon: Option<String>,
-
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
@@ -254,8 +250,8 @@ pub(crate) enum Command {
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,
 
-        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", default_value = "")]
-        daemon: String,
+        #[arg(long)]
+        endpoint: Option<String>,
 
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
@@ -314,6 +310,8 @@ pub(crate) enum Command {
     Join(enrol::JoinCliArgs),
     /// Return an enrolled endpoint to standalone mode while preserving local history.
     Leave(enrol::LeaveCliArgs),
+    /// Restore agent settings, remove services, accounts and data, then remove the package.
+    Uninstall(uninstall::UninstallCliArgs),
     /// Upgrade User mode to Protected mode from a verified signed bundle or update source.
     Protect(enrol::ProtectCliArgs),
     /// Server storage preflight checks and profile migrations.

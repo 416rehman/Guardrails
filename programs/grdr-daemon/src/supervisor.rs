@@ -23,12 +23,17 @@ use grdr_wire::peer_auth::{
 use jiff::Timestamp;
 use thiserror::Error;
 
+use self::bundle_delivery::ResendAction;
 use self::child_link::{ChildLink, LinkBudget, LinkHealth};
+use self::link_fault::{CHILD_UNRESPONSIVE, LinkFault};
 use crate::child_loop::{PreparedChild, build_child_command};
 use crate::ladder_codec::{load_ladder_state, persist_ladder_state};
 use crate::uplink_transport::TransportLease;
 
+pub(crate) mod bundle_delivery;
 pub(crate) mod child_link;
+pub(crate) mod link_fault;
+pub(crate) mod link_io;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupervisorError {
@@ -40,14 +45,6 @@ pub enum SupervisorError {
     LinkFailed { role: &'static str, reason: String },
     #[error("GRDR-DAEM-0016: helper request limits are unavailable: {0}")]
     LimitsUnavailable(String),
-    #[error(
-        "GRDR-DAEM-0017: {role} holds policy epoch {held}; the request for epoch {requested} was not sent"
-    )]
-    EpochMismatch {
-        role: &'static str,
-        requested: u64,
-        held: u64,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,9 +84,8 @@ pub struct SupervisedChild {
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
     awaiting_heartbeat: bool,
-    /// Heartbeat replies in a row in which the child reported an older policy epoch than the
-    /// daemon's.
-    lagging_acks: u32,
+    /// The policy epoch in the child's newest heartbeat reply.
+    acked_epoch: Option<u64>,
     crash_epochs_s: Vec<i64>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
     pub(crate) transport_lease: Arc<Mutex<TransportLease>>,
@@ -259,7 +255,7 @@ impl SupervisedChild {
             unhealthy_reason: None,
             sandbox_partial_reason: None,
             awaiting_heartbeat: false,
-            lagging_acks: 0,
+            acked_epoch: None,
             crash_epochs_s,
             uplink_origin: spec.uplink_origin.clone(),
             transport_lease: Arc::new(Mutex::new(TransportLease::default())),
@@ -283,8 +279,9 @@ impl SupervisedChild {
     /// on the child.
     pub fn heartbeat_tick(&mut self, seq: u64, mono_ms: u64, epoch: u64, now: Timestamp) -> bool {
         if let Ok(Some(status)) = self.child.try_wait() {
-            self.unhealthy_reason = Some(format!("child-exited:{status}"));
-            self.link.close();
+            let exited = LinkFault::Exited(status);
+            self.unhealthy_reason = Some(exited.reason(self.role));
+            self.link.close(exited);
             return false;
         }
         let acked = match self.link.health(Instant::now()) {
@@ -296,13 +293,11 @@ impl SupervisedChild {
             LinkHealth::Live { acked } => acked,
         };
         let reported_rss = acked.as_ref().map(|hb| hb.rss_bytes);
+        if let Some(hb) = &acked {
+            self.acked_epoch = Some(hb.epoch);
+        }
         let alive = match acked {
-            Some(hb) => {
-                self.lagging_acks = if hb.epoch < epoch {
-                    self.lagging_acks.saturating_add(1)
-                } else {
-                    0
-                };
+            Some(_) => {
                 self.awaiting_heartbeat = false;
                 self.monitor.record_heartbeat(now);
                 let _ = self.ladder.tick_stability(now);
@@ -333,16 +328,29 @@ impl SupervisedChild {
         true
     }
 
-    /// Whether the child kept reporting an older policy epoch than the daemon's. One such reply
-    /// is expected, since a heartbeat is sent ahead of a waiting bundle; two in a row mean the
-    /// child missed a bundle.
+    /// Whether the engine lacks the bundle for the daemon's `epoch` and must be sent it again.
     #[must_use]
-    pub(crate) const fn policy_lagging(&self) -> bool {
-        self.lagging_acks >= 2
+    pub(crate) fn owes_bundle(&self, epoch: u64) -> bool {
+        self.link.bundle().missing(epoch, self.acked_epoch)
+    }
+
+    /// What supervision should do for an engine child whose trust keys, bundle, or snapshot are
+    /// behind `epoch`.
+    #[must_use]
+    pub(crate) fn resend_action(&self, epoch: u64, now: Instant) -> ResendAction {
+        self.link
+            .bundle()
+            .resend_action(epoch, self.acked_epoch, now)
+    }
+
+    /// The policy epoch the engine last reported in a heartbeat.
+    #[must_use]
+    pub(crate) const fn acked_epoch(&self) -> Option<u64> {
+        self.acked_epoch
     }
 
     pub fn kill_and_wait(&mut self) {
-        self.link.close();
+        self.link.close(LinkFault::Closed);
         if let Err(err) = self.child.kill() {
             let still_running = self.child.try_wait().ok().flatten().is_none();
             if still_running {
@@ -379,9 +387,10 @@ impl SupervisedChild {
             self.unhealthy_reason = Some(
                 decision
                     .health_condition
-                    .unwrap_or(child_link::CHILD_UNRESPONSIVE)
+                    .unwrap_or(CHILD_UNRESPONSIVE)
                     .to_string(),
             );
+            self.link.close(LinkFault::Unresponsive);
             self.kill_and_wait();
             return false;
         }
@@ -392,13 +401,17 @@ impl SupervisedChild {
         let hard_bytes = self.memory_rungs.hard_bytes();
         let restart_bytes = self.memory_rungs.restart_bytes();
         let soft_bytes = self.memory_rungs.soft_bytes();
-        if self.last_rss_bytes > hard_bytes {
-            self.unhealthy_reason = Some("rss-hard-limit".to_string());
-            self.kill_and_wait();
-            return false;
-        }
-        if self.role == ChildRole::Engine && self.last_rss_bytes > restart_bytes {
-            self.unhealthy_reason = Some("rss-soft-restart-1.3x".to_string());
+        let rung = if self.last_rss_bytes > hard_bytes {
+            Some("rss-hard-limit")
+        } else if self.role == ChildRole::Engine && self.last_rss_bytes > restart_bytes {
+            Some("rss-soft-restart-1.3x")
+        } else {
+            None
+        };
+        if let Some(rung) = rung {
+            let fault = LinkFault::MemoryLimit(rung);
+            self.unhealthy_reason = Some(fault.reason(self.role));
+            self.link.close(fault);
             self.kill_and_wait();
             return false;
         }

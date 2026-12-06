@@ -217,31 +217,40 @@ where
         candidates.push(host);
     }
 
+    let mut explicitly_allowed = false;
     for target in &candidates {
-        if let Some((rule_id, verdict)) = eval_host(target)
-            && verdict != FastVerdict::Allow
-        {
-            return NeFlowVerdict::Drop {
-                rule_id,
-                reason: "blocked by fastpath egress floor rule",
-            };
+        match eval_host(target) {
+            Some((_, FastVerdict::Allow)) => explicitly_allowed = true,
+            Some((rule_id, _)) => {
+                return NeFlowVerdict::Drop {
+                    rule_id,
+                    reason: "blocked by fastpath egress floor rule",
+                };
+            }
+            None => {}
         }
     }
 
-    let has_domain_identity = sni_opt.is_some() || host_opt.is_some_and(|h| !is_ip_literal(h));
-    if !has_domain_identity {
-        return match default_policy {
-            EgressDefaultPolicy::DefaultDeny => NeFlowVerdict::Drop {
-                rule_id: "macos.ne.opaque_host_deny".into(),
-                reason: "opaque flow denied under default-deny egress profile",
-            },
-            EgressDefaultPolicy::DefaultAllow => NeFlowVerdict::AllowOpaqueWithFinding {
-                reason: "opaque-egress-host",
-            },
-        };
+    match default_policy {
+        // Default-deny is an allowlist: only a flow an Allow rule names may leave.
+        EgressDefaultPolicy::DefaultDeny if explicitly_allowed => NeFlowVerdict::Allow,
+        EgressDefaultPolicy::DefaultDeny if candidates.iter().any(|h| !is_ip_literal(h)) => {
+            NeFlowVerdict::Drop {
+                rule_id: "macos.ne.default_deny_unlisted".into(),
+                reason: "destination not on the default-deny egress allowlist",
+            }
+        }
+        EgressDefaultPolicy::DefaultDeny => NeFlowVerdict::Drop {
+            rule_id: "macos.ne.opaque_host_deny".into(),
+            reason: "opaque flow denied under default-deny egress profile",
+        },
+        EgressDefaultPolicy::DefaultAllow if candidates.iter().any(|h| !is_ip_literal(h)) => {
+            NeFlowVerdict::Allow
+        }
+        EgressDefaultPolicy::DefaultAllow => NeFlowVerdict::AllowOpaqueWithFinding {
+            reason: "opaque-egress-host",
+        },
     }
-
-    NeFlowVerdict::Allow
 }
 
 fn is_ip_literal(host: &str) -> bool {
@@ -321,5 +330,55 @@ mod tests {
             evaluate_ne_flow(&bare_ip, &[], EgressDefaultPolicy::DefaultAllow),
             NeFlowVerdict::AllowOpaqueWithFinding { .. }
         ));
+    }
+
+    #[test]
+    fn default_deny_drops_unlisted_domains_and_allows_only_explicit_allow_rules() {
+        let flow = |host: &str| NeFlowRecord {
+            flow_id: 7,
+            agent_name: "claude-code".into(),
+            governed_process: true,
+            transport: FlowTransport::Tcp,
+            remote_port: 443,
+            host_name: Some(host.into()),
+            tls_sni: Some(host.into()),
+        };
+        let rules = [FloorRuleRef {
+            rule_id: "egress.allow.anthropic",
+            action_mask: FastActionClass::NetConnect.bit(),
+            prefixes: &[],
+            contains: &["api.anthropic.com"],
+            agents: &[],
+            verdict: FastVerdict::Allow,
+        }];
+
+        assert_eq!(
+            evaluate_ne_flow(
+                &flow("api.anthropic.com"),
+                &rules,
+                EgressDefaultPolicy::DefaultDeny
+            ),
+            NeFlowVerdict::Allow
+        );
+        assert!(matches!(
+            evaluate_ne_flow(&flow("exfil.example"), &rules, EgressDefaultPolicy::DefaultDeny),
+            NeFlowVerdict::Drop { rule_id, .. } if rule_id == "macos.ne.default_deny_unlisted"
+        ));
+        assert!(matches!(
+            evaluate_ne_flow(
+                &flow("exfil.example"),
+                &[],
+                EgressDefaultPolicy::DefaultDeny
+            ),
+            NeFlowVerdict::Drop { .. }
+        ));
+        assert_eq!(
+            evaluate_ne_flow(
+                &flow("exfil.example"),
+                &rules,
+                EgressDefaultPolicy::DefaultAllow
+            ),
+            NeFlowVerdict::Allow
+        );
     }
 }
