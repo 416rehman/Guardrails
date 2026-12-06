@@ -220,7 +220,9 @@ pub fn send_local_command(
     #[cfg(windows)]
     let service_names = grdr_schema::brand::windows_service_names()
         .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+    #[cfg(windows)]
     let service_refs: Vec<&str> = service_names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
     let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&service_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)

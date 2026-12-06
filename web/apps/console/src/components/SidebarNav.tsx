@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useState } from "react";
 import { CONSOLE_NAV_GROUPS, pluralize, routeLabel, t, type ConsoleRouteId } from "@grdr/i18n";
 import {
