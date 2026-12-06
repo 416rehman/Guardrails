@@ -293,7 +293,9 @@ fn run_join(request: &JoinRequest) -> Result<JoinOutcome, EnrolCliError> {
 fn failure_message(code: &str, reason: &str, server_admitted: bool) -> String {
     if server_admitted {
         format!(
-            "{code}: {reason}. The server already enrolled this machine, so it cannot join again              until an administrator releases it or allows its re-enrolment from the console's              device list"
+            "{code}: {reason}. The server already enrolled this machine, so it cannot join again \
+             until an administrator releases it or allows its re-enrolment from the console's \
+             device list"
         )
     } else {
         format!("{code}: {reason}")

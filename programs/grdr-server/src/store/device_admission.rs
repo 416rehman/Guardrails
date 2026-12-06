@@ -10,7 +10,7 @@ use grdr_model::{
     AuditEntry, CodedError, Device, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND,
     verify_pack,
 };
-use grdr_wire::device_request::{INGEST_PATH, ROTATE_DEVICE_KEY_PATH};
+use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH, ROTATE_DEVICE_KEY_PATH};
 use grdr_wire::enrolment_file::{EnrolmentOffer, SignedEnrolmentOffer};
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -18,7 +18,6 @@ use uuid::Uuid;
 use super::device_credentials::{forbidden, not_enrolled};
 use super::{AppState, StoreData};
 use crate::bff::OPERATOR_TENANT;
-use crate::device_auth::REST_INGEST_PATH;
 
 pub(crate) const CODE_ADMISSION_STATE: &str = "GRDR-ENROL-0010";
 const CAPTURE_METADATA_ONLY: &str = "metadata-only";
@@ -145,16 +144,16 @@ impl AppState {
 
     /// Refuses a device call its admission does not allow. A waiting machine checks in and
     /// rotates its key but writes nothing into the organisation; a released one only checks in,
-    /// which is how it learns it was released.
+    /// which is how it learns it was released. Any other device call needs an admitted device.
     pub(crate) fn require_admission_for(
         &self,
         device_id: &str,
         path: &str,
     ) -> Result<(), CodedError> {
         let allowed: &[DeviceAdmission] = match path {
-            INGEST_PATH | REST_INGEST_PATH => &[DeviceAdmission::Admitted],
+            CHECKIN_PATH | ENROL_DEVICE_PATH => return Ok(()),
             ROTATE_DEVICE_KEY_PATH => &[DeviceAdmission::Pending, DeviceAdmission::Admitted],
-            _ => return Ok(()),
+            _ => &[DeviceAdmission::Admitted],
         };
         let admission = self
             .credentials()?

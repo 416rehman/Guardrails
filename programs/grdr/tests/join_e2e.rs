@@ -4,6 +4,7 @@
 //! `grdr server init`, joined by the server certificate's fingerprint alone.
 
 use std::error::Error;
+use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -16,6 +17,8 @@ const DEVICE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const OPERATOR_HOST: &str = "localhost.localdomain";
 const LIST_DEVICES_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
+const CREATE_KEY_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey";
+const KEY_READER: &str = "security-team";
 const FINGERPRINT_LINE: &str = "Server certificate fingerprint: ";
 const AGENT_LINEAGE_REFUSAL: &str = "GRDR-DAEM-0004";
 
@@ -43,7 +46,6 @@ impl Drop for Lab {
 struct InitOutput {
     fingerprint: String,
     console_token: String,
-    enrol_token_file: PathBuf,
     ca_pem: Vec<u8>,
 }
 
@@ -78,6 +80,8 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
             .spawn()?,
     );
     wait_for_listener(SocketAddr::from(([127, 0, 0, 1], api_port)))?;
+    let console = console_client(&init)?;
+    let enrol_key = issue_key_with_reader(&console, &origin, &init)?;
 
     let id = std::process::id();
     let local_endpoint = lab.endpoint("local", id);
@@ -98,7 +102,7 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
             .spawn()?,
     );
 
-    let joined = join_when_service_answers(&lab, &origin, &init, &local_endpoint)?;
+    let joined = join_when_service_answers(&lab, &origin, &init, &enrol_key, &local_endpoint)?;
     let stderr = String::from_utf8_lossy(&joined.stderr);
     if stderr.contains(AGENT_LINEAGE_REFUSAL) || stdout_has(&joined, AGENT_LINEAGE_REFUSAL) {
         eprintln!(
@@ -139,8 +143,13 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
     if server_url != origin || server_org_id != org {
         return Err(format!("record names {server_url} / {server_org_id}").into());
     }
-    if !readers.is_empty() || !locked_rules.is_empty() {
-        return Err("the server set no readers or locked rules, so none may be recorded".into());
+    if readers != [KEY_READER] {
+        return Err(
+            format!("the key names {KEY_READER} as its reader, recorded {readers:?}").into(),
+        );
+    }
+    if !locked_rules.is_empty() {
+        return Err("the server locks no rules, so none may be recorded".into());
     }
     if fleet_trust.spki_pins != vec![init.fingerprint.clone()]
         || fleet_trust.server_tls_anchors.is_some()
@@ -148,7 +157,7 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
         return Err("the machine must trust the server by the pinned key alone".into());
     }
 
-    let devices = list_devices_until_one(&origin, &init)?;
+    let devices = list_devices_until_one(&console, &origin, &init)?;
     if devices.len() != 1 {
         return Err(format!("expected the one joined machine, got {devices:?}").into());
     }
@@ -224,7 +233,6 @@ fn read_init(output: &Output, server_dir: &Path) -> Result<InitOutput, Box<dyn E
         console_token: std::fs::read_to_string(bootstrap.join("console-token"))?
             .trim()
             .to_owned(),
-        enrol_token_file: bootstrap.join("enrol-token"),
         ca_pem: std::fs::read(bootstrap.join("ca.pem"))?,
     })
 }
@@ -235,18 +243,25 @@ fn join_when_service_answers(
     lab: &Lab,
     origin: &str,
     init: &InitOutput,
+    enrol_key: &str,
     local_endpoint: &str,
 ) -> Result<Output, Box<dyn Error>> {
     let deadline = Instant::now() + SERVER_READY_TIMEOUT;
     loop {
-        let output = grdr(&lab.root)
+        let mut join = grdr(&lab.root)
             .args(["join", origin, "--server-fingerprint"])
             .arg(format!("sha256:{}", init.fingerprint))
-            .arg("--key-file")
-            .arg(&init.enrol_token_file)
-            .args(["--yes", "--json"])
+            .args(["--key-file", "-", "--yes", "--json"])
             .env("GRDR_LOCAL_ENDPOINT", local_endpoint)
-            .output()?;
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        join.stdin
+            .take()
+            .ok_or("grdr join has no standard input")?
+            .write_all(enrol_key.as_bytes())?;
+        let output = join.wait_with_output()?;
         let unreachable = stdout_has(&output, "service is not reachable");
         if !unreachable || Instant::now() >= deadline {
             return Ok(output);
@@ -264,15 +279,46 @@ fn read_record(state_dir: &Path) -> Result<DeviceLifecycleState, Box<dyn Error>>
     Ok(serde_json::from_slice(&raw)?)
 }
 
+fn console_client(init: &InitOutput) -> Result<reqwest::blocking::Client, Box<dyn Error>> {
+    Ok(reqwest::blocking::Client::builder()
+        .tls_certs_only([reqwest::Certificate::from_pem(&init.ca_pem)?])
+        .no_proxy()
+        .build()?)
+}
+
+/// An administrator issues a key that names a reader, so the test can tell terms the server
+/// signed from anything the machine could have filled in itself.
+fn issue_key_with_reader(
+    client: &reqwest::blocking::Client,
+    origin: &str,
+    init: &InitOutput,
+) -> Result<String, Box<dyn Error>> {
+    let reply: serde_json::Value = client
+        .post(format!("{origin}{CREATE_KEY_PATH}"))
+        .bearer_auth(&init.console_token)
+        .header("connect-protocol-version", "1")
+        .json(&serde_json::json!({
+            "label": "join e2e",
+            "maxUses": 1,
+            "ttlDays": 1,
+            "readers": [KEY_READER],
+        }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    Ok(reply
+        .get("plaintextToken")
+        .and_then(|token| token.as_str())
+        .ok_or("the server issued no enrolment key")?
+        .to_owned())
+}
+
 /// The first check-in lands the device in the inventory just after the join returns.
 fn list_devices_until_one(
+    client: &reqwest::blocking::Client,
     origin: &str,
     init: &InitOutput,
 ) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
-    let client = reqwest::blocking::Client::builder()
-        .tls_certs_only([reqwest::Certificate::from_pem(&init.ca_pem)?])
-        .no_proxy()
-        .build()?;
     let deadline = Instant::now() + DEVICE_LIST_TIMEOUT;
     loop {
         let reply: serde_json::Value = client

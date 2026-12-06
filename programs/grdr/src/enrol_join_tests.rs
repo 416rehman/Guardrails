@@ -133,4 +133,5 @@ fn a_join_the_server_already_enrolled_names_who_can_clear_it() {
     let enrolled = failure_message("GRDR-ENROL-0007", "timed out", true);
     assert!(enrolled.starts_with("GRDR-ENROL-0007: timed out."));
     assert!(enrolled.contains("administrator releases it"));
+    assert!(!enrolled.contains("  "), "{enrolled}");
 }

@@ -210,6 +210,8 @@ pub fn send_daemon_ipc(
     payload: Vec<u8>,
     limit: u32,
 ) -> Result<grdr_wire::messages::LocalResponseFrame, String> {
+    #[cfg(unix)]
+    use grdr_ipc_os::LocalEndpointAddress;
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
     use grdr_os_clock::{Clock, SystemClock};
