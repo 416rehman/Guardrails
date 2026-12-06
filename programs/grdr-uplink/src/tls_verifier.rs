@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use grdr_crypto::{
     FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,
-    run_startup_crypto_self_test, sha256_hex, startup_fips_mode_from_env,
+    run_startup_crypto_self_test, startup_fips_mode_from_env,
 };
-use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
+use grdr_wire::x509_ca::{parse_x509_ca_constraints_der, x509_spki_sha256_hex};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{
@@ -379,43 +379,9 @@ fn validate_der_crl_structure(der: &[u8]) -> Result<(), UplinkError> {
 }
 
 pub(crate) fn extract_spki_sha256_hex_from_der(cert_der: &[u8]) -> Result<String, UplinkError> {
-    let cert = read_der_tlv(cert_der)?;
-    if cert.tag != 0x30 || !cert.rest.is_empty() {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "X.509 certificate outer element is not a single DER SEQUENCE".to_string(),
-        });
-    }
-    let tbs = read_der_tlv(cert.value)?;
-    if tbs.tag != 0x30 {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "X.509 tbsCertificate is not a DER SEQUENCE".to_string(),
-        });
-    }
-    let first = read_der_tlv(tbs.value)?;
-    let mut cursor = if first.tag == 0xA0 {
-        first.rest
-    } else {
-        tbs.value
-    };
-    for expected_tag in [0x02u8, 0x30, 0x30, 0x30, 0x30] {
-        let field = read_der_tlv(cursor)?;
-        if field.tag != expected_tag {
-            return Err(UplinkError::CertificateInvalid {
-                reason: format!(
-                    "unexpected X.509 tbsCertificate field tag 0x{:02x} (expected 0x{expected_tag:02x})",
-                    field.tag
-                ),
-            });
-        }
-        cursor = field.rest;
-    }
-    let spki = read_der_tlv(cursor)?;
-    if spki.tag != 0x30 {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "X.509 SubjectPublicKeyInfo is not a DER SEQUENCE".to_string(),
-        });
-    }
-    Ok(sha256_hex(spki.full))
+    x509_spki_sha256_hex(cert_der).map_err(|reason| UplinkError::CertificateInvalid {
+        reason: reason.to_owned(),
+    })
 }
 
 pub(crate) fn read_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, UplinkError> {
@@ -798,5 +764,30 @@ mod tests {
             "TLS 1.2 must be rejected even without SPKI pins"
         );
         assert_eq!(server.join().expect("thread"), 0);
+    }
+
+    #[test]
+    fn key_pin_verifier_rejects_trailing_der_bytes_in_end_entity_cert() {
+        let mut with_trailing = LEAF_DER.to_vec();
+        with_trailing.push(0x00);
+        assert!(matches!(
+            extract_x509_spki_sha256_hex(&with_trailing),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+
+        let provider = build_tls_crypto_provider(FipsTlsMode::Standard).expect("provider");
+        let verifier = SpkiPinVerifier {
+            chain: None,
+            signatures: provider.signature_verification_algorithms,
+            policy: TlsPinPolicy {
+                pinned_spki_sha256: vec![extract_x509_spki_sha256_hex(LEAF_DER).expect("leaf pin")],
+                pinned_certs_der: Vec::new(),
+            },
+            proxy_host: None,
+        };
+        let end_entity = CertificateDer::from(with_trailing);
+        let server_name = ServerName::try_from("localhost").expect("server name");
+        let res = verifier.verify_server_cert(&end_entity, &[], &server_name, &[], UnixTime::now());
+        assert!(res.is_err(), "trailing DER bytes must fail pin check");
     }
 }

@@ -559,6 +559,11 @@ fn a_hand_edited_record_changes_nothing_and_the_last_verified_one_stays() {
     fixture.edit_by_hand("\"fleet-1\"", "\"evil-1\"");
     fixture.edit_by_hand("\"rule-locked\"", "\"rule-other\"");
     fixture.edit_by_hand("\"admitted\"", "\"pending\"");
+    fixture.edit_by_hand("\"profile\": \"user\"", "\"profile\": \"protected\"");
+    fixture.edit_by_hand(
+        "\"capture_level\": \"metadata\"",
+        "\"capture_level\": \"structural\"",
+    );
 
     assert_eq!(fixture.record(), Some(joined.clone()));
     let refusal = fixture
@@ -571,6 +576,22 @@ fn a_hand_edited_record_changes_nothing_and_the_last_verified_one_stays() {
         .expect("the refusal is reported");
     assert!(refusal.starts_with(CODE_ENROLMENT), "{refusal}");
     assert!(refusal.contains("changed outside the service"), "{refusal}");
+
+    std::fs::remove_file(fixture.state_dir().join(ENROLMENT_RECORD_FILE))
+        .expect("remove record outside the service");
+    assert_eq!(fixture.record(), Some(joined.clone()));
+    let removed_refusal = fixture
+        .state
+        .inner
+        .lock()
+        .expect("lock")
+        .record_refusal
+        .clone()
+        .expect("the removal refusal is reported");
+    assert!(
+        removed_refusal.contains("removed outside the service"),
+        "{removed_refusal}"
+    );
 
     let response = fixture.join(OTHER_SERVER);
     assert_eq!(

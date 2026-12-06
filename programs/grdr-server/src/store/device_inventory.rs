@@ -239,7 +239,7 @@ impl AppState {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            &enrolment.org_id,
             "inventory:read",
             "inventory.device",
             format!(

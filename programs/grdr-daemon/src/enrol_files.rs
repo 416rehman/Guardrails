@@ -61,7 +61,11 @@ impl RecordFiles {
 /// refusal is reported. With nothing verified yet, the refusal is the error.
 pub(crate) fn current_record(state: &DaemonState) -> Result<Option<DeviceLifecycleState>, String> {
     let files = RecordFiles::of(state)?;
-    let read = read_signed_record(&files.state_dir, &files.key);
+    let read = read_signed_record(
+        &files.state_dir,
+        &files.key,
+        files.trust == DirTrust::PrivilegedOwned,
+    );
     let refused_because = match (&read, &files.held) {
         (Ok(None), VerifiedRecord::Held(Some(_))) => {
             Some("the record was removed outside the service".to_owned())
