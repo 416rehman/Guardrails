@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
-"""Runtime decision client, session scope, declaration emitter, and floor fallback."""
+"""Runtime decision client, session scope, and declaration emitter."""
 
 from __future__ import annotations
 
@@ -24,8 +24,6 @@ from .types import (
     GuardrailsError,
     Verdict,
 )
-
-LocalFloorEvaluator = Callable[[DecideInput], DecisionReceipt]
 
 
 class _NoRedirectHandler(urllib_request.HTTPRedirectHandler):
@@ -69,15 +67,10 @@ class ClientConfig:
 class GuardrailsClient:
     """Thread-safe Guardrails ADR runtime enforcement client."""
 
-    def __init__(
-        self,
-        config: ClientConfig | None = None,
-        local_floor: LocalFloorEvaluator | None = None,
-    ) -> None:
+    def __init__(self, config: ClientConfig | None = None) -> None:
         self.config = config or ClientConfig.from_env()
         if not self.config.endpoint.strip():
             raise GuardrailsError("endpoint required: set GRDR_ENDPOINT or pass ClientConfig(endpoint=...)")
-        self._local_floor = local_floor
         self._declarations: list[AgentDeclaration] = []
 
     def declare(self, declaration: AgentDeclaration) -> str:
@@ -218,17 +211,6 @@ class GuardrailsClient:
                 verdict=Verdict.ALLOW,
                 rule_id="sdk.fail_open",
                 reason=f"endpoint unreachable ({exc}); allowed under GRDR_ON_UNREACHABLE=fail_open",
-                session_id=attempt.session_id or "",
-                degraded=True,
-            )
-        if policy is FailurePolicy.LOCAL_FLOOR:
-            if self._local_floor is not None:
-                return self._local_floor(attempt)
-            return DecisionReceipt(
-                id=f"floor_{uuid.uuid4().hex[:12]}",
-                verdict=Verdict.BLOCK,
-                rule_id="sdk.local_floor.no_table",
-                reason="endpoint unreachable and no local floor table loaded; failing closed",
                 session_id=attempt.session_id or "",
                 degraded=True,
             )
