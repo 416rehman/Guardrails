@@ -2030,18 +2030,9 @@ verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_dev_drive.rs"
-symbol = "win32_enumerate_logical_volumes"
-lines = "120-192"
-invariant = "Calls GetLogicalDriveStringsW, GetDriveTypeW, and GetVolumeInformationW over fixed stack buffers and checks NUL boundaries."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "WinEtwHandle::shutdown_internal"
-lines = "47-68"
+lines = "53-74"
 invariant = "Stops active ETW trace session and closes consumer handle via CloseTrace to unblock ProcessTrace before joining reader thread."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2050,7 +2041,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "EtwPropertiesBuf::allocate"
-lines = "72-110"
+lines = "78-116"
 invariant = "Initializes EVENT_TRACE_PROPERTIES inside 8-byte-aligned owned Vec<u64> sized for trailing logger name."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2059,7 +2050,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "start_win_etw_session"
-lines = "117-240"
+lines = "123-243"
 invariant = "Starts or restarts real-time ETW trace session via StartTraceW/ControlTraceW, opens consumer via OpenTraceW, and drains via ProcessTrace on dedicated thread keeping Arc alive."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2068,7 +2059,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "query_win_etw_loss"
-lines = "242-285"
+lines = "245-288"
 invariant = "Queries active ETW trace session counters via ControlTraceW into owned aligned EtwPropertiesBuf."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2077,7 +2068,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "stop_trace_handle"
-lines = "291-308"
+lines = "294-311"
 invariant = "Stops active ETW kernel session via ControlTraceW(EVENT_TRACE_CONTROL_STOP)."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2086,7 +2077,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "enable_etw_providers"
-lines = "310-346"
+lines = "328-364"
 invariant = "Calls EnableTraceEx2 with initialized GUID and ENABLE_TRACE_PARAMETERS on live trace session handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2095,7 +2086,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "etw_event_record_callback"
-lines = "348-373"
+lines = "366-391"
 invariant = "Null-checks EVENT_RECORD and UserContext pointers inside catch_unwind-guarded ProcessTrace callback without unwinding."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2149,7 +2140,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_filters.rs"
 symbol = "LocalAllocSid::drop"
-lines = "40-52"
+lines = "42-54"
 invariant = "Frees non-null LocalAlloc PSID once via LocalFree."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2158,7 +2149,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_filters.rs"
 symbol = "LocalAllocSd::drop"
-lines = "56-68"
+lines = "58-70"
 invariant = "Frees non-null LocalAlloc self-relative SECURITY_DESCRIPTOR once via LocalFree."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2167,7 +2158,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_filters.rs"
 symbol = "LocalAllocSid::parse"
-lines = "72-90"
+lines = "74-92"
 invariant = "Validates canonical SID before converting NUL-terminated UTF-16 SID string into LocalAllocSid RAII wrapper via ConvertStringSidToSidW."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2176,7 +2167,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_filters.rs"
 symbol = "LocalAllocSd::for_user_match_sid"
-lines = "94-124"
+lines = "96-126"
 invariant = "Converts canonical validated SID SDDL into self-relative LocalAllocSd RAII wrapper built unconditionally before status/size validation."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2185,7 +2176,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_filters.rs"
 symbol = "install_single_filter"
-lines = "205-304"
+lines = "297-365"
 invariant = "Calls FwpmFilterAdd0 over initialized FWPM_FILTER0 and scoped condition slice while pinned stack SID/SD/blob locals remain unmoved in with_principal_condition."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2489,81 +2480,63 @@ verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
 symbol = "LocalSdGuard::drop"
-lines = "43-52"
+lines = "46-55"
 invariant = "Calls LocalFree once on non-null security descriptor in Drop."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
-symbol = "AmsiLineageBitmapWriter::drop"
-lines = "56-65"
-invariant = "Calls UnmapViewOfFile once on mapped AMSI lineage bitmap view before closing mapping OwnedHandle."
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
+symbol = "AmsiLineageWriter::drop"
+lines = "59-68"
+invariant = "Calls UnmapViewOfFile once on the mapped AMSI lineage table view before closing the mapping OwnedHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
 symbol = "<top-level>"
-lines = "68-74"
-invariant = "Send for AmsiLineageBitmapWriter: uniquely owns section OwnedHandle and mapped view mutated only via &mut self."
+lines = "71-77"
+invariant = "Send for AmsiLineageWriter: it uniquely owns the section OwnedHandle and mapped view, writes need &mut self and the slot words are atomics."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
-symbol = "AmsiLineageBitmapWriter::create_named_with_sddl"
-lines = "96-154"
-invariant = "Creates explicit-SDDL 8 KiB PAGE_READWRITE section wrapped in OwnedHandle, rejects ERROR_ALREADY_EXISTS squatting, and maps exact byte view."
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
+symbol = "AmsiLineageWriter::create_named_with_sddl"
+lines = "100-167"
+invariant = "Creates an explicit-SDDL PAGE_READWRITE section sized by lineage_table_bytes in an OwnedHandle, rejects ERROR_ALREADY_EXISTS squatting, and maps exactly that many bytes."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
-symbol = "AmsiLineageBitmapWriter::set_pid_active"
-lines = "160-199"
-invariant = "Mutates ref-counted mapped 8 KiB slice exclusively under &mut self within bounded bit/byte indices."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
-symbol = "AmsiLineageBitmapWriter::is_pid_active"
-lines = "201-212"
-invariant = "Reads bounded mapped 8 KiB slice under &self with modulo bitmap bounds."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
 symbol = "read_amsi_tamper_registry"
-lines = "215-251"
+lines = "203-239"
 invariant = "Queries AMSI tamper DWORD values from HKLM via RegGetValueW with NUL-terminated UTF-16 names."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
 symbol = "parse_sddl_descriptor"
-lines = "253-275"
+lines = "241-263"
 invariant = "Parses SDDL descriptor via ConvertStringSecurityDescriptorToSecurityDescriptorW into LocalSdGuard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
 symbol = "current_process_owner_sid"
-lines = "277-348"
+lines = "265-336"
 invariant = "Opens current process TokenUser SID, converts via ConvertSidToStringSidW, and frees result via LocalFree."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -2572,7 +2545,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
 symbol = "AmsiPipeServer::create_instance"
-lines = "113-161"
+lines = "129-177"
 invariant = "Parses SDDL security descriptor under LocalSdGuard and binds overlapped multi-instance PIPE_REJECT_REMOTE_CLIENTS named pipe in OwnedHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -3094,7 +3067,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
 symbol = "AmsiPipeServer::accept"
-lines = "168-199"
+lines = "184-215"
 invariant = "h is overlapped named pipe server HANDLE and conn_ov references ev.0."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -3103,7 +3076,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
 symbol = "AmsiPipeServer::exchange"
-lines = "202-254"
+lines = "222-264"
 invariant = "h is connected pipe handle and client_pid points to stack u32."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -3112,7 +3085,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
 symbol = "AmsiPipeServer::turn_away"
-lines = "318-333"
+lines = "328-343"
 invariant = "h is a connected pipe HANDLE owned by self."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -3319,7 +3292,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "add_ref"
-lines = "106-120"
+lines = "105-119"
 invariant = "COM callers pass a pointer previously returned by new_object."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3328,7 +3301,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "release"
-lines = "122-143"
+lines = "121-142"
 invariant = "COM callers pass a pointer previously returned by new_object."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3337,7 +3310,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "query_interface"
-lines = "145-169"
+lines = "144-168"
 invariant = "iid and out are non-null pointers supplied by the COM caller."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3346,7 +3319,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "provider_display_name"
-lines = "189-213"
+lines = "188-212"
 invariant = "CoTaskMemAlloc returns bytes of writable memory or null; out is non-null."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3355,7 +3328,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "provider_scan"
-lines = "215-246"
+lines = "214-245"
 invariant = "result is non-null and writable per the IAntimalwareProvider contract."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3363,26 +3336,8 @@ verification = ["cargo test -p grdr-amsi"]
 [[entry]]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
-symbol = "scan_stream"
-lines = "248-262"
-invariant = "GetCurrentProcessId has no preconditions."
-owner = "endpoint"
-verification = ["cargo test -p grdr-amsi"]
-
-[[entry]]
-crate = "grdr-amsi"
-file = "programs/grdr-amsi/src/com.rs"
-symbol = "read_stream_content"
-lines = "264-305"
-invariant = "stream is a non-null IAmsiStream whose first word is its vtable pointer."
-owner = "endpoint"
-verification = ["cargo test -p grdr-amsi"]
-
-[[entry]]
-crate = "grdr-amsi"
-file = "programs/grdr-amsi/src/com.rs"
 symbol = "module_path"
-lines = "347-365"
+lines = "351-369"
 invariant = "buf holds capacity UTF-16 units and module is this DLL's handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3391,7 +3346,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "DllMain"
-lines = "375-388"
+lines = "379-392"
 invariant = "Called by the loader with this DLL's module handle and a reason code."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3400,7 +3355,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "DllGetClassObject"
-lines = "390-411"
+lines = "394-415"
 invariant = "Called by COM with a class id, interface id and a writable out pointer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3409,7 +3364,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "DllCanUnloadNow"
-lines = "413-422"
+lines = "417-426"
 invariant = "Takes no arguments and only reads an atomic counter."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3418,7 +3373,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "DllRegisterServer"
-lines = "424-438"
+lines = "428-442"
 invariant = "Takes no arguments; registry writes are bounds-checked wrappers."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3427,7 +3382,7 @@ verification = ["cargo test -p grdr-amsi"]
 crate = "grdr-amsi"
 file = "programs/grdr-amsi/src/com.rs"
 symbol = "DllUnregisterServer"
-lines = "440-448"
+lines = "444-452"
 invariant = "Takes no arguments; registry deletions are bounds-checked wrappers."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
@@ -3447,15 +3402,6 @@ file = "programs/grdr-amsi/src/faults.rs"
 symbol = "report_to_daemon"
 lines = "135-155"
 invariant = "GetCurrentProcessId has no preconditions."
-owner = "endpoint"
-verification = ["cargo test -p grdr-amsi"]
-
-[[entry]]
-crate = "grdr-amsi"
-file = "programs/grdr-amsi/src/lineage.rs"
-symbol = "pid_in_agent_lineage"
-lines = "17-73"
-invariant = "name_w is NUL-terminated UTF-16."
 owner = "endpoint"
 verification = ["cargo test -p grdr-amsi"]
 
@@ -4106,6 +4052,186 @@ lines = "247-267"
 invariant = "Reads Apple kSecAttrTokenID attribute from SecKey CFDictionary and validates CFGetTypeID == CFString::type_id() before wrapping via wrap_under_get_rule."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_lineage.rs"
+symbol = "AmsiLineageWriter::table"
+lines = "189-200"
+invariant = "Views the mapped section as slots * 2 AtomicU64 words; the view is page-aligned, exactly lineage_table_bytes long and lives as long as &self."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "VolumeFind::drop"
+lines = "49-55"
+invariant = "Calls FindVolumeClose once on the non-invalid handle returned by FindFirstVolumeW."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "volume_names"
+lines = "104-135"
+invariant = "FindFirstVolumeW/FindNextVolumeW write at most the passed length of the owned UTF-16 buffer; the search handle is owned by VolumeFind."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "mount_paths"
+lines = "137-164"
+invariant = "GetVolumePathNamesForVolumeNameW is passed a NUL-terminated volume name and a buffer sized by its own ERROR_MORE_DATA length report."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "volume_information"
+lines = "166-187"
+invariant = "GetVolumeInformationW writes into fixed owned UTF-16 buffers whose lengths are passed."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "drive_kind"
+lines = "189-198"
+invariant = "GetDriveTypeW reads a NUL-terminated UTF-16 root path."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "query_dev_drive_flags"
+lines = "202-254"
+invariant = "Opens the volume with zero access into an OwnedHandle and issues FSCTL_QUERY_PERSISTENT_VOLUME_STATE with in/out FILE_FS_PERSISTENT_VOLUME_INFORMATION structs of exact size."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "last_query_error"
+lines = "256-265"
+invariant = "GetLastError has no preconditions."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_dev_drive_sys.rs"
+symbol = "read_registry"
+lines = "289-334"
+invariant = "RegGetValueW reads the Filter Manager values with NUL-terminated names into buffers sized by its reported length."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "FilterEnumGuard::drop"
+lines = "59-67"
+invariant = "Calls FwpmFilterDestroyEnumHandle0 once with the engine and enum handle created by FwpmFilterCreateEnumHandle0."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "session_filter_ids"
+lines = "90-150"
+invariant = "Enumerates filters in bounded pages; each FwpmFilterEnum0 page is read for at most the returned count and freed once with FwpmFreeMemory0."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "is_ours"
+lines = "152-163"
+invariant = "Reads providerKey of a non-null FWPM_FILTER0 returned by FwpmFilterEnum0 only when the pointer is non-null."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "on_bfe_status"
+lines = "165-182"
+invariant = "SCM notify APC: context is the boxed AtomicBool owned by WfpBfeWatch, which outlives every armed notification because close_handles drains APCs before it is dropped."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "WfpBfeWatch::wait"
+lines = "199-216"
+invariant = "SleepEx with alertable=1 only delivers queued APCs on this thread."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "WfpBfeWatch::arm"
+lines = "218-251"
+invariant = "NotifyServiceStatusChangeW receives the open service handle and the boxed SERVICE_NOTIFY_2W, whose address is stable for the life of the watch."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "WfpBfeWatch::close_handles"
+lines = "253-264"
+invariant = "Closes the service and SCM handles once, then drains pending notify APCs with SleepEx(0, 1) before the boxes are freed."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wfp_bfe.rs"
+symbol = "open_bfe_service"
+lines = "273-302"
+invariant = "OpenSCManagerW/OpenServiceW take NUL-terminated UTF-16 names; the SCM handle is closed once if the service cannot be opened."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-amsi"
+file = "programs/grdr-amsi/src/com.rs"
+symbol = "HostStream::vtbl"
+lines = "269-278"
+invariant = "HostStream wraps the non-null IAmsiStream passed to Scan, whose first word is its vtable pointer and which outlives the scan."
+owner = "endpoint"
+verification = ["cargo test -p grdr-amsi"]
+
+[[entry]]
+crate = "grdr-amsi"
+file = "programs/grdr-amsi/src/lineage.rs"
+symbol = "current_process_instance"
+lines = "23-49"
+invariant = "GetCurrentProcess is a pseudo handle; GetProcessTimes writes four owned FILETIMEs."
+owner = "endpoint"
+verification = ["cargo test -p grdr-amsi"]
+
+[[entry]]
+crate = "grdr-amsi"
+file = "programs/grdr-amsi/src/lineage.rs"
+symbol = "process_in_agent_lineage"
+lines = "62-124"
+invariant = "Opens the named section read-only with a NUL-terminated name, checks with VirtualQuery that the view is at least lineage_table_bytes long before reading it as AtomicU64 words, and unmaps and closes once."
+owner = "endpoint"
+verification = ["cargo test -p grdr-amsi"]
 
 [[entry]]
 crate = "grdr-peer-os"
