@@ -16,9 +16,7 @@ use windows_sys::Win32::System::Diagnostics::Etw::{
 use crate::WindowsSensorError;
 use crate::etw::EtwLossMetrics;
 use crate::sensor_limits::windows_sensor_limits;
-use crate::win_etw::{
-    EtwSessionState, EtwSharedQueue, LiveEtwSessionStatus, ParsedGuid, parse_guid_str,
-};
+use crate::win_etw::{EtwSessionState, EtwSharedQueue, LiveEtwSessionStatus, ParsedGuid};
 use crate::win_etw_events::handle_event_record;
 
 const WIN32_ERROR_ACCESS_DENIED: u32 = 5;
@@ -31,12 +29,6 @@ pub(crate) struct WinEtwHandle {
     consumer_handle: u64,
     reader_thread: Option<std::thread::JoinHandle<()>>,
     _shared: Arc<EtwSharedQueue>,
-}
-
-/// One provider to enable on the session.
-struct ProviderEnable {
-    guid: ParsedGuid,
-    match_any_keyword: u64,
 }
 
 struct EtwPropertiesBuf {
@@ -75,7 +67,10 @@ impl WinEtwHandle {
 }
 
 impl EtwPropertiesBuf {
-    fn allocate(wide_name: &[u16], configure_realtime: bool) -> Result<Self, WindowsSensorError> {
+    fn allocate(
+        wide_name: &[u16],
+        session_guid: Option<ParsedGuid>,
+    ) -> Result<Self, WindowsSensorError> {
         let header_bytes = std::mem::size_of::<EVENT_TRACE_PROPERTIES>();
         let name_bytes = wide_name
             .len()
@@ -101,8 +96,8 @@ impl EtwPropertiesBuf {
             let p = &mut *props_ptr;
             p.Wnode.BufferSize = size_bytes;
             p.LoggerNameOffset = logger_offset;
-            if configure_realtime {
-                p.Wnode.Guid = to_win_guid(session_guid());
+            if let Some(guid) = session_guid {
+                p.Wnode.Guid = to_win_guid(guid);
                 p.Wnode.ClientContext = 1;
                 p.Wnode.Flags = 0x0002_0000;
                 p.BufferSize = limits.etw_buffer_size_kb;
@@ -122,11 +117,11 @@ impl EtwPropertiesBuf {
 
 pub(crate) fn start_win_etw_session(
     session_name: &str,
-    provider_specs: &[crate::etw::EtwProviderSpec],
+    session_guid: ParsedGuid,
     shared: Arc<EtwSharedQueue>,
 ) -> Result<(Option<WinEtwHandle>, LiveEtwSessionStatus), WindowsSensorError> {
     let mut wide_name = encode_utf16_nul(session_name)?;
-    let mut props = EtwPropertiesBuf::allocate(&wide_name, true)?;
+    let mut props = EtwPropertiesBuf::allocate(&wide_name, Some(session_guid))?;
     let mut handle = CONTROLTRACE_HANDLE { Value: 0 };
 
     #[allow(unsafe_code, reason = "Create real-time Win32 ETW trace session.")]
@@ -134,7 +129,7 @@ pub(crate) fn start_win_etw_session(
     let mut status = unsafe { StartTraceW(&mut handle, wide_name.as_ptr(), props.as_mut_ptr()) };
 
     if status == WIN32_ERROR_ALREADY_EXISTS {
-        let mut stop_props = EtwPropertiesBuf::allocate(&wide_name, false)?;
+        let mut stop_props = EtwPropertiesBuf::allocate(&wide_name, None)?;
         #[allow(
             unsafe_code,
             reason = "Stop stale ETW trace session before recreating."
@@ -171,8 +166,7 @@ pub(crate) fn start_win_etw_session(
         )));
     }
 
-    let requests = provider_enable_requests(provider_specs)?;
-    let (enabled, failed) = enable_etw_providers(handle.Value, &requests);
+    let (enabled, failed) = enable_etw_providers(handle.Value, session_guid, &shared.providers);
     let context_ptr = Arc::as_ptr(&shared) as *mut core::ffi::c_void;
 
     #[allow(unsafe_code, reason = "Open real-time ETW trace consumer handle.")]
@@ -249,7 +243,7 @@ pub(crate) fn query_win_etw_loss(
     current_rate_per_sec: u64,
 ) -> Result<EtwLossMetrics, WindowsSensorError> {
     let wide_name = encode_utf16_nul(session_name)?;
-    let mut props = EtwPropertiesBuf::allocate(&wide_name, false)?;
+    let mut props = EtwPropertiesBuf::allocate(&wide_name, None)?;
 
     #[allow(unsafe_code, reason = "Query ETW EventsLost and BuffersLost counters.")]
     // SAFETY: props is sized and aligned for ControlTraceW query output on active trace_handle.
@@ -293,7 +287,7 @@ pub(crate) fn stop_win_etw_session(mut handle: WinEtwHandle, _session_name: &str
 
 fn stop_trace_handle(trace_handle: u64, session_name: &str) {
     if let Ok(wide_name) = encode_utf16_nul(session_name)
-        && let Ok(mut props) = EtwPropertiesBuf::allocate(&wide_name, false)
+        && let Ok(mut props) = EtwPropertiesBuf::allocate(&wide_name, None)
     {
         #[allow(unsafe_code, reason = "Stop real-time ETW trace session.")]
         // SAFETY: props is aligned and sized for ControlTraceW stop request.
@@ -310,34 +304,21 @@ fn stop_trace_handle(trace_handle: u64, session_name: &str) {
     }
 }
 
-/// The GUID and `MatchAnyKeyword` each provider is enabled with, taken from its spec.
-fn provider_enable_requests(
-    provider_specs: &[crate::etw::EtwProviderSpec],
-) -> Result<Vec<ProviderEnable>, WindowsSensorError> {
-    provider_specs
-        .iter()
-        .map(|spec| {
-            Ok(ProviderEnable {
-                guid: parse_guid_str(&spec.provider_guid)?,
-                match_any_keyword: spec.match_any_keyword,
-            })
-        })
-        .collect()
-}
-
-fn enable_etw_providers(trace_handle: u64, requests: &[ProviderEnable]) -> (usize, usize) {
+fn enable_etw_providers(
+    trace_handle: u64,
+    session_guid: ParsedGuid,
+    providers: &[crate::etw_manifest::EtwProviderSpec],
+) -> (usize, usize) {
     let params = ENABLE_TRACE_PARAMETERS {
         Version: 2,
         EnableProperty: 0,
         ControlFlags: 0,
-        SourceId: to_win_guid(session_guid()),
+        SourceId: to_win_guid(session_guid),
         EnableFilterDesc: std::ptr::null_mut(),
         FilterDescCount: 0,
     };
-    let mut enabled = 0usize;
-    let mut failed = 0usize;
-    for request in requests {
-        let win_guid = to_win_guid(request.guid);
+    apply_provider_list(providers, |provider| {
+        let win_guid = to_win_guid(provider.provider_guid);
         #[allow(unsafe_code, reason = "Enable ETW provider on active trace session.")]
         // SAFETY: trace_handle is valid and win_guid/params point to initialized stack structs.
         let rc = unsafe {
@@ -348,13 +329,24 @@ fn enable_etw_providers(trace_handle: u64, requests: &[ProviderEnable]) -> (usiz
                 &win_guid,
                 EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                 4,
-                request.match_any_keyword,
+                provider.match_any_keyword,
                 0,
                 0,
                 &params,
             )
         };
-        if rc == 0 {
+        rc == 0
+    })
+}
+
+fn apply_provider_list(
+    providers: &[crate::etw_manifest::EtwProviderSpec],
+    mut enable: impl FnMut(&crate::etw_manifest::EtwProviderSpec) -> bool,
+) -> (usize, usize) {
+    let mut enabled = 0usize;
+    let mut failed = 0usize;
+    for provider in providers {
+        if enable(provider) {
             enabled = enabled.saturating_add(1);
         } else {
             failed = failed.saturating_add(1);
@@ -401,15 +393,6 @@ fn encode_utf16_nul(value: &str) -> Result<Vec<u16>, WindowsSensorError> {
     Ok(out)
 }
 
-const fn session_guid() -> ParsedGuid {
-    ParsedGuid {
-        data1: 0x6772_6472,
-        data2: 0x5730,
-        data3: 0x4554,
-        data4: *b"GRDR_ETW",
-    }
-}
-
 const fn to_win_guid(g: ParsedGuid) -> windows_sys::core::GUID {
     windows_sys::core::GUID {
         data1: g.data1,
@@ -422,21 +405,39 @@ const fn to_win_guid(g: ParsedGuid) -> windows_sys::core::GUID {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::etw_manifest::tests::{ADDED_GUID, signed_sources_with_added_provider};
+    use crate::win_etw::{LiveWindowsEtwSource, parse_guid_str};
 
     #[test]
     fn providers_are_enabled_with_manifest_scoped_keyword_masks() {
-        let descriptor = crate::etw::default_etw_session_descriptor().expect("ETW manifest");
-        let requests = provider_enable_requests(&descriptor.providers).expect("requests");
-        assert_eq!(requests.len(), descriptor.providers.len());
-        for (request, spec) in requests.iter().zip(&descriptor.providers) {
-            assert_eq!(request.match_any_keyword, spec.match_any_keyword);
-            assert_ne!(
-                request.match_any_keyword,
-                u64::MAX,
-                "{}",
-                spec.provider_name
-            );
-            assert_ne!(request.match_any_keyword, 0, "{}", spec.provider_name);
-        }
+        let descriptor = crate::default_etw_session_descriptor().expect("ETW manifest");
+        let source = LiveWindowsEtwSource::new(descriptor).expect("configured sources");
+        let mut seen = 0usize;
+        let (enabled, failed) = apply_provider_list(&source.shared.providers, |spec| {
+            seen = seen.saturating_add(1);
+            spec.match_any_keyword != 0 && spec.match_any_keyword != u64::MAX
+        });
+        assert_eq!(seen, source.shared.providers.len());
+        assert_eq!(enabled, source.shared.providers.len());
+        assert_eq!(failed, 0);
+    }
+
+    #[test]
+    fn a_signed_additional_source_reaches_provider_registration() {
+        let descriptor = signed_sources_with_added_provider();
+        let expected = descriptor.providers().len();
+        let source = LiveWindowsEtwSource::new(descriptor).expect("configured sources");
+        let added = parse_guid_str(ADDED_GUID).expect("additional provider GUID");
+        let mut visited = Vec::new();
+        let (enabled, failed) = apply_provider_list(&source.shared.providers, |spec| {
+            assert_ne!(spec.match_any_keyword, 0);
+            assert_ne!(spec.match_any_keyword, u64::MAX);
+            visited.push(spec.provider_guid);
+            spec.provider_guid == added
+        });
+        assert_eq!(visited.len(), expected);
+        assert!(visited.contains(&added));
+        assert_eq!(enabled, 1);
+        assert_eq!(failed, expected.saturating_sub(1));
     }
 }

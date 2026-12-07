@@ -117,6 +117,10 @@ impl PlatformSensor {
             config.linux = linux;
             config.mode = mode;
         }
+        #[cfg(target_os = "windows")]
+        {
+            config.windows = windows_sensor_config(state);
+        }
         Self {
             host: SensorHost::start(config),
             dispatch_fault: None,
@@ -140,6 +144,70 @@ impl FindingsSink for DaemonFindingsSink {
     fn record_findings(&mut self, findings: &[Finding]) {
         self.state.record_sensor_findings(findings);
     }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensorConfig {
+    use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig};
+
+    let (data_dir, keys) = match state.inner.lock() {
+        Ok(data) => (data.data_dir.clone(), data.operator_pinned_keys.clone()),
+        Err(_) => {
+            return WindowsSensorConfig {
+                etw: WindowsEtwConfig::Invalid("cannot read Windows event-source settings".into()),
+            };
+        }
+    };
+    WindowsSensorConfig {
+        etw: windows_etw_config_from(&data_dir, &keys),
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_etw_config_from(
+    data_dir: &std::path::Path,
+    keys: &[grdr_model::TrustedKeyInfo],
+) -> grdr_sensor_host::WindowsEtwConfig {
+    use std::io::ErrorKind;
+
+    use grdr_sensor_host::{WindowsEtwConfig, WindowsEtwOverride};
+
+    use crate::engine_snapshot::{read_verified_private_text, verify_private_dir_if_exists};
+
+    let manifest = data_dir.join("etw-sources.json");
+    let signature = data_dir.join("etw-sources.sig");
+    let is_absent = |path: &std::path::Path| match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(true),
+        Err(_) => Err("cannot inspect event-source files".to_owned()),
+    };
+    let (manifest_absent, sig_absent) = match (is_absent(&manifest), is_absent(&signature)) {
+        (Ok(manifest_absent), Ok(sig_absent)) => (manifest_absent, sig_absent),
+        (Err(err), _) | (_, Err(err)) => return WindowsEtwConfig::Invalid(err),
+    };
+    if manifest_absent && sig_absent {
+        return WindowsEtwConfig::EmbeddedDefault;
+    }
+    if let Err(err) = verify_private_dir_if_exists(data_dir) {
+        return WindowsEtwConfig::Invalid(err);
+    }
+    let Ok(limits) = grdr_wire::limits::embedded_limits() else {
+        return WindowsEtwConfig::Invalid("cannot read event-source file limit".to_owned());
+    };
+    let max_bytes = u64::try_from(limits.max_frame_bytes).unwrap_or(u64::MAX);
+    let raw = match read_verified_private_text(&manifest, max_bytes) {
+        Ok(raw) => raw,
+        Err(err) => return WindowsEtwConfig::Invalid(err),
+    };
+    let sig = match read_verified_private_text(&signature, max_bytes) {
+        Ok(sig) => sig,
+        Err(err) => return WindowsEtwConfig::Invalid(err),
+    };
+    WindowsEtwConfig::SignedOverride(WindowsEtwOverride {
+        manifest_json: raw,
+        signature: sig,
+        trusted_keys: keys.to_vec(),
+    })
 }
 
 fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
@@ -305,5 +373,90 @@ mod tests {
             Some("the sensor thread exited")
         );
         sensor.stop_after(|| ());
+    }
+
+    #[test]
+    fn windows_etw_descriptor_defaults_when_absent_and_verifies_signed_override() {
+        use grdr_crypto::SigningKeypair;
+        use grdr_model::{KeyPurpose, TrustedKeyInfo};
+        use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
+
+        let root = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-etw-desc-{}", uuid::Uuid::now_v7().simple()));
+        let data_dir = root.join("data");
+        crate::dir_guard::ensure_dir_secure(
+            &data_dir,
+            false,
+            crate::dir_guard::DirTrust::UserOwned,
+        )
+        .expect("private data dir");
+
+        let default = windows_etw_config_from(&data_dir, &[])
+            .resolve_descriptor()
+            .expect("defaults when absent");
+        assert_eq!(
+            default,
+            grdr_sensor_host::WindowsEtwConfig::EmbeddedDefault
+                .resolve_descriptor()
+                .expect("embedded default")
+        );
+
+        let raw_manifest = include_str!("../../../contracts/interface/brand/etw-sources.json");
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(raw_manifest).expect("embedded etw manifest json");
+        parsed["providers"]
+            .as_array_mut()
+            .expect("providers array")
+            .push(serde_json::json!({
+                "provider_name": "Daemon Test Source",
+                "provider_guid": "0707fd2e-664e-4779-a3a3-82e443c1d90b",
+                "decoder_id": "kernel_file",
+                "grade": "observed_user",
+                "agent_lineage_only": false,
+                "carries_claimed_pid": true,
+                "keywords": {
+                    "TEST_KW": "0x400"
+                }
+            }));
+        let custom_json = parsed.to_string();
+        let signer = SigningKeypair::from_seed([77; 32]);
+        let sig = signer.sign_bytes("grdr.collector.etw.v1", custom_json.as_bytes());
+        let valid_key = TrustedKeyInfo::new(
+            "ops-etw",
+            signer.public_key_b64(),
+            &[KeyPurpose::EtwSources],
+        );
+        let wrong_purpose_key = TrustedKeyInfo::new(
+            "ops-policy",
+            signer.public_key_b64(),
+            &[KeyPurpose::PolicyBundle],
+        );
+
+        let manifest_path = data_dir.join("etw-sources.json");
+        let sig_path = data_dir.join("etw-sources.sig");
+        atomic_write_private_in_verified_dir(&manifest_path, custom_json.as_bytes())
+            .expect("write manifest");
+        assert!(
+            windows_etw_config_from(&data_dir, std::slice::from_ref(&valid_key))
+                .resolve_descriptor()
+                .is_err(),
+            "manifest without signature must fail"
+        );
+
+        atomic_write_private_in_verified_dir(&sig_path, sig.as_bytes()).expect("write sig");
+        assert!(
+            windows_etw_config_from(&data_dir, &[wrong_purpose_key])
+                .resolve_descriptor()
+                .is_err(),
+            "key without etw-sources purpose must fail"
+        );
+        let loaded = windows_etw_config_from(&data_dir, &[valid_key])
+            .resolve_descriptor()
+            .expect("valid signed override loads");
+        assert_eq!(
+            loaded.providers().len(),
+            default.providers().len().saturating_add(1)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
