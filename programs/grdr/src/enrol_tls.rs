@@ -153,7 +153,7 @@ fn is_forbidden_origin_host(host: &str) -> bool {
     false
 }
 
-fn is_forbidden_origin_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_forbidden_origin_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_forbidden_v4(v4),
         IpAddr::V6(v6) => {

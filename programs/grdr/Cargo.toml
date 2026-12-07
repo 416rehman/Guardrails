@@ -46,6 +46,7 @@ grdr-schema = { workspace = true }
 grdr-server-config = { workspace = true }
 grdr-store-local = { workspace = true }
 grdr-strings = { workspace = true }
+grdr-ui-model = { workspace = true }
 grdr-update = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }

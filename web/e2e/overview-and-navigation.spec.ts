@@ -33,9 +33,9 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
     const sidebar = page.getByRole("navigation", { name: "Console sections" });
 
     if (!isMobile) {
-      await expect(sidebar.getByText("Overview")).toBeVisible();
-      await expect(sidebar.getByText("Fleet & Activity")).toBeVisible();
-      await expect(sidebar.getByText("Protection & Response")).toBeVisible();
+      await expect(sidebar.getByText("Monitor")).toBeVisible();
+      await expect(sidebar.getByText("Control")).toBeVisible();
+      await expect(sidebar.getByText("Administer")).toBeVisible();
 
       await page.getByRole("button", { name: "Collapse navigation" }).click();
       await expect(page.locator("aside.rail.collapsed")).toBeVisible();
@@ -44,25 +44,17 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
       await page.getByRole("button", { name: "Expand navigation" }).click();
       await expect(page.locator("aside.rail.collapsed")).toHaveCount(0);
 
-      await page.getByRole("button", { name: "Toggle Inventory sub-navigation" }).click();
-      await expect(page.locator('.nav-sublist[aria-label="Inventory views"]')).toHaveCount(0);
-      await page.getByRole("button", { name: "Toggle Inventory sub-navigation" }).click();
-      await expect(page.locator('.nav-sublist[aria-label="Inventory views"]')).toBeVisible();
-
-      await page
-        .locator('.nav-sublist[aria-label="Inventory views"]')
-        .getByRole("button", { name: "Agents" })
-        .click();
+      await sidebar.getByRole("button", { name: "Inventory" }).click();
     } else {
       await page.getByRole("button", { name: "Toggle navigation menu" }).click();
       await sidebar.getByRole("button", { name: "Inventory" }).click();
-      await expect(page).toHaveURL(/\/inventory\/endpoints/);
-      await assertNoHorizontalOverflow(page, "Mobile Inventory endpoints");
-      await page
-        .locator('.mobile-subnav[aria-label="Inventory views"]')
-        .getByRole("button", { name: "Agents" })
-        .click();
     }
+    await expect(page).toHaveURL(/\/inventory\/devices/);
+    await assertNoHorizontalOverflow(page, "Inventory devices");
+    await page
+      .getByRole("navigation", { name: "Inventory" })
+      .getByRole("button", { name: "Agents" })
+      .click();
 
     await expect(page).toHaveURL(/\/inventory\/agents/);
     await expect(page.getByText(/Discovered AI agents \(\d+\)/)).toBeVisible();
@@ -73,7 +65,7 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
     await expect(breadcrumbs.getByText("Agents")).toBeVisible();
 
     await breadcrumbs.getByRole("button", { name: "Inventory" }).click();
-    await expect(page).toHaveURL(/\/inventory\/endpoints/);
+    await expect(page).toHaveURL(/\/inventory\/devices/);
     await expect(page.getByText(/Enrolled devices \(\d+\)/)).toBeVisible();
 
     await page.getByRole("button", { name: "dev-macbook-pro" }).first().click();
@@ -86,8 +78,11 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
     await expect(page).not.toHaveURL(/device=/);
     await expect(page.getByText("Device assurance matrix")).toBeHidden();
 
-    await breadcrumbs.getByRole("button", { name: "Home" }).click();
-    await expect(page).toHaveURL(/\/$/);
+    if (isMobile) {
+      await page.getByRole("button", { name: "Toggle navigation menu" }).click();
+    }
+    await sidebar.getByRole("button", { name: "Home", exact: true }).click();
+    await expect(page).toHaveURL(/\/home$/);
 
     if (isMobile) {
       await page.getByRole("button", { name: "Toggle navigation menu" }).click();
@@ -96,30 +91,31 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
     await expect(page).toHaveURL(/\/protect\/rules/);
     await assertNoHorizontalOverflow(page, "Protect rules");
 
-    if (isMobile) {
-      await page.getByRole("button", { name: "Toggle navigation menu" }).click();
-    }
-    await sidebar.getByRole("button", { name: "Live Tester", exact: true }).click();
-    await expect(page).toHaveURL(/\/tester/);
+    await page
+      .getByRole("navigation", { name: "Protect" })
+      .getByRole("button", { name: "Test a rule" })
+      .click();
+    await expect(page).toHaveURL(/\/protect\/test/);
     await assertNoHorizontalOverflow(page, "Live Tester");
 
     await page.goBack();
     await expect(page).toHaveURL(/\/protect\/rules/);
 
     await page.goForward();
-    await expect(page).toHaveURL(/\/tester/);
+    await expect(page).toHaveURL(/\/protect\/test/);
     await waitRpcsSettled();
 
-    await page.goto("/sessions/trace?sessionId=sess-demo-refactor&turn=2");
+    await page.goto("/activity/sessions?view=trace&sessionId=sess-demo-refactor&turn=2");
     await expect(page.getByRole("heading", { name: "Sessions", exact: true })).toBeVisible();
-    await expect(breadcrumbs.getByText("Trace waterfall")).toBeVisible();
+    await expect(breadcrumbs.getByRole("button", { name: "Sessions" })).toBeVisible();
     await expect(breadcrumbs.getByText("sess-demo-refactor")).toBeVisible();
     await assertNoHorizontalOverflow(page, "Deep link sessions trace");
     await waitRpcsSettled();
 
     await page.reload();
-    await expect(page).toHaveURL(/\/sessions\/trace\?sessionId=sess-demo-refactor&turn=2/);
-    await expect(breadcrumbs.getByText("Trace waterfall")).toBeVisible();
+    await expect(page).toHaveURL(/\/activity\/sessions\?.*view=trace/);
+    await expect(page).toHaveURL(/sessionId=sess-demo-refactor/);
+    await expect(breadcrumbs.getByRole("button", { name: "Sessions" })).toBeVisible();
     await expect(breadcrumbs.getByText("sess-demo-refactor")).toBeVisible();
     await assertNoHorizontalOverflow(page, "Reloaded deep link sessions trace");
 

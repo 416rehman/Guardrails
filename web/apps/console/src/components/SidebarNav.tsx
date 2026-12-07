@@ -1,65 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useState } from "react";
-import { CONSOLE_NAV_GROUPS, pluralize, routeLabel, t, type ConsoleRouteId } from "@grdr/i18n";
+import {
+  CONSOLE_RAIL,
+  CONSOLE_ROUTES,
+  pluralize,
+  routeTitle,
+  t,
+  type AttentionKind,
+  type ConsoleRouteId,
+} from "@grdr/i18n";
 import {
   GrdrIcon,
   GuardrailsMark,
   IconButton,
   Tooltip,
   iconKeyToName,
-  type GrdrIconName,
 } from "@grdr/ui";
 
+/** Attention counts shown beside rail items. A missing count shows nothing. */
+export type AttentionCounts = Partial<Record<AttentionKind, number>>;
+
+const ATTENTION_CAP = 99;
+
 export interface SidebarNavProps {
-  route: ConsoleRouteId;
-  activeChildId: string | null;
+  area: ConsoleRouteId | null;
   collapsed: boolean;
   onToggleCollapse: () => void;
-  onSelectRoute: (route: ConsoleRouteId) => void;
-  onSelectChild: (route: ConsoleRouteId, childId: string) => void;
-  pendingApprovals: number;
+  onSelectArea: (area: ConsoleRouteId) => void;
+  attention: AttentionCounts;
   streamDisconnected: boolean;
   deviceCount: number;
   sessionCount: number;
 }
 
+/** The rail of areas in labelled groups, generated from the route registry. */
 export function SidebarNav({
-  route,
-  activeChildId,
+  area,
   collapsed,
   onToggleCollapse,
-  onSelectRoute,
-  onSelectChild,
-  pendingApprovals,
+  onSelectArea,
+  attention,
   streamDisconnected,
   deviceCount,
   sessionCount,
 }: SidebarNavProps) {
-  const [expandedRoutes, setExpandedRoutes] = useState<Record<string, boolean>>({
-    inventory: true,
-    sessions: false,
-    protect: false,
-  });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
-    const activeItem = CONSOLE_NAV_GROUPS.flatMap((g) => g.items).find((item) => item.id === route);
-    if (activeItem?.children?.length) {
-      setExpandedRoutes((prev) => (prev[route] ? prev : { ...prev, [route]: true }));
-    }
     setMobileNavOpen(false);
-  }, [route]);
+  }, [area]);
 
-  const activeRouteItem = CONSOLE_NAV_GROUPS.flatMap((g) => g.items).find(
-    (item) => item.id === route,
-  );
-  const activeParentWithChildren =
-    activeRouteItem && activeRouteItem.children && activeRouteItem.children.length > 0
-      ? activeRouteItem
-      : undefined;
-
-  function toggleExpanded(itemId: ConsoleRouteId) {
-    setExpandedRoutes((prev) => ({ ...prev, [itemId]: !prev[itemId] }));
-  }
+  const activeTitle = routeTitle(CONSOLE_ROUTES[area ?? "home"]);
 
   return (
     <aside
@@ -86,7 +78,7 @@ export function SidebarNav({
           onClick={() => setMobileNavOpen((prev) => !prev)}
         >
           <GrdrIcon name={mobileNavOpen ? "x" : "list"} size={14} />
-          <span>{mobileNavOpen ? "Close" : routeLabel(activeRouteItem?.labelKey ?? "console.nav.home")}</span>
+          <span>{mobileNavOpen ? "Close" : activeTitle}</span>
         </button>
         <span className="rail-collapse-btn">
           <IconButton
@@ -109,48 +101,44 @@ export function SidebarNav({
         aria-label="Console sections"
         data-mobile-collapsible="true"
       >
-        {CONSOLE_NAV_GROUPS.map((group) => (
+        {CONSOLE_RAIL.map((group) => (
           <div key={group.id} className="rail-group">
-            {!collapsed && <div className="rail-group-label">{t(group.labelKey)}</div>}
+            {!collapsed && <div className="rail-group-label">{t(group.title)}</div>}
             <div className="rail-group-items">
-              {group.items.map((item) => {
-                const label = routeLabel(item.labelKey);
-                const hasChildren = Boolean(item.children && item.children.length > 0);
-                const isExpanded = Boolean(expandedRoutes[item.id]);
-                const isRouteActive = route === item.id;
+              {group.items.map((id) => {
+                const def = CONSOLE_ROUTES[id];
+                const label = routeTitle(def);
+                const isActive = area === id;
+                const count = def.attention ? (attention[def.attention] ?? 0) : 0;
                 const buttonNode = (
                   <button
                     type="button"
                     title={label}
                     aria-label={label}
-                    aria-current={isRouteActive && !hasChildren ? "page" : undefined}
-                    aria-expanded={hasChildren ? isExpanded : undefined}
-                    className={`nav-item ${isRouteActive ? "active" : ""}`}
+                    aria-current={isActive ? "page" : undefined}
+                    className={`nav-item ${isActive ? "active" : ""}`}
                     onClick={() => {
-                      if (hasChildren) {
-                        setExpandedRoutes((prev) => ({ ...prev, [item.id]: true }));
-                      }
                       setMobileNavOpen(false);
-                      onSelectRoute(item.id);
+                      onSelectArea(id);
                     }}
                   >
                     <span className="nav-item-label">
-                      <GrdrIcon name={iconKeyToName(item.iconKey)} size={16} />
+                      <GrdrIcon name={iconKeyToName(def.icon ?? "")} size={16} />
                       {!collapsed && <span>{label}</span>}
                     </span>
-                    {!collapsed && item.id === "respond" && pendingApprovals > 0 && (
+                    {!collapsed && count > 0 && (
                       <span
                         className="nav-attention-count tabular"
-                        aria-label={`${pendingApprovals} pending`}
+                        aria-label={`${count} pending`}
                       >
-                        {pendingApprovals}
+                        {count > ATTENTION_CAP ? `${ATTENTION_CAP}+` : count}
                       </span>
                     )}
                   </button>
                 );
 
                 return (
-                  <div key={item.id} className="nav-node">
+                  <div key={id} className="nav-node">
                     <div className="nav-parent-row">
                       {collapsed ? (
                         <Tooltip content={label} placement="end">
@@ -159,45 +147,7 @@ export function SidebarNav({
                       ) : (
                         buttonNode
                       )}
-                      {!collapsed && hasChildren && (
-                        <button
-                          type="button"
-                          className="nav-chevron-btn"
-                          aria-label={`Toggle ${label} sub-navigation`}
-                          aria-expanded={isExpanded}
-                          onClick={() => toggleExpanded(item.id)}
-                        >
-                          <GrdrIcon
-                            name={isExpanded ? "chevron-down" : "chevron-right"}
-                            size={13}
-                          />
-                        </button>
-                      )}
                     </div>
-
-                    {!collapsed && hasChildren && isExpanded && item.children && (
-                      <div className="nav-sublist" role="group" aria-label={`${label} views`}>
-                        {item.children.map((child) => {
-                          const childLabel = routeLabel(child.labelKey);
-                          const isChildActive = isRouteActive && activeChildId === child.id;
-                          return (
-                            <button
-                              key={child.id}
-                              type="button"
-                              className={`nav-subitem ${isChildActive ? "active" : ""}`}
-                              aria-current={isChildActive ? "page" : undefined}
-                              onClick={() => onSelectChild(item.id, child.id)}
-                            >
-                              <GrdrIcon
-                                name={child.iconKey as GrdrIconName}
-                                size={13}
-                              />
-                              <span>{childLabel}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -205,31 +155,6 @@ export function SidebarNav({
           </div>
         ))}
       </nav>
-
-      {activeParentWithChildren?.children && (
-        <div
-          className="mobile-subnav"
-          role="group"
-          aria-label={`${routeLabel(activeParentWithChildren.labelKey)} views`}
-        >
-          {activeParentWithChildren.children.map((child) => {
-            const childLabel = routeLabel(child.labelKey);
-            const isChildActive = activeChildId === child.id;
-            return (
-              <button
-                key={child.id}
-                type="button"
-                className={`mobile-subnav-item ${isChildActive ? "active" : ""}`}
-                aria-current={isChildActive ? "page" : undefined}
-                onClick={() => onSelectChild(activeParentWithChildren.id, child.id)}
-              >
-                <GrdrIcon name={child.iconKey as GrdrIconName} size={12} />
-                <span>{childLabel}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       {!collapsed && (
         <div className="rail-footer">

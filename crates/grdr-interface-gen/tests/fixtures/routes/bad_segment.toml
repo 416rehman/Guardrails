@@ -1,0 +1,12 @@
+# expect: has segment 'Rules Two'
+
+[[route]]
+id = "protect.spaced"
+parent = "protect"
+kind = "page"
+segment = "Rules Two"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
