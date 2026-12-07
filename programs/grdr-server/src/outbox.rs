@@ -292,6 +292,9 @@ impl OutboxWorker {
         tokio::spawn(async move {
             worker.reprobe_keystore().await;
             loop {
+                if worker.retired.load(Ordering::SeqCst) {
+                    break;
+                }
                 tokio::select! {
                     _ = worker.wake_notify.notified() => {}
                     _ = tokio::time::sleep(interval) => {}

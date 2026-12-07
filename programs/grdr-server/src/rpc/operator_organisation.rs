@@ -8,7 +8,8 @@ use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use grdr_model::CodedError;
-use grdr_ports::OrgId;
+use grdr_ports::operator_namespaces::OPERATOR_DISK_PURGES;
+use grdr_ports::{OperatorKvRepo as _, OrgId};
 use grdr_proto::api::operator_organisation::{
     CANCEL_DELETION, CREATE, CancelOrganisationDeletionRequest, CancelOrganisationDeletionResponse,
     CreateOrganisationRequest, CreateOrganisationResponse, DELETE, DeleteOrganisationRequest,
@@ -60,17 +61,33 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
             )?;
             org.request_id = request_id;
             let outcome = state
-                .audited(
+                .audited_when(
                     "operator.organisation.created",
                     &auth.principal_id,
                     org.id.as_str(),
                     &format!("Created organisation {} ({})", org.id, org.name),
-                    || state.organisation_directory.create_idempotent(&org),
+                    || {
+                        let outcome = state.organisation_directory.create_idempotent(&org)?;
+                        let landed = matches!(outcome, CreateOutcome::Created(_));
+                        Ok((outcome, landed))
+                    },
                 )
                 .await?;
             let org = match outcome {
                 CreateOutcome::Created(created) => {
                     if let StorageBackend::Disk(dir) = &state.backend {
+                        for record in state.organisation_directory.list()? {
+                            if record.id != created.id
+                                && record.state
+                                    == crate::store::organisation::OrganisationState::Deleted
+                            {
+                                state.organisation_directory.put_operator_kv(
+                                    OPERATOR_DISK_PURGES,
+                                    record.id.as_str(),
+                                    "true",
+                                )?;
+                            }
+                        }
                         let marker =
                             dir.join(grdr_server_config::state_layout::ORGANISATION_DELETED_FILE);
                         let _ = std::fs::remove_file(marker);

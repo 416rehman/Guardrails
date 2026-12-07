@@ -197,6 +197,29 @@ impl AppState {
         trust: BackendTrust<'_>,
         lease_start: LeaseStart,
     ) -> Result<Self, CodedError> {
+        Self::open_organisation_with_dir_lock(
+            backend,
+            organisation,
+            organisation_directory,
+            operator_plane,
+            seed,
+            trust,
+            lease_start,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_organisation_with_dir_lock(
+        backend: StorageBackend,
+        organisation: Organisation,
+        organisation_directory: Arc<OrganisationDirectory>,
+        operator_plane: Arc<OperatorPlaneState>,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+        lease_start: LeaseStart,
+        reused_dir_lock: Option<Arc<grdr_server_config::dir_lock::DirLock>>,
+    ) -> Result<Self, CodedError> {
         let org = &organisation.id;
         let now = Timestamp::now();
         // A shredded organisation keeps only its tombstone: nothing of it is opened or recreated,
@@ -239,7 +262,10 @@ impl AppState {
 
         let policy = backend.transport_policy()?;
         let storage = match &backend {
-            StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir, org)?)),
+            StorageBackend::Disk(dir) => Some(Arc::new(match reused_dir_lock {
+                Some(dir_lock) => EmbeddedStorage::open_with_dir_lock(dir, org, dir_lock)?,
+                None => EmbeddedStorage::open(dir, org)?,
+            })),
             StorageBackend::Memory => None,
             StorageBackend::Ha {
                 postgres_dsn,
@@ -313,26 +339,33 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
-        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
-            identity_dir,
-        )?));
-        tracing::info!(
-            organisation = %org,
-            deployment_id = %fleet_replies.deployment_id(),
-            fleet_key_id = %signing_key.key_id(),
-            pinned_key = %signing_key.public_info_for(&KeyPurpose::fleet_delegable()).pinned_spec(),
-            "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-        );
+        let deployment_id = if organisation.has_tenant_data() {
+            operator_plane.ensure_organisation_deployment_id(&organisation.id, identity_dir)?
+        } else {
+            load_or_create_deployment_id(None)?
+        };
+        let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
+        if organisation.has_tenant_data() {
+            tracing::info!(
+                organisation = %org,
+                deployment_id = %fleet_replies.deployment_id(),
+                fleet_key_id = %signing_key.key_id(),
+                pinned_key = %signing_key.public_info_for(&KeyPurpose::fleet_delegable()).pinned_spec(),
+                "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
+            );
+        }
         let active_storages = Arc::new(Mutex::new(BTreeMap::new()));
         if let Some(store) = &storage
             && let Ok(mut guard) = active_storages.lock()
         {
             guard.insert(organisation.id.clone(), Arc::downgrade(store));
         }
-        operator_plane.register_deployment_keys(
-            &organisation.id,
-            &[signing_key.public_info_for(&KeyPurpose::fleet_delegable())],
-        )?;
+        if organisation.has_tenant_data() {
+            operator_plane.register_deployment_keys(
+                &organisation.id,
+                &[signing_key.public_info_for(&KeyPurpose::fleet_delegable())],
+            )?;
+        }
         let write_gate = Arc::new(write_revision::WriteGate::new(
             limits.server.rpc.write_lock_stripes,
         ));

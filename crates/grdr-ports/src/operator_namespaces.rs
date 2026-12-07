@@ -15,6 +15,8 @@ pub const BFF_OPERATOR_REALM: &str = "bff.operator.v1";
 pub const SERVER_TLS_ROTATION: &str = "operator.server_tls_rotation";
 pub const OPERATOR_DEPLOYMENT_KEYS: &str = "operator.deployment_keys";
 pub const OPERATOR_SHRED_CLAIMS: &str = "operator.shred_claims";
+pub const OPERATOR_DISK_PURGES: &str = "operator.disk_purges";
+pub const OPERATOR_ORG_DEPLOYMENTS: &str = "operator.org_deployments";
 
 pub const OPERATOR_ONLY_NAMESPACES: &[&str] = &[
     GITOPS_BINDING,
@@ -28,6 +30,8 @@ pub const OPERATOR_ONLY_NAMESPACES: &[&str] = &[
     SERVER_TLS_ROTATION,
     OPERATOR_DEPLOYMENT_KEYS,
     OPERATOR_SHRED_CLAIMS,
+    OPERATOR_DISK_PURGES,
+    OPERATOR_ORG_DEPLOYMENTS,
 ];
 
 pub fn is_operator_only_namespace(namespace: &str) -> bool {

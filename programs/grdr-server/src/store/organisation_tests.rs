@@ -43,7 +43,7 @@ fn tenant_state_refuses_aliased_key_and_catalogue_directory() {
     let state = root.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let backend = StorageBackend::Ha {
-        postgres_dsn: String::new(),
+        postgres_dsn: String::new().into(),
         object_store_dir: root.join("objects"),
         state_dir: state.clone(),
     };
@@ -1393,4 +1393,96 @@ async fn create_organisation_enforces_db_idempotency_and_list_uses_keyset_pages(
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn concurrent_create_idempotent_aborts_unused_candidate_audit_entry() {
+    let app = tenant("Create Audit", "acc_create_audit");
+    let first_org = Organisation::new("Alpha", OwnerOfRecord::Customer, "opr-1".into()).unwrap();
+    if let super::organisation::DirectoryBackend::Embedded(conn) =
+        &app.organisation_directory.backend
+    {
+        let initial = app.org_id().clone();
+        let json = serde_json::to_string(&Organisation {
+            state: super::organisation::OrganisationState::Deleted,
+            ..app.organisation_directory.get(&initial).unwrap().unwrap()
+        })
+        .unwrap();
+        super::organisation::lock(conn)
+            .unwrap()
+            .execute(
+                "UPDATE organisation SET record = ?2 WHERE organisation_id = ?1",
+                rusqlite::params![initial.as_str(), json],
+            )
+            .unwrap();
+    }
+    let mut primary = first_org;
+    primary.id = OrgId::new("org_audit_primary").unwrap();
+    primary.request_id = Some("req-race".into());
+    let created = app
+        .operator_plane
+        .audited_when(
+            "operator.organisation.created",
+            "opr-1",
+            primary.id.as_str(),
+            &format!("Created organisation {} ({})", primary.id, primary.name),
+            || {
+                let outcome = app.organisation_directory.create_idempotent(&primary)?;
+                let landed = matches!(outcome, super::organisation_copy::CreateOutcome::Created(_));
+                Ok((outcome, landed))
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        created,
+        super::organisation_copy::CreateOutcome::Created(_)
+    ));
+
+    let mut duplicate =
+        Organisation::new("Alpha Retry", OwnerOfRecord::Customer, "opr-1".into()).unwrap();
+    duplicate.id = OrgId::new("org_audit_duplicate").unwrap();
+    duplicate.request_id = Some("req-race".into());
+    let replayed = app
+        .operator_plane
+        .audited_when(
+            "operator.organisation.created",
+            "opr-1",
+            duplicate.id.as_str(),
+            &format!("Created organisation {} ({})", duplicate.id, duplicate.name),
+            || {
+                let outcome = app.organisation_directory.create_idempotent(&duplicate)?;
+                let landed = matches!(outcome, super::organisation_copy::CreateOutcome::Created(_));
+                Ok((outcome, landed))
+            },
+        )
+        .await
+        .unwrap();
+    let super::organisation_copy::CreateOutcome::Existing(existing) = replayed else {
+        panic!("expected idempotent replay on duplicate request_id");
+    };
+    assert_eq!(existing.id, primary.id);
+
+    let entries = app.operator_audit_entries().unwrap();
+    let dup_intent = entries
+        .iter()
+        .find(|entry| {
+            entry.kind == "operator.organisation.created" && entry.target == duplicate.id.as_str()
+        })
+        .expect("write-ahead intent for duplicate attempt");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == "operator.change.aborted" && entry.target == dup_intent.id
+        }),
+        "unused candidate creation intent must be marked aborted: {entries:?}"
+    );
+    let primary_intent = entries
+        .iter()
+        .find(|entry| {
+            entry.kind == "operator.organisation.created" && entry.target == primary.id.as_str()
+        })
+        .expect("intent for landed creation");
+    assert!(!entries.iter().any(|entry| {
+        entry.kind == "operator.change.aborted" && entry.target == primary_intent.id
+    }));
 }

@@ -365,7 +365,7 @@ async fn enroll_start(State(bff): State<Arc<Bff>>, request: Request) -> Result<R
 
 async fn enroll_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
     unauthenticated_post(&bff, &request)?;
-    let browser = bff.flow_browser(&request, ENROLLMENT_FLOW)?.to_owned();
+    let browser = bff.flow_browser(&request, ENROLLMENT_FLOW)?;
     let finish: Finish<RegisterPublicKeyCredential> = json(request).await?;
     if !valid_id(&finish.id) {
         return Err(Error::Invalid);
@@ -410,7 +410,7 @@ async fn login_start(State(bff): State<Arc<Bff>>, request: Request) -> Result<Re
 
 async fn login_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
     unauthenticated_post(&bff, &request)?;
-    let browser = bff.flow_browser(&request, "passkey")?.to_owned();
+    let browser = bff.flow_browser(&request, "passkey")?;
     let finish: Finish<PublicKeyCredential> = json(request).await?;
     if !valid_id(&finish.id) {
         return Err(Error::Invalid);

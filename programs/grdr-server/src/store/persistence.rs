@@ -49,7 +49,7 @@ pub(crate) struct EmbeddedStorage {
     lake: Arc<LakeStore<FilesystemBlobStore>>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
-    _dir_lock: DirLock,
+    _dir_lock: Arc<DirLock>,
 }
 
 /// The adapters one profile runs the store on.
@@ -90,6 +90,10 @@ impl Drop for EmbeddedStorage {
 }
 
 impl EmbeddedStorage {
+    pub(crate) fn dir_lock(&self) -> Arc<DirLock> {
+        Arc::clone(&self._dir_lock)
+    }
+
     pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
         match self.relational.as_ref() {
             ServerRelational::Postgres(store) => Some(store),
@@ -119,7 +123,7 @@ impl EmbeddedStorage {
     }
 
     fn open_with_adapters(
-        dir_lock: DirLock,
+        dir_lock: Arc<DirLock>,
         state_dir: &Path,
         blobs_dir: &Path,
         adapters: StoreAdapters,

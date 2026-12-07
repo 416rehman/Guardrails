@@ -70,6 +70,14 @@ impl EmbeddedStorage {
         Self::open_embedded(dir, org, lease)
     }
 
+    pub(crate) fn open_with_dir_lock(
+        dir: &Path,
+        org: &OrgId,
+        dir_lock: Arc<DirLock>,
+    ) -> Result<Self, CodedError> {
+        Self::open_embedded_with_lock(dir, org, LeaseConfig::exclusive(&limits()?), dir_lock)
+    }
+
     /// The embedded store with its own lease settings; the directory lock makes this the
     /// only process on `dir`.
     pub(super) fn open_embedded(
@@ -77,7 +85,16 @@ impl EmbeddedStorage {
         org: &OrgId,
         lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
-        let dir_lock = DirLock::acquire(dir)?;
+        let dir_lock = Arc::new(DirLock::acquire(dir)?);
+        Self::open_embedded_with_lock(dir, org, lease, dir_lock)
+    }
+
+    fn open_embedded_with_lock(
+        dir: &Path,
+        org: &OrgId,
+        lease: LeaseConfig,
+        dir_lock: Arc<DirLock>,
+    ) -> Result<Self, CodedError> {
         let store = SqliteRelationalStore::open(
             &dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
         )?;
@@ -112,7 +129,7 @@ impl EmbeddedStorage {
         trust: BackendTrust<'_>,
         lease_start: LeaseStart,
     ) -> Result<Self, CodedError> {
-        let dir_lock = lock_state_dir(state_dir)?;
+        let dir_lock = Arc::new(lock_state_dir(state_dir)?);
         let (relational, jobs) = connect_cluster_database(postgres_dsn, policy, trust.ca_pem)?;
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
@@ -142,7 +159,7 @@ impl EmbeddedStorage {
         trust: BackendTrust<'_>,
         lease_start: LeaseStart,
     ) -> Result<Self, CodedError> {
-        let dir_lock = lock_state_dir(state_dir)?;
+        let dir_lock = Arc::new(lock_state_dir(state_dir)?);
         let (relational, jobs) = connect_cluster_database(postgres_dsn, policy, trust.ca_pem)?;
         let nats_cfg =
             NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
@@ -169,7 +186,7 @@ impl EmbeddedStorage {
         jobs: Arc<dyn JobPort + Send + Sync>,
         lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
-        let dir_lock = lock_state_dir(state_dir)?;
+        let dir_lock = Arc::new(lock_state_dir(state_dir)?);
         let relational = ServerRelational::Sqlite(Arc::new(SqliteRelationalStore::open(
             &state_dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
         )?));

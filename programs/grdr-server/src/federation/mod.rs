@@ -35,6 +35,7 @@ mod workload_enrol;
 use axum::Router;
 use axum::routing::{get, post};
 
+pub(crate) use oidc::device_code_deployment_id;
 pub use persist::load_limits;
 pub use types::FederationState;
 

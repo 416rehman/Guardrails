@@ -51,6 +51,32 @@ impl OperatorPlaneState {
         Ok(record)
     }
 
+    /// Records `kind` write-ahead, then runs `commit`; when `commit` fails or reports
+    /// `landed = false`, an abort entry names the intent.
+    pub(crate) async fn audited_when<T>(
+        &self,
+        kind: &str,
+        actor: &str,
+        target: &str,
+        summary: &str,
+        commit: impl FnOnce() -> Result<(T, bool), CodedError>,
+    ) -> Result<T, CodedError> {
+        let intent = self
+            .record_operator_audit(actor, kind, summary, target)
+            .await?;
+        match commit() {
+            Ok((value, true)) => Ok(value),
+            Ok((value, false)) => {
+                self.record_operator_abort(&intent).await;
+                Ok(value)
+            }
+            Err(err) => {
+                self.record_operator_abort(&intent).await;
+                Err(err)
+            }
+        }
+    }
+
     /// Records `kind` write-ahead, then runs `commit`; when `commit` fails an abort entry names
     /// the intent.
     pub(crate) async fn audited<T>(
@@ -61,16 +87,10 @@ impl OperatorPlaneState {
         summary: &str,
         commit: impl FnOnce() -> Result<T, CodedError>,
     ) -> Result<T, CodedError> {
-        let intent = self
-            .record_operator_audit(actor, kind, summary, target)
-            .await?;
-        match commit() {
-            Ok(value) => Ok(value),
-            Err(err) => {
-                self.record_operator_abort(&intent).await;
-                Err(err)
-            }
-        }
+        self.audited_when(kind, actor, target, summary, || {
+            commit().map(|value| (value, true))
+        })
+        .await
     }
 }
 

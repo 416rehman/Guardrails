@@ -817,3 +817,125 @@ async fn embedded_install_can_host_a_new_organisation_after_tombstone() {
     drop(reborn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn embedded_disk_recreated_organisation_is_not_wiped_and_serves_before_restart() {
+    use grdr_proto::api::operator_organisation::CREATE;
+
+    let dir = std::env::temp_dir().join(format!("grdr-emb-sweep-safe-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let initial_org = Organisation::new(
+        "Initial Co",
+        OwnerOfRecord::Customer,
+        "operator-admin".into(),
+    )
+    .unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&initial_org)
+        .unwrap();
+    let app = open_disk(&dir);
+    let old_org_id = app.org_id().clone();
+    seed_tenant_data(&app, &old_org_id).await;
+
+    let security = with_second_operator(ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    });
+    let operator =
+        crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
+    let console = crate::routes::build_tenant_listener(
+        app.clone(),
+        None,
+        security.clone(),
+        crate::federation::FederationState::from_app(app.clone()),
+    );
+
+    let delete_req = json!({
+        "organisationId": old_org_id.as_str(),
+        "confirmation": old_org_id.as_str()
+    });
+    assert_eq!(
+        call(&operator, DELETE, "operator", delete_req.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&operator, DELETE, "operator-2", delete_req).await.0,
+        StatusCode::OK
+    );
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            (i64::from(app.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.operator_plane.sweep_deletions(future).await.unwrap(),
+        vec![old_org_id.clone()]
+    );
+    assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+
+    // Recreate org_B WITHOUT restarting the process.
+    let (status, created) = call(
+        &operator,
+        CREATE,
+        "operator",
+        json!({"name": "Replacement Live Co", "requestId": "req-emb-live-replace"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let new_org_id =
+        OrgId::new(created["organisation"]["organisationId"].as_str().unwrap()).unwrap();
+    assert_ne!(new_org_id, old_org_id);
+    assert!(!dir.join(state_layout::ORGANISATION_DELETED_FILE).exists());
+
+    // Subsequent sweeps BEFORE restart must not re-purge old_org_id or wipe dir, and console
+    // immediately reloads and serves new_org_id without server restart.
+    app.operator_plane.sweep_deletions(future).await.unwrap();
+    assert!(!dir.join(state_layout::ORGANISATION_DELETED_FILE).exists());
+    let (console_status, users) = call(&console, PEOPLE, "console", json!({})).await;
+    assert_eq!(console_status, StatusCode::OK, "{users}");
+    assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
+
+    // After restart (primary_org == new_org_id), sweeping deletions must still keep dir and org_B
+    // intact rather than calling fs::remove_dir_all(&dir) on the old tombstone.
+    drop(console);
+    drop(operator);
+    drop(app);
+    for _ in 0..50 {
+        if !grdr_server_config::dir_lock::dir_in_use(&dir).unwrap() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let reborn = open_disk(&dir);
+    assert_eq!(reborn.org_id(), &new_org_id);
+    assert!(reborn.storage.is_some());
+    reborn.operator_plane.sweep_deletions(future).await.unwrap();
+    assert!(dir.is_dir());
+    assert!(dir.join(state_layout::ORGANISATION_FILE).is_file());
+    assert!(dir.join(state_layout::LAKE_KEK_FILE).is_file());
+    assert!(!dir.join(state_layout::ORGANISATION_DELETED_FILE).exists());
+    assert_eq!(
+        reborn
+            .organisation_directory
+            .get(&new_org_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OrganisationState::Active
+    );
+    assert_eq!(
+        reborn
+            .organisation_directory
+            .get(&old_org_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OrganisationState::Deleted
+    );
+    drop(reborn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

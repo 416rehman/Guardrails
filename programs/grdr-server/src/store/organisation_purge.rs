@@ -5,9 +5,12 @@
 //! stopping it, and destroying its key, rows, files, blobs and delivery credentials with the
 //! tenant's own connections. The operator plane reaches this only through [`TenantPort`].
 
+#[path = "organisation_purge_files.rs"]
+mod files;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use serde::Deserialize;
@@ -15,10 +18,10 @@ use serde::Deserialize;
 use grdr_blob::FilesystemBlobStore;
 use grdr_lake::{LocalLakeKek, catalogue_active_hold_ids};
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_ports::{KvSnapshotRepo as _, OrgId, SingleCtx, TenantCtx};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
-use grdr_rel_sqlite::{SqliteRelationalStore, purge_organisation_file};
+use grdr_rel_sqlite::SqliteRelationalStore;
 use grdr_server_config::state_layout;
 
 use super::kv::ProcessMap;
@@ -30,21 +33,12 @@ use super::persistence::EmbeddedStorage;
 use super::persistence::lake_ops::{collect_ha_lake_holds_from_ports, served_elsewhere_via};
 use super::profile::existing_organisation_state_dir;
 use super::{AppState, LiveStreamTicket, StorageBackend, StoreData, surfaces_respond_store};
+use files::{
+    disk_holds_local_state, join_error, purge_disk_local, purge_local_files, removal_failed,
+};
 
 const STATE_NAMESPACE: &str = "server_state";
 const SURFACES_KEY: &str = "surfaces";
-const PER_ORG_STATE_FILES: &[&str] = &[
-    state_layout::SIGNING_KEY_FILE,
-    state_layout::FEDERATION_FILE,
-    state_layout::DEPLOYMENT_ID_FILE,
-    state_layout::RESPOND_FILE,
-];
-const ORGANISATION_SQLITE_FILES: &[&str] = &[
-    state_layout::JOBS_FILE,
-    state_layout::BUS_FILE,
-    state_layout::LAKE_CATALOGUE_FILE,
-    state_layout::OUTBOX_JOBS_FILE,
-];
 
 #[derive(Default, Deserialize)]
 struct HeldSurfaces {
@@ -372,6 +366,9 @@ impl TenantMaintenance {
         let Some(dir) = self.organisation_dir(org)? else {
             return Ok(());
         };
+        if matches!(&self.backend, StorageBackend::Disk(_)) {
+            return purge_disk_local(&dir, org, &self.directory);
+        }
         let Some(marker) = self.primary_deleted_marker(org) else {
             return match fs::remove_dir_all(&dir) {
                 Ok(()) => Ok(()),
@@ -385,6 +382,9 @@ impl TenantMaintenance {
 
     /// Whether this replica still holds local state of the deleted organisation.
     fn holds_local_state(&self, org: &OrgId) -> Result<bool, CodedError> {
+        if let StorageBackend::Disk(dir) = &self.backend {
+            return disk_holds_local_state(dir, org, &self.primary_org, &self.directory);
+        }
         if let Some(marker) = self.primary_deleted_marker(org) {
             return Ok(!marker.exists());
         }
@@ -449,42 +449,4 @@ impl TenantPort for TenantMaintenance {
     fn forget<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ()> {
         Box::pin(self.forget_here(org))
     }
-}
-
-fn purge_local_files(dir: &Path, org: &OrgId) -> Result<(), CodedError> {
-    for name in ORGANISATION_SQLITE_FILES {
-        purge_organisation_file(&dir.join(name), org)?;
-    }
-    for path in PER_ORG_STATE_FILES.iter().map(|name| dir.join(name)) {
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(removal_failed(&path, &err)),
-        }
-    }
-    let secrets = dir.join(state_layout::OUTBOX_SECRETS_DIR);
-    match fs::remove_dir_all(&secrets) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(removal_failed(&secrets, &err)),
-    }
-}
-
-fn removal_failed(path: &Path, err: &std::io::Error) -> CodedError {
-    CodedError::new(
-        CODE_STORE_IO,
-        format!(
-            "Removing deleted organisation state {}: {err}",
-            path.display()
-        ),
-        "Verify state directory permissions.",
-    )
-}
-
-fn join_error(err: &tokio::task::JoinError) -> CodedError {
-    CodedError::new(
-        CODE_STORE_IO,
-        format!("Deleting organisation data stopped: {err}"),
-        "The next deletion sweep retries.",
-    )
 }

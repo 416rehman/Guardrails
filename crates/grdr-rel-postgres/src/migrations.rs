@@ -342,19 +342,19 @@ ALTER TABLE token_use_ledger ENABLE ROW LEVEL SECURITY;
 ALTER TABLE token_use_ledger FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS token_use_ledger_tenant_select_rls ON token_use_ledger;
 CREATE POLICY token_use_ledger_tenant_select_rls ON token_use_ledger FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS token_use_ledger_tenant_insert_rls ON token_use_ledger;
 CREATE POLICY token_use_ledger_tenant_insert_rls ON token_use_ledger FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 DROP POLICY IF EXISTS token_use_ledger_tenant_update_rls ON token_use_ledger;
 CREATE POLICY token_use_ledger_tenant_update_rls ON token_use_ledger FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 DROP POLICY IF EXISTS token_use_ledger_tenant_delete_rls ON token_use_ledger;
 CREATE POLICY token_use_ledger_tenant_delete_rls ON token_use_ledger FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 "#;
 
 const OFFLINE_ENTITY_SEARCH_SQL: &str = r#"

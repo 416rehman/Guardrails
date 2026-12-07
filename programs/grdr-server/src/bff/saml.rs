@@ -204,7 +204,7 @@ async fn callback(
     State((bff, sp)): State<(Arc<Bff>, Arc<Service>)>,
     request: Request,
 ) -> Result<Response, Error> {
-    let browser = bff.flow_browser(&request, PROTOCOL)?.to_owned();
+    let browser = bff.flow_browser(&request, PROTOCOL)?;
     let Form(form) = Form::<Callback>::from_request(request, &())
         .await
         .map_err(|_| Error::Invalid)?;

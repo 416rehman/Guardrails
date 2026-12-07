@@ -20,6 +20,7 @@ mod repos;
 mod repos_core;
 mod repos_kv;
 mod repos_token_use;
+mod runtime_role;
 mod schema_credentials;
 mod schema_pg;
 mod scram;
@@ -48,7 +49,8 @@ pub use outbox_metadata::{
     OutboxCircuitRow, OutboxDestinationStatus, OutboxMetadata, OutboxMetadataKind,
 };
 pub use pool::{PgConnectionPool, PgPoolStats};
-pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
+pub use runtime_role::inspect_postgres_runtime_schema;
+pub use schema_pg::inspect_postgres_schema;
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
 pub use transport_policy::PostgresCaSource;
@@ -794,7 +796,7 @@ mod tests {
         assert!(outbox.contains("privilege_type NOT IN ('SELECT', 'INSERT')"));
         assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
 
-        let runtime_sql = schema_pg::runtime_role_sql_for_test();
+        let runtime_sql = runtime_role::runtime_role_sql_for_test();
         assert!(runtime_sql.contains("'organisation'"));
         assert!(runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("'token_use_schedule'"));
@@ -886,5 +888,26 @@ mod tests {
         .unwrap();
         assert!(!checked_role_before_expand);
         assert_eq!(empty.pending.len(), 6);
+    }
+
+    #[test]
+    fn postgres_migrations_token_use_ledger_rls_uses_grdr_org_guc() {
+        let token_use_sql = POSTGRES_MIGRATIONS
+            .iter()
+            .find(|m| {
+                m.sql
+                    .contains("CREATE TABLE IF NOT EXISTS token_use_ledger")
+            })
+            .expect("token_use_ledger migration")
+            .sql;
+        assert!(token_use_sql.contains("FORCE ROW LEVEL SECURITY"));
+        assert!(token_use_sql.contains("NULLIF(current_setting('grdr.org', true), '')"));
+        for step in POSTGRES_MIGRATIONS {
+            assert!(
+                !step.sql.contains("app.org_id"),
+                "migration {} still references app.org_id",
+                step.step.name
+            );
+        }
     }
 }

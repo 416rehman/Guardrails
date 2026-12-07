@@ -5,8 +5,9 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::StreamExt as _;
@@ -26,6 +27,22 @@ pub(super) const SESSION_PREFIX: &str = "session/";
 const EPOCH_PREFIX: &str = "epoch/";
 const LIVE_RECHECK: Duration = Duration::from_secs(1);
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Logout {
+    #[serde(default)]
+    all_sessions: bool,
+}
+
+#[derive(Serialize)]
+struct SessionInfo<'a> {
+    account: &'a Account,
+    sign_in_method: &'static str,
+    csrf_token: &'a str,
+    expires_at: i64,
+    idle_expires_at: i64,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Session {
     pub account: Account,
@@ -43,7 +60,7 @@ impl Bff {
     }
 
     #[cfg(test)]
-    pub(super) fn issue(&self, account: Account) -> Result<HeaderValue, Error> {
+    pub(crate) fn issue(&self, account: Account) -> Result<HeaderValue, Error> {
         self.issue_session(account, SignIn::Test)
     }
 
@@ -86,14 +103,12 @@ impl Bff {
             idle_expires_at: expires_at.min(add_duration(now, limits.console_session_idle_secs)),
             authenticated_at: now,
         };
+        let payload = zeroize::Zeroizing::new(
+            format!("{}|{}", session.account.tenant, id.as_str()).into_bytes(),
+        );
         let token = zeroize::Zeroizing::new(
-            seal_token(
-                &self.key,
-                self.realm,
-                self.origin_text.as_bytes(),
-                id.as_bytes(),
-            )
-            .map_err(|_| Error::Unavailable)?,
+            seal_token(&self.key, self.realm, self.origin_text.as_bytes(), &payload)
+                .map_err(|_| Error::Unavailable)?,
         );
         let header = self.cookie_header(self.cookie_name, &token, "Lax", lifetime)?;
         self.kv
@@ -158,14 +173,39 @@ impl Bff {
         }
     }
 
-    pub(super) fn open_session_key(&self, token: &str) -> Result<String, Error> {
-        if token.len() > 256 {
+    pub(crate) fn session_organisation(&self, headers: &HeaderMap) -> Option<grdr_ports::OrgId> {
+        let token = self.session_token(headers).ok()?;
+        let (tenant, _) = self.open_session_payload(token).ok()?;
+        grdr_ports::OrgId::new(tenant).ok()
+    }
+
+    fn open_session_payload(
+        &self,
+        token: &str,
+    ) -> Result<(String, zeroize::Zeroizing<Vec<u8>>), Error> {
+        if token.len() > 512 {
             return Err(Error::Invalid);
         }
-        let id = zeroize::Zeroizing::new(
+        let plain = zeroize::Zeroizing::new(
             open_token(&self.key, self.realm, self.origin_text.as_bytes(), token)
                 .map_err(|_| Error::Invalid)?,
         );
+        let text = std::str::from_utf8(&plain).map_err(|_| Error::Invalid)?;
+        let (tenant, id) = text.split_once('|').ok_or(Error::Invalid)?;
+        if tenant.is_empty() || id.is_empty() {
+            return Err(Error::Invalid);
+        }
+        Ok((
+            tenant.to_owned(),
+            zeroize::Zeroizing::new(id.as_bytes().to_vec()),
+        ))
+    }
+
+    pub(super) fn open_session_key(&self, token: &str) -> Result<String, Error> {
+        let (tenant, id) = self.open_session_payload(token)?;
+        if Some(tenant.as_str()) != self.expected_tenant() {
+            return Err(Error::Invalid);
+        }
         Ok(session_key(&id))
     }
 
@@ -280,6 +320,38 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
     Ok(private_response(
         Sse::new(stream).keep_alive(KeepAlive::default()),
     ))
+}
+
+pub(super) async fn session_info(
+    State(bff): State<Arc<Bff>>,
+    request: Request,
+) -> Result<Response, Error> {
+    let session = bff.require_session(&request, true)?;
+    let session = &session.value;
+    Ok(private_response(Json(SessionInfo {
+        account: &session.account,
+        sign_in_method: session.source.label(),
+        csrf_token: &session.csrf,
+        expires_at: session.expires_at,
+        idle_expires_at: session.idle_expires_at,
+    })))
+}
+
+pub(super) async fn logout(
+    State(bff): State<Arc<Bff>>,
+    request: Request,
+) -> Result<Response, Error> {
+    let session = bff.require_session(&request, false)?;
+    let token = bff.session_token(request.headers())?.to_owned();
+    let Json(input) = <Json<Logout> as axum::extract::FromRequest<()>>::from_request(request, &())
+        .await
+        .map_err(|_| Error::Forbidden)?;
+    bff.revoke(&token, &session.value.account, input.all_sessions)?;
+    let clear = bff.cookie_header(bff.cookie_name, "", "Lax", 0)?;
+    Ok(private_response((
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, clear)],
+    )))
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ impl OutboxWorker {
         Ok(())
     }
 
-    fn retire_owned_workers(org_id: &OrgId) {
+    pub(crate) fn retire_owned_workers(org_id: &OrgId) {
         let Some(registry) = OUTBOX_WORKERS.get() else {
             return;
         };
