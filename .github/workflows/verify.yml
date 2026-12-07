@@ -149,6 +149,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Verify contracts/upgrade-path.json matches lifecycle.toml
+        run: cargo run -p grdr-compat --bin upgrade-path-gen --locked -- --check
       - name: Verify FIPS crypto self-test across FIPS-enabled packages on Linux and Windows
         if: matrix.os != 'macos-26'
         run: cargo test -p grdr-crypto -p grdr -p grdr-daemon -p grdr-server -p grdr-updater --locked --features fips
@@ -550,7 +552,7 @@ jobs:
           mkdir -p "$base_dir"
           git archive --format=tar --output="$base_dir/base.tar" "$merge_base" contracts/proto
           tar -xf "$base_dir/base.tar" -C "$base_dir"
-          (cd "$base_dir/contracts/proto" && "$BUF_FOLDER/buf" build --exclude-source-info -o "../base.binpb")
+          (cd "$base_dir/contracts/proto" && "$BUF_FOLDER/buf" build --exclude-source-info -o "../../base.binpb")
           (cd contracts/proto && "$BUF_FOLDER/buf" lint --path grdr/kit)
           if [ -n "$(git ls-tree -r --name-only "$merge_base" -- contracts/proto/grdr/kit)" ]; then
             (cd contracts/proto && "$BUF_FOLDER/buf" breaking --against "../../$base_dir/base.binpb" --path grdr/kit)

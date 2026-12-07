@@ -121,6 +121,8 @@ message CreateRuleResponse {
 
 // Request for UpdateRule.
 message UpdateRuleRequest {
+  reserved 9;
+  reserved "actor";
   reserved 900 to 999;
 
   // Identifier of the rule to update.
@@ -139,8 +141,6 @@ message UpdateRuleRequest {
   optional string reason_template = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Updated Cedar source text.
   optional string cedar = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
-  // Optional actor attribution.
-  optional string actor = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
 }
 
 // Response for UpdateRule.
@@ -162,14 +162,14 @@ message DeleteRuleResponse {}
 
 // Request for UpdateRuleMode.
 message UpdateRuleModeRequest {
+  reserved 3;
+  reserved "actor";
   reserved 900 to 999;
 
   // Identifier of the rule to transition.
   string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Target enforcement mode.
   grdr.common.v1alpha1.Mode mode = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Optional actor attribution.
-  optional string actor = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
   // Confirmation flag required when promoting directly to Block.
   optional bool replay_confirmed = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }

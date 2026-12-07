@@ -173,30 +173,45 @@ function parseSurfaces(root) {
   return surfaces;
 }
 
-function parseSupportSummary(root) {
-  const raw = fs.readFileSync(path.join(root, 'contracts/support.toml'), 'utf8');
+function parseKeyValues(raw) {
   const values = new Map();
+  let currentSection = '';
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('[')) continue;
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      currentSection = trimmed.replace(/^\[+|\]+$/g, '').trim();
+      continue;
+    }
     const eq = trimmed.indexOf('=');
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim();
     const val = trimmed.slice(eq + 1).trim();
-    if (key && !values.has(key)) {
-      values.set(key, val);
+    if (key) {
+      const scoped = currentSection ? `${currentSection}.${key}` : key;
+      if (!values.has(scoped)) values.set(scoped, val);
+      if (!values.has(key)) values.set(key, val);
     }
   }
-  const pick = (key) => values.get(key) ?? 'n/a';
+  return values;
+}
+
+function parseSupportSummary(root) {
+  const supportRaw = fs.readFileSync(path.join(root, 'contracts/support.toml'), 'utf8');
+  const lifecycleRaw = fs.readFileSync(path.join(root, 'lifecycle.toml'), 'utf8');
+  const sup = parseKeyValues(supportRaw);
+  const lc = parseKeyValues(lifecycleRaw);
+  const pickLc = (key) => lc.get(key) ?? 'n/a';
+  const pickSup = (key) => sup.get(key) ?? 'n/a';
   return {
-    cadence: pick('cadence'),
-    supportedMinorsBehind: pick('supported_minors_behind'),
-    maxUpgradeMinorHop: pick('max_upgrade_minor_hop'),
-    rollbackWindowMinors: pick('rollback_window_minors'),
-    sensorSkewBehind: pick('sensor_skew_behind'),
-    sensorSkewAhead: pick('sensor_skew_ahead'),
-    postgresMajor: pick('postgresql_major'),
-    k8sVersions: pick('supported_versions'),
+    cadence: pickLc('policy.cadence'),
+    supportedMinorsBehind: pickLc('policy.supported_minors_behind'),
+    maxUpgradeMinorHop: pickLc('policy.max_upgrade_minor_hop'),
+    rollbackWindowMinors: pickLc('policy.rollback_window_minors'),
+    sensorSkewBehind: pickLc('sensor_skew.behind_minors'),
+    sensorSkewAhead: pickLc('sensor_skew.ahead_minors'),
+    postgresMajor: pickSup('platform.databases.postgresql_major'),
+    k8sVersions: pickSup('platform.kubernetes.supported_versions'),
   };
 }
 
@@ -297,7 +312,7 @@ function buildSurfacesDoc(root) {
     '',
     '# Public Surfaces and Support Matrix',
     '',
-    'Generated automatically from `contracts/surfaces.toml` and `contracts/support.toml`.',
+    'Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `contracts/support.toml`.',
     '',
     '## Support Policy Bounds',
     '',
