@@ -19,6 +19,14 @@ mod scm_probe;
 pub mod tcp_peer;
 #[cfg(target_os = "linux")]
 mod unix_adopt;
+#[cfg(unix)]
+mod unix_at_sys;
+#[cfg(unix)]
+pub mod unix_dir_tree;
+#[cfg(unix)]
+mod unix_dir_walk;
+#[cfg(unix)]
+pub mod unix_local_fs;
 pub mod unix_path;
 pub mod unix_peer;
 mod unix_peer_hold;

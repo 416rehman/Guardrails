@@ -152,6 +152,11 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     };
     use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, ServerIdentityPolicy};
     use grdr_wire::peer_policy::{verify_client_peer, verify_server_peer};
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
     };
@@ -160,17 +165,69 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         PIPE_TYPE_BYTE, PIPE_WAIT,
     };
 
+    struct SdGuard(PSECURITY_DESCRIPTOR);
+
+    impl Drop for SdGuard {
+        #[allow(
+            unsafe_code,
+            reason = "Frees Win32 SDDL security descriptor allocated for test pipe"
+        )]
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+
     let sid = current_process_sid()?;
     let pipe_name = format!(r"\\.\pipe\grdr-peer-live-{}", std::process::id());
     let mut wide: Vec<u16> = pipe_name.encode_utf16().collect();
     wide.push(0);
+
+    // Pin pipe owner to current user SID so elevated admin tokens (where default TokenOwner is
+    // BUILTIN\Administrators) still satisfy `read_windows_pipe_server` owner parity.
+    let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
+    let mut wide_sddl: Vec<u16> = sddl.encode_utf16().collect();
+    wide_sddl.push(0);
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Convert explicit owner SDDL into Win32 SECURITY_DESCRIPTOR for test pipe"
+    )]
+    let conv_ok = {
+        // SAFETY: `wide_sddl` is NUL-terminated UTF-16 and `sd` is freed by `_sd_guard`.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide_sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+    let _sd_guard = SdGuard(sd);
+    if conv_ok == 0 || sd.is_null() {
+        return Err(format!(
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
+            std::io::Error::last_os_error()
+        )
+        .into());
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
 
     #[allow(
         unsafe_code,
         reason = "Live named pipe integration test handle creation"
     )]
     let raw = {
-        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name valid for `CreateNamedPipeW`.
+        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name and `sa` stays live across `CreateNamedPipeW`.
         unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
@@ -180,11 +237,11 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
                 4096,
                 4096,
                 0,
-                std::ptr::null(),
+                &sa,
             )
         }
     };
-    if raw.is_null() || raw == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(format!(
             "CreateNamedPipeW failed: {}",
             std::io::Error::last_os_error()
@@ -244,7 +301,10 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     let (pre_claims, proc_hold) = read_windows_pipe_client_pre(server_handle.as_handle())?;
     let mut server_file = std::fs::File::from(server_handle);
     let mut byte = [0u8; 1];
-    server_file.read_exact(&mut byte)?;
+    if let Err(err) = server_file.read_exact(&mut byte) {
+        let client_res = client_join.join().map_err(|_| "client thread panicked");
+        return Err(format!("server read failed: {err}; client outcome: {client_res:?}").into());
+    }
     let post_claims = verify_windows_pipe_client_post_read(
         server_file.as_handle(),
         &proc_hold,
@@ -422,5 +482,329 @@ fn os_local_fs_enforces_bounds_atomic_writes_and_symlink_guards() {
         fs.inspect_nofollow(&cfg).unwrap(),
         RegularEntryKind::Missing
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_local_fs_missing_component_stops_check_and_refuses_symlinks() {
+    use grdr_peer_os::OsLocalFs;
+    use grdr_ports::LocalFsPort;
+    use std::os::unix::fs::symlink;
+
+    let fs = OsLocalFs;
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-localfs-missing-{}",
+        uuid::Uuid::now_v7()
+    ));
+    let real_dir = root.join("real");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let sym_dir = root.join("symdir");
+    symlink(&outside, &sym_dir).unwrap();
+
+    fs.check_no_ancestor_symlinks(&real_dir.join("missing").join("leaf"))
+        .expect("missing intermediate component should stop traversal safely");
+    assert!(
+        fs.check_no_ancestor_symlinks(&sym_dir.join("missing").join("leaf"))
+            .is_err(),
+        "symlink intermediate before missing child must be refused"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_local_fs_refuses_symlinks_without_modifying_external_targets() {
+    use grdr_peer_os::OsLocalFs;
+    use grdr_peer_os::unix_local_fs::hand_back_to_owner;
+    use grdr_ports::{LocalFsPort, RegularEntryKind};
+    use std::os::unix::fs::symlink;
+
+    let fs = OsLocalFs;
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-localfs-nofollow-{}",
+        uuid::Uuid::now_v7()
+    ));
+    let pinned = root.join("pinned");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&pinned).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let outside_file = outside.join("victim.txt");
+    std::fs::write(&outside_file, b"keep-me").unwrap();
+    let sym_leaf = pinned.join("sym-leaf.txt");
+    let sym_dir = pinned.join("sym-dir");
+    symlink(&outside_file, &sym_leaf).unwrap();
+    symlink(&outside, &sym_dir).unwrap();
+
+    let real_file = pinned.join("real.txt");
+    fs.atomic_write_nofollow(&real_file, b"owned-data", true)
+        .expect("pinned atomic write succeeds");
+    hand_back_to_owner(&pinned, &real_file).expect("pinned hand_back_to_owner succeeds");
+
+    assert_eq!(
+        fs.inspect_nofollow(&sym_leaf).unwrap(),
+        RegularEntryKind::UnsafeOrOther
+    );
+    assert!(fs.read_bounded_regular_bytes(&sym_leaf, 1024).is_err());
+    assert!(
+        fs.read_bounded_regular_bytes(&sym_dir.join("victim.txt"), 1024)
+            .is_err()
+    );
+    assert!(fs.read_dir_entries(&sym_dir).is_err());
+    assert!(
+        fs.ensure_dir_nofollow(&sym_dir.join("nested"), true)
+            .is_err()
+    );
+    assert!(!outside.join("nested").exists());
+
+    assert!(
+        fs.atomic_write_nofollow(&sym_leaf, b"overwrite", true)
+            .is_err()
+    );
+    assert!(
+        fs.atomic_write_nofollow(&sym_dir.join("victim.txt"), b"overwrite", true)
+            .is_err()
+    );
+    assert!(
+        fs.atomic_write_nofollow(&sym_dir.join("new.txt"), b"created", true)
+            .is_err()
+    );
+    assert!(!outside.join("new.txt").exists());
+
+    assert!(fs.remove_regular_file_nofollow(&sym_leaf).is_err());
+    assert!(
+        fs.remove_regular_file_nofollow(&sym_dir.join("victim.txt"))
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep-me");
+
+    let sym_home = root.join("sym-home");
+    symlink(&pinned, &sym_home).unwrap();
+    assert!(hand_back_to_owner(&sym_home, &real_file).is_err());
+    assert!(hand_back_to_owner(&pinned, &sym_leaf).is_err());
+    assert!(hand_back_to_owner(&pinned, &sym_dir.join("victim.txt")).is_err());
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep-me");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_local_fs_checked_ops_dangling_and_unreadable_file_hand_back() {
+    use grdr_peer_os::unix_local_fs::{
+        DirPrivacy, FilePrivacy, UnixFsError, WriteParentPolicy, atomic_write_nofollow_checked,
+        ensure_dir_nofollow_checked, hand_back_to_owner, open_nofollow_read_checked,
+        remove_regular_file_nofollow_checked,
+    };
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = std::env::temp_dir().join(format!("grdr-unix-checked-ops-{}", uuid::Uuid::now_v7()));
+    let pinned = root.join("pinned");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&pinned).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let outside_target = outside.join("dangling-target.txt");
+    let dangling_leaf = pinned.join("dangling.txt");
+    symlink(&outside_target, &dangling_leaf).unwrap();
+
+    assert!(matches!(
+        atomic_write_nofollow_checked(
+            &dangling_leaf,
+            b"blocked",
+            FilePrivacy::Private,
+            WriteParentPolicy::VerifiedOnly
+        ),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(!outside_target.exists());
+    assert!(matches!(
+        remove_regular_file_nofollow_checked(&dangling_leaf),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(hand_back_to_owner(&pinned, &dangling_leaf).is_err());
+
+    let sym_dir = pinned.join("sym-dir");
+    symlink(&outside, &sym_dir).unwrap();
+    assert!(matches!(
+        ensure_dir_nofollow_checked(&sym_dir.join("nested"), DirPrivacy::Private),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(!outside.join("nested").exists());
+    assert!(matches!(
+        atomic_write_nofollow_checked(
+            &sym_dir.join("new.txt"),
+            b"blocked",
+            FilePrivacy::Private,
+            WriteParentPolicy::Harden
+        ),
+        Err(UnixFsError::SymlinkOrUnsafe(_))
+    ));
+    assert!(!outside.join("new.txt").exists());
+
+    let missing = pinned.join("does-not-exist.txt");
+    assert!(matches!(
+        open_nofollow_read_checked(&missing),
+        Err(UnixFsError::Io {
+            kind: std::io::ErrorKind::NotFound,
+            ..
+        })
+    ));
+
+    let protected_file = pinned.join(".claude").join("unreadable.json");
+    atomic_write_nofollow_checked(
+        &protected_file,
+        b"{\"ok\":true}",
+        FilePrivacy::Private,
+        WriteParentPolicy::Harden,
+    )
+    .unwrap();
+    std::fs::set_permissions(&protected_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let hand_back_res = hand_back_to_owner(&pinned, &protected_file);
+    std::fs::set_permissions(&protected_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    hand_back_res.expect("hand_back_to_owner handles mode 000 via fstatat_nofollow + fchownat");
+    assert_eq!(std::fs::read(&protected_file).unwrap(), b"{\"ok\":true}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_dir_tree_refuses_symlinks_without_removing_external_targets() {
+    use grdr_peer_os::unix_dir_tree::{
+        DirTreeError, WipePolicy, remove_dir_tree_nofollow, secure_delete_file_nofollow,
+    };
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-dirtree-nofollow-{}",
+        uuid::Uuid::now_v7()
+    ));
+    let outside = root.join("outside");
+    let outside_nested = outside.join("nested");
+    std::fs::create_dir_all(&outside_nested).unwrap();
+    let outside_file = outside_nested.join("keep.txt");
+    std::fs::write(&outside_file, b"important-data").unwrap();
+
+    let sym_root = root.join("sym-root");
+    symlink(&outside, &sym_root).unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(&sym_root, WipePolicy::UnlinkOnly),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let tree_sym_child_dir = root.join("tree-sym-dir");
+    std::fs::create_dir_all(&tree_sym_child_dir).unwrap();
+    symlink(&outside, tree_sym_child_dir.join("child")).unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(
+            &tree_sym_child_dir,
+            WipePolicy::ZeroThenUnlink { max_bytes: 4096 }
+        ),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let tree_sym_child_file = root.join("tree-sym-file");
+    std::fs::create_dir_all(&tree_sym_child_file).unwrap();
+    let child_link = tree_sym_child_file.join("link.txt");
+    symlink(&outside_file, &child_link).unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(
+            &tree_sym_child_file,
+            WipePolicy::ZeroThenUnlink { max_bytes: 4096 }
+        ),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    assert!(matches!(
+        secure_delete_file_nofollow(&child_link, 4096),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert!(matches!(
+        secure_delete_file_nofollow(&sym_root.join("nested").join("keep.txt"), 4096),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let deep_tree = root.join("deep-tree");
+    std::fs::create_dir_all(deep_tree.join("a").join("b")).unwrap();
+    symlink(
+        &outside_file,
+        deep_tree.join("a").join("b").join("leaf-link"),
+    )
+    .unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(&deep_tree, WipePolicy::UnlinkOnly),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let deep_dir_link_tree = root.join("deep-dir-link-tree");
+    std::fs::create_dir_all(deep_dir_link_tree.join("a").join("b")).unwrap();
+    symlink(
+        &outside,
+        deep_dir_link_tree.join("a").join("b").join("dir-link"),
+    )
+    .unwrap();
+    assert!(matches!(
+        remove_dir_tree_nofollow(
+            &deep_dir_link_tree,
+            WipePolicy::ZeroThenUnlink { max_bytes: 4096 }
+        ),
+        Err(DirTreeError::SymlinkForbidden(_))
+    ));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"important-data");
+
+    let real_tree = root.join("real-tree");
+    std::fs::create_dir_all(real_tree.join("sub")).unwrap();
+    std::fs::write(real_tree.join("sub").join("temp.txt"), b"remove-me").unwrap();
+    assert!(
+        remove_dir_tree_nofollow(&real_tree, WipePolicy::ZeroThenUnlink { max_bytes: 4096 })
+            .unwrap()
+    );
+    assert!(!real_tree.exists());
+    assert!(
+        !remove_dir_tree_nofollow(&real_tree, WipePolicy::UnlinkOnly).unwrap(),
+        "missing directory should return Ok(false)"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_ensure_dir_private_hardens_created_ancestors_without_touching_existing_root() {
+    use grdr_peer_os::unix_local_fs::{DirPrivacy, ensure_dir_nofollow_checked};
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!(
+        "grdr-unix-private-ancestors-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let nested = root.join("a/b/c");
+    ensure_dir_nofollow_checked(&nested, DirPrivacy::Private).unwrap();
+
+    let mode_of = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode_of(&root), 0o755);
+    assert_eq!(mode_of(&root.join("a")), 0o700);
+    assert_eq!(mode_of(&root.join("a/b")), 0o700);
+    assert_eq!(mode_of(&nested), 0o700);
+
     let _ = std::fs::remove_dir_all(&root);
 }

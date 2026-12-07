@@ -1266,7 +1266,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:c258ae8e0cd36e9d431aa7d7f6f3921de913722e3885875e1f8fe1a6916b6847 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:e24798ba3adc484fde650ab51712c7df09663f10478af6a72660e2177fdf4ed6 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1288,7 +1288,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (667 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (670 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1569,6 +1569,9 @@ Generated automatically from `contracts/codes/registry.toml` (667 registered cod
 | `GRDR-EXT-0909` | `browser-ext` | `platform/browser-ext/scripts/load-check.mjs` |
 | `GRDR-EXT-0910` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
 | `GRDR-EXT-0911` | `browser-ext` | `platform/browser-ext/scripts/build.mjs` |
+| `GRDR-EXT-0912` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0913` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
+| `GRDR-EXT-0914` | `browser-ext` | `platform/browser-ext/mdm/render-mdm.mjs` |
 | `GRDR-FS-0001` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
@@ -1960,7 +1963,7 @@ Generated automatically from `contracts/codes/registry.toml` (667 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:6bc17286194e8f91265e6224b543447a5dcbf43abd403fbeb443d86877fe915b -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:1f16dd1f231988c518dd3648ec4a35289e6a92d62666ab84d506f59121d7f7b8 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1980,7 +1983,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (70 registered crates).
+Generated automatically from `contracts/architecture.toml` (71 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2025,6 +2028,7 @@ Generated automatically from `contracts/architecture.toml` (70 registered crates
 | `3` | `grdr-rel-sqlite` |
 | `3` | `grdr-saas` |
 | `3` | `grdr-sandbox-engine` |
+| `3` | `grdr-sensor-host` |
 | `3` | `grdr-sensor-linux` |
 | `3` | `grdr-sensor-macos` |
 | `3` | `grdr-sensor-windows` |

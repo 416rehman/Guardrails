@@ -327,6 +327,7 @@ fn vpa_stateless_hooks_and_restrict_only_callout_work() {
         secondary_actions: Vec::new(),
         skill_used: None,
         compaction: false,
+        ..Default::default()
     };
     let shadow = evaluate_stateless_only(
         &packs,
@@ -619,6 +620,7 @@ fn vpa_attempt(target: &str) -> ActionAttempt {
         secondary_actions: Vec::new(),
         skill_used: None,
         compaction: false,
+        ..Default::default()
     }
 }
 
