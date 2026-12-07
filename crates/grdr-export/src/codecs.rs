@@ -286,14 +286,15 @@ pub fn encode_otlp_logs_protobuf(envelopes: &[StreamExportEnvelope]) -> Vec<u8> 
         let body_json = serde_json::to_string(&env.record).unwrap_or_default();
         encode_pb_bytes(1, body_json.as_bytes(), &mut any_str);
         encode_pb_bytes(5, &any_str, &mut record_pb);
-        encode_pb_kv("grdr.dedup_key", &env.dedup_key, &mut record_pb);
-        encode_pb_kv("grdr.stream", &env.stream, &mut record_pb);
+        encode_pb_attribute(6, "grdr.dedup_key", &env.dedup_key, &mut record_pb);
+        encode_pb_attribute(6, "grdr.stream", &env.stream, &mut record_pb);
         encode_pb_bytes(2, &record_pb, &mut scope_logs);
     }
 
     let mut resource_logs = Vec::new();
     let mut res_bytes = Vec::new();
-    encode_pb_kv(
+    encode_pb_attribute(
+        1,
         "service.name",
         &embedded_brand_identity().product_uid,
         &mut res_bytes,
@@ -429,11 +430,11 @@ fn encode_pb_fixed64(field_num: u64, val: u64, out: &mut Vec<u8>) {
     out.extend_from_slice(&val.to_le_bytes());
 }
 
-fn encode_pb_kv(key: &str, val: &str, record_pb: &mut Vec<u8>) {
+fn encode_pb_attribute(field_num: u64, key: &str, val: &str, out: &mut Vec<u8>) {
     let mut any_val = Vec::new();
     encode_pb_bytes(1, val.as_bytes(), &mut any_val);
     let mut kv = Vec::new();
     encode_pb_bytes(1, key.as_bytes(), &mut kv);
     encode_pb_bytes(2, &any_val, &mut kv);
-    encode_pb_bytes(6, &kv, record_pb);
+    encode_pb_bytes(field_num, &kv, out);
 }

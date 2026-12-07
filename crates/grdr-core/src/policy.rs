@@ -11,7 +11,9 @@ mod compiler;
 mod engine;
 mod engine_bundle;
 mod engine_eval;
+mod engine_session_ops;
 mod engine_snapshot;
+mod engine_snapshot_ext;
 mod engine_types;
 mod entities;
 mod essentials_cedar;
@@ -24,6 +26,7 @@ mod render;
 mod replay;
 mod request;
 mod request_ctx;
+mod session_eval;
 mod signals;
 mod signals_scan;
 mod verdict;
@@ -205,34 +208,54 @@ pub fn evaluate_with_session(
         return receipt;
     }
 
-    let (mut receipt, consumed_ids) = evaluate_internal(
+    let mut entropy = DeterministicEntropy::from_seed_bytes(attempt.id.as_bytes());
+    let caps = control_point_caps_without_hold(attempt.control_point);
+    let cedar_out = match evaluate_verdict_internal(
         attempt,
         packs,
         grants,
         kill_switch,
         Some(session_state),
+        &caps,
+        &mut entropy,
+        now,
+    ) {
+        Ok(out) => out,
+        Err(err_receipt) => {
+            session_state.record_outcome(attempt, &analysis, err_receipt.verdict);
+            return *err_receipt;
+        }
+    };
+
+    let merged = session_eval::merge_cedar_with_session(
+        attempt,
+        command_status,
+        &analysis,
+        cedar_out,
+        Some(session_state),
+        None,
+        None,
+        None,
+        grants,
+        None,
+        &caps,
+        ApprovalGrade::G3,
+        &mut entropy,
         now,
     );
-    consume_matched_grants(&receipt, &consumed_ids, grants);
+    let resolved = merged.verdict_output;
+    let consumed_ids = resolved.consumed_grant_ids.clone();
+    let receipt = receipt_from_eval_output(attempt, resolved, now);
 
     if receipt.verdict == Verdict::Allow {
-        if command_status == CommandParseStatus::Unresolved {
-            receipt = evaluate_synthetic_step_up(
-                attempt,
-                grants,
-                "session.opaque-command",
-                "Opaque shell construct (subshell, backtick, or encoded command) requires approval.",
-                "Review the expanded command and approve in Respond before retrying.",
-                now,
-            );
-        } else if let Some(escalation) = session_state.pre_evaluate_escalation(attempt, &analysis) {
-            receipt = evaluate_synthetic_step_up(
-                attempt,
-                grants,
-                escalation.rule_id,
-                escalation.reason,
-                escalation.next_step,
-                now,
+        consume_matched_grants(&receipt, &consumed_ids, grants);
+        if merged.declassification_consumed {
+            let _ = session_state.taint.consume_egress_declassification(
+                &session_state.session_id,
+                attempt.action_class,
+                attempt.target.as_bytes(),
+                attempt.target.trim(),
+                now.as_millisecond(),
             );
         }
     }
@@ -249,78 +272,100 @@ fn evaluate_internal(
     session_state: Option<&SessionRuleState>,
     now: Timestamp,
 ) -> (DecisionReceipt, Vec<String>) {
-    let bundle = match compile_packs(
+    let mut entropy = DeterministicEntropy::from_seed_bytes(attempt.id.as_bytes());
+    let caps = control_point_caps_without_hold(attempt.control_point);
+    match evaluate_verdict_internal(
+        attempt,
+        packs,
+        grants,
+        kill_switch,
+        session_state,
+        &caps,
+        &mut entropy,
+        now,
+    ) {
+        Ok(resolved) => {
+            let consumed = resolved.consumed_grant_ids.clone();
+            (receipt_from_eval_output(attempt, resolved, now), consumed)
+        }
+        Err(receipt) => (*receipt, Vec::new()),
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared verdict evaluation helper threads compiled packs, grants, caps, entropy, and session state"
+)]
+fn evaluate_verdict_internal(
+    attempt: &ActionAttempt,
+    packs: &[PolicyPack],
+    grants: &[Grant],
+    kill_switch: &KillSwitchState,
+    session_state: Option<&SessionRuleState>,
+    caps: &grdr_model::ControlPointCaps,
+    entropy: &mut dyn Entropy,
+    now: Timestamp,
+) -> Result<VerdictEvalOutput, Box<DecisionReceipt>> {
+    let bundle = compile_packs(
         packs,
         kill_switch,
         &attempt.session_id,
         &attempt.device_id,
         now,
-    ) {
-        Ok(compiled) => compiled,
-        Err(err) => {
-            return (
-                fail_closed_receipt(
-                    attempt,
-                    "policy.compile-error",
-                    format!("Policy bundle failed validation (fail-closed): {err}"),
-                    "Fix or replace the invalid policy rule before retrying.",
-                    now,
-                ),
-                Vec::new(),
-            );
-        }
-    };
+    )
+    .map_err(|err| {
+        fail_closed_receipt(
+            attempt,
+            "policy.compile-error",
+            format!("Policy bundle failed validation (fail-closed): {err}"),
+            "Fix or replace the invalid policy rule before retrying.",
+            now,
+        )
+    })?;
 
-    let built = match build_cedar_request(
+    let built = build_cedar_request(
         attempt,
         packs,
         &bundle.active_rules,
         grants,
         session_state,
         now,
-    ) {
-        Ok(req) => req,
-        Err(err) => {
-            return (
-                fail_closed_receipt(
-                    attempt,
-                    "policy.request-error",
-                    format!("Request construction failed (fail-closed): {err}"),
-                    "Inspect the normalized attempt fields before retrying.",
-                    now,
-                ),
-                Vec::new(),
-            );
-        }
-    };
+    )
+    .map_err(|err| {
+        fail_closed_receipt(
+            attempt,
+            "policy.request-error",
+            format!("Request construction failed (fail-closed): {err}"),
+            "Inspect the normalized attempt fields before retrying.",
+            now,
+        )
+    })?;
 
     let cfg = VerdictEvalConfig {
         host_profile: InstallProfile::User,
         device_max_grade: ApprovalGrade::G3,
         timelock_enabled: false,
         observer: BoundaryObserver::None,
-        caps: control_point_caps_without_hold(attempt.control_point),
+        caps: caps.clone(),
         modify_attempts: 0,
     };
-    let mut entropy = DeterministicEntropy::from_seed_bytes(attempt.id.as_bytes());
-    let resolved = match resolve_verdict(attempt, &bundle, &built, &cfg, &mut entropy) {
-        Ok(out) => out,
-        Err(err) => {
-            return (
-                fail_closed_receipt(
-                    attempt,
-                    "policy.eval-error",
-                    format!("Policy evaluation failed (fail-closed): {err}"),
-                    "Inspect the Cedar rule attributes and context before retrying.",
-                    now,
-                ),
-                Vec::new(),
-            );
-        }
-    };
+    resolve_verdict(attempt, &bundle, &built, &cfg, entropy).map_err(|err| {
+        fail_closed_receipt(
+            attempt,
+            "policy.eval-error",
+            format!("Policy evaluation failed (fail-closed): {err}"),
+            "Inspect the Cedar rule attributes and context before retrying.",
+            now,
+        )
+    })
+}
 
-    let consumed_grant_ids = resolved.consumed_grant_ids;
-    let receipt = build_receipt(
+fn receipt_from_eval_output(
+    attempt: &ActionAttempt,
+    resolved: VerdictEvalOutput,
+    now: Timestamp,
+) -> DecisionReceipt {
+    build_receipt(
         attempt,
         ReceiptOutcome {
             verdict: resolved.verdict,
@@ -331,65 +376,6 @@ fn evaluate_internal(
             grant_id: resolved.grant_id,
             reason: resolved.reason,
             next_step: resolved.next_step,
-        },
-        now,
-    );
-    (receipt, consumed_grant_ids)
-}
-
-fn evaluate_synthetic_step_up(
-    attempt: &ActionAttempt,
-    grants: &mut [Grant],
-    rule_id: &str,
-    reason: &str,
-    next_step: &str,
-    now: Timestamp,
-) -> DecisionReceipt {
-    let match_attempt = if matches!(
-        attempt.action_class,
-        ActionClass::FileRead | ActionClass::FileWrite | ActionClass::FileDelete
-    ) {
-        attempt.clone()
-    } else {
-        let (norm, _) = normalize_attempt_target(attempt.action_class, &attempt.target);
-        let mut cloned = attempt.clone();
-        if !norm.is_empty() {
-            cloned.target = norm;
-        }
-        cloned
-    };
-    if let Some(grant) = grants.iter_mut().find(|g| {
-        g.rule_id == rule_id && g.grade >= ApprovalGrade::G1 && g.matches(&match_attempt, now)
-    }) {
-        let grant_id = grant.grant_id.clone();
-        grant.consume_use();
-        return build_receipt(
-            attempt,
-            ReceiptOutcome {
-                verdict: Verdict::Allow,
-                would_be: Some(Verdict::StepUp),
-                rule_id: Some(rule_id.into()),
-                pack_id: Some("session".into()),
-                mode_applied: Some(Mode::Ask),
-                grant_id: Some(grant_id.clone()),
-                reason: format!("Allowed by active approval grant {grant_id}."),
-                next_step: "Action permitted within grant expiry window.".into(),
-            },
-            now,
-        );
-    }
-
-    build_receipt(
-        attempt,
-        ReceiptOutcome {
-            verdict: Verdict::StepUp,
-            would_be: None,
-            rule_id: Some(rule_id.into()),
-            pack_id: Some("session".into()),
-            mode_applied: Some(Mode::Ask),
-            grant_id: None,
-            reason: reason.into(),
-            next_step: next_step.into(),
         },
         now,
     )
@@ -416,8 +402,8 @@ fn fail_closed_receipt(
     reason: String,
     next_step: &str,
     now: Timestamp,
-) -> DecisionReceipt {
-    build_receipt(
+) -> Box<DecisionReceipt> {
+    Box::new(build_receipt(
         attempt,
         ReceiptOutcome {
             verdict: Verdict::Deny,
@@ -430,7 +416,7 @@ fn fail_closed_receipt(
             next_step: next_step.into(),
         },
         now,
-    )
+    ))
 }
 
 pub fn compute_receipt_digest(input: &ReceiptDigestInput<'_>) -> String {
@@ -731,6 +717,18 @@ mod tests {
         let mut grants = Vec::new();
         let mut session_state = SessionRuleState::new("sess-1");
 
+        let opaque = sample_attempt("a3", ActionClass::Exec, "echo $(id)");
+        let r3 = evaluate_with_session(
+            &opaque,
+            &packs,
+            &mut grants,
+            &KillSwitchState::Inactive,
+            &mut session_state,
+            now,
+        );
+        assert_eq!(r3.verdict, Verdict::StepUp);
+        assert_eq!(r3.rule_id.as_deref(), Some("session.opaque-command"));
+
         let traversal = sample_attempt(
             "a1",
             ActionClass::FileWrite,
@@ -759,20 +757,23 @@ mod tests {
         assert_eq!(r2.verdict, Verdict::Deny);
         assert_eq!(r2.rule_id.as_deref(), Some("session.malformed-command"));
 
-        let opaque = sample_attempt("a3", ActionClass::Exec, "echo $(id)");
-        let r3 = evaluate_with_session(
-            &opaque,
+        let post_denials_exec = sample_attempt("a3b", ActionClass::Exec, "git status");
+        let r3b = evaluate_with_session(
+            &post_denials_exec,
             &packs,
             &mut grants,
             &KillSwitchState::Inactive,
             &mut session_state,
             now,
         );
-        assert_eq!(r3.verdict, Verdict::StepUp);
-        assert_eq!(r3.rule_id.as_deref(), Some("session.opaque-command"));
+        assert_eq!(r3b.verdict, Verdict::StepUp);
+        assert_eq!(
+            r3b.rule_id.as_deref(),
+            Some("session.repeated-denials-escalation")
+        );
 
         let cred = sample_attempt("a4", ActionClass::FileRead, "~/.ssh/id_rsa");
-        let _ = evaluate_with_session(
+        let r_cred_denied = evaluate_with_session(
             &cred,
             &packs,
             &mut grants,
@@ -780,6 +781,37 @@ mod tests {
             &mut session_state,
             now,
         );
+        assert_eq!(r_cred_denied.verdict, Verdict::StepUp);
+        assert!(
+            !session_state
+                .labels
+                .contains(&grdr_model::SessionLabel::CredentialAccessed)
+        );
+        grants.push(Grant {
+            grant_id: "grn_cred_read".into(),
+            rule_id: "essentials.credential-stores".into(),
+            session_id: "sess-1".into(),
+            device_id: "dev-1".into(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "~/.ssh/id_rsa".into(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: Some(add_seconds(now, 60)),
+            remaining_uses: Some(1),
+            note: "approver:user".into(),
+            key_id: None,
+            signature: None,
+        });
+        let r_cred_allowed = evaluate_with_session(
+            &cred,
+            &packs,
+            &mut grants,
+            &KillSwitchState::Inactive,
+            &mut session_state,
+            now,
+        );
+        assert_eq!(r_cred_allowed.verdict, Verdict::Allow);
         let exfil = sample_attempt(
             "a5",
             ActionClass::NetRequest,
@@ -796,7 +828,7 @@ mod tests {
         assert_eq!(r5.verdict, Verdict::StepUp);
         assert_eq!(
             r5.rule_id.as_deref(),
-            Some("session.tainted-exfil-escalation")
+            Some("session.ext.cred-net-escalation")
         );
     }
 

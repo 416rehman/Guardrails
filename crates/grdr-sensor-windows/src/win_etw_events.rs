@@ -6,11 +6,11 @@ use std::sync::atomic::Ordering;
 
 use windows_sys::Win32::System::Diagnostics::Etw::EVENT_RECORD;
 
-use crate::etw::{ClaimedPid, EtwProvenanceGrade, EtwProviderKind, LineageStanding, RawEtwRecord};
+use crate::etw::{ClaimedPid, EtwDecoderId, EtwProvenanceGrade, LineageStanding, RawEtwRecord};
 use crate::win_etw::{EtwSharedQueue, ParsedGuid, filetime_to_timestamp};
 use crate::win_etw_exits::ExitTime;
 use crate::win_etw_lineage::{LineageAdmission, ProcessLineage, ProcessStart, StopOutcome};
-use crate::win_etw_tdh::decode_event_record_tdh;
+use crate::win_etw_tdh::event_decoder;
 use crate::win_etw_tdh_mof::DecodedEtwPayload;
 use crate::win_process::WindowsProcessKey;
 use crate::win_process_probe::{KeyLiveness, ProcessProbe, key_liveness, probe_process};
@@ -41,8 +41,8 @@ pub(crate) fn handle_event_record(
     let entry = shared
         .providers
         .iter()
-        .find(|entry| entry.guid == provider)?;
-    let kind = entry.kind;
+        .find(|entry| entry.provider_guid == provider)?;
+    let kind = entry.decoder_id;
     shared.event_count.fetch_add(1, Ordering::Relaxed);
 
     let header_pid = rec.EventHeader.ProcessId;
@@ -50,20 +50,23 @@ pub(crate) fn handle_event_record(
     let event_ts_100ns = u64::try_from(rec.EventHeader.TimeStamp).unwrap_or(0);
     let lineage = &shared.lineage;
 
-    if kind.agent_lineage_only() && !lineage.is_member(header_pid, event_ts_100ns) {
+    if entry.agent_lineage_only && !lineage.is_member(header_pid, event_ts_100ns) {
         return None;
     }
 
-    let decoded = decode_event_record_tdh(rec, kind);
-    let subject_pid = if kind == EtwProviderKind::KernelProcess {
+    let decoded = event_decoder(kind)(rec);
+    let process_event = match (kind, entry.grade) {
+        (EtwDecoderId::KernelProcess, EtwProvenanceGrade::ObservedKernel) => Some(event_id),
+        _ => None,
+    };
+    let subject_pid = if process_event.is_some() {
         decoded.claimed_pid.unwrap_or(header_pid)
     } else {
         header_pid
     };
     let standing = update_lineage(
         lineage,
-        kind,
-        event_id,
+        process_event,
         (header_pid, subject_pid),
         event_ts_100ns,
         &decoded,
@@ -74,7 +77,7 @@ pub(crate) fn handle_event_record(
         .as_ref()
         .map(|m| m.image.clone())
         .filter(|image| !image.is_empty());
-    let process_image = match (tracked_image, kind.grade()) {
+    let process_image = match (tracked_image, entry.grade) {
         (Some(image), _) => image,
         (None, EtwProvenanceGrade::ObservedUser) => {
             crate::win_process::query_process_identity_fields(header_pid)
@@ -92,6 +95,8 @@ pub(crate) fn handle_event_record(
 
     Some(RawEtwRecord {
         provider: kind,
+        grade: entry.grade,
+        agent_lineage_only: entry.agent_lineage_only,
         event_id,
         kernel_header_pid: header_pid,
         claimed_pid: ClaimedPid::from_payload(decoded.claimed_pid, entry.carries_claimed_pid),
@@ -192,8 +197,7 @@ fn start_standing(
 
 fn update_lineage(
     lineage: &ProcessLineage,
-    kind: EtwProviderKind,
-    event_id: u16,
+    event_id: Option<u16>,
     (header_pid, subject_pid): (u32, u32),
     event_ts_100ns: u64,
     decoded: &DecodedEtwPayload,
@@ -205,14 +209,11 @@ fn update_lineage(
             LineageStanding::Outside
         }
     };
-    if kind != EtwProviderKind::KernelProcess {
-        return current();
-    }
     match event_id {
-        KERNEL_PROCESS_START_EVENT_ID => {
+        Some(KERNEL_PROCESS_START_EVENT_ID) => {
             start_standing(lineage, decoded, header_pid, subject_pid, event_ts_100ns)
         }
-        KERNEL_PROCESS_STOP_EVENT_ID => {
+        Some(KERNEL_PROCESS_STOP_EVENT_ID) => {
             let standing = current();
             match lineage.record_stop(subject_pid, event_ts_100ns) {
                 StopOutcome::StillRunning => LineageStanding::ForgedEvent,
@@ -354,19 +355,95 @@ mod tests {
         }
     }
 
-    fn provider_guid(kind: EtwProviderKind) -> ParsedGuid {
-        let descriptor = crate::etw::default_etw_session_descriptor().expect("ETW manifest");
+    fn provider_guid(kind: EtwDecoderId) -> ParsedGuid {
+        let descriptor = crate::default_etw_session_descriptor().expect("embedded ETW sources");
         let spec = descriptor
             .providers
             .iter()
-            .find(|spec| spec.kind == kind)
+            .find(|spec| spec.decoder_id == kind)
             .expect("default provider");
-        crate::win_etw::parse_guid_str(&spec.provider_guid).expect("provider guid")
+        spec.provider_guid
+    }
+
+    #[test]
+    fn signed_additional_source_is_enabled_with_its_own_event_settings() {
+        use crate::etw_manifest::tests::{ADDED_GUID, signed_sources_with_added_provider};
+        use crate::win_etw::{EtwSessionState, parse_guid_str};
+
+        let guid = parse_guid_str(ADDED_GUID).expect("additional provider GUID");
+        let event = tl_event(
+            &guid,
+            100,
+            12,
+            133_000_000_000_000_000,
+            &[text_field("FileName", r"C:\example.txt")],
+        );
+        let default = LiveWindowsEtwSource::with_trusted_hints().expect("default sources");
+        assert!(handle_event_record(&default.shared, &event.record).is_none());
+
+        let mut descriptor = signed_sources_with_added_provider();
+        let source = LiveWindowsEtwSource::new(descriptor.clone()).expect("configured sources");
+        let record =
+            handle_event_record(&source.shared, &event.record).expect("added provider decoded");
+        assert_eq!(record.target, r"C:\example.txt");
+        assert_eq!(record.grade, EtwProvenanceGrade::ObservedUser);
+        assert_eq!(record.lineage, LineageStanding::Outside);
+        assert_eq!(record.claimed_pid, ClaimedPid::Missing);
+        assert!(matches!(
+            normalize_etw_record(&record, "dev", "host"),
+            EtwNormalizationOutcome::TamperFinding(_)
+        ));
+
+        let matching_pid = tl_event(
+            &guid,
+            100,
+            12,
+            133_000_000_000_000_000,
+            &[
+                u32_field("ProcessID", 100),
+                text_field("FileName", r"C:\allowed.txt"),
+            ],
+        );
+        let ok_record = handle_event_record(&source.shared, &matching_pid.record)
+            .expect("matching pid decoded");
+        assert_eq!(ok_record.claimed_pid, ClaimedPid::Claimed(100));
+        assert!(matches!(
+            normalize_etw_record(&ok_record, "dev", "host"),
+            EtwNormalizationOutcome::Attempt(_)
+        ));
+
+        let added = descriptor
+            .providers()
+            .iter()
+            .find(|provider| provider.provider_guid == guid)
+            .expect("additional provider")
+            .clone();
+        descriptor.providers = [added].into();
+        descriptor.session_name.push_str("-manifest-test");
+        descriptor.session_guid =
+            parse_guid_str("12415205-7adf-4a0f-8b7e-87dc20f5e3d6").expect("test session GUID");
+        let mut source = LiveWindowsEtwSource::new(descriptor).expect("additional source");
+        let status = source
+            .start_session()
+            .expect("trace starts or reports limited privileges");
+        println!(
+            "ETW session {:?}: {} enabled, {} failed",
+            status.session_state, status.enabled_providers, status.failed_providers
+        );
+        if status.session_state == EtwSessionState::Running {
+            assert_eq!(status.enabled_providers, 1);
+            assert_eq!(status.failed_providers, 0);
+        } else {
+            assert_eq!(
+                status.session_state,
+                EtwSessionState::DegradedUnprivilegedW0
+            );
+        }
     }
 
     #[test]
     fn real_tdh_decodes_process_start_properties_from_a_tracelogging_record() {
-        let guid = provider_guid(EtwProviderKind::KernelProcess);
+        let guid = provider_guid(EtwDecoderId::KernelProcess);
         let event = tl_event(
             &guid,
             100,
@@ -379,7 +456,7 @@ mod tests {
                 text_field("ImageName", r"C:\Tools\git.exe"),
             ],
         );
-        let decoded = decode_event_record_tdh(&event.record, EtwProviderKind::KernelProcess);
+        let decoded = event_decoder(EtwDecoderId::KernelProcess)(&event.record);
         assert!(
             decoded.decoded_via_tdh,
             "must go through TdhGetEventInformation"
@@ -413,8 +490,8 @@ mod tests {
             },
             "agent.exe".into(),
         );
-        let process = provider_guid(EtwProviderKind::KernelProcess);
-        let file = provider_guid(EtwProviderKind::KernelFile);
+        let process = provider_guid(EtwDecoderId::KernelProcess);
+        let file = provider_guid(EtwDecoderId::KernelFile);
         let (mut child, key) = spawn_child();
         let (pid, created) = (key.pid, key.creation_time_100ns);
 
@@ -502,7 +579,7 @@ mod tests {
         payload_parent: u32,
     ) -> TlEvent {
         tl_event(
-            &provider_guid(EtwProviderKind::KernelProcess),
+            &provider_guid(EtwDecoderId::KernelProcess),
             creator_pid,
             KERNEL_PROCESS_START_EVENT_ID,
             child.creation_time_100ns.saturating_add(1_000_000),
@@ -518,7 +595,7 @@ mod tests {
     #[test]
     fn user_mode_event_without_a_claimed_pid_is_kept_not_flagged_as_tamper() {
         let source = source_tracking(777, "node.exe");
-        let dns = provider_guid(EtwProviderKind::DnsClient);
+        let dns = provider_guid(EtwDecoderId::DnsClient);
         let event = tl_event(&dns, 777, 3008, 6_000, &[text_field("QueryName", "x.test")]);
         let record = handle_event_record(&source.shared, &event.record).expect("user record");
         assert_eq!(record.claimed_pid, ClaimedPid::NotCarried);
@@ -535,14 +612,14 @@ mod tests {
     #[test]
     fn user_mode_event_from_outside_the_lineage_is_dropped_from_the_header_alone() {
         let source = source_tracking(777, "node.exe");
-        let dns = provider_guid(EtwProviderKind::DnsClient);
+        let dns = provider_guid(EtwDecoderId::DnsClient);
         let event = tl_event(&dns, 999, 3008, 6_000, &[text_field("QueryName", "x.test")]);
         assert!(handle_event_record(&source.shared, &event.record).is_none());
     }
 
     #[test]
     fn powershell_event_from_a_non_powershell_lineage_member_is_tamper() {
-        let ps = provider_guid(EtwProviderKind::PowerShellScriptBlock);
+        let ps = provider_guid(EtwDecoderId::PowerShellScriptBlock);
         let event = tl_event(
             &ps,
             777,
@@ -661,7 +738,7 @@ mod tests {
 
         let start = start_of(key, 100, 100);
         handle_event_record(&source.shared, &start.record).expect("start record");
-        let file = provider_guid(EtwProviderKind::KernelFile);
+        let file = provider_guid(EtwDecoderId::KernelFile);
         let at = key.creation_time_100ns.saturating_add(2_000_000);
         let dns = tl_event(
             &file,
@@ -840,7 +917,7 @@ mod tests {
         let lineage =
             ProcessLineage::with_handles(capacity, 0, Box::new(WindowsProcessHandles::new(1)));
         let source = LiveWindowsEtwSource::with_lineage(
-            crate::etw::default_etw_session_descriptor().expect("ETW manifest"),
+            crate::default_etw_session_descriptor().expect("embedded ETW sources"),
             lineage,
         )
         .expect("source");
@@ -887,7 +964,7 @@ mod tests {
 
         let lineage = ProcessLineage::with_handles(2, 300_000_000, Box::new(TrustedHints));
         let source = LiveWindowsEtwSource::with_lineage(
-            crate::etw::default_etw_session_descriptor().expect("ETW manifest"),
+            crate::default_etw_session_descriptor().expect("embedded ETW sources"),
             lineage,
         )
         .expect("source");
@@ -898,7 +975,7 @@ mod tests {
             },
             "agent.exe".into(),
         );
-        let file = provider_guid(EtwProviderKind::KernelFile);
+        let file = provider_guid(EtwDecoderId::KernelFile);
         let future = tl_event(
             &file,
             100,
@@ -929,7 +1006,7 @@ mod tests {
         let source = source_tracking(100, "agent.exe");
         let real = live_key(std::process::id());
         let start = tl_event(
-            &provider_guid(EtwProviderKind::KernelProcess),
+            &provider_guid(EtwDecoderId::KernelProcess),
             100,
             KERNEL_PROCESS_START_EVENT_ID,
             real.creation_time_100ns.saturating_add(1_000_000),
@@ -960,7 +1037,7 @@ mod tests {
 
     fn process_stop_event(pid: u32, timestamp: u64) -> TlEvent {
         tl_event(
-            &provider_guid(EtwProviderKind::KernelProcess),
+            &provider_guid(EtwDecoderId::KernelProcess),
             pid,
             KERNEL_PROCESS_STOP_EVENT_ID,
             timestamp,
@@ -994,7 +1071,7 @@ mod tests {
         let source = source_tracking_key(key);
         let forged_creation = key.creation_time_100ns.saturating_add(1_000_000_000_000);
         let start = tl_event(
-            &provider_guid(EtwProviderKind::KernelProcess),
+            &provider_guid(EtwDecoderId::KernelProcess),
             key.pid,
             KERNEL_PROCESS_START_EVENT_ID,
             forged_creation,

@@ -5,11 +5,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use grdr_wire::enrolment_file::{ENROLMENT_CREDENTIAL_HEADER, ENROLMENT_VERIFY_PATH};
-use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, ClientBuilder, Method, Response};
-use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::{CertificateDer, pem::PemObject as _};
+use rustls::ClientConfig;
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -60,7 +58,10 @@ pub async fn send_pinned(
     let headers = header_map(&req.content_type, &req.headers)?;
     let mut builder = pinned_client(target, policy.request_timeout());
     if target.url.scheme() == "https" {
-        let cfg = crate::tls::default_tls_client_config()?;
+        let cfg = match policy.tls_client_config()? {
+            Some(custom) => custom,
+            None => crate::tls::default_tls_client_config()?,
+        };
         builder = builder.tls_backend_preconfigured((*cfg).clone());
     }
     let resp = builder
@@ -116,19 +117,8 @@ pub async fn verify_enrolment(
         .map_err(|e| EgressError::Settings(format!("TLS 1.3 setup failed: {e}")))?;
     let tls_config = match anchors {
         Some(pem) => {
-            let mut roots = RootCertStore::empty();
-            for item in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-                let cert =
-                    item.map_err(|_| EgressError::Settings("invalid enrolment CA bundle".into()))?;
-                parse_x509_ca_constraints_der(cert.as_ref())
-                    .map_err(|_| EgressError::Settings("invalid enrolment CA anchor".into()))?;
-                roots
-                    .add(cert)
-                    .map_err(|_| EgressError::Settings("invalid enrolment CA root".into()))?;
-            }
-            if roots.is_empty() {
-                return Err(EgressError::Settings("empty enrolment CA bundle".into()));
-            }
+            let certs = crate::tls::parse_pem_ca_roots(pem.as_bytes())?;
+            let roots = crate::tls::root_store_from_certs(&certs)?;
             versioned
                 .with_root_certificates(roots)
                 .with_no_client_auth()
