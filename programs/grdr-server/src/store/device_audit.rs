@@ -205,6 +205,7 @@ impl AppState {
             actor: actor.to_owned(),
             summary: summary.to_owned(),
             target: target.to_owned(),
+            policy_change: None,
         }];
         let cutoff = self.support_audit_cutoff(now).ok();
         let trim = |audit: &mut Vec<AuditEntry>| {

@@ -331,5 +331,6 @@ pub(super) fn org_audit_entry(
         actor: actor.to_owned(),
         summary,
         target: target.to_owned(),
+        policy_change: None,
     }
 }

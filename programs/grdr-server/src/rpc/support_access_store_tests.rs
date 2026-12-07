@@ -285,6 +285,7 @@ async fn support_records_leave_the_organisation_log_by_age_only() {
         actor: "opr_alice".into(),
         summary: format!("record {n}"),
         target: "sgr_1".into(),
+        policy_change: None,
     };
     state
         .audit_endpoint("device.enrolled", "acc_admin", "dev_1", "enrolled")
@@ -1009,6 +1010,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             actor: "acc_owner".into(),
             summary: "old".into(),
             target: "sgr_old".into(),
+            policy_change: None,
         });
         guard.audit.push(AuditEntry {
             id: "aud_fresh_support".into(),
@@ -1017,6 +1019,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             actor: "opr_dave".into(),
             summary: "fresh".into(),
             target: "sgr_fresh".into(),
+            policy_change: None,
         });
         guard.audit.push(AuditEntry {
             id: "aud_old_device".into(),
@@ -1025,6 +1028,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             actor: "acc_admin".into(),
             summary: "device".into(),
             target: "dev_1".into(),
+            policy_change: None,
         });
     }
     insert_grant(

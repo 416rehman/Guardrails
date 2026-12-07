@@ -210,7 +210,10 @@ impl ApiError {
                     "RESOURCE_NOT_FOUND",
                     ErrorClass::NotFound,
                 )
-            } else if matches!(err.code.as_str(), CODE_UNAUTHORIZED | CODE_DEVICE_PROOF) {
+            } else if err.code == CODE_UNAUTHORIZED
+                || err.code == CODE_DEVICE_PROOF
+                || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
+            {
                 (
                     ConnectCode::Unauthenticated,
                     "UNAUTHENTICATED",

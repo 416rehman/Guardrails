@@ -47,6 +47,7 @@ impl AppState {
                 actor: record.actor,
                 summary: record.summary,
                 target: record.target,
+                policy_change: None,
             })
             .collect();
         Ok(ListSupportGrantsResponse {

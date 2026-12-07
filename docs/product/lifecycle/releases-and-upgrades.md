@@ -21,10 +21,9 @@ title: Releases, Support Windows, and Upgrades
 
 Release cadence, upgrade hops, deprecations, and platform support tiers are defined machine-readably in:
 
-- `contracts/support.toml` (supported OSes, architectures, databases, Kubernetes `1.35..1.37`, sensor skew `+1` / `-2`)
-- `lifecycle.toml` (release lines, cadence, deprecation notice windows)
-- `contracts/upgrade-path.json` (SemVer series hop and rollback policy matrix)
-- `upgrade-path.json` (lifecycle command, preflight/migrate invocations, and runbook bindings)
+- `lifecycle.toml` (single authoritative source for release lines, canonical channels, cadence, hop/rollback bounds, deprecation notice windows, and sensor skew `+1` / `-2`)
+- `contracts/support.toml` (supported OSes, architectures, databases, Kubernetes `1.35..1.37`, and component protocol matrix)
+- `contracts/upgrade-path.json` (generated SemVer series hop matrix, rollback rules, and operator commands)
 - `docs/lifecycle/deprecations.toml` and `docs/lifecycle/known-issues.toml`
 
 ## Upgrade Constraints

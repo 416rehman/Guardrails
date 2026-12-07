@@ -824,6 +824,7 @@ async fn request_churn_cannot_push_an_opened_break_glass_out() {
                 actor: "opr_alice".into(),
                 summary: "churn".into(),
                 target: format!("sgr_churn_{n}"),
+                policy_change: None,
             })
             .await
             .unwrap();

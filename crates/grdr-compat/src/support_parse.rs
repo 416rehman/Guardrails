@@ -7,18 +7,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::codes::CompatError;
-
-#[path = "support_parse_values.rs"]
-mod values;
-
-use values::{
-    array_brackets_balanced, parse_bool, parse_str, parse_str_array, parse_u32, strip_toml_comment,
+use super::support_parse_values::{
+    array_brackets_balanced, parse_bool, parse_err, parse_str, parse_str_array, parse_u32,
+    strip_toml_comment,
 };
 
 #[derive(Clone)]
 enum Section {
     Root,
-    ReleasePolicy,
     OsLinux,
     OsWindows,
     OsMacos,
@@ -64,16 +60,14 @@ pub(crate) struct RawContract {
 #[derive(Default)]
 pub(crate) struct SupportBuilder {
     pub(crate) schema: Option<String>,
+    pub(crate) lifecycle_contract: Option<String>,
     pub(crate) manifest_schema: Option<String>,
-    pub(crate) cadence: Option<String>,
-    pub(crate) supported_minors_behind: Option<u32>,
-    pub(crate) lts_security_months: Option<u32>,
-    pub(crate) first_lts_min_days_after_ga: Option<u32>,
-    pub(crate) lts_interval_minors: Option<u32>,
-    pub(crate) max_upgrade_minor_hop: Option<u32>,
-    pub(crate) rollback_window_minors: Option<u32>,
+    pub(crate) linux_min_kernel: Option<String>,
+    pub(crate) windows_wsl_min_major: Option<u32>,
+    pub(crate) macos_versions: Option<Vec<String>>,
     pub(crate) postgresql_major: Option<u32>,
     pub(crate) schema_migration_require_verified_tls: Option<bool>,
+    pub(crate) sqlite_embedded_via: Option<String>,
     /// Every `[profiles.<name>]` section, with its `require_verified_tls` once set.
     pub(crate) profiles: BTreeMap<String, Option<bool>>,
     pub(crate) kubernetes_supported: Option<Vec<String>>,
@@ -85,8 +79,6 @@ pub(crate) struct SupportBuilder {
     pub(crate) protocol_version: Option<String>,
     pub(crate) wire_major: Option<u32>,
     pub(crate) schema_rev: Option<u32>,
-    pub(crate) sensor_skew_behind: Option<u32>,
-    pub(crate) sensor_skew_ahead: Option<u32>,
     pub(crate) pack_format_min: Option<String>,
     pub(crate) pack_format_max_exclusive: Option<String>,
     pub(crate) driver_interface_min: Option<String>,
@@ -100,7 +92,6 @@ impl Section {
     fn tag(&self) -> Cow<'static, str> {
         Cow::Borrowed(match self {
             Self::Root => "",
-            Self::ReleasePolicy => "release_policy",
             Self::OsLinux => "os.linux",
             Self::OsWindows => "os.windows",
             Self::OsMacos => "os.macos",
@@ -125,10 +116,6 @@ fn is_toml_key(key: &str) -> bool {
         && key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-fn parse_err(line_no: usize, detail: &str) -> CompatError {
-    CompatError::InvalidSupportContract(format!("line {line_no}: {detail}"))
 }
 
 pub(crate) fn parse_raw_support_toml(raw: &str) -> Result<SupportBuilder, CompatError> {
@@ -238,7 +225,6 @@ fn parse_section_header(
         ));
     }
     let next = match hdr {
-        "release_policy" => Section::ReleasePolicy,
         "os.linux" => Section::OsLinux,
         "os.windows" => Section::OsWindows,
         "os.macos" => Section::OsMacos,
@@ -275,19 +261,8 @@ fn apply_kv(
     match section {
         Section::Root => match key {
             "schema" => b.schema = Some(parse_str(val, line_no)?),
+            "lifecycle_contract" => b.lifecycle_contract = Some(parse_str(val, line_no)?),
             "manifest_schema" => b.manifest_schema = Some(parse_str(val, line_no)?),
-            _ => return Err(unknown_key_err(section, key, line_no)),
-        },
-        Section::ReleasePolicy => match key {
-            "cadence" => b.cadence = Some(parse_str(val, line_no)?),
-            "supported_minors_behind" => b.supported_minors_behind = Some(parse_u32(val, line_no)?),
-            "lts_security_months" => b.lts_security_months = Some(parse_u32(val, line_no)?),
-            "first_lts_min_days_after_ga" => {
-                b.first_lts_min_days_after_ga = Some(parse_u32(val, line_no)?)
-            }
-            "lts_interval_minors" => b.lts_interval_minors = Some(parse_u32(val, line_no)?),
-            "max_upgrade_minor_hop" => b.max_upgrade_minor_hop = Some(parse_u32(val, line_no)?),
-            "rollback_window_minors" => b.rollback_window_minors = Some(parse_u32(val, line_no)?),
             _ => return Err(unknown_key_err(section, key, line_no)),
         },
         Section::PlatformK8s => match key {
@@ -301,6 +276,19 @@ fn apply_kv(
             "schema_migration_require_verified_tls" => {
                 b.schema_migration_require_verified_tls = Some(parse_bool(val, line_no)?)
             }
+            "sqlite_embedded_via" => b.sqlite_embedded_via = Some(parse_str(val, line_no)?),
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::OsLinux => match key {
+            "min_kernel" => b.linux_min_kernel = Some(parse_str(val, line_no)?),
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::OsWindows => match key {
+            "wsl_min_major" => b.windows_wsl_min_major = Some(parse_u32(val, line_no)?),
+            _ => validate_aux_key(section, key, val, line_no)?,
+        },
+        Section::OsMacos => match key {
+            "versions" => b.macos_versions = Some(parse_str_array(val, line_no)?),
             _ => validate_aux_key(section, key, val, line_no)?,
         },
         Section::PlatformBus => match key {
@@ -319,11 +307,9 @@ fn apply_kv(
             }
             _ => validate_aux_key(section, key, val, line_no)?,
         },
-        Section::OsLinux
-        | Section::OsWindows
-        | Section::OsMacos
-        | Section::PlatformReplicaSafe
-        | Section::Agents => validate_aux_key(section, key, val, line_no)?,
+        Section::PlatformReplicaSafe | Section::Agents => {
+            validate_aux_key(section, key, val, line_no)?
+        }
         Section::Profile(name) => match key {
             "require_verified_tls" => {
                 b.profiles
@@ -340,8 +326,6 @@ fn apply_kv(
             "protocol_version" => b.protocol_version = Some(parse_str(val, line_no)?),
             "wire_major" => b.wire_major = Some(parse_u32(val, line_no)?),
             "schema_rev" => b.schema_rev = Some(parse_u32(val, line_no)?),
-            "sensor_skew_behind" => b.sensor_skew_behind = Some(parse_u32(val, line_no)?),
-            "sensor_skew_ahead" => b.sensor_skew_ahead = Some(parse_u32(val, line_no)?),
             "pack_format_min" => b.pack_format_min = Some(parse_str(val, line_no)?),
             "pack_format_max_exclusive" => {
                 b.pack_format_max_exclusive = Some(parse_str(val, line_no)?)
@@ -393,7 +377,7 @@ fn validate_aux_key(
 ) -> Result<(), CompatError> {
     let kind = match (section, key) {
         (Section::OsLinux, "tier")
-        | (Section::OsWindows, "tier" | "wsl_min_major")
+        | (Section::OsWindows, "tier")
         | (Section::OsMacos, "tier")
         | (Section::PlatformK8s, "tier")
         | (Section::PlatformDb, "postgresql_tier")
@@ -403,15 +387,15 @@ fn validate_aux_key(
             Section::OsWindows,
             "architectures" | "versions" | "server_tier2" | "unsupported_skus",
         )
-        | (Section::OsMacos, "architectures" | "versions")
+        | (Section::OsMacos, "architectures")
         | (Section::PlatformK8s, "eol_versions")
         | (Section::PlatformObjectStores, "tier1" | "tier2" | "excluded")
         | (Section::Agents, "tier1") => AuxKind::StrArray,
-        (Section::OsLinux, "min_kernel" | "recommended_kernel")
+        (Section::OsLinux, "recommended_kernel")
         | (Section::OsWindows, "optional_driver_status")
         | (Section::OsMacos, "notarisation_status" | "endpoint_security_status")
         | (Section::PlatformK8s, "server_pod_security_standard")
-        | (Section::PlatformDb, "sqlite_embedded_via" | "cnpg_reference_version")
+        | (Section::PlatformDb, "cnpg_reference_version")
         | (Section::PlatformBus, "embedded" | "ha") => AuxKind::Str,
         (Section::PlatformReplicaSafe, "embedded" | "ha" | "distributed") => AuxKind::Bool,
         _ => return Err(unknown_key_err(section, key, line_no)),
