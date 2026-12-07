@@ -7,6 +7,8 @@ pub(crate) mod boot;
 mod ca_bundles;
 #[path = "server_preflight_cert.rs"]
 mod cert_probes;
+#[path = "server_preflight_compat.rs"]
+mod compat_probes;
 #[path = "server_preflight_der.rs"]
 mod der_parse;
 #[path = "server_preflight_disk.rs"]
@@ -327,6 +329,8 @@ pub fn build_preflight_report_with_probes(
             }
         }
     }
+
+    compat_probes::check_upgrade_compat(opts, &mut checks);
 
     let overall = if checks.iter().any(|c| c.outcome == CheckOutcome::Fail) {
         CheckOutcome::Fail

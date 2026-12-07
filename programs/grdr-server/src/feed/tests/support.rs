@@ -125,6 +125,7 @@ pub(super) fn audit(id: &str) -> AuditEntry {
         actor: "admin".to_owned(),
         summary: "Updated a pack".to_owned(),
         target: "pack-1".to_owned(),
+        policy_change: None,
     }
 }
 

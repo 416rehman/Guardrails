@@ -51,6 +51,26 @@ pub struct LinuxSensorConfig {
     pub proc_root: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsEtwOverride {
+    pub manifest_json: String,
+    pub signature: String,
+    pub trusted_keys: Vec<TrustedKeyInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WindowsEtwConfig {
+    #[default]
+    EmbeddedDefault,
+    Invalid(String),
+    SignedOverride(WindowsEtwOverride),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WindowsSensorConfig {
+    pub etw: WindowsEtwConfig,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenDecisionRequest<'a> {
     pub request_id: &'a str,
@@ -104,6 +124,7 @@ pub struct SensorHostConfig {
     pub device_name: String,
     pub mode: SensorMode,
     pub linux: LinuxSensorConfig,
+    pub windows: WindowsSensorConfig,
     pub limits: Option<SensorHostLimits>,
     pub findings_sink: Box<dyn FindingsSink>,
 }
@@ -135,6 +156,27 @@ impl Default for LinuxSensorConfig {
             kernel: LinuxKernelConfig::Disabled,
             catalogue: HarnessCatalogue::empty(),
             proc_root: PathBuf::from(DEFAULT_PROC_ROOT),
+        }
+    }
+}
+
+impl WindowsEtwConfig {
+    pub fn resolve_descriptor(
+        &self,
+    ) -> Result<grdr_sensor_windows::EtwSessionDescriptor, grdr_sensor_windows::WindowsSensorError>
+    {
+        match self {
+            Self::EmbeddedDefault => grdr_sensor_windows::default_etw_session_descriptor(),
+            Self::Invalid(detail) => {
+                Err(grdr_sensor_windows::WindowsSensorError::Etw(detail.clone()))
+            }
+            Self::SignedOverride(override_cfg) => {
+                grdr_sensor_windows::EtwSessionDescriptor::from_signed_manifest(
+                    &override_cfg.manifest_json,
+                    &override_cfg.signature,
+                    &override_cfg.trusted_keys,
+                )
+            }
         }
     }
 }
@@ -194,6 +236,7 @@ impl SensorHostConfig {
             device_name: device_name.into(),
             mode: SensorMode::Observe,
             linux: LinuxSensorConfig::default(),
+            windows: WindowsSensorConfig::default(),
             limits: None,
             findings_sink: Box::new(NoopFindingsSink),
         }
@@ -341,5 +384,68 @@ mod tests {
         assert!(keys_for(&keys, KeyPurpose::CheckinReply).len() == 1);
         assert!(keys_for(&keys, KeyPurpose::Receipt).len() == 1);
         assert!(keys_for(&keys, KeyPurpose::OrgIntel).len() == 1);
+    }
+
+    #[test]
+    fn windows_etw_config_resolves_default_invalid_and_signed_override() {
+        use grdr_crypto::SigningKeypair;
+
+        let default = WindowsEtwConfig::EmbeddedDefault
+            .resolve_descriptor()
+            .expect("embedded default descriptor");
+        assert!(
+            WindowsEtwConfig::Invalid("missing signature".to_owned())
+                .resolve_descriptor()
+                .is_err()
+        );
+
+        let raw_manifest = include_str!("../../../contracts/interface/brand/etw-sources.json");
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(raw_manifest).expect("embedded etw manifest json");
+        parsed["providers"]
+            .as_array_mut()
+            .expect("providers array")
+            .push(serde_json::json!({
+                "provider_name": "Host Test Source",
+                "provider_guid": "0707fd2e-664e-4779-a3a3-82e443c1d90b",
+                "decoder_id": "kernel_file",
+                "grade": "observed_user",
+                "agent_lineage_only": false,
+                "carries_claimed_pid": true,
+                "keywords": {
+                    "TEST_KW": "0x400"
+                }
+            }));
+        let custom_json = parsed.to_string();
+        let signer = SigningKeypair::from_seed([77; 32]);
+        let sig = signer.sign_bytes("grdr.collector.etw.v1", custom_json.as_bytes());
+        let valid_key = TrustedKeyInfo::new(
+            "ops-etw",
+            signer.public_key_b64(),
+            &[KeyPurpose::EtwSources],
+        );
+        let wrong_purpose_key = TrustedKeyInfo::new(
+            "ops-policy",
+            signer.public_key_b64(),
+            &[KeyPurpose::PolicyBundle],
+        );
+
+        let wrong_purpose = WindowsEtwConfig::SignedOverride(WindowsEtwOverride {
+            manifest_json: custom_json.clone(),
+            signature: sig.clone(),
+            trusted_keys: vec![wrong_purpose_key],
+        });
+        assert!(wrong_purpose.resolve_descriptor().is_err());
+
+        let valid = WindowsEtwConfig::SignedOverride(WindowsEtwOverride {
+            manifest_json: custom_json,
+            signature: sig,
+            trusted_keys: vec![valid_key],
+        });
+        let loaded = valid.resolve_descriptor().expect("valid signed override");
+        assert_eq!(
+            loaded.providers().len(),
+            default.providers().len().saturating_add(1)
+        );
     }
 }
