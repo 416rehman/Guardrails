@@ -347,6 +347,9 @@ support_text_max_chars = 256
 support_requests_per_requester_day = 10
 support_pending_hours = 72
 support_pending_per_requester = 5
+support_decision_attempts = 8
+support_quota_release_attempts = 8
+support_request_window_hours = 24
 # Support records in an organisation's log sit outside its shared count cap, and grants ended
 # that long ago are dropped from the grant list: both are kept for support_record_retention_days
 # (design/21 section 12: 13 months), by age only, so no amount of new requests pushes them out.

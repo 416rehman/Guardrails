@@ -427,6 +427,21 @@ fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> 
             100,
         ),
         (
+            "server.operator.support_decision_attempts",
+            u32::try_from(o.support_decision_attempts).unwrap_or(u32::MAX),
+            64,
+        ),
+        (
+            "server.operator.support_quota_release_attempts",
+            u32::try_from(o.support_quota_release_attempts).unwrap_or(u32::MAX),
+            64,
+        ),
+        (
+            "server.operator.support_request_window_hours",
+            o.support_request_window_hours,
+            168,
+        ),
+        (
             "server.operator.support_record_retention_days",
             o.support_record_retention_days,
             2_557,

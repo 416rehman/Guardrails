@@ -22,7 +22,8 @@ use super::support_access::{
 use super::support_access_audit::{LIVE_SCOPE, LIVE_TOPIC, org_audit_entry};
 use super::support_access_ops::{CommitEffect, Planned};
 use super::support_access_store::{
-    SupportSettings, all_grants, organisation_grants, put_settings, settings,
+    SupportSettings, all_grants, organisation_grants, put_settings, raced, settings,
+    try_put_settings,
 };
 use super::support_policy::{Caller, authorize_owner_approval};
 
@@ -175,17 +176,15 @@ impl AppState {
         }
         let now = Timestamp::now();
         let org = auth.tenant_id.clone();
-        let (seen, current) = settings(&self.operator_kv, &org)?;
-        if current.break_glass_allowed != break_glass_allowed {
-            if break_glass_allowed {
+        if break_glass_allowed {
+            let (seen, current) = settings(&self.operator_kv, &org)?;
+            if !current.break_glass_allowed {
                 self.widen_break_glass_setting(&org, &auth.principal_id, seen, &current)
                     .await?;
-            } else {
-                self.narrow_break_glass_setting(&org, &auth.principal_id, seen, now)
-                    .await?;
             }
-        }
-        if !break_glass_allowed {
+        } else {
+            self.narrow_break_glass_setting(&org, &auth.principal_id, now)
+                .await?;
             self.end_all_open_break_glass(&org, &auth.principal_id, now)
                 .await;
         }
@@ -248,13 +247,26 @@ impl AppState {
         &self,
         org: &str,
         actor: &str,
-        seen: Option<u64>,
         now: Timestamp,
     ) -> Result<(), ApiError> {
         let next = SupportSettings {
             break_glass_allowed: false,
         };
-        put_settings(&self.operator_kv, org, seen, &next)?;
+        let attempts = self.limits.server.operator.support_decision_attempts;
+        let mut updated = false;
+        for _ in 0..attempts {
+            let (seen, current) = settings(&self.operator_kv, org)?;
+            if !current.break_glass_allowed {
+                return Ok(());
+            }
+            if try_put_settings(&self.operator_kv, org, seen, &next)?.is_some() {
+                updated = true;
+                break;
+            }
+        }
+        if !updated {
+            return Err(raced());
+        }
         let text = format!("{actor} turned off operator break-glass for organisation {org}");
         if self
             .record_narrowing_support(

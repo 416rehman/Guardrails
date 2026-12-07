@@ -8,13 +8,14 @@ const SUPPORT_SVC: &str = "grdr.api.tenancy.v1alpha1.SupportAccessService";
 const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
 
 macro_rules! support_rpc {
-    ($svc:expr, $name:literal, $path:literal, $idem:expr, $scope:literal, $audit:expr, $rate:expr, $confirm:expr) => {
+    ($svc:expr, $name:literal, $path:literal, $idem:expr, $scope:literal, $audit:expr, $rate:expr, $confirm:expr $(, alt_scope = $alt:literal)?) => {
         MethodDescriptor {
             service: $svc,
             method: $name,
             path: $path,
             idempotency: $idem,
             scope: $scope,
+            alt_scope: support_rpc!(@alt $($alt)?),
             audit: $audit,
             rate_class: $rate,
             confirm: $confirm,
@@ -22,6 +23,8 @@ macro_rules! support_rpc {
             collection: None,
         }
     };
+    (@alt) => { None };
+    (@alt $alt:literal) => { Some($alt) };
 }
 
 /// Support access RPCs on both planes (design/21 section 8).
@@ -134,7 +137,8 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "operator:support",
         AuditClass::Read,
         RateClass::Standard,
-        ConfirmClass::None
+        ConfirmClass::None,
+        alt_scope = "operator:break_glass"
     ),
     support_rpc!(
         OPERATOR_SVC,

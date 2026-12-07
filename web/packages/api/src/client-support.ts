@@ -159,10 +159,14 @@ export const supportApi = {
   getOrganisationOverview: async (grantId: string): Promise<OverviewResponse> =>
     normOverview(await connectPost<RawRecord>(CONNECT_PATHS.getOrganisationOverview, { grantId })),
 
-  listOrganisationAuditEvents: async (grantId: string, pageToken = ""): Promise<PagedResult<AuditEntry>> => {
+  listOrganisationAuditEvents: async (
+    grantId: string,
+    pageToken = "",
+    pageSize?: number,
+  ): Promise<PagedResult<AuditEntry>> => {
     const res = await connectPost<RawRecord>(CONNECT_PATHS.listOrganisationAuditEvents, {
       grantId,
-      pageSize: 50,
+      ...(pageSize ? { pageSize } : {}),
       pageToken,
     });
     return {

@@ -30,8 +30,8 @@ use crate::store::support_access::{
 use crate::store::support_access_audit::CODE_SUPPORT_AUDIT_MISSING;
 use crate::store::support_access_ops::OperatorCall;
 use crate::store::support_access_store::{
-    RequesterQuota, SupportSettings, find_grant, insert_grant, put_settings, read_tally,
-    replace_grant,
+    RequesterQuota, SupportSettings, all_grants, find_grant, insert_grant, put_settings,
+    read_tally, replace_grant, restore_grant, settings,
 };
 use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
 use crate::store::{AppState, StorageBackend};
@@ -1244,20 +1244,11 @@ async fn refused_sensitive_read_on_access_audit_failure_leaves_read_state_clean_
     assert_eq!(org_reads, 0);
     let op_entries = planes
         .state
-        .operator_kv
-        .get::<Value>(OPERATOR_AUDIT, "entries")
+        .operator_audit_entries()
         .unwrap()
-        .map(|v| {
-            v.value["entries"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter(|e| e["action"].as_str().is_some_and(|k| k.ends_with(".read")))
-                        .count()
-                })
-                .unwrap_or(0)
-        })
-        .unwrap_or(0);
+        .into_iter()
+        .filter(|e| e.kind.ends_with(".read"))
+        .count();
     assert_eq!(op_entries, 0);
     assert!(
         live.try_recv().is_err(),
@@ -1327,6 +1318,9 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
         .state
         .fail_support_audit
         .store(false, Ordering::SeqCst);
+
+    let planes = super::support_access_tests::planes().await;
+    let grant = approved(&planes).await;
     planes.state.operator_kv.fail_writes_in(Some(SUPPORT_READS));
     assert_eq!(
         read_overview(&planes, "alice", &grant).await,
@@ -1339,6 +1333,25 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .unwrap()
             .is_empty()
     );
+    assert!(
+        planes
+            .state
+            .operator_audit_entries()
+            .unwrap()
+            .into_iter()
+            .all(|e| !e.kind.ends_with(".read")),
+        "failed SUPPORT_READS commit must not write support.*.read into operator audit log"
+    );
+    assert_eq!(
+        organisation_log(&planes)
+            .await
+            .into_iter()
+            .filter(|e| e["kind"].as_str().is_some_and(|k| k.ends_with(".read")))
+            .count(),
+        0,
+        "failed SUPPORT_READS commit must not write support.*.read into organisation audit log"
+    );
+    assert_eq!(rows(&planes.state.operator_kv, SUPPORT_READS), 0);
 
     planes.state.operator_kv.fail_writes_in(None);
     assert_eq!(
@@ -1353,4 +1366,305 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .len(),
         1
     );
+    assert_eq!(
+        planes
+            .state
+            .operator_audit_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "support.access.read")
+            .count(),
+        1
+    );
+    assert_eq!(
+        organisation_log(&planes)
+            .await
+            .into_iter()
+            .filter(|e| e["kind"] == "support.access.read")
+            .count(),
+        1
+    );
+
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        planes
+            .state
+            .operator_audit_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "support.access.read")
+            .count(),
+        1,
+        "subsequent read after retry must not duplicate operator audit entry"
+    );
+    assert_eq!(
+        organisation_log(&planes)
+            .await
+            .into_iter()
+            .filter(|e| e["kind"] == "support.access.read")
+            .count(),
+        1,
+        "subsequent read after retry must not duplicate organisation audit entry"
+    );
+}
+
+#[tokio::test]
+async fn failed_operator_audit_during_first_support_read_restores_tally_cleanly() {
+    let planes = planes().await;
+    let grant = approved(&planes).await;
+
+    planes
+        .state
+        .operator_kv
+        .fail_writes_in(Some(OPERATOR_AUDIT));
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(rows(&planes.state.operator_kv, SUPPORT_READS), 0);
+    assert!(
+        planes
+            .state
+            .operator_access_records(DEFAULT_TENANT)
+            .unwrap()
+            .is_empty()
+    );
+
+    planes.state.operator_kv.fail_writes_in(None);
+    assert_eq!(
+        read_overview(&planes, "alice", &grant).await,
+        StatusCode::OK
+    );
+    let stored = find_grant(&planes.state.operator_kv, &grant).unwrap();
+    let tally = read_tally(&planes.state.operator_kv, &stored, "overview")
+        .unwrap()
+        .unwrap();
+    assert_eq!(tally.count, 1);
+    assert!(tally.recorded);
+}
+
+#[tokio::test]
+async fn restore_grant_delete_on_none_is_version_guarded() {
+    let kv = DurableKv::new_operator(None).unwrap();
+    let now = Timestamp::now();
+    let initial = SupportGrantRecord {
+        id: "sgr_version_guard".into(),
+        org_id: DEFAULT_TENANT.into(),
+        kind: GrantKind::Support,
+        ticket_ref: "SUP-99".into(),
+        reason: "versioned delete check".into(),
+        requested_by: "opr_alice".into(),
+        requested_at: now,
+        duration_hours: 4,
+        lifecycle: GrantLifecycle::Pending {
+            until: now.checked_add(SignedDuration::from_hours(24)).unwrap(),
+        },
+        reads: Default::default(),
+    };
+    let written = insert_grant(&kv, &initial).unwrap();
+    let mut advanced = initial.clone();
+    advanced.lifecycle = GrantLifecycle::Active(Approval {
+        by: "acc_owner".into(),
+        at: now,
+        expires_at: now.checked_add(SignedDuration::from_hours(4)).unwrap(),
+    });
+    let updated = replace_grant(&kv, &written, &advanced).unwrap().unwrap();
+    assert_eq!(updated.version, 2);
+
+    let err = restore_grant(&kv, &written, None).unwrap_err();
+    assert_eq!(err.reason(), "PRECONDITION_CONFLICT");
+
+    let persisted = find_grant(&kv, "sgr_version_guard").unwrap();
+    assert_eq!(persisted.version, 2);
+    assert!(matches!(
+        persisted.record.lifecycle,
+        GrantLifecycle::Active(_)
+    ));
+}
+
+fn person_auth(principal_id: &str, tenant_id: &str, plane: AuthPlane) -> AuthContext {
+    AuthContext {
+        principal_id: principal_id.into(),
+        tenant_id: tenant_id.into(),
+        plane,
+        scopes: vec!["*".into()],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_disable_break_glass_retries_cas_and_closes_all_open_grants() {
+    let planes = planes().await;
+    let grant_a = grant_id(&planes, "alice", "break_glass").await;
+    let grant_b = grant_id(&planes, "carol", "break_glass").await;
+
+    let owner_auth = person_auth("acc_owner", DEFAULT_TENANT, AuthPlane::Console);
+    let callers = (0..6).map(|_| {
+        let state = planes.state.clone();
+        let owner_auth = owner_auth.clone();
+        async move {
+            let caller = Caller {
+                kind: CallerKind::Person,
+                factor: SecondFactor::None,
+            };
+            state
+                .update_support_access_settings(&owner_auth, caller, false)
+                .await
+        }
+    });
+    for res in join_all(callers).await {
+        let allowed = res.expect("concurrent disable calls must CAS-retry without 409 conflict");
+        assert!(!allowed);
+    }
+    let (_, cfg) = settings(&planes.state.operator_kv, DEFAULT_TENANT).unwrap();
+    assert!(!cfg.break_glass_allowed);
+
+    let now = Timestamp::now();
+    for id in [grant_a, grant_b] {
+        let g = find_grant(&planes.state.operator_kv, &id).unwrap();
+        assert!(
+            matches!(g.record.lifecycle, GrantLifecycle::Denied(_)),
+            "grant {id} must be Denied, found {:?}",
+            g.record.lifecycle
+        );
+        assert!(g.record.is_finished(now));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_break_glass_request_and_disable_never_leaves_pending_grant_or_live_finding() {
+    for round in 0..8 {
+        let planes = planes().await;
+        let state_req = planes.state.clone();
+        let state_dis = planes.state.clone();
+
+        let staff_auth = person_auth(
+            "opr_alice",
+            crate::bff::OPERATOR_TENANT,
+            AuthPlane::Operator,
+        );
+        let owner_auth = person_auth("acc_owner", DEFAULT_TENANT, AuthPlane::Console);
+        let req = RequestSupportAccessRequest {
+            org_id: DEFAULT_TENANT.into(),
+            kind: "break_glass".into(),
+            ticket_ref: format!("INC-RACE-{round}"),
+            reason: "Concurrent request vs disable".into(),
+            duration_hours: 0,
+        };
+
+        let req_fut = async move {
+            let caller = Caller {
+                kind: CallerKind::Person,
+                factor: SecondFactor::None,
+            };
+            state_req
+                .request_support_access(
+                    OperatorCall {
+                        auth: &staff_auth,
+                        caller,
+                    },
+                    &req,
+                )
+                .await
+        };
+        let dis_fut = async move {
+            let caller = Caller {
+                kind: CallerKind::Person,
+                factor: SecondFactor::None,
+            };
+            state_dis
+                .update_support_access_settings(&owner_auth, caller, false)
+                .await
+        };
+
+        let (req_res, dis_res) = tokio::join!(req_fut, dis_fut);
+        assert!(!dis_res.unwrap());
+
+        let now = Timestamp::now();
+        for stored in all_grants(&planes.state.operator_kv).unwrap() {
+            assert!(
+                stored.record.kind != GrantKind::BreakGlass || !stored.record.is_pending(now),
+                "round {round}: no pending break-glass grant may survive disable: {:?}",
+                stored.record
+            );
+        }
+
+        // Even if break-glass is turned back on later, no orphaned Pending grant can be approved.
+        let enable_caller = Caller {
+            kind: CallerKind::Person,
+            factor: SecondFactor::Passkey { age_s: 0 },
+        };
+        let enable_auth = person_auth("acc_owner", DEFAULT_TENANT, AuthPlane::Console);
+        assert!(
+            planes
+                .state
+                .update_support_access_settings(&enable_auth, enable_caller, true)
+                .await
+                .unwrap()
+        );
+
+        if let Ok(granted) = req_res {
+            let stored = find_grant(&planes.state.operator_kv, &granted.grant_id).unwrap();
+            assert!(
+                matches!(stored.record.lifecycle, GrantLifecycle::Denied(_)),
+                "round {round}: committed grant must have been Denied by disable: {:?}",
+                stored.record
+            );
+            let (st, body) = dave_opens(&planes, &granted.grant_id).await;
+            assert_eq!(
+                st,
+                StatusCode::PRECONDITION_FAILED,
+                "round {round}: re-enabling break-glass must not make raced grant approvable: {body}"
+            );
+        } else {
+            let open_bg_findings: Vec<_> = planes
+                .state
+                .inner
+                .read()
+                .await
+                .findings
+                .iter()
+                .filter(|f| f.finding_class_other.as_deref() == Some("operator_break_glass"))
+                .cloned()
+                .collect();
+            assert!(
+                open_bg_findings.is_empty(),
+                "round {round}: rejected break-glass request must not leave a live critical Finding: {open_bg_findings:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn list_support_grants_activity_honors_max_audit_entries_limit() {
+    let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
+
+    for n in 0..210 {
+        state
+            .record_operator_audit(
+                "opr_alice",
+                "support.access.read",
+                &format!("support activity entry {n}"),
+                DEFAULT_TENANT,
+            )
+            .await
+            .unwrap();
+    }
+
+    let auth = person_auth(
+        "opr_alice",
+        crate::bff::OPERATOR_TENANT,
+        AuthPlane::Operator,
+    );
+    let all_listed = state.list_support_grants(&auth).await.unwrap();
+    assert_eq!(all_listed.activity.len(), 210);
+
+    let mut limits = (*state.limits).clone();
+    limits.server.operator.max_audit_entries = 205;
+    state.limits = Arc::new(limits);
+    let capped = state.list_support_grants(&auth).await.unwrap();
+    assert_eq!(capped.activity.len(), 205);
 }

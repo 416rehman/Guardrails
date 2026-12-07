@@ -348,6 +348,24 @@ impl DurableKv {
         }
     }
 
+    /// Deletes an operator-realm record only while its version still equals `expected_version`.
+    pub(crate) fn delete_if_version(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected_version: u64,
+    ) -> Result<bool, KvError> {
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
+        let Some(raw) = self.get_raw(namespace, key)? else {
+            return Ok(false);
+        };
+        if decode_version(namespace, key, &raw)? != expected_version {
+            return Ok(false);
+        }
+        self.delete_raw_if(namespace, key, &raw)
+    }
+
     pub(crate) fn replace_if_unchanged<T: Serialize + DeserializeOwned + PartialEq>(
         &self,
         namespace: &str,
@@ -416,6 +434,32 @@ impl DurableKv {
                     return Ok(false);
                 }
                 guard.insert(slot, raw.to_owned());
+                Ok(true)
+            }
+        }
+    }
+
+    fn delete_raw_if(&self, namespace: &str, key: &str, expected: &str) -> Result<bool, KvError> {
+        match &self.backend {
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_delete_if_unchanged(namespace, key, expected)
+                .map_err(KvError::Storage),
+            KvBackend::Relational {
+                realm: KvRealm::Tenant,
+                ..
+            } => Err(io_err(format!(
+                "delete_if_version is only supported for operator KV (`{namespace}/{key}`)"
+            ))),
+            KvBackend::Process { map, .. } => {
+                let mut guard = lock_process(map)?;
+                let slot = (namespace.to_owned(), key.to_owned());
+                if guard.get(&slot).map(String::as_str) != Some(expected) {
+                    return Ok(false);
+                }
+                guard.remove(&slot);
                 Ok(true)
             }
         }

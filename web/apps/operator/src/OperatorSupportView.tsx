@@ -20,7 +20,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { OperatorSupportReadDrawer } from "./OperatorSupportReadDrawer";
-import { OPERATOR_SCOPE, type OperatorSnapshot } from "./queries";
+import { OPERATOR_SCOPE, type OperatorSessionSnapshot } from "./queries";
 
 const SUPPORT_KEY = [OPERATOR_SCOPE, "support"] as const;
 
@@ -53,6 +53,8 @@ const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral
 
 /** Scopes that let an operator end any break-glass access: the security on-call rota. */
 const ON_CALL_SCOPES = ["operator:break_glass", "operator:*"];
+/** Scopes that allow requesting, ending, or reading under operator support grants. */
+const SUPPORT_SCOPES = ["operator:support", "operator:*"];
 const BOOTSTRAP_PRINCIPAL_ID = "opr_bootstrap_owner";
 
 interface RequestDraft {
@@ -99,6 +101,7 @@ function GrantRowActions({
   grant,
   me,
   onCall,
+  canSupport,
   passkey,
   bootstrap,
   busy,
@@ -107,6 +110,7 @@ function GrantRowActions({
   grant: SupportGrant;
   me: string | null;
   onCall: boolean;
+  canSupport: boolean;
   passkey: boolean;
   bootstrap: boolean;
   busy: boolean;
@@ -116,11 +120,11 @@ function GrantRowActions({
   const mine = callerLower !== null && grant.requested_by.toLowerCase() === callerLower;
   const isApprover = callerLower !== null && grant.approved_by.toLowerCase() === callerLower;
   const emergency = grant.kind === "break_glass";
-  const canRead = mine && grant.state === "active";
+  const canRead = canSupport && mine && grant.state === "active";
   const canOpen =
     passkey && onCall && !bootstrap && emergency && grant.state === "pending" && callerLower !== null && !mine;
-  const canEnd = mine && (grant.state === "pending" || grant.state === "active");
-  const canRevoke = emergency && grant.state === "active" && !mine && (onCall || isApprover);
+  const canEnd = canSupport && mine && (grant.state === "pending" || grant.state === "active");
+  const canRevoke = emergency && grant.state === "active" && !mine && (onCall || (isApprover && canSupport));
   return (
     <HStack gap={2} style={{ flexWrap: "wrap" }}>
       {canRead && (
@@ -139,10 +143,12 @@ function GrantRowActions({
   );
 }
 
-export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }) {
+export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessionSnapshot, "signIn" | "session"> }) {
   const queryClient = useQueryClient();
   const passkey = snapshot.signIn === "browser";
-  const onCall = (snapshot.session?.account.scopes ?? []).some((scope) => ON_CALL_SCOPES.includes(scope));
+  const scopes = snapshot.session?.account.scopes ?? [];
+  const onCall = scopes.some((scope) => ON_CALL_SCOPES.includes(scope));
+  const canSupport = snapshot.signIn === "bearer" || scopes.some((scope) => SUPPORT_SCOPES.includes(scope));
   const [draft, setDraft] = useState<RequestDraft>({ org_id: "", kind: "support", ticket_ref: "", reason: "", duration_hours: 0 });
   const [error, setError] = useState<string>();
   const [reading, setReading] = useState<SupportGrant | null>(null);
@@ -186,72 +192,78 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
 
   return (
     <VStack gap={4}>
-      <Card padding={3}>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canSubmit) request.mutate();
-          }}
-        >
-          <VStack gap={3}>
-            <VStack gap={0}>
-              <Heading level={2}>Ask for support access</Heading>
-              <Text size="sm" color="secondary">
-                Support access shows an organisation's counts and audit log for a limited time, never its session content. The organisation sees your name, ticket and reason, and its audit log records what you read.
-              </Text>
-            </VStack>
-            {error && <Banner status="error" title={error} collapsible={false} role="alert" />}
-            <HStack gap={3} align="end" style={{ flexWrap: "wrap" }}>
-              <TextInput
-                label="Organisation"
-                placeholder="org-default"
-                value={organisation}
-                onChange={(org_id) => setDraft({ ...draft, org_id })}
-              />
-              <GrdrSelect
-                label="Kind"
-                value={draft.kind}
-                options={KIND_OPTIONS}
-                onChange={(kind) => setDraft({ ...draft, kind: kind as SupportGrantKind })}
-              />
-              {!emergency && durations.length > 0 && (
-                <GrdrSelect
-                  label="Duration"
-                  value={String(draft.duration_hours || defaultHours)}
-                  options={durations}
-                  onChange={(hours) => setDraft({ ...draft, duration_hours: Number(hours) })}
+      {canSupport && (
+        <Card padding={3}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (canSubmit) request.mutate();
+            }}
+          >
+            <VStack gap={3}>
+              <VStack gap={0}>
+                <Heading level={2}>Ask for support access</Heading>
+                <Text size="sm" color="secondary">
+                  Support access shows an organisation's counts and audit log for a limited time, never its session content. The organisation sees your name, ticket and reason, and its audit log records what you read.
+                </Text>
+              </VStack>
+              {error && <Banner status="error" title={error} collapsible={false} role="alert" />}
+              <HStack gap={3} align="end" style={{ flexWrap: "wrap" }}>
+                <TextInput
+                  label="Organisation"
+                  placeholder="org-default"
+                  value={organisation}
+                  onChange={(org_id) => setDraft({ ...draft, org_id })}
                 />
+                <GrdrSelect
+                  label="Kind"
+                  value={draft.kind}
+                  options={KIND_OPTIONS}
+                  onChange={(kind) => setDraft({ ...draft, kind: kind as SupportGrantKind })}
+                />
+                {!emergency && durations.length > 0 && (
+                  <GrdrSelect
+                    label="Duration"
+                    value={String(draft.duration_hours || defaultHours)}
+                    options={durations}
+                    onChange={(hours) => setDraft({ ...draft, duration_hours: Number(hours) })}
+                  />
+                )}
+                <TextInput
+                  label="Ticket"
+                  placeholder="SUP-1042"
+                  value={draft.ticket_ref}
+                  onChange={(ticket_ref) => setDraft({ ...draft, ticket_ref })}
+                />
+              </HStack>
+              {emergency && (
+                <Text size="sm" color="secondary">
+                  {`Emergency access lasts ${query.data?.break_glass_hours ?? 0} hours. A second operator opens it with their passkey, and the organisation is notified at once.`}
+                </Text>
               )}
               <TextInput
-                label="Ticket"
-                placeholder="SUP-1042"
-                value={draft.ticket_ref}
-                onChange={(ticket_ref) => setDraft({ ...draft, ticket_ref })}
+                label="Reason the organisation will read"
+                placeholder="Device check-ins have failed since the last upgrade."
+                value={draft.reason}
+                onChange={(reason) => setDraft({ ...draft, reason })}
+                width="100%"
               />
-            </HStack>
-            {emergency && (
-              <Text size="sm" color="secondary">
-                {`Emergency access lasts ${query.data?.break_glass_hours ?? 0} hours. A second operator opens it with their passkey, and the organisation is notified at once.`}
-              </Text>
-            )}
-            <TextInput
-              label="Reason the organisation will read"
-              placeholder="Device check-ins have failed since the last upgrade."
-              value={draft.reason}
-              onChange={(reason) => setDraft({ ...draft, reason })}
-              width="100%"
-            />
-            <HStack>
-              <Button type="submit" variant="primary" label="Send request" isDisabled={!canSubmit || busy} />
-            </HStack>
-          </VStack>
-        </form>
-      </Card>
+              <HStack>
+                <Button type="submit" variant="primary" label="Send request" isDisabled={!canSubmit || busy} />
+              </HStack>
+            </VStack>
+          </form>
+        </Card>
+      )}
+      {!canSupport && error && <Banner status="error" title={error} collapsible={false} role="alert" />}
 
       <section className="ledger-section">
         <div className="ledger-header">
           <Heading level={2}>Support grants</Heading>
         </div>
+        {query.isPending && (
+          <StatusInline tone="neutral" icon={<GrdrIcon name="refresh" size={14} />} label="Loading support grants..." />
+        )}
         {query.isError && (
           <Banner
             status="error"
@@ -260,7 +272,7 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
             endContent={<Button size="sm" label="Retry" onClick={() => void query.refetch()} />}
           />
         )}
-        {query.isSuccess && grants.length === 0 ? (
+        {query.isSuccess && (grants.length === 0 ? (
           <EmptyState
             title="No support grants"
             description="Requests you and other operators send appear here with their approval state."
@@ -302,6 +314,7 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
                         grant={grant}
                         me={me}
                         onCall={onCall}
+                        canSupport={canSupport}
                         passkey={passkey}
                         bootstrap={bootstrap}
                         busy={busy}
@@ -313,14 +326,17 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
               </tbody>
             </table>
           </div>
-        )}
+        ))}
       </section>
 
       <section className="ledger-section">
         <div className="ledger-header">
           <Heading level={2}>Support activity</Heading>
         </div>
-        {(query.data?.activity.length ?? 0) === 0 ? (
+        {query.isError && (
+          <Banner status="error" title="Support activity could not be loaded." collapsible={false} />
+        )}
+        {query.isSuccess && ((query.data?.activity.length ?? 0) === 0 ? (
           <EmptyState
             title="No support activity"
             description="Requests, approvals and the first read of each kind under a grant are recorded here and in the organisation's audit log."
@@ -349,7 +365,7 @@ export function OperatorSupportView({ snapshot }: { snapshot: OperatorSnapshot }
               </tbody>
             </table>
           </div>
-        )}
+        ))}
       </section>
       <OperatorSupportReadDrawer
         grant={reading}

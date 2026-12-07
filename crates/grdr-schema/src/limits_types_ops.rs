@@ -71,6 +71,9 @@ pub struct ServerOperatorLimits {
     pub support_requests_per_requester_day: u32,
     pub support_pending_hours: u32,
     pub support_pending_per_requester: u32,
+    pub support_decision_attempts: usize,
+    pub support_quota_release_attempts: usize,
+    pub support_request_window_hours: u32,
     pub support_record_retention_days: u32,
 }
 

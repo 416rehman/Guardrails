@@ -102,8 +102,10 @@ pub(crate) fn is_reserved_principal_id(id: &str) -> bool {
 /// so a new operator role needs no change here.
 fn is_operator_method_scope(scope: &str) -> bool {
     scope.starts_with("operator:")
-        && grdr_proto::common::all_methods()
-            .any(|method| method.service.starts_with("grdr.operator.") && method.scope == scope)
+        && grdr_proto::common::all_methods().any(|method| {
+            method.service.starts_with("grdr.operator.")
+                && (method.scope == scope || method.alt_scope == Some(scope))
+        })
 }
 
 pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {

@@ -281,6 +281,18 @@ impl ServerRelational {
             Self::Postgres(p) => p.delete_operator_kv(namespace, key),
         }
     }
+
+    pub(crate) fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_operator_kv_if_unchanged(namespace, key, expected),
+            Self::Postgres(p) => p.delete_operator_kv_if_unchanged(namespace, key, expected),
+        }
+    }
 }
 
 impl ServerBus {

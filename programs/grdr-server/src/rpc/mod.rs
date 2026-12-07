@@ -380,11 +380,13 @@ impl Call {
                 state,
                 desc,
                 &self.auth,
-                organisation,
-                Some(&self.request_id),
-                AccessChannel::Api,
-                &request,
-                &response,
+                access::SensitiveRead {
+                    organisation,
+                    request_id: Some(&self.request_id),
+                    channel: AccessChannel::Api,
+                    request: &request,
+                    response: &response,
+                },
             )?)
         } else {
             None

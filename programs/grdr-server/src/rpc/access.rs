@@ -26,6 +26,15 @@ pub(crate) struct AccessAuditEntry {
     key: String,
 }
 
+/// Request metadata and customer organisation targeted by one audited read.
+pub(crate) struct SensitiveRead<'a> {
+    pub organisation: &'a str,
+    pub request_id: Option<&'a str>,
+    pub channel: AccessChannel,
+    pub request: &'a Value,
+    pub response: &'a Value,
+}
+
 /// Appends the read's access record before its data leaves the server; `Err` refuses the read.
 pub(crate) fn record_sensitive_read(
     state: &AppState,
@@ -40,39 +49,36 @@ pub(crate) fn record_sensitive_read(
         state,
         desc,
         auth,
-        &auth.tenant_id,
-        request_id,
-        channel,
-        request,
-        response,
+        SensitiveRead {
+            organisation: &auth.tenant_id,
+            request_id,
+            channel,
+            request,
+            response,
+        },
     )?;
     Ok(())
 }
 
 /// Appends the read's access record under an explicit customer organisation identifier while
 /// preserving `auth.plane == AuthPlane::Operator` routing to the operator audit stream.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_sensitive_read_for(
     state: &AppState,
     desc: &MethodDescriptor,
     auth: &AuthContext,
-    organisation: &str,
-    request_id: Option<&str>,
-    channel: AccessChannel,
-    request: &Value,
-    response: &Value,
+    read: SensitiveRead<'_>,
 ) -> Result<AccessAuditEntry, ApiError> {
     let operator = auth.plane == AuthPlane::Operator;
     let key = state
         .record_access(AccessRead {
-            request_id,
-            organisation,
+            request_id: read.request_id,
+            organisation: read.organisation,
             principal: &auth.principal_id,
-            channel,
+            channel: read.channel,
             operator,
             method: format!("{}/{}", short_service(desc.service), desc.method),
-            target: target(desc, request),
-            rows: rows(response),
+            target: target(desc, read.request),
+            rows: rows(read.response),
         })
         .map_err(ApiError::from_coded)?;
     Ok(AccessAuditEntry { operator, key })

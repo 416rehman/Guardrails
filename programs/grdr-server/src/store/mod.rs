@@ -41,6 +41,7 @@ pub(crate) mod support_access_audit;
 pub(crate) mod support_access_notice;
 pub(crate) mod support_access_ops;
 pub(crate) mod support_access_owner;
+pub(crate) mod support_access_reads;
 pub(crate) mod support_access_store;
 pub(crate) mod support_policy;
 mod surfaces_comply;

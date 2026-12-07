@@ -369,3 +369,64 @@ async fn the_shared_operator_token_stops_working_once_an_operator_signs_in_witho
     let (status, body) = bearer(&op, "GetOperatorState", SHARED, json!({})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }
+
+#[tokio::test]
+async fn break_glass_only_operator_lists_approves_and_revokes_without_support_or_read_scopes() {
+    let (op, _) = operator(false);
+    let (grant, _) = break_glass_request(&op).await;
+    let dave = sign_in(&op, "opr_dave", &["operator:break_glass"]).await;
+
+    let (status, grants) = dave
+        .post(
+            &op.router,
+            &format!("{SERVICE}ListSupportGrants"),
+            &json!({}),
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{grants}");
+    assert!(
+        grants["grants"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["grantId"] == grant)),
+        "break_glass operator must see pending break-glass grants: {grants}"
+    );
+
+    assert_eq!(
+        dave.post(
+            &op.router,
+            &format!("{SERVICE}GetDeploymentHealth"),
+            &json!({}),
+            false
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        dave.post(
+            &op.router,
+            &format!("{SERVICE}RequestSupportAccess"),
+            &json!({"orgId": DEFAULT_TENANT, "kind": "support", "ticketRef": "INC-9", "reason": "No support scope"}),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (status, opened) = approve(&op, &dave, &grant, true).await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    assert_eq!(opened["grant"]["state"], "active");
+
+    let (status, revoked) = dave
+        .post(
+            &op.router,
+            &format!("{SERVICE}RevokeBreakGlass"),
+            &json!({"grantId": grant}),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked["grant"]["state"], "revoked");
+}

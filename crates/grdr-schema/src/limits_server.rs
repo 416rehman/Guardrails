@@ -137,6 +137,13 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             )?,
             support_pending_hours: req_u32(sections, o, "support_pending_hours")?,
             support_pending_per_requester: req_u32(sections, o, "support_pending_per_requester")?,
+            support_decision_attempts: req_usize(sections, o, "support_decision_attempts")?,
+            support_quota_release_attempts: req_usize(
+                sections,
+                o,
+                "support_quota_release_attempts",
+            )?,
+            support_request_window_hours: req_u32(sections, o, "support_request_window_hours")?,
             support_record_retention_days: req_u32(sections, o, "support_record_retention_days")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,

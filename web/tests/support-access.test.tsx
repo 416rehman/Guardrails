@@ -5,11 +5,12 @@ import type { ReactElement } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONNECT_PATHS, api, setApiToken } from "@grdr/api";
+import { OperatorApp } from "@grdr/operator";
 import { GrdrThemeProvider } from "@grdr/ui";
 import { QueryClient, QueryClientProvider } from "../apps/console/src/queries";
 import { SupportAccessBanner } from "../apps/console/src/pages/SupportAccessSection";
 import { OperatorSupportView } from "../apps/operator/src/OperatorSupportView";
-import type { OperatorSnapshot } from "../apps/operator/src/queries";
+import type { OperatorSessionSnapshot } from "../apps/operator/src/queries";
 
 function renderWithQuery(node: ReactElement) {
   const client = new QueryClient({
@@ -25,8 +26,8 @@ function renderWithQuery(node: ReactElement) {
 function makeOperatorSnapshot(
   id: string,
   scopes: string[],
-  signIn: OperatorSnapshot["signIn"] = "browser",
-): OperatorSnapshot {
+  signIn: OperatorSessionSnapshot["signIn"] = "browser",
+): OperatorSessionSnapshot {
   return {
     signIn,
     session: {
@@ -37,9 +38,7 @@ function makeOperatorSnapshot(
       idle_expires_at: 4_102_444_800,
     },
     passkeys: [],
-    health: {} as OperatorSnapshot["health"],
-    keys: [],
-    operatorState: {} as OperatorSnapshot["operatorState"],
+    deployment: null,
   };
 }
 
@@ -68,6 +67,7 @@ describe("support access client", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     setApiToken("");
   });
 
@@ -225,6 +225,120 @@ describe("support access client", () => {
       <OperatorSupportView snapshot={makeOperatorSnapshot("opr_dave", ["operator:break_glass"])} />,
     );
     expect(await screen.findByRole("button", { name: "Approve emergency access" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Ask for support access" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send request" })).toBeNull();
+  });
+
+  it("lets an operator:break_glass-only session navigate the real OperatorApp router and act without operator:read or operator:support", async () => {
+    window.history.replaceState(null, "", "/");
+    let pendingState: "pending" | "active" | "revoked" = "pending";
+    const pendingRow = () => ({
+      ...grant,
+      grantId: "sgr_bg_only",
+      kind: "break_glass",
+      state: pendingState,
+      ticketRef: "INC-901",
+      requestedBy: "opr_alice",
+      approvedBy: pendingState === "pending" ? "" : "opr_dave",
+      approvedAt: pendingState === "pending" ? "" : "2026-12-05T10:05:00Z",
+    });
+
+    const denied = () =>
+      new Response(JSON.stringify({ code: "permission_denied", message: "Missing required scope" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    class MockPublicKeyCredential {
+      static parseRequestOptionsFromJSON(options: unknown) {
+        return options;
+      }
+      toJSON() {
+        return { id: "cred-dave", rawId: "cred-dave", type: "public-key", response: {} };
+      }
+    }
+    vi.stubGlobal("PublicKeyCredential", MockPublicKeyCredential);
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: {
+        get: vi.fn(async () => new MockPublicKeyCredential()),
+      },
+    });
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = (typeof input === "string" ? input : input.toString()).split("?")[0] ?? "";
+      if (path === "/bff/session") {
+        return jsonResp({
+          account: { id: "opr_dave", tenant: "operator", scopes: ["operator:break_glass"] },
+          sign_in_method: "passkey",
+          csrf_token: "csrf-test",
+          expires_at: 4_102_444_800,
+          idle_expires_at: 4_102_444_800,
+        });
+      }
+      if (path === "/auth/webauthn/credentials") {
+        return jsonResp([{ id: "cred-dave", label: "Security key", created_at: 1_700_000_000, removable: false }]);
+      }
+      if (path === "/auth/webauthn/step-up/start") {
+        return jsonResp({ id: "step-1", options: { publicKey: { challenge: "abc" } } });
+      }
+      if (path === "/auth/webauthn/step-up/finish") {
+        return jsonResp({ proof: "passkey-proof-1" });
+      }
+      if (
+        path === CONNECT_PATHS.getDeploymentHealth ||
+        path === CONNECT_PATHS.listDeploymentKeys ||
+        path === CONNECT_PATHS.getOperatorState ||
+        path === CONNECT_PATHS.requestSupportAccess ||
+        path === CONNECT_PATHS.endSupportAccess ||
+        path === CONNECT_PATHS.getOrganisationOverview ||
+        path === CONNECT_PATHS.listOrganisationAuditEvents
+      ) {
+        return denied();
+      }
+      if (path === CONNECT_PATHS.listSupportGrants) {
+        return jsonResp({
+          grants: [pendingRow()],
+          activity: [],
+          servedOrgId: "org-default",
+          defaultHours: 4,
+          maxHours: 24,
+          breakGlassHours: 4,
+          callerId: "opr_dave",
+        });
+      }
+      if (path === CONNECT_PATHS.approveBreakGlass) {
+        pendingState = "active";
+        return jsonResp({ grant: pendingRow() });
+      }
+      if (path === CONNECT_PATHS.revokeBreakGlass) {
+        pendingState = "revoked";
+        return jsonResp({ grant: pendingRow() });
+      }
+      return denied();
+    });
+
+    const app = render(<OperatorApp />);
+    expect(await screen.findByText("Deployment read access required")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Sign in/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open Support access" }));
+
+    expect(await screen.findByText(/INC-901/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Ask for support access" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve emergency access" }));
+    expect(await screen.findByRole("button", { name: "End emergency access" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "End emergency access" }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === CONNECT_PATHS.revokeBreakGlass)).toBe(true),
+    );
+    app.unmount();
+
+    // Bearer mode hitting 403 on operator:read must remain signed in rather than resetting to SignInGate.
+    setApiToken("break-glass-bearer-token");
+    window.history.replaceState(null, "", "/support");
+    render(<OperatorApp />);
+    expect(await screen.findByText(/INC-901/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Sign in/i })).toBeNull();
   });
 
   it("reads the operator list with the server's served organisation and duration limits", async () => {

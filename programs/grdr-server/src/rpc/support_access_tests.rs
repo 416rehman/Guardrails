@@ -1045,7 +1045,7 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
         (
             "RequestSupportAccess",
             json!({
-                "organisationId": DEFAULT_TENANT,
+                "orgId": DEFAULT_TENANT,
                 "kind": "support",
                 "ticketRef": "SUP-NEG-1",
                 "reason": "realm check",
@@ -1056,14 +1056,8 @@ async fn requests_are_attributed_to_a_named_operator_and_bounded() {
         ("EndSupportAccess", json!({"grantId": pending})),
         ("RevokeBreakGlass", json!({"grantId": pending})),
         ("ListSupportGrants", json!({})),
-        (
-            "GetOrganisationOverview",
-            json!({"organisationId": DEFAULT_TENANT, "grantId": pending}),
-        ),
-        (
-            "ListOrganisationAuditEvents",
-            json!({"organisationId": DEFAULT_TENANT, "grantId": pending}),
-        ),
+        ("GetOrganisationOverview", json!({"grantId": pending})),
+        ("ListOrganisationAuditEvents", json!({"grantId": pending})),
     ];
     for (method, payload) in &operator_rpcs {
         let path = format!("{OPERATOR}{method}");
@@ -1383,4 +1377,71 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
     );
     drop(planes);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn break_glass_only_operator_can_list_grants_and_is_denied_support_and_read_endpoints() {
+    assert!(is_valid_plane_scope(
+        AuthPlane::Operator,
+        "operator:break_glass"
+    ));
+    let planes = planes().await;
+    let grant_id = grant_id(&planes, "alice", "break_glass").await;
+
+    let (st_list, listed) = operator_rpc(&planes, "dave", "ListSupportGrants", json!({})).await;
+    assert_eq!(st_list, StatusCode::OK, "{listed}");
+    assert!(
+        listed["grants"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["grantId"] == grant_id)),
+        "break_glass operator must see pending grant in ListSupportGrants: {listed}"
+    );
+    let (st_bearer_list, bearer_listed) = operator_log(&planes, "oncall-token").await;
+    assert_eq!(st_bearer_list, StatusCode::OK, "{bearer_listed}");
+    assert!(
+        bearer_listed["grants"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["grantId"] == grant_id)),
+        "oncall bearer must also list grants cleanly: {bearer_listed}"
+    );
+
+    for (method, payload) in [
+        ("GetDeploymentHealth", json!({})),
+        ("ListDeploymentKeys", json!({})),
+        ("GetOperatorState", json!({})),
+        (
+            "RequestSupportAccess",
+            json!({
+                "orgId": DEFAULT_TENANT,
+                "kind": "support",
+                "ticketRef": "INC-DENY",
+                "reason": "Denied without support scope",
+                "durationHours": 2,
+            }),
+        ),
+        ("EndSupportAccess", json!({"grantId": grant_id})),
+        ("GetOrganisationOverview", json!({"grantId": grant_id})),
+        ("ListOrganisationAuditEvents", json!({"grantId": grant_id})),
+    ] {
+        let (st, body) = operator_rpc(&planes, "dave", method, payload).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "operator:break_glass must be forbidden on {method}: {body}"
+        );
+    }
+
+    let (st_open, opened) = dave_opens(&planes, &grant_id).await;
+    assert_eq!(st_open, StatusCode::OK, "{opened}");
+    assert_eq!(opened["grant"]["state"], "active");
+
+    let (st_revoke, revoked) = operator_rpc(
+        &planes,
+        "dave",
+        "RevokeBreakGlass",
+        json!({"grantId": grant_id}),
+    )
+    .await;
+    assert_eq!(st_revoke, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked["grant"]["state"], "revoked");
 }

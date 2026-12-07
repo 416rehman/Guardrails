@@ -26,8 +26,6 @@ use crate::connect_error::ApiError;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
 use super::support_access::{ReadTally, SupportGrantRecord, conflict, not_found};
 
-const QUOTA_RELEASE_ATTEMPTS: usize = 8;
-
 /// An organisation's support access settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SupportSettings {
@@ -61,6 +59,13 @@ pub(crate) struct RequestQuotaCheck {
     pub in_flight_ttl: SignedDuration,
     pub max_open: usize,
     pub max_daily: usize,
+}
+
+/// Read tally state held between counting a read and recording first-read audit logs.
+pub(crate) struct CountedRead {
+    pub previous: Option<Versioned<ReadTally>>,
+    pub written: Versioned<ReadTally>,
+    pub needs_audit: bool,
 }
 
 impl Default for SupportSettings {
@@ -196,12 +201,21 @@ pub(crate) fn restore_grant(
                 record,
             )?;
         }
-        None => kv.delete(GRANTS, &written.key)?,
+        None => {
+            if !kv.delete_if_version(GRANTS, &written.key, written.version)?
+                && kv
+                    .get::<SupportGrantRecord>(GRANTS, &written.key)?
+                    .is_some()
+            {
+                return Err(raced());
+            }
+        }
     }
     Ok(())
 }
 
 /// Reads the current read tally for kind `what` without modifying it.
+#[cfg(test)]
 pub(crate) fn read_tally(
     kv: &DurableKv,
     stored: &StoredGrant,
@@ -212,28 +226,123 @@ pub(crate) fn read_tally(
         .map(|v| v.value))
 }
 
-/// Counts one read of kind `what` under the grant and optionally marks it as recorded in both logs.
-pub(crate) fn record_counted_read(
+/// Increments the read count first without setting `recorded`, so failed writes prevent
+/// phantom audit records and later reads observe completion cleanly.
+pub(crate) fn begin_counted_read(
     kv: &DurableKv,
     stored: &StoredGrant,
     what: &str,
     now: Timestamp,
-    mark_recorded: bool,
-) -> Result<ReadTally, ApiError> {
-    Ok(
-        kv.update(READS, &read_key(&stored.key, what), |tally: ReadTally| {
-            ReadTally {
-                count: tally.count.saturating_add(1),
-                first_at: if tally.count == 0 {
-                    now
-                } else {
-                    tally.first_at
-                },
-                last_at: now,
-                recorded: tally.recorded || mark_recorded,
+) -> Result<CountedRead, ApiError> {
+    let key = read_key(&stored.key, what);
+    loop {
+        let found = kv.get::<ReadTally>(READS, &key)?;
+        let (expect, previous, next) = match found {
+            Some(prev) => {
+                let next = ReadTally {
+                    count: prev.value.count.saturating_add(1),
+                    first_at: if prev.value.count == 0 {
+                        now
+                    } else {
+                        prev.value.first_at
+                    },
+                    last_at: now,
+                    recorded: prev.value.recorded,
+                };
+                (Expect::Version(prev.version), Some(prev), next)
             }
-        })?,
-    )
+            None => (
+                Expect::Absent,
+                None,
+                ReadTally {
+                    count: 1,
+                    first_at: now,
+                    last_at: now,
+                    recorded: false,
+                },
+            ),
+        };
+        match kv.put(READS, &key, expect, &next) {
+            Ok(version) => {
+                let needs_audit = !next.recorded;
+                return Ok(CountedRead {
+                    previous,
+                    written: Versioned {
+                        version,
+                        value: next,
+                    },
+                    needs_audit,
+                });
+            }
+            Err(KvError::Mismatch { .. }) => {}
+            Err(other) => return Err(other.into()),
+        }
+    }
+}
+
+/// Marks the grant's read kind as recorded after both audit logs accept the first-read entry.
+pub(crate) fn mark_read_recorded(
+    kv: &DurableKv,
+    stored: &StoredGrant,
+    what: &str,
+) -> Result<(), ApiError> {
+    let _ = kv.update(
+        READS,
+        &read_key(&stored.key, what),
+        |mut tally: ReadTally| {
+            tally.recorded = true;
+            tally
+        },
+    )?;
+    Ok(())
+}
+
+/// Undoes one counted read increment when audit commit fails before data leaves the server.
+pub(crate) fn undo_counted_read(
+    kv: &DurableKv,
+    stored: &StoredGrant,
+    what: &str,
+    counted: &CountedRead,
+) {
+    let key = read_key(&stored.key, what);
+    if counted.previous.is_none()
+        && matches!(
+            kv.delete_if_version(READS, &key, counted.written.version),
+            Ok(true)
+        )
+    {
+        return;
+    }
+    loop {
+        let Ok(Some(current)) = kv.get::<ReadTally>(READS, &key) else {
+            return;
+        };
+        if current.value.count <= 1 && !current.value.recorded {
+            match kv.delete_if_version(READS, &key, current.version) {
+                Ok(true) => return,
+                Ok(false) => continue,
+                Err(err) => {
+                    tracing::warn!(key = %key, error = ?err, "failed to remove unrecorded read tally");
+                    return;
+                }
+            }
+        }
+        let next = match &counted.previous {
+            Some(prev) if current.version == counted.written.version => prev.value.clone(),
+            _ => ReadTally {
+                count: current.value.count.saturating_sub(1),
+                ..current.value
+            },
+        };
+        match kv.put(READS, &key, Expect::Version(current.version), &next) {
+            Ok(_) => return,
+            Err(KvError::Mismatch { .. }) => {}
+            Err(err) => {
+                tracing::warn!(key = %key, error = ?err, "failed to decrement read tally");
+                return;
+            }
+        }
+    }
 }
 
 /// Atomically checks per-requester open and daily caps and reserves an in-flight slot.
@@ -302,8 +411,13 @@ pub(crate) fn reserve_request_slot(
 }
 
 /// Releases a previously reserved in-flight slot for `grant_id`, preserving concurrent reservations.
-pub(crate) fn release_request_slot(kv: &DurableKv, requester: &str, grant_id: &str) {
-    for _ in 0..QUOTA_RELEASE_ATTEMPTS {
+pub(crate) fn release_request_slot(
+    kv: &DurableKv,
+    requester: &str,
+    grant_id: &str,
+    max_attempts: usize,
+) {
+    for _ in 0..max_attempts {
         let Ok(Some(mut stored)) = kv.get::<RequesterQuota>(QUOTAS, requester) else {
             return;
         };
@@ -352,11 +466,12 @@ pub(crate) fn drop_grants_ended_before(
                 }
             }
         }
-        if !tally_failed
-            && let Err(err) = kv.delete(GRANTS, &stored.key)
-            && first_err.is_none()
-        {
-            first_err = Some(err.into());
+        if !tally_failed {
+            match kv.delete_if_version(GRANTS, &stored.key, stored.version) {
+                Ok(_) => {}
+                Err(err) if first_err.is_none() => first_err = Some(err.into()),
+                Err(_) => {}
+            }
         }
     }
     first_err.map_or(Ok(()), Err)
@@ -372,16 +487,26 @@ pub(crate) fn settings(
     ))
 }
 
+/// Writes `next` settings only when version still matches `seen`; returns `Ok(None)` on race.
+pub(crate) fn try_put_settings(
+    kv: &DurableKv,
+    org_id: &str,
+    seen: Option<u64>,
+    next: &SupportSettings,
+) -> Result<Option<u64>, ApiError> {
+    let expect = seen.map_or(Expect::Absent, Expect::Version);
+    match kv.put(SETTINGS, org_id, expect, next) {
+        Ok(version) => Ok(Some(version)),
+        Err(KvError::Mismatch { .. }) => Ok(None),
+        Err(other) => Err(other.into()),
+    }
+}
+
 pub(crate) fn put_settings(
     kv: &DurableKv,
     org_id: &str,
     seen: Option<u64>,
     next: &SupportSettings,
 ) -> Result<u64, ApiError> {
-    let expect = seen.map_or(Expect::Absent, Expect::Version);
-    match kv.put(SETTINGS, org_id, expect, next) {
-        Ok(version) => Ok(version),
-        Err(KvError::Mismatch { .. }) => Err(raced()),
-        Err(other) => Err(other.into()),
-    }
+    try_put_settings(kv, org_id, seen, next)?.ok_or_else(raced)
 }

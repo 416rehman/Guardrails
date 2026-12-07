@@ -227,7 +227,9 @@ impl AppState {
                     .await
                     .is_ok()
                 {
-                    let _ = self.operator_kv.delete(SUPPORT_PENDING_AUDIT, key);
+                    let _ = self
+                        .operator_kv
+                        .delete_if_version(SUPPORT_PENDING_AUDIT, key, version);
                 }
             }
             PendingAuditTarget::OrganisationOnly { operator_record_id } => {
@@ -239,7 +241,9 @@ impl AppState {
                     format!("{}; operator record {operator_record_id}", pending.text),
                 );
                 if self.append_support_audit(copy).await.is_ok() {
-                    let _ = self.operator_kv.delete(SUPPORT_PENDING_AUDIT, key);
+                    let _ = self
+                        .operator_kv
+                        .delete_if_version(SUPPORT_PENDING_AUDIT, key, version);
                 }
             }
             PendingAuditTarget::Both => {
@@ -262,7 +266,9 @@ impl AppState {
                     format!("{}; operator record {}", pending.text, operator.id),
                 );
                 if self.append_support_audit(copy).await.is_ok() {
-                    let _ = self.operator_kv.delete(SUPPORT_PENDING_AUDIT, key);
+                    let _ = self
+                        .operator_kv
+                        .delete_if_version(SUPPORT_PENDING_AUDIT, key, version);
                     return;
                 }
                 pending.missing = PendingAuditTarget::OrganisationOnly {
