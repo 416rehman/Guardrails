@@ -766,6 +766,9 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
         scope: "broker:lease identity:read".into(),
         agi_id: "agi_1".into(),
         spiffe_id: "spiffe://org-acme/agi/agi_1".into(),
+        session_id: "ses_1".into(),
+        device_id: Some("dev_1".into()),
+        sponsor_id: "usr_alice".into(),
         act: Some(ActorClaim {
             sub: "spiffe://org-acme/agi/agi_0".into(),
             act: None,
@@ -813,6 +816,28 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
         .exchange_stateless(&ex_req, false, ts)
         .expect("exchange");
     assert_eq!(exchanged.exp - exchanged.iat, 300);
+    assert_eq!(exchanged.session_id, "ses_1");
+    assert_eq!(exchanged.device_id.as_deref(), Some("dev_1"));
+    assert_eq!(exchanged.sponsor_id, "usr_alice");
+
+    let mut no_dev_req = ex_req.clone();
+    no_dev_req.subject_claims.device_id = None;
+    let (no_dev_ex, _) = ex_svc
+        .exchange_stateless(&no_dev_req, false, ts)
+        .expect("exchange without device_id");
+    assert_eq!(no_dev_ex.device_id, None);
+
+    for mutate_bad in [
+        |c: &mut GrdrAccessClaims| c.session_id = String::new(),
+        |c: &mut GrdrAccessClaims| c.session_id = " ses_1 ".into(),
+        |c: &mut GrdrAccessClaims| c.sponsor_id = "usr\n".into(),
+        |c: &mut GrdrAccessClaims| c.device_id = Some(String::new()),
+        |c: &mut GrdrAccessClaims| c.device_id = Some(" dev_1".into()),
+    ] {
+        let mut bad_req = ex_req.clone();
+        mutate_bad(&mut bad_req.subject_claims);
+        assert!(ex_svc.exchange_stateless(&bad_req, false, ts).is_err());
+    }
 
     // Exchanging DPoP-bound token without matching cnf.jkt or outside ceiling fails.
     let mut cnf_req = ex_req.clone();

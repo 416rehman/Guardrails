@@ -783,3 +783,44 @@ async fn single_federation_state_per_server_wiring_and_no_prod_from_app() {
             .is_some_and(|t| t.scim_users.contains_key("usr_single_1"))
     );
 }
+
+#[tokio::test]
+async fn consume_rejects_expired_window_without_clamping() {
+    let state = AppState::init(StorageBackend::Memory, false).expect("memory");
+    let ledger = TokenUseLedger::with_ports(
+        state.kv.token_use_repo(),
+        state.kv.jobs_port(),
+        &state.limits,
+    );
+    let skew = ledger.max_skew_secs();
+    let now = Timestamp::now().as_second();
+    let ctx = SingleCtx::new(OrgId::new("org-default").expect("org"));
+    let iss = "https://idp.example.test";
+
+    for (jti, exp) in [
+        ("jag-exp-boundary", now.saturating_sub(skew)),
+        ("jag-exp-past", now.saturating_sub(skew).saturating_sub(10)),
+    ] {
+        let err = ledger
+            .consume_id_jag("org-default", "agi_exp", iss, jti, exp, now)
+            .await
+            .expect_err("expired consume window must fail closed at port boundary");
+        assert_eq!(
+            err.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let key = crate::federation::ledger::composite_digest("id_jag", &["org-default", iss, jti])
+            .expect("digest");
+        assert!(
+            !ledger
+                .repo()
+                .is_token_use_active(
+                    &ctx,
+                    TokenUseKind::IdJag,
+                    &key,
+                    now.saturating_sub(skew).saturating_sub(20)
+                )
+                .expect("repo query")
+        );
+    }
+}

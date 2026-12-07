@@ -13,8 +13,8 @@ use uuid::Uuid;
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::oauth_token::{
-    OAuthTokenRequest, OAuthTokenResponse, record_tenant_lease, token_type_for_dpop,
-    verify_optional_dpop_stateless,
+    OAuthTokenRequest, OAuthTokenResponse, normalize_optional_id, record_tenant_lease,
+    token_type_for_dpop, verify_optional_dpop_stateless,
 };
 use super::runtime::{api_bad_request, api_denied, tenant_trust_domain};
 use super::types::{FedError, FederationRuntime, FederationState};
@@ -32,6 +32,9 @@ pub async fn handle_id_jag_grant(
         .resource
         .as_deref()
         .ok_or_else(|| api_bad_request("RFC 8707 resource is required for ID-JAG exchange"))?;
+    let device_id = normalize_optional_id(req.device_id.as_deref(), "device_id")?;
+    let session_id = normalize_optional_id(req.session_id.as_deref(), "session_id")?
+        .unwrap_or_else(|| format!("ses_{}", Uuid::now_v7().simple()));
     let now = Timestamp::now();
     let now_sec = now.as_second();
 
@@ -91,19 +94,25 @@ pub async fn handle_id_jag_grant(
             .await?;
     }
 
-    // Check target revocations before consuming the assertion so a revoked instance or sponsor
-    // fails without burning the client's assertion.
-    let targets = [
+    // Check target revocations before consuming the assertion so a revoked target fails
+    // without burning the client's assertion.
+    let mut targets = vec![
         RevokedTarget::new(RevokedTargetKind::Instance, &agi_id),
+        RevokedTarget::new(RevokedTargetKind::Session, &session_id),
         RevokedTarget::new(RevokedTargetKind::Sponsor, &inst_sponsor_id),
         RevokedTarget::new(RevokedTargetKind::Sponsor, &jag_claims.sub),
     ];
+    if let Some(ref dev_id) = device_id {
+        targets.push(RevokedTarget::new(RevokedTargetKind::Device, dev_id));
+    }
     if st
         .ledger
         .is_targets_revoked(&resolved_tenant, &targets, now_sec)
         .await?
     {
-        return Err(api_denied("ID-JAG target instance or sponsor is revoked"));
+        return Err(api_denied(
+            "ID-JAG target instance, session, sponsor, or device is revoked",
+        ));
     }
 
     st.ledger
@@ -119,7 +128,7 @@ pub async fn handle_id_jag_grant(
 
     let mut rt = st.runtime.write().await;
     // The ledger wait released the lock: re-check the trust domain, IdP key, instance and sponsor.
-    let _ = verify_id_jag_grant_state(
+    let (_, latest_sponsor_id) = verify_id_jag_grant_state(
         &rt,
         &resolved_tenant,
         &agi_id,
@@ -130,6 +139,9 @@ pub async fn handle_id_jag_grant(
         resource,
         now,
     )?;
+    if latest_sponsor_id != inst_sponsor_id {
+        return Err(api_denied("ID-JAG target instance sponsor changed"));
+    }
     let spiffe_str = spiffe.as_str().to_owned();
     ensure_still_issuable(
         &rt,
@@ -159,6 +171,9 @@ pub async fn handle_id_jag_grant(
         scope: jag_claims.scope.clone(),
         agi_id: agi_id.clone(),
         spiffe_id: spiffe_str,
+        session_id: session_id.clone(),
+        device_id: device_id.clone(),
+        sponsor_id: inst_sponsor_id.clone(),
         act: None,
         cnf: dpop_jkt.clone().map(|jkt| DpopCnfClaim { jkt }),
     };
@@ -167,7 +182,6 @@ pub async fn handle_id_jag_grant(
         .sign_jwt("at+jwt", &access)
         .map_err(|e| api_bad_request(&e.to_string()))?;
     let max_leases = rt.limits.federation.max_leases;
-    let session_id = format!("ses_{}", Uuid::now_v7().simple());
     {
         let tenant = rt.tenant_mut(&resolved_tenant);
         record_tenant_lease(
@@ -176,8 +190,8 @@ pub async fn handle_id_jag_grant(
             &new_jti,
             &agi_id,
             &session_id,
-            "dev_local",
-            &access.sub,
+            device_id.as_deref(),
+            &inst_sponsor_id,
             access.exp,
             now_sec,
         )?;

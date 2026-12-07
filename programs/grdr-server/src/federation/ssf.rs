@@ -383,7 +383,7 @@ fn apply_single_ssf_event(
             lease.session_id == subject_id
                 || lease.instance_agi_id == subject_id
                 || lease.sponsor_id == subject_id
-                || lease.device_id == subject_id
+                || lease.device_id.as_deref() == Some(subject_id)
         })?;
         merge_revoked(&mut out.revoked, rev);
         out.add_targets(

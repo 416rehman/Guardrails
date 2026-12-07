@@ -289,9 +289,7 @@ impl TokenUseLedger {
         let ctx = org_ctx(org_id)?;
         self.check_consume_rate(ctx.organisation_id().as_str(), kind, principal)
             .await?;
-        let expires_at_secs = exp_secs
-            .saturating_add(self.max_skew_secs)
-            .max(now_secs.saturating_add(1));
+        let expires_at_secs = exp_secs.saturating_add(self.max_skew_secs);
         let repo = Arc::clone(&self.repo);
         let consumed_key = key.clone();
         let outcome = spawn_blocking_repo(move || {

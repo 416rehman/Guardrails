@@ -107,7 +107,8 @@ pub struct ActiveServerLease {
     pub status_index: usize,
     pub session_id: String,
     pub instance_agi_id: String,
-    pub device_id: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
     pub sponsor_id: String,
     pub expires_at: i64,
     pub revoked: bool,

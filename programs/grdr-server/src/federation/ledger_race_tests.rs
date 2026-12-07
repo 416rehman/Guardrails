@@ -1258,3 +1258,233 @@ async fn revocation_does_not_hold_runtime_lock_across_ledger_write() {
     let (revoke_st, _) = revoke_task.await.expect("revoke task");
     assert_eq!(revoke_st, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
+    let h = Harness::start().await;
+    let register = |agi_id: &str, sponsor_id: &str| {
+        let app = h.app.clone();
+        let agi = agi_id.to_owned();
+        let sponsor = sponsor_id.to_owned();
+        async move {
+            let (st, body) = send_json(
+                &app,
+                "POST",
+                "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+                CONSOLE,
+                &[],
+                Some(serde_json::json!({
+                    "local_agi_id": agi,
+                    "org_id": "org-default",
+                    "aid_id": "aid_actor",
+                    "sponsor_id": sponsor
+                })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+        }
+    };
+
+    register("agi_actor_ok", "usr_alice").await;
+    register("agi_actor_retire", "usr_alice").await;
+    register("agi_actor_race", "usr_alice").await;
+    let (scim_add, _) = send_json(
+        &h.app,
+        "POST",
+        "/scim/v2/Users",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({
+            "externalId": "usr_actor_scim",
+            "userName": "actor-scim@default.test",
+            "displayName": "Actor Scim"
+        })),
+    )
+    .await;
+    assert_eq!(scim_add, StatusCode::OK);
+    register("agi_actor_scim", "usr_actor_scim").await;
+
+    let mint_for = |jti: &str, agi_id: &str, sponsor_id: &str| {
+        let now_sec = Timestamp::now().as_second();
+        let claims = IdJagClaims {
+            iss: "https://idp.example.test".into(),
+            sub: sponsor_id.to_owned(),
+            aud: FederationState::TEST_PUBLIC_URL.into(),
+            resource: FederationState::TEST_PUBLIC_URL.into(),
+            client_id: "cli_actor_test".into(),
+            jti: jti.to_owned(),
+            iat: now_sec,
+            exp: now_sec.saturating_add(300),
+            scope: "mcp:read".into(),
+            spiffe_id: Some(format!("spiffe://org-default/agi/{agi_id}")),
+        };
+        let jag = h
+            .idp_ring
+            .sign_jwt(ID_JAG_TYP_V06, &claims)
+            .expect("sign jag");
+        let app = h.app.clone();
+        async move {
+            let (st, body) = send_json(
+                &app,
+                "POST",
+                "/oauth2/token",
+                None,
+                &[],
+                Some(serde_json::json!({
+                    "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                    "assertion": jag,
+                    "resource": FederationState::TEST_PUBLIC_URL
+                })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            body["access_token"].as_str().expect("jwt").to_owned()
+        }
+    };
+
+    let (subject, _) = h
+        .access_token("jag-subj-actor", FederationState::TEST_PUBLIC_URL)
+        .await;
+    let actor_ok = mint_for("jag-act-ok", "agi_actor_ok", "usr_alice").await;
+    let actor_retire = mint_for("jag-act-retire", "agi_actor_retire", "usr_alice").await;
+    let actor_scim = mint_for("jag-act-scim", "agi_actor_scim", "usr_actor_scim").await;
+    let actor_race = mint_for("jag-act-race", "agi_actor_race", "usr_alice").await;
+
+    let exchange_with_actor = |actor_tok: &str| {
+        serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "subject_token": subject,
+            "actor_token": actor_tok,
+            "resource": FederationState::TEST_PUBLIC_URL,
+            "scope": "mcp:read"
+        })
+    };
+
+    // Active actor instance with active sponsor and trusted SPIFFE domain succeeds.
+    let (ok_st, ok_body) = send_json(
+        &h.app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(exchange_with_actor(&actor_ok)),
+    )
+    .await;
+    assert_eq!(ok_st, StatusCode::OK, "{ok_body}");
+
+    // Retired actor instance is refused.
+    let (ret_st, _) = send_json(
+        &h.app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RetireInstance",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({ "agi_id": "agi_actor_retire" })),
+    )
+    .await;
+    assert_eq!(ret_st, StatusCode::OK);
+    let (ex_ret_st, _) = send_json(
+        &h.app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(exchange_with_actor(&actor_retire)),
+    )
+    .await;
+    assert_eq!(ex_ret_st, StatusCode::FORBIDDEN);
+
+    // Orphaned actor instance after SCIM sponsor deletion is refused.
+    let (scim_del_st, _) = send_json(
+        &h.app,
+        "DELETE",
+        "/scim/v2/Users/usr_actor_scim",
+        CONSOLE,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(scim_del_st, StatusCode::OK);
+    let (ex_scim_st, _) = send_json(
+        &h.app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(exchange_with_actor(&actor_scim)),
+    )
+    .await;
+    assert_eq!(ex_scim_st, StatusCode::FORBIDDEN);
+
+    // Actor instance from a mismatched/untrusted SPIFFE domain is refused.
+    let (reg_acme, _) = send_json(
+        &h.app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+        Some("acme-admin"),
+        &[],
+        Some(serde_json::json!({
+            "local_agi_id": "agi_acme_actor",
+            "org_id": "org-acme",
+            "sponsor_id": "usr_acme"
+        })),
+    )
+    .await;
+    assert_eq!(reg_acme, StatusCode::OK);
+    let acme_actor_jwt = {
+        let now_sec = Timestamp::now().as_second();
+        let rt = h.fed.runtime.read().await;
+        let claims = grdr_identity::token_exchange::GrdrAccessClaims {
+            iss: FederationState::TEST_PUBLIC_URL.into(),
+            sub: "usr_acme".into(),
+            aud: FederationState::TEST_PUBLIC_URL.into(),
+            iat: now_sec,
+            exp: now_sec.saturating_add(300),
+            jti: "jti_acme_actor".into(),
+            client_id: "cli_acme".into(),
+            scope: "mcp:read".into(),
+            agi_id: "agi_acme_actor".into(),
+            spiffe_id: "spiffe://org-acme/agi/agi_acme_actor".into(),
+            session_id: "ses_acme_actor".into(),
+            device_id: None,
+            sponsor_id: "usr_acme".into(),
+            act: None,
+            cnf: None,
+        };
+        rt.key_ring.sign_jwt("at+jwt", &claims).expect("sign")
+    };
+    let (ex_acme_st, _) = send_json(
+        &h.app,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(exchange_with_actor(&acme_actor_jwt)),
+    )
+    .await;
+    assert_eq!(ex_acme_st, StatusCode::FORBIDDEN);
+
+    // Actor instance retired during ledger check fails before signing.
+    let race_status = h
+        .race(
+            HookedCall::Active(TokenUseKind::RevokedJti),
+            "/oauth2/token",
+            None,
+            None,
+            exchange_with_actor(&actor_race),
+            || async {
+                let (st, _) = send_json(
+                    &h.app,
+                    "POST",
+                    "/grdr.api.identity.v1alpha1.IdentityService/RetireInstance",
+                    CONSOLE,
+                    &[],
+                    Some(serde_json::json!({ "agi_id": "agi_actor_race" })),
+                )
+                .await;
+                assert_eq!(st, StatusCode::OK);
+            },
+        )
+        .await;
+    assert_eq!(race_status, StatusCode::FORBIDDEN);
+}

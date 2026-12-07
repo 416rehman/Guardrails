@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
+use grdr_identity::token_exchange::GrdrAccessClaims;
 use grdr_ports::{TokenRevocationQuery, TokenUseKind, validate_token_use_jti};
 
 use super::ledger::{TokenUseLedger, composite_digest, org_ctx, spawn_blocking_repo};
@@ -29,13 +30,16 @@ pub(crate) struct RevokedTarget {
     pub id: String,
 }
 
-/// The session, instance, device and sponsor an access token is bound to; an empty id is unknown.
+/// The session, instance, device and sponsors an access token is bound to; an empty id is unknown.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct TokenBinding<'a> {
     pub session_id: &'a str,
     pub instance_agi_id: &'a str,
-    pub device_id: &'a str,
+    pub device_id: Option<&'a str>,
     pub sponsor_id: &'a str,
+    pub lease_sponsor_id: Option<&'a str>,
+    pub subject_id: Option<&'a str>,
+    pub live_sponsor_id: Option<&'a str>,
 }
 
 /// An access token checked against the deny list.
@@ -56,23 +60,67 @@ impl RevokedTarget {
 }
 
 impl<'a> TokenBinding<'a> {
-    pub(crate) fn of_lease(lease: &'a ActiveServerLease) -> Self {
+    pub(crate) fn of_claims(
+        claims: &'a GrdrAccessClaims,
+        lease: Option<&'a ActiveServerLease>,
+        live_sponsor_id: Option<&'a str>,
+    ) -> Self {
         Self {
-            session_id: &lease.session_id,
-            instance_agi_id: &lease.instance_agi_id,
-            device_id: &lease.device_id,
-            sponsor_id: &lease.sponsor_id,
+            session_id: &claims.session_id,
+            instance_agi_id: &claims.agi_id,
+            device_id: claims
+                .device_id
+                .as_deref()
+                .or_else(|| lease.and_then(|l| l.device_id.as_deref())),
+            sponsor_id: &claims.sponsor_id,
+            lease_sponsor_id: lease.map(|l| l.sponsor_id.as_str()),
+            subject_id: Some(&claims.sub),
+            live_sponsor_id,
         }
+    }
+
+    pub(crate) fn targets(self) -> Vec<RevokedTarget> {
+        let mut out = Vec::new();
+        for (kind, id) in self.pairs() {
+            if !id.trim().is_empty() {
+                let target = RevokedTarget::new(kind, id);
+                if !out.contains(&target) {
+                    out.push(target);
+                }
+            }
+        }
+        out
+    }
+
+    fn pairs(self) -> [(RevokedTargetKind, &'a str); 7] {
+        [
+            (RevokedTargetKind::Session, self.session_id),
+            (RevokedTargetKind::Instance, self.instance_agi_id),
+            (RevokedTargetKind::Device, self.device_id.unwrap_or("")),
+            (RevokedTargetKind::Sponsor, self.sponsor_id),
+            (
+                RevokedTargetKind::Sponsor,
+                self.lease_sponsor_id.unwrap_or(""),
+            ),
+            (RevokedTargetKind::Sponsor, self.subject_id.unwrap_or("")),
+            (
+                RevokedTargetKind::Sponsor,
+                self.live_sponsor_id.unwrap_or(""),
+            ),
+        ]
     }
 }
 
 impl<'a> AccessTokenCheck<'a> {
-    /// A token whose lease this replica holds; the lease carries the token's jti.
-    pub(crate) fn of_lease(lease: &'a ActiveServerLease, iat: i64) -> Self {
+    pub(crate) fn of_claims(
+        claims: &'a GrdrAccessClaims,
+        lease: Option<&'a ActiveServerLease>,
+        live_sponsor_id: Option<&'a str>,
+    ) -> Self {
         Self {
-            jti: &lease.jti,
-            iat,
-            binding: TokenBinding::of_lease(lease),
+            jti: &claims.jti,
+            iat: claims.iat,
+            binding: TokenBinding::of_claims(claims, lease, live_sponsor_id),
         }
     }
 }
@@ -95,7 +143,13 @@ impl TokenUseLedger {
             .saturating_add(self.target_floor_offset());
         let mut rows: Vec<(TokenUseKind, String, i64)> = jtis
             .iter()
-            .map(|(jti, exp)| (TokenUseKind::RevokedJti, jti.trim().to_owned(), *exp))
+            .map(|(jti, exp)| {
+                (
+                    TokenUseKind::RevokedJti,
+                    jti.trim().to_owned(),
+                    exp.saturating_add(self.max_skew_secs),
+                )
+            })
             .collect();
         for target in targets.iter().filter(|t| !t.id.trim().is_empty()) {
             let key = target_key(org, target.kind, &target.id)?;
@@ -129,16 +183,7 @@ impl TokenUseLedger {
         }
         let ctx = org_ctx(org_id)?;
         let org = ctx.organisation_id().as_str();
-        let binding = token.binding;
-        let keys = encode_target_keys(
-            org,
-            &[
-                (RevokedTargetKind::Session, binding.session_id),
-                (RevokedTargetKind::Instance, binding.instance_agi_id),
-                (RevokedTargetKind::Device, binding.device_id),
-                (RevokedTargetKind::Sponsor, binding.sponsor_id),
-            ],
-        )?;
+        let keys = encode_target_keys(org, &token.binding.pairs())?;
         let target_floor_secs = token.iat.saturating_add(self.target_floor_offset());
         let repo = Arc::clone(&self.repo);
         spawn_blocking_repo(move || {

@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
-use super::ledger_revocation::{AccessTokenCheck, RevokedTarget, RevokedTargetKind, TokenBinding};
+use super::ledger_revocation::AccessTokenCheck;
 use super::runtime::{
     api_bad_request, api_denied, api_unauthorized, require_console_scope, tenant_trust_domain,
 };
@@ -107,10 +107,17 @@ pub async fn post_transaction_token(
             .key_ring
             .verify_jwt(&req.subject_token, Some("at+jwt"))
             .map_err(|e| api_unauthorized(&e.to_string()))?;
+        subject
+            .validate_binding_claims()
+            .map_err(|e| api_denied(&e.to_string()))?;
         let subj_spiffe =
             SpiffeId::parse(&subject.spiffe_id).map_err(|e| api_denied(&e.to_string()))?;
         let subject_domain = subj_spiffe.trust_domain().to_owned();
-        if subject_domain != tenant_trust_domain(&ctx.tenant_id) {
+        if subject_domain != tenant_trust_domain(&ctx.tenant_id)
+            || !rt
+                .tenant(&ctx.tenant_id)
+                .is_some_and(|t| t.trusted_spiffe_domains.contains(&subject_domain))
+        {
             return Err(api_denied("subject token trust domain mismatches tenant"));
         }
         if subject.iss != expected_issuer
@@ -120,21 +127,19 @@ pub async fn post_transaction_token(
         {
             return Err(api_denied("subject token revoked, expired, or untrusted"));
         }
-        let inst_active = rt
+        let subject_sponsor = rt
             .tenant(&ctx.tenant_id)
             .and_then(|t| t.instances.get(&subject.agi_id))
-            .is_some_and(|inst| {
+            .filter(|inst| {
                 inst.lifecycle == AgentLifecycle::Active
-                    && inst
-                        .sponsor
-                        .as_ref()
-                        .is_some_and(|sp| sp.state == SponsorState::Active)
-            });
-        if !inst_active {
-            return Err(api_denied(
-                "subject agent instance must be Active with an active sponsor",
-            ));
-        }
+                    && inst.spiffe_id.as_str() == subject.spiffe_id
+            })
+            .and_then(|inst| inst.sponsor.as_ref())
+            .filter(|sp| sp.state == SponsorState::Active)
+            .map(|sp| sp.sponsor_id.clone())
+            .ok_or_else(|| {
+                api_denied("subject agent instance must be Active with an active sponsor")
+            })?;
 
         let verified_dpop = if let Some(ref cnf) = subject.cnf {
             let jwt = dpop_hdr
@@ -183,17 +188,12 @@ pub async fn post_transaction_token(
         claims
             .validate(now)
             .map_err(|e| api_bad_request(&e.to_string()))?;
-        // The lease may live on the replica that issued the token; without it, the instance
-        // and its sponsor still carry any revocation recorded for them.
+        // The lease stays on the replica that issued the token; claims carry session, optional
+        // device, and instance sponsor so every replica enforces target revocations.
         let tenant = rt.tenant(&ctx.tenant_id);
         let subject_lease = tenant
             .and_then(|t| t.leases.iter().find(|lease| lease.jti == subject.jti))
             .cloned();
-        let subject_sponsor = tenant
-            .and_then(|t| t.instances.get(&subject.agi_id))
-            .and_then(|inst| inst.sponsor.as_ref())
-            .map(|sp| sp.sponsor_id.clone())
-            .unwrap_or_default();
         (
             subject,
             subject_lease,
@@ -207,19 +207,8 @@ pub async fn post_transaction_token(
         )
     };
 
-    let binding = subject_lease.as_ref().map_or(
-        TokenBinding {
-            instance_agi_id: &subject.agi_id,
-            sponsor_id: &subject_sponsor,
-            ..TokenBinding::default()
-        },
-        TokenBinding::of_lease,
-    );
-    let subject_check = AccessTokenCheck {
-        jti: &subject.jti,
-        iat: subject.iat,
-        binding,
-    };
+    let subject_check =
+        AccessTokenCheck::of_claims(&subject, subject_lease.as_ref(), Some(&subject_sponsor));
     if st
         .ledger
         .is_access_token_revoked(&ctx.tenant_id, &subject_check, now_sec)
@@ -227,28 +216,14 @@ pub async fn post_transaction_token(
     {
         return Err(api_denied("subject token revoked, expired, or untrusted"));
     }
-    let mut signing_targets = vec![
-        RevokedTarget::new(RevokedTargetKind::Instance, &subject.agi_id),
-        RevokedTarget::new(RevokedTargetKind::Sponsor, &subject_sponsor),
-        RevokedTarget::new(RevokedTargetKind::Sponsor, &subject.sub),
-    ];
-    if let Some(ref lease) = subject_lease {
-        signing_targets.push(RevokedTarget::new(
-            RevokedTargetKind::Device,
-            &lease.device_id,
-        ));
-        signing_targets.push(RevokedTarget::new(
-            RevokedTargetKind::Sponsor,
-            &lease.sponsor_id,
-        ));
-    }
+    let signing_targets = subject_check.binding.targets();
     if st
         .ledger
         .is_targets_revoked(&ctx.tenant_id, &signing_targets, now_sec)
         .await?
     {
         return Err(api_denied(
-            "subject instance, sponsor, or device target is revoked",
+            "subject instance, session, sponsor, or device target is revoked",
         ));
     }
     if let Some((ref verified, dpop_iat)) = verified_dpop {
@@ -257,19 +232,27 @@ pub async fn post_transaction_token(
             .await?;
     }
     let rt = st.runtime.read().await;
+    let latest_sponsor = rt
+        .tenant(&ctx.tenant_id)
+        .and_then(|t| t.instances.get(&subject.agi_id))
+        .and_then(|inst| inst.sponsor.as_ref())
+        .map(|sp| sp.sponsor_id.as_str());
     if rt.issuer_url != expected_issuer
         || !rt
             .tenant(&ctx.tenant_id)
             .is_some_and(|t| t.trusted_spiffe_domains.contains(&subject_domain))
+        || latest_sponsor != Some(subject_sponsor.as_str())
     {
-        return Err(api_denied("tenant trust domain or issuer changed"));
+        return Err(api_denied(
+            "tenant trust domain, issuer, or sponsor changed",
+        ));
     }
     ensure_still_issuable(
         &rt,
         &IssuanceCheck {
             tenant_id: &ctx.tenant_id,
             agi_id: &subject.agi_id,
-            spiffe_id: None,
+            spiffe_id: Some(&subject.spiffe_id),
             required_leases: &[],
             unrevoked_jtis: &[subject.jti.as_str()],
             now_sec,

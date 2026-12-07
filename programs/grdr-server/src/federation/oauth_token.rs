@@ -91,6 +91,10 @@ async fn handle_device_code_token(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| api_bad_request("client_id is required for device_code grant"))?;
+    let device_id = normalize_optional_id(req.device_id.as_deref(), "device_id")?;
+    let session_id = normalize_optional_id(req.session_id.as_deref(), "session_id")?
+        .unwrap_or_else(|| format!("ses_{}", Uuid::now_v7().simple()));
+    let requested_agi = normalize_optional_id(req.instance_agi_id.as_deref(), "instance_agi_id")?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
 
@@ -125,10 +129,7 @@ async fn handle_device_code_token(
             .pseudonym_sub
             .clone()
             .ok_or_else(|| api_bad_request("missing bound pseudonym"))?;
-        let agi_id = req
-            .instance_agi_id
-            .clone()
-            .unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
+        let agi_id = requested_agi.unwrap_or_else(|| format!("agi_{}", Uuid::now_v7().simple()));
         ensure_registered_instance_issuable(&rt, &tenant_id, &agi_id, now_sec)?;
         let registered_sponsor = rt
             .tenant(&tenant_id)
@@ -164,12 +165,13 @@ async fn handle_device_code_token(
 
     let mut targets = vec![
         RevokedTarget::new(RevokedTargetKind::Instance, &agi_id),
+        RevokedTarget::new(RevokedTargetKind::Session, &session_id),
         RevokedTarget::new(RevokedTargetKind::Sponsor, &sub),
     ];
     if let Some(ref sp_id) = registered_sponsor {
         targets.push(RevokedTarget::new(RevokedTargetKind::Sponsor, sp_id));
     }
-    if let Some(dev_id) = req.device_id.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(ref dev_id) = device_id {
         targets.push(RevokedTarget::new(RevokedTargetKind::Device, dev_id));
     }
     if st
@@ -178,7 +180,7 @@ async fn handle_device_code_token(
         .await?
     {
         return Err(api_denied(
-            "device_code target instance, sponsor, or device is revoked",
+            "device_code target instance, session, sponsor, or device is revoked",
         ));
     }
 
@@ -194,10 +196,19 @@ async fn handle_device_code_token(
         return Err(api_denied("device_code authorization changed"));
     }
     ensure_registered_instance_issuable(&rt, &tenant_id, &agi_id, now_sec)?;
+    let latest_registered_sponsor = rt
+        .tenant(&tenant_id)
+        .and_then(|tenant| tenant.instances.get(&agi_id))
+        .and_then(|inst| inst.sponsor.as_ref())
+        .map(|sp| sp.sponsor_id.as_str());
+    if latest_registered_sponsor != registered_sponsor.as_deref() {
+        return Err(api_denied("instance sponsor changed"));
+    }
     if let Some(rec) = rt.device_codes.remove(code) {
         rt.user_code_index.remove(&rec.user_code);
     }
 
+    let lease_sponsor = registered_sponsor.unwrap_or_else(|| sub.clone());
     let jti = format!("jti_{}", Uuid::now_v7().simple());
     let exp = now_sec.saturating_add(ttl);
     let dpop_jkt = verified_dpop.as_ref().map(|(v, _)| v.jkt.clone());
@@ -213,6 +224,9 @@ async fn handle_device_code_token(
         scope: rec_scope.clone(),
         agi_id: agi_id.clone(),
         spiffe_id: spiffe_str,
+        session_id: session_id.clone(),
+        device_id: device_id.clone(),
+        sponsor_id: lease_sponsor.clone(),
         act: None,
         cnf: dpop_jkt.clone().map(|jkt| DpopCnfClaim { jkt }),
     };
@@ -221,17 +235,6 @@ async fn handle_device_code_token(
         .key_ring
         .sign_jwt("at+jwt", &claims)
         .map_err(|e| api_bad_request(&e.to_string()))?;
-    let device_id = req
-        .device_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("dev_local")
-        .to_owned();
-    let session_id = req
-        .session_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| format!("ses_{}", Uuid::now_v7().simple()), str::to_owned);
     let max_leases = rt.limits.federation.max_leases;
     let tenant = rt.tenant_mut(&tenant_id);
     record_tenant_lease(
@@ -240,8 +243,8 @@ async fn handle_device_code_token(
         &jti,
         &agi_id,
         &session_id,
-        &device_id,
-        &sub,
+        device_id.as_deref(),
+        &lease_sponsor,
         exp,
         now_sec,
     )?;
@@ -323,6 +326,21 @@ pub(crate) fn verify_optional_dpop_stateless(
     Ok(Some(verified))
 }
 
+pub(crate) fn normalize_optional_id(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<String>, FedError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_empty() || val.trim() != val || val.chars().any(char::is_control) {
+        return Err(api_bad_request(&format!(
+            "{field} must be non-empty, trimmed, and free of control characters"
+        )));
+    }
+    Ok(Some(val.to_owned()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_tenant_lease(
     tenant: &mut TenantFederationState,
@@ -330,7 +348,7 @@ pub(crate) fn record_tenant_lease(
     jti: &str,
     agi_id: &str,
     session_id: &str,
-    device_id: &str,
+    device_id: Option<&str>,
     sponsor_id: &str,
     expires_at: i64,
     now_sec: i64,
@@ -383,7 +401,7 @@ pub(crate) fn record_tenant_lease(
         status_index: status_idx,
         session_id: session_id.to_owned(),
         instance_agi_id: agi_id.to_owned(),
-        device_id: device_id.to_owned(),
+        device_id: device_id.map(str::to_owned),
         sponsor_id: sponsor_id.to_owned(),
         expires_at,
         revoked: false,
@@ -406,8 +424,18 @@ mod tests {
     #[test]
     fn tenant_status_indices_recycle_only_after_expiry() {
         let mut tenant = TenantFederationState::new("org-test", &[]);
-        record_tenant_lease(&mut tenant, 2, "first", "agi", "ses", "dev", "acc", 3, 1)
-            .expect("first lease");
+        record_tenant_lease(
+            &mut tenant,
+            2,
+            "first",
+            "agi",
+            "ses",
+            Some("dev"),
+            "acc",
+            3,
+            1,
+        )
+        .expect("first lease");
         let lease = tenant.leases.first_mut().expect("recorded lease");
         lease.revoked = true;
         let first = lease.status_index;
@@ -415,13 +443,33 @@ mod tests {
             .status_list
             .set_revoked(first, true)
             .expect("record revocation");
-        record_tenant_lease(&mut tenant, 2, "second", "agi", "ses", "dev", "acc", 3, 2)
-            .expect("second lease");
+        record_tenant_lease(
+            &mut tenant,
+            2,
+            "second",
+            "agi",
+            "ses",
+            Some("dev"),
+            "acc",
+            3,
+            2,
+        )
+        .expect("second lease");
         assert_eq!(tenant.leases.len(), 2);
         assert!(tenant.status_list.is_revoked(first));
         assert!(
-            record_tenant_lease(&mut tenant, 2, "excess", "agi", "ses", "dev", "acc", 3, 2)
-                .is_err()
+            record_tenant_lease(
+                &mut tenant,
+                2,
+                "excess",
+                "agi",
+                "ses",
+                Some("dev"),
+                "acc",
+                3,
+                2,
+            )
+            .is_err()
         );
 
         for now in 3..i64::try_from(MAX_STATUS_LIST_BYTES.saturating_mul(8))
@@ -434,7 +482,7 @@ mod tests {
                 "later",
                 "agi",
                 "ses",
-                "dev",
+                Some("dev"),
                 "acc",
                 now.saturating_add(1),
                 now,

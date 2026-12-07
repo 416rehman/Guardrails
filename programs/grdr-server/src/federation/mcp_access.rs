@@ -9,7 +9,7 @@ use grdr_identity::token_exchange::GrdrAccessClaims;
 use jiff::Timestamp;
 
 use super::id_jag::resolve_tenant_for_spiffe;
-use super::ledger_revocation::{AccessTokenCheck, TokenBinding};
+use super::ledger_revocation::AccessTokenCheck;
 use super::types::FederationState;
 
 pub const ACCESS_TOKEN_TYP: &str = "at+jwt";
@@ -64,13 +64,13 @@ impl FederationState {
     ) -> Result<VerifiedResourceToken, ResourceTokenError> {
         self.ensure_healthy()
             .map_err(|_| ResourceTokenError::Unavailable)?;
-        let (claims, matched_lease, resolved_tenant, now) = {
+        let (claims, matched_lease, resolved_tenant, live_sponsor, now) = {
             let rt = self.runtime.read().await;
             let claims: GrdrAccessClaims = rt
                 .key_ring
                 .verify_jwt(token, Some(ACCESS_TOKEN_TYP))
                 .map_err(|_| ResourceTokenError::Invalid)?;
-            if claims.iss != rt.issuer_url {
+            if claims.validate_binding_claims().is_err() || claims.iss != rt.issuer_url {
                 return Err(ResourceTokenError::Invalid);
             }
             let now = Timestamp::now().as_second();
@@ -98,20 +98,16 @@ impl FederationState {
                 .as_ref()
                 .map(|l| l.tenant_id.clone())
                 .or_else(|| resolve_tenant_for_spiffe(&rt, &claims.spiffe_id));
-            (claims, matched_lease, resolved_tenant, now)
+            let live_sponsor = resolved_tenant
+                .as_deref()
+                .and_then(|tid| rt.tenant(tid))
+                .and_then(|t| t.instances.get(&claims.agi_id))
+                .and_then(|inst| inst.sponsor.as_ref())
+                .map(|sp| sp.sponsor_id.clone());
+            (claims, matched_lease, resolved_tenant, live_sponsor, now)
         };
-        let binding = matched_lease.as_ref().map_or(
-            TokenBinding {
-                instance_agi_id: &claims.agi_id,
-                ..TokenBinding::default()
-            },
-            TokenBinding::of_lease,
-        );
-        let check = AccessTokenCheck {
-            jti: &claims.jti,
-            iat: claims.iat,
-            binding,
-        };
+        let check =
+            AccessTokenCheck::of_claims(&claims, matched_lease.as_ref(), live_sponsor.as_deref());
         if let Some(ref tenant_id) = resolved_tenant
             && self
                 .ledger
@@ -162,6 +158,9 @@ impl FederationState {
             scope: scope.to_owned(),
             agi_id: "agi_test".into(),
             spiffe_id: format!("spiffe://{}/agent", tenant_trust_domain(tenant_id)),
+            session_id: "ses_test".into(),
+            device_id: Some("dev_test".into()),
+            sponsor_id: "sponsor_test".into(),
             act: None,
             cnf: None,
         };
@@ -176,7 +175,7 @@ impl FederationState {
             status_index: 0,
             session_id: "ses_test".into(),
             instance_agi_id: "agi_test".into(),
-            device_id: "dev_test".into(),
+            device_id: Some("dev_test".into()),
             sponsor_id: "sponsor_test".into(),
             expires_at: now.saturating_add(ttl_secs.max(0)),
             revoked: false,

@@ -271,7 +271,7 @@ fn lease_matches_scope(
     match scope {
         ServerRevokeScope::Session => lease.session_id == target_id,
         ServerRevokeScope::Instance => lease.instance_agi_id == target_id,
-        ServerRevokeScope::Device => lease.device_id == target_id,
+        ServerRevokeScope::Device => lease.device_id.as_deref() == Some(target_id),
         ServerRevokeScope::Principal => lease.sponsor_id == target_id,
     }
 }

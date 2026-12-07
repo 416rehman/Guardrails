@@ -44,6 +44,10 @@ pub struct GrdrAccessClaims {
     pub scope: String,
     pub agi_id: String,
     pub spiffe_id: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    pub sponsor_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub act: Option<ActorClaim>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,6 +121,19 @@ impl ActorClaim {
     }
 }
 
+impl GrdrAccessClaims {
+    pub fn validate_binding_claims(&self) -> Result<(), IdentityError> {
+        validate_claim_id(&self.jti, "jti")?;
+        validate_claim_id(&self.agi_id, "agi_id")?;
+        validate_claim_id(&self.session_id, "session_id")?;
+        validate_claim_id(&self.sponsor_id, "sponsor_id")?;
+        if let Some(dev_id) = self.device_id.as_deref() {
+            validate_claim_id(dev_id, "device_id")?;
+        }
+        Ok(())
+    }
+}
+
 pub fn sign_dpop_proof(
     client_kp: &SigningKeypair,
     payload: &DpopPayload,
@@ -138,6 +155,7 @@ impl TokenExchangeService {
         now: Timestamp,
     ) -> Result<(GrdrAccessClaims, Ceiling), IdentityError> {
         let now_sec = now.as_second();
+        req.subject_claims.validate_binding_claims()?;
         if req.subject_claims.iss != self.issuer {
             return Err(IdentityError::IssuerError(
                 "subject token issuer does not match local authorization server".to_string(),
@@ -281,6 +299,9 @@ impl TokenExchangeService {
             scope: intersected_scopes.join(" "),
             agi_id: req.subject_claims.agi_id.clone(),
             spiffe_id: req.subject_claims.spiffe_id.clone(),
+            session_id: req.subject_claims.session_id.clone(),
+            device_id: req.subject_claims.device_id.clone(),
+            sponsor_id: req.subject_claims.sponsor_id.clone(),
             act: Some(delegated),
             cnf: bound_jkt.map(|jkt| DpopCnfClaim { jkt }),
         };
@@ -373,4 +394,13 @@ pub fn normalize_actor_profile(claims: &GrdrAccessClaims) -> ActorProfileClaims 
         act,
         trust_domain: domain,
     }
+}
+
+fn validate_claim_id(val: &str, field: &str) -> Result<(), IdentityError> {
+    if val.is_empty() || val.trim() != val || val.chars().any(char::is_control) {
+        return Err(IdentityError::IssuerError(format!(
+            "access token {field} must be non-empty, trimmed, and free of control characters"
+        )));
+    }
+    Ok(())
 }
