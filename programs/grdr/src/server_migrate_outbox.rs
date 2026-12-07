@@ -16,7 +16,7 @@ use grdr_integrations::manifest::SecretRef;
 use grdr_model::CodedError;
 use grdr_ports::{
     OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE, OrgId, OutboxConfigSnapshot,
-    OutboxDestinationRow, OutboxImportPort, OutboxRowCount, SingleCtx,
+    OutboxDestinationRow, OutboxImportPort, OutboxRowCount, SingleCtx, validate_destination_row,
 };
 use grdr_server_config::outbox_keystore::{
     ENV_REF_STORE, KEYSTORE_REF_STORE, OPENBAO_KV_MOUNT_ENV, OPENBAO_REF_STORE, OPENBAO_TOKEN_ENV,
@@ -172,16 +172,17 @@ pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, C
     refuse_queued_exports(&conn)?;
     let mut configs: BTreeMap<OrgId, OutboxConfigSnapshot> = BTreeMap::new();
     for (org, destination_id, [spec_json]) in
-        rows::<1>(&conn, "outbox_destination", "destination_id, spec_json")?
+        rows::<1>(&conn, OUTBOX_DESTINATION_TABLE, "destination_id, spec_json")?
     {
         let row = OutboxDestinationRow {
             destination_id,
             spec_json: Zeroizing::new(spec_json),
         };
+        validate_destination_row(&row).map_err(|bad| source_row_for_invalid(&org, &bad))?;
         digest.push_destination(parity_key.as_slice(), &org, &row)?;
         configs.entry(org).or_default().destinations.push(row);
     }
-    for (org, egress_json, []) in rows::<0>(&conn, "outbox_org_egress", "settings_json")? {
+    for (org, egress_json, []) in rows::<0>(&conn, OUTBOX_EGRESS_TABLE, "settings_json")? {
         serde_json::from_str::<OrgEgressSettings>(&egress_json)
             .map_err(|_| source_row(OUTBOX_EGRESS_TABLE, org.as_str()))?;
         digest.push_egress(parity_key.as_slice(), &org, &egress_json)?;
@@ -190,8 +191,8 @@ pub(super) fn read_source(inventory: &SourceInventory) -> Result<SourceOutbox, C
     for (org, config) in &configs {
         config
             .validate()
-            .map_err(|row| source_row(row.table, &format!("{org}/{}", row.id)))?;
-        refuse_keystore_refs(config)?;
+            .map_err(|row| source_row_for_invalid(org, &row))?;
+        refuse_keystore_refs(org, config)?;
     }
     let mut dead_letter_orgs = BTreeSet::new();
     let dlq_count = stream_source_dead_letters(
@@ -251,7 +252,7 @@ fn refuse_queued_exports(conn: &Connection) -> Result<(), CodedError> {
 /// The cluster's shared outbox keeps no event feed: a subscribed destination would stop
 /// exporting its feed there, and records still waiting for it would be lost. Waiting records
 /// are refused first, so they are delivered before the subscription is removed.
-fn refuse_feed(
+pub(super) fn refuse_feed(
     conn: &Connection,
     configs: &BTreeMap<OrgId, OutboxConfigSnapshot>,
 ) -> Result<(), CodedError> {
@@ -259,12 +260,7 @@ fn refuse_feed(
     let mut waiting = Vec::new();
     for (org, config) in configs {
         for row in &config.destinations {
-            let spec: Value = serde_json::from_str(&row.spec_json).map_err(|_| {
-                source_row(
-                    OUTBOX_DESTINATION_TABLE,
-                    &format!("{org}/{}", row.destination_id),
-                )
-            })?;
+            let spec = parse_destination_spec(org, row)?;
             let has_streams = spec
                 .pointer(FEED_STREAMS_POINTER)
                 .and_then(Value::as_array)
@@ -319,10 +315,12 @@ fn feed_backlog(conn: &Connection, org: &OrgId, destination_id: &str) -> Result<
 
 /// A `keystore` secret is sealed to this host and account, so no cluster server can read
 /// it; the destination has to name a store the cluster shares first.
-fn refuse_keystore_refs(config: &OutboxConfigSnapshot) -> Result<(), CodedError> {
+pub(super) fn refuse_keystore_refs(
+    org: &OrgId,
+    config: &OutboxConfigSnapshot,
+) -> Result<(), CodedError> {
     for row in &config.destinations {
-        let spec: Value = serde_json::from_str(&row.spec_json)
-            .map_err(|_| source_row("outbox_destination", &row.destination_id))?;
+        let spec = parse_destination_spec(org, row)?;
         if let Some(secret) = SecretRef::all_in(&spec)
             .into_iter()
             .find(|secret| secret.store == KEYSTORE_REF_STORE)
@@ -363,14 +361,21 @@ fn rows<const N: usize>(
             values.push(row.get::<_, String>(index).map_err(migrate_sql_err)?);
         }
         let mut values = values.into_iter();
-        let (Some(org), Some(first)) = (values.next(), values.next()) else {
+        let (Some(org_raw), Some(first)) = (values.next(), values.next()) else {
             return Err(source_row(table, ""));
         };
-        let org = OrgId::new(org).map_err(|_| source_row(table, &first))?;
+        let bad_row = || {
+            if N == 0 {
+                source_row(table, &org_raw)
+            } else {
+                source_org_row(table, &org_raw, &first)
+            }
+        };
+        let org = OrgId::new(org_raw.as_str()).map_err(|_| bad_row())?;
         let rest: Vec<String> = values.collect();
         let rest = match <[String; N]>::try_from(rest) {
             Ok(rest) => rest,
-            Err(_) => return Err(source_row(table, &first)),
+            Err(_) => return Err(bad_row()),
         };
         out.push((org, first, rest));
     }
@@ -445,6 +450,23 @@ pub(super) fn ensure_org_empty(
         ),
         "Migrate into an empty database, or rerun with --resume if this migration wrote them.",
     ))
+}
+
+fn parse_destination_spec(org: &OrgId, row: &OutboxDestinationRow) -> Result<Value, CodedError> {
+    serde_json::from_str(&row.spec_json)
+        .map_err(|_| source_org_row(OUTBOX_DESTINATION_TABLE, org.as_str(), &row.destination_id))
+}
+
+fn source_row_for_invalid(org: &OrgId, row: &grdr_ports::InvalidOutboxRow) -> CodedError {
+    if row.table == OUTBOX_EGRESS_TABLE {
+        source_row(row.table, org.as_str())
+    } else {
+        source_org_row(row.table, org.as_str(), &row.id)
+    }
+}
+
+pub(super) fn source_org_row(table: &str, org: &str, id: &str) -> CodedError {
+    source_row(table, &format!("{org}/{id}"))
 }
 
 pub(super) fn source_row(table: &str, id: &str) -> CodedError {

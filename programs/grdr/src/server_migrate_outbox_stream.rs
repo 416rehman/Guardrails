@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use grdr_crypto::{Sha256Hasher, hmac_sha256_hex, sha256_hex};
 use grdr_model::CodedError;
 use grdr_ports::{
-    OrgId, OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort,
-    SingleCtx, validate_dead_letter_row,
+    OUTBOX_DEAD_LETTER_TABLE, OrgId, OutboxConfigSnapshot, OutboxDeadLetterRow,
+    OutboxDestinationRow, OutboxImportPort, SingleCtx, validate_dead_letter_row,
 };
 use grdr_server_config::state_layout::OUTBOX_JOBS_FILE;
 use rusqlite::Connection;
@@ -17,7 +17,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::server_migrate::copy::sorted_keys;
-use crate::server_migrate::outbox::{SourceOutbox, source_row};
+use crate::server_migrate::outbox::{SourceOutbox, source_org_row};
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly, table_exists};
 use crate::server_migrate::state::{DigestAlgorithm, ParityRecord, io_err, planned_with};
 
@@ -98,24 +98,25 @@ pub(super) fn stream_source_dead_letters(
     digest: &mut OutboxStreamDigest,
     dead_letter_orgs: &mut BTreeSet<OrgId>,
 ) -> Result<u64, CodedError> {
-    if !table_exists(conn, "outbox_dlq")? {
+    if !table_exists(conn, OUTBOX_DEAD_LETTER_TABLE)? {
         return Ok(0);
     }
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT organisation_id, item_id, entry_json, CAST(dead_lettered_at_secs AS TEXT)
-             FROM outbox_dlq ORDER BY organisation_id, item_id",
-        )
+             FROM \"{OUTBOX_DEAD_LETTER_TABLE}\" ORDER BY organisation_id, item_id"
+        ))
         .map_err(migrate_sql_err)?;
     let mut cursor = stmt.query([]).map_err(migrate_sql_err)?;
     let mut count = 0u64;
     let mut last_org: Option<OrgId> = None;
     while let Some(row) = cursor.next().map_err(migrate_sql_err)? {
         let org_str: String = row.get(0).map_err(migrate_sql_err)?;
-        let dlq_row = decode_dead_letter_row(row, 1)?;
-        let org = OrgId::new(org_str).map_err(|_| source_row("outbox_dlq", &dlq_row.item_id))?;
+        let dlq_row = decode_dead_letter_row(&org_str, row, 1)?;
+        let org = OrgId::new(org_str.as_str())
+            .map_err(|_| source_org_row(OUTBOX_DEAD_LETTER_TABLE, &org_str, &dlq_row.item_id))?;
         validate_dead_letter_row(&dlq_row)
-            .map_err(|bad| source_row(bad.table, &format!("{org}/{}", bad.id)))?;
+            .map_err(|bad| source_org_row(bad.table, org.as_str(), &bad.id))?;
         if last_org.as_ref() != Some(&org) {
             dead_letter_orgs.insert(org.clone());
             last_org = Some(org.clone());
@@ -205,19 +206,20 @@ fn import_org_dead_letters(
     batch_rows: usize,
 ) -> Result<(), CodedError> {
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT item_id, entry_json, CAST(dead_lettered_at_secs AS TEXT)
-             FROM outbox_dlq WHERE organisation_id = ?1 ORDER BY item_id",
-        )
+             FROM \"{OUTBOX_DEAD_LETTER_TABLE}\" WHERE organisation_id = ?1 ORDER BY item_id"
+        ))
         .map_err(migrate_sql_err)?;
+    let org_str = ctx.organisation_id().as_str();
     let mut cursor = stmt
-        .query(rusqlite::params![ctx.organisation_id().as_str()])
+        .query(rusqlite::params![org_str])
         .map_err(migrate_sql_err)?;
     let mut after_item_id: Option<String> = None;
     let mut batch: Vec<OutboxDeadLetterRow> = Vec::new();
     let mut batch_bytes = 0usize;
     while let Some(row) = cursor.next().map_err(migrate_sql_err)? {
-        let dlq_row = decode_dead_letter_row(row, 0)?;
+        let dlq_row = decode_dead_letter_row(org_str, row, 0)?;
         let row_bytes = dlq_row.entry_json.len();
         if !batch.is_empty()
             && (batch.len() >= batch_rows || batch_bytes.saturating_add(row_bytes) > chunk_bytes)
@@ -259,13 +261,16 @@ fn export_org_dead_letters(
 }
 
 fn decode_dead_letter_row(
+    org: &str,
     row: &rusqlite::Row<'_>,
     offset: usize,
 ) -> Result<OutboxDeadLetterRow, CodedError> {
     let item_id: String = row.get(offset).map_err(migrate_sql_err)?;
     let entry_json: String = row.get(offset.saturating_add(1)).map_err(migrate_sql_err)?;
     let at: String = row.get(offset.saturating_add(2)).map_err(migrate_sql_err)?;
-    let dead_lettered_at_secs = at.parse().map_err(|_| source_row("outbox_dlq", &item_id))?;
+    let dead_lettered_at_secs = at
+        .parse()
+        .map_err(|_| source_org_row(OUTBOX_DEAD_LETTER_TABLE, org, &item_id))?;
     Ok(OutboxDeadLetterRow {
         item_id,
         entry_json: Zeroizing::new(entry_json),

@@ -3,7 +3,8 @@
 
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
-    OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDeliveryKey, OutboxImportPort, OutboxRowCount,
+    OUTBOX_DEAD_LETTER_TABLE, OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE, OutboxConfigSnapshot,
+    OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDestinationRow, OutboxImportPort, OutboxRowCount,
 };
 use grdr_ports_testkit::{MemoryOutboxImport, assert_outbox_import_port_contract};
 use grdr_server_config::outbox_keystore::{
@@ -335,6 +336,28 @@ fn a_feed_subscription_the_cluster_cannot_serve_refuses_the_migration_before_any
 }
 
 #[test]
+fn unpaused_feed_subscription_without_backlog_is_also_refused() {
+    let fx = Fixture::new("outbox-feed-unpaused");
+    seed_feed(&fx.src, 1, 0);
+    let conn = outbox_file(&fx.src);
+    let mut spec = fixture("/destinations/splunk");
+    spec["paused"] = false.into();
+    spec["feed"] = fixture("/feed");
+    conn.execute(
+        "UPDATE outbox_destination SET spec_json = ?2 WHERE organisation_id = ?1 AND destination_id = 'splunk'",
+        rusqlite::params![ORG, spec.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    let key = write_outbox_key(&fx);
+    let mut opts = fx.opts("ha");
+    opts.outbox_key_file = Some(&key);
+    let err = refused(&fx, &opts, &Arc::default());
+    assert_eq!(err.code, CODE_MIGRATE_OUTBOX_FEED, "{err:?}");
+    assert!(err.message.contains(&format!("{ORG}/splunk")), "{err:?}");
+}
+
+#[test]
 fn a_target_outbox_holding_rows_is_refused_when_nothing_moves_into_it() {
     let fx = Fixture::new("outbox-target-populated");
     drop(outbox_file(&fx.src));
@@ -380,8 +403,94 @@ fn an_unreadable_outbox_row_is_named_and_refused_before_any_write() {
     opts.outbox_key_file = Some(&key);
     let err = refused(&fx, &opts, &Arc::default());
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{err:?}");
-    assert!(err.message.contains("outbox_dlq"), "{err:?}");
-    assert!(err.message.contains("item-1"), "{err:?}");
+    assert!(err.message.contains(OUTBOX_DEAD_LETTER_TABLE), "{err:?}");
+    assert!(err.message.contains(&format!("{ORG}/item-1")), "{err:?}");
+}
+
+#[test]
+fn invalid_outbox_rows_report_table_and_org_scoped_identifier() {
+    let key_fx = Fixture::new("outbox-diag-key");
+    let key = write_outbox_key(&key_fx);
+    let cases = [
+        (
+            "outbox-bad-dest",
+            "UPDATE outbox_destination SET spec_json = '{' WHERE destination_id = 'splunk'",
+            OUTBOX_DESTINATION_TABLE,
+            format!("{ORG}/splunk"),
+            None,
+        ),
+        (
+            "outbox-mismatched-dest",
+            r#"UPDATE outbox_destination SET spec_json = '{"destination_id":"other","endpoint_url":"https://x"}' WHERE destination_id = 'splunk'"#,
+            OUTBOX_DESTINATION_TABLE,
+            format!("{ORG}/splunk"),
+            None,
+        ),
+        (
+            "outbox-bad-dest-org",
+            "UPDATE outbox_destination SET organisation_id = 'bad org' WHERE destination_id = 'splunk'",
+            OUTBOX_DESTINATION_TABLE,
+            "bad org/splunk".to_owned(),
+            None,
+        ),
+        (
+            "outbox-bad-egress-org",
+            "UPDATE outbox_org_egress SET organisation_id = 'bad org'",
+            OUTBOX_EGRESS_TABLE,
+            "`bad org`".to_owned(),
+            Some("allowed_internal_ranges"),
+        ),
+        (
+            "outbox-bad-dlq-ts",
+            "UPDATE outbox_dlq SET dead_lettered_at_secs = 'not-an-int'",
+            OUTBOX_DEAD_LETTER_TABLE,
+            format!("{ORG}/item-1"),
+            None,
+        ),
+        (
+            "outbox-bad-dlq-org",
+            "UPDATE outbox_dlq SET organisation_id = 'bad org'",
+            OUTBOX_DEAD_LETTER_TABLE,
+            "bad org/item-1".to_owned(),
+            None,
+        ),
+    ];
+    for (label, sql, table, id, absent) in cases {
+        let fx = Fixture::new(label);
+        seed_outbox(&fx.src, "env");
+        outbox_file(&fx.src).execute(sql, []).unwrap();
+        let mut opts = fx.opts("ha");
+        opts.outbox_key_file = Some(&key);
+        let err = refused(&fx, &opts, &Arc::default());
+        assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{label}: {err:?}");
+        assert!(err.message.contains(table), "{label}: {err:?}");
+        assert!(err.message.contains(&id), "{label}: {err:?}");
+        if let Some(unexpected) = absent {
+            assert!(!err.message.contains(unexpected), "{label}: {err:?}");
+        }
+    }
+
+    let org = ctx().organisation_id().clone();
+    let snapshot = OutboxConfigSnapshot {
+        destinations: vec![OutboxDestinationRow {
+            destination_id: "broken".into(),
+            spec_json: "{".to_owned().into(),
+        }],
+        egress_json: None,
+    };
+    let err = outbox::refuse_keystore_refs(&org, &snapshot).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{err:?}");
+    assert!(err.message.contains(OUTBOX_DESTINATION_TABLE), "{err:?}");
+    assert!(err.message.contains(&format!("{ORG}/broken")), "{err:?}");
+
+    let feed_fx = Fixture::new("outbox-bad-feed-spec");
+    let conn = outbox_file(&feed_fx.src);
+    let mut configs = BTreeMap::new();
+    configs.insert(org, snapshot);
+    let err = outbox::refuse_feed(&conn, &configs).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{err:?}");
+    assert!(err.message.contains(OUTBOX_DESTINATION_TABLE), "{err:?}");
+    assert!(err.message.contains(&format!("{ORG}/broken")), "{err:?}");
 }
 
 #[test]
