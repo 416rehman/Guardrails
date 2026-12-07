@@ -579,7 +579,10 @@ class ReleaseToolsTests(unittest.TestCase):
     def test_user_install_render_fills_all_placeholders_and_produces_unit(self) -> None:
         fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
         template_text = (rt.ROOT / "deploy" / "packaging" / "user-install" / "install.sh.in").read_text("utf-8")
-        for forbidden in ("Guardrails", "grdr", "github.com", "guardrailshq.com", "daemon.service"):
+        brand_text = (rt.ROOT / "contracts" / "interface" / "brand" / "brand.toml").read_text("utf-8")
+        domain_match = re.search(r'^\s*domain\s*=\s*"([^"]+)"', brand_text, re.MULTILINE)
+        self.assertIsNotNone(domain_match)
+        for forbidden in ("Guardrails", "grdr", "github.com", domain_match.group(1), "daemon.service"):
             self.assertNotIn(forbidden, template_text, f"template leaked literal {forbidden!r}")
 
         with tempfile.TemporaryDirectory() as tmp:
