@@ -4,6 +4,8 @@
     "message": "Inspects AI SaaS uploads, WebMCP calls, and tenant access headers with local Wasm verification and native host mediation."
   },
   "statusConnected": { "message": "Connected" },
+  "unconfiguredHeading": { "message": "Not managed by an organisation" },
+  "unconfiguredGuidance": { "message": "For a managed installation, ask your administrator to set the organisation ID and server origin in browser policy." },
   "statusDegraded": { "message": "Degraded (Wasm floor)" },
   "degradedFailClosed": { "message": "Fail-closed protection active" },
   "degradedLocalFloor": { "message": "Local Wasm policy floor active" },

@@ -5,6 +5,22 @@ import disclosure from "virtual:grdr-disclosure";
 import type { ProfileCoverage } from "./types.js";
 import { createBidiEl, localize } from "./ui-i18n.js";
 
+export function renderUnconfiguredNotice(): HTMLElement {
+  const section = document.createElement("section");
+  section.className = "ext-card ext-unconfigured";
+  const heading = document.createElement("h2");
+  heading.className = "ext-h2";
+  heading.textContent = localize("unconfiguredHeading", "Not managed by an organisation");
+  const guidance = document.createElement("p");
+  guidance.className = "ext-muted";
+  guidance.textContent = localize(
+    "unconfiguredGuidance",
+    "For a managed installation, ask your administrator to set the organisation ID and server origin in browser policy.",
+  );
+  section.append(heading, guidance);
+  return section;
+}
+
 export function renderDisclosure(coverage?: ProfileCoverage): HTMLElement {
   const section = document.createElement("section");
   section.className = "ext-card ext-disclosure";
