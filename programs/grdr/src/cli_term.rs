@@ -30,6 +30,19 @@ pub enum CallerOrigin {
     AgentLineage,
 }
 
+#[derive(Clone, Debug)]
+pub struct TermKit {
+    pub color: bool,
+}
+
+/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
+/// did not apply the mode asked for.
+#[derive(Debug)]
+pub enum ModeApplyError {
+    Unreachable(String),
+    Refused(String),
+}
+
 impl CallerOrigin {
     /// Who is calling, by the one shared agent-lineage rule.
     #[must_use]
@@ -40,11 +53,6 @@ impl CallerOrigin {
             Self::HumanTerminal
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct TermKit {
-    pub color: bool,
 }
 
 impl ExitStatusCode {
@@ -183,14 +191,6 @@ pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
     }
 }
 
-/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
-/// did not apply the mode asked for.
-#[derive(Debug)]
-pub enum ModeApplyError {
-    Unreachable(String),
-    Refused(String),
-}
-
 /// Asks the daemon to set a rule's mode and returns the mode it reports holding afterwards. The
 /// change counts as done only when that mode is the one asked for.
 pub fn apply_mode_via_daemon_ipc(rule: &str, mode_label: &str) -> Result<String, ModeApplyError> {
@@ -210,11 +210,11 @@ pub fn send_daemon_ipc(
     payload: Vec<u8>,
     limit: u32,
 ) -> Result<grdr_wire::messages::LocalResponseFrame, String> {
+    #[cfg(unix)]
     use grdr_ipc_os::LocalEndpointAddress;
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
     use grdr_os_clock::{Clock, SystemClock};
-    use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, resolve_endpoint};
     use grdr_wire::fill_random_bytes;
     use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload, embedded_max_frame_bytes};
     use grdr_wire::limits::embedded_limits;
@@ -226,36 +226,8 @@ pub fn send_daemon_ipc(
     const MAX_CREDIT_SKIPS: usize = 8;
 
     let profile = detect_wire_profile();
-    let platform = if cfg!(target_os = "windows") {
-        PlatformKind::Windows
-    } else if cfg!(target_os = "macos") {
-        PlatformKind::MacOs
-    } else {
-        PlatformKind::Linux
-    };
-    let overrides = EndpointOverrides {
-        home_dir: std::env::var_os("HOME").map(PathBuf::from),
-        xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
-        #[cfg(windows)]
-        windows_user_sid: (profile != Profile::Protected)
-            .then(|| grdr_peer_os::win_peer::current_process_sid().ok())
-            .flatten(),
-        ..EndpointOverrides::default()
-    };
-    let resolved = resolve_endpoint(EndpointServiceKind::Local, profile, &overrides, platform)
-        .map_err(|e| e.to_string())?;
-    let addr = if cfg!(windows) {
-        resolved
-            .pipe_name
-            .map(|pipe_name| LocalEndpointAddress::WindowsPipe { pipe_name })
-            .ok_or_else(|| "missing resolved Windows pipe".to_owned())?
-    } else {
-        resolved
-            .unix_path
-            .map(|path| LocalEndpointAddress::UnixSocket { path })
-            .ok_or_else(|| "missing resolved Unix socket".to_owned())?
-    };
+    let addr = crate::brand::resolve_service_address(EndpointServiceKind::Local, profile, None)
+        .map_err(crate::brand::IpcCallError::into_message)?;
 
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {

@@ -63,15 +63,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     crate::limits_ipc::IPC_ALLOWED_SECTION,
     (
-        "endpoint.enrolment",
-        &[
-            "record_max_bytes",
-            "credential_file_max_bytes",
-            "audit_scan_max_bytes",
-            "verify_timeout_ms",
-            "state_reset_request_ttl_s",
-            "state_reset_request_max_future_s",
-        ],
+        crate::limits_validate_enrolment::ENDPOINT_ENROLMENT_SECTION,
+        crate::limits_validate_enrolment::ENDPOINT_ENROLMENT_KEYS,
     ),
     (
         "endpoint.prompts",
@@ -310,15 +303,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (FEDERATION_SECTION, FEDERATION_KEYS),
     (
-        "server.enrolment",
-        &[
-            "default_rate_per_hour",
-            "vdi_pool_rate_per_hour",
-            "max_devices_default",
-            "token_ttl_hours",
-            "verify_rate_per_min_per_ip",
-            "device_request_nonces",
-        ],
+        crate::limits_validate_enrolment::SERVER_ENROLMENT_SECTION,
+        crate::limits_validate_enrolment::SERVER_ENROLMENT_KEYS,
     ),
     (crate::limits_tls::TLS_SECTION, crate::limits_tls::TLS_KEYS),
     (LOCAL_IDENTITY_SECTION, LOCAL_IDENTITY_KEYS),

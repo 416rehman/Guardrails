@@ -7,34 +7,20 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use grdr_model::InstallProfile;
-use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
-use jiff::Timestamp;
+use grdr_model::enrolment::DeviceLifecycleState;
+use grdr_model::enrolment_join::JOIN_KEY_ENV;
+use zeroize::Zeroizing;
 
 use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
-use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
-use crate::enrol_output::{print_enrol_error, print_lifecycle_output};
-use crate::enrol_state::{
-    consume_enrol_credential, count_local_audit_entries, delete_enrol_credential,
-    discover_final_policy_rules, load_enrolled_server, load_or_init_state, resolve_state_dir,
-    save_state,
-};
+use crate::egress::NetworkMode;
+use crate::enrol_credential::JoinSources;
+use crate::enrol_join::{JoinOptions, Prompt, execute_join, execute_leave};
+use crate::enrol_output::{print_enrol_error, print_joined, print_lifecycle_output};
+use crate::enrol_state::{load_enrolled_server, load_or_init_state, resolve_state_dir};
 use crate::fs_safe::reject_symlinks_on_existing_prefixes;
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
 const CODE_PROTECT_UNVERIFIED: &str = "GRDR-UPD-0002";
-
-#[derive(Debug, Clone)]
-pub struct JoinOptions {
-    pub server: String,
-    pub enrol_file: Option<PathBuf>,
-    pub readers: Vec<String>,
-    pub packs_dir: Option<PathBuf>,
-    pub backfill: bool,
-    pub network_mode: NetworkMode,
-    pub allow_patterns: Vec<String>,
-    pub state_dir: Option<PathBuf>,
-}
 
 #[derive(Debug, Clone)]
 pub struct ProtectOptions {
@@ -46,31 +32,41 @@ pub struct ProtectOptions {
     pub state_dir: Option<PathBuf>,
 }
 
+/// `grdr join <server>`: the one command every deployment path runs.
+// grdr:allow-s4 clap parses independent CLI flags (--backfill, --yes, --json)
 #[derive(Debug, Clone, Args)]
 pub struct JoinCliArgs {
+    /// The server's HTTPS address.
     pub server: String,
+    /// The enrolment file the console renders (`enrol.toml`): the server's signed identity, its
+    /// private TLS root when it has one, and usually the enrolment key.
     #[arg(long)]
     pub enrol_file: Option<PathBuf>,
-    #[arg(long = "reader")]
-    pub readers: Vec<String>,
+    /// A file holding only the enrolment key; `-` reads it from standard input. Deployment tools
+    /// can pass the key in `GRDR_ENROL_KEY` instead. The key is never a command-line argument.
     #[arg(long)]
-    pub packs_dir: Option<PathBuf>,
+    pub key_file: Option<PathBuf>,
+    /// `sha256:<hex>` of the server certificate's public key, as `grdr server init` prints it.
+    #[arg(long)]
+    pub server_fingerprint: Option<String>,
     #[arg(long, default_value_t = false)]
     pub backfill: bool,
     #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
     pub network_mode: NetworkMode,
     #[arg(long = "allow")]
     pub allow: Vec<String>,
-    #[arg(long)]
-    pub state_dir: Option<PathBuf>,
+    /// Join without asking to confirm the organisation's terms.
+    #[arg(long, short = 'y', default_value_t = false)]
+    pub yes: bool,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct LeaveCliArgs {
-    #[arg(long)]
-    pub state_dir: Option<PathBuf>,
+    /// Leave locally without waiting for the server, e.g. when the server is unreachable.
+    #[arg(long, default_value_t = false)]
+    pub force: bool,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -103,26 +99,36 @@ pub enum EnrolCliError {
     UnverifiedArtifact(String),
     #[error("{0}")]
     Egress(#[from] crate::egress::EgressError),
+    /// The Guardrails service refused or could not finish the change; the text carries its code.
+    #[error("{0}")]
+    Service(String),
 }
 
 pub fn handle_join_args(args: JoinCliArgs) -> ExitCode {
-    run_join_command(
-        &JoinOptions {
-            server: args.server,
+    let opts = JoinOptions {
+        server: args.server,
+        sources: JoinSources {
             enrol_file: args.enrol_file,
-            readers: args.readers,
-            packs_dir: args.packs_dir,
-            backfill: args.backfill,
-            network_mode: args.network_mode,
-            allow_patterns: args.allow,
-            state_dir: args.state_dir,
+            key_file: args.key_file,
+            key_env: std::env::var(JOIN_KEY_ENV).ok().map(Zeroizing::new),
+            server_fingerprint: args.server_fingerprint,
         },
-        args.json,
-    )
+        backfill: args.backfill,
+        network_mode: args.network_mode,
+        allow_patterns: args.allow,
+    };
+    let prompt = Prompt::for_terminal(args.yes || args.json);
+    match execute_join(&opts, &prompt) {
+        Ok(joined) => print_joined(&joined, args.json),
+        Err(err) => print_enrol_error("enrol.join", &err, args.json),
+    }
 }
 
 pub fn handle_leave_args(args: LeaveCliArgs) -> ExitCode {
-    run_leave_command(args.state_dir.as_deref(), args.json)
+    match execute_leave(args.force) {
+        Ok(state) => print_lifecycle_output("enrol.leave", &state, args.json),
+        Err(err) => print_enrol_error("enrol.leave", &err, args.json),
+    }
 }
 
 pub fn handle_protect_args(args: ProtectCliArgs) -> ExitCode {
@@ -141,20 +147,6 @@ pub fn handle_protect_args(args: ProtectCliArgs) -> ExitCode {
 
 pub fn load_enrolment_summary(state_dir: Option<&Path>) -> Option<String> {
     load_enrolled_server(state_dir)
-}
-
-pub fn run_join_command(opts: &JoinOptions, json: bool) -> ExitCode {
-    match execute_join(opts) {
-        Ok(state) => print_lifecycle_output("enrol.join", &state, json),
-        Err(err) => print_enrol_error("enrol.join", &err, json),
-    }
-}
-
-pub fn run_leave_command(state_dir: Option<&Path>, json: bool) -> ExitCode {
-    match execute_leave(state_dir) {
-        Ok(state) => print_lifecycle_output("enrol.leave", &state, json),
-        Err(err) => print_enrol_error("enrol.leave", &err, json),
-    }
 }
 
 pub fn run_protect_command(opts: &ProtectOptions, json: bool) -> ExitCode {
@@ -183,104 +175,6 @@ pub fn run_protect_command(opts: &ProtectOptions, json: bool) -> ExitCode {
     }
 }
 
-pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCliError> {
-    let server = crate::enrol_tls::https_origin(&opts.server)?
-        .origin()
-        .ascii_serialization();
-    let (host, _) = parse_endpoint_host_port(&server)?;
-    check_destination_allowed(
-        opts.network_mode,
-        &opts.allow_patterns,
-        &host,
-        "enrolment.server_url",
-    )?;
-
-    let locked_from_packs = discover_final_policy_rules(opts.packs_dir.as_deref());
-    let consumed = consume_enrol_credential(
-        opts.enrol_file.as_deref(),
-        &opts.server,
-        &opts.readers,
-        locked_from_packs,
-    )?;
-
-    let dir = resolve_state_dir(opts.state_dir.as_deref())?;
-    let current = load_or_init_state(&dir)?;
-    let history_count = count_local_audit_entries(&dir);
-    let now = Timestamp::now();
-
-    let (profile, local_org_id) = match current {
-        DeviceLifecycleState::Standalone {
-            profile,
-            local_org_id,
-            ..
-        } => (profile, local_org_id),
-        DeviceLifecycleState::Enrolled {
-            profile,
-            local_org_alias,
-            ..
-        } => (profile, local_org_alias),
-    };
-
-    let next = DeviceLifecycleState::Enrolled {
-        server_url: server,
-        profile,
-        capture_level: CaptureLevel::Metadata,
-        local_org_alias: local_org_id,
-        server_org_id: consumed.server_org_id,
-        readers: consumed.readers,
-        locked_rules: consumed.locked_rules,
-        backfill_audit: opts.backfill,
-        enrolled_user: consumed.enrolled_user,
-        history_preserved_entries: history_count,
-        joined_at: now,
-        project_root_fingerprint: consumed.project_root_fingerprint,
-        deployment_root_fingerprint: consumed.deployment_root_fingerprint,
-        fleet_trust: Box::new(FleetTrust {
-            server_tls_anchors: consumed.server_tls_anchors,
-            ..FleetTrust::default()
-        }),
-    };
-    save_state(&dir, &next)?;
-    if let Some(path) = opts.enrol_file.as_deref() {
-        delete_enrol_credential(path).map_err(|err| {
-            EnrolCliError::Invalid(format!(
-                "enrolment saved, but the credential file could not be removed ({err})"
-            ))
-        })?;
-    }
-    Ok(next)
-}
-
-pub fn execute_leave(state_dir: Option<&Path>) -> Result<DeviceLifecycleState, EnrolCliError> {
-    let dir = resolve_state_dir(state_dir)?;
-    let current = load_or_init_state(&dir)?;
-    let history_count = count_local_audit_entries(&dir);
-    let now = Timestamp::now();
-
-    let (profile, local_org_id) = match current {
-        DeviceLifecycleState::Enrolled {
-            profile,
-            local_org_alias,
-            ..
-        } => (profile, local_org_alias),
-        DeviceLifecycleState::Standalone {
-            profile,
-            local_org_id,
-            ..
-        } => (profile, local_org_id),
-    };
-
-    let next = DeviceLifecycleState::Standalone {
-        profile,
-        capture_level: CaptureLevel::Metadata,
-        local_org_id,
-        history_preserved_entries: history_count,
-        updated_at: now,
-    };
-    save_state(&dir, &next)?;
-    Ok(next)
-}
-
 pub fn execute_protect(
     opts: &ProtectOptions,
 ) -> Result<(DeviceLifecycleState, bool, Option<String>), EnrolCliError> {
@@ -295,59 +189,22 @@ pub fn execute_protect(
         None => None,
     };
 
+    if opts.apply {
+        return Err(EnrolCliError::Invalid(
+            "switching to the Protected profile requires installing the Guardrails system package; the CLI does not write the service's enrolment record"
+                .into(),
+        ));
+    }
+
     let dir = resolve_state_dir(opts.state_dir.as_deref())?;
     let current = load_or_init_state(&dir)?;
-    let now = Timestamp::now();
-    let history_count = count_local_audit_entries(&dir);
-
-    let next = match current {
-        DeviceLifecycleState::Standalone {
-            capture_level,
-            local_org_id,
-            ..
-        } => DeviceLifecycleState::Standalone {
-            profile: InstallProfile::Protected,
-            capture_level,
-            local_org_id,
-            history_preserved_entries: history_count,
-            updated_at: now,
-        },
-        DeviceLifecycleState::Enrolled {
-            server_url,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            backfill_audit,
-            enrolled_user,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            fleet_trust,
-            ..
-        } => DeviceLifecycleState::Enrolled {
-            server_url,
-            profile: InstallProfile::Protected,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            backfill_audit,
-            enrolled_user,
-            history_preserved_entries: history_count,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            fleet_trust,
-        },
-    };
-
-    if opts.apply {
-        save_state(&dir, &next)?;
+    if matches!(current, DeviceLifecycleState::Enrolling { .. }) {
+        return Err(EnrolCliError::Invalid(
+            "GRDR-ENROL-0009: a join is in progress; wait until `grdr status` shows it settled"
+                .into(),
+        ));
     }
-    Ok((next, opts.apply, verified_sha))
+    Ok((current, false, verified_sha))
 }
 
 fn verify_protect_bundle(
@@ -423,69 +280,15 @@ fn verify_protect_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grdr_model::InstallProfile;
+    use grdr_model::enrolment::{CaptureLevel, ENROLMENT_RECORD_FILE, FleetTrust};
+    use jiff::Timestamp;
 
     #[test]
-    fn join_leave_preserves_history_and_rejects_bad_origins() {
+    fn protect_refuses_a_bare_package_without_a_verified_bundle() {
         let dir = crate::fs_safe::private_test_base_dir()
             .join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("audit.log.jsonl"), b"{\"seq\":1}\n{\"seq\":2}\n").unwrap();
-        let enrol_tok = dir.join("enrol.txt");
-        fs::write(&enrol_tok, b"airgap-deployment-anchor").unwrap();
-
-        let http_err = execute_join(&JoinOptions {
-            server: "http://server.airgap.test".into(),
-            enrol_file: Some(enrol_tok.clone()),
-            readers: vec![],
-            packs_dir: None,
-            backfill: false,
-            network_mode: NetworkMode::Standard,
-            allow_patterns: vec![],
-            state_dir: Some(dir.clone()),
-        });
-        assert!(http_err.is_err());
-
-        let imds_v6 = execute_join(&JoinOptions {
-            server: "https://[::ffff:169.254.169.254]/latest".into(),
-            enrol_file: Some(enrol_tok.clone()),
-            readers: vec![],
-            packs_dir: None,
-            backfill: false,
-            network_mode: NetworkMode::Standard,
-            allow_patterns: vec![],
-            state_dir: Some(dir.clone()),
-        });
-        assert!(imds_v6.is_err());
-
-        let joined = execute_join(&JoinOptions {
-            server: "https://server.airgap.test:8443".into(),
-            enrol_file: Some(enrol_tok.clone()),
-            readers: vec![],
-            packs_dir: None,
-            backfill: false,
-            network_mode: NetworkMode::Isolated,
-            allow_patterns: vec![".airgap.test".into()],
-            state_dir: Some(dir.clone()),
-        })
-        .unwrap();
-        assert!(matches!(
-            joined,
-            DeviceLifecycleState::Enrolled {
-                history_preserved_entries: 2,
-                ..
-            }
-        ));
-        assert!(!enrol_tok.exists(), "enrol file must be deleted after join");
-
-        let left = execute_leave(Some(&dir)).unwrap();
-        assert!(matches!(
-            left,
-            DeviceLifecycleState::Standalone {
-                history_preserved_entries: 2,
-                ..
-            }
-        ));
-
         let bare_deb = dir.join("grdr.deb");
         fs::write(&bare_deb, b"bare-package").unwrap();
         let bad_protect = execute_protect(&ProtectOptions {
@@ -500,69 +303,25 @@ mod tests {
             bad_protect,
             Err(EnrolCliError::UnverifiedArtifact(_))
         ));
-
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn enrolment_record_keeps_the_keys_grdr_daemon_reads() {
-        let dir = crate::fs_safe::private_test_base_dir()
-            .join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
-        fs::create_dir_all(&dir).unwrap();
-        let enrol_tok = dir.join("enrol.txt");
-        fs::write(&enrol_tok, b"airgap-deployment-anchor").unwrap();
-        let joined = execute_join(&JoinOptions {
-            server: "https://server.airgap.test:8443".into(),
-            enrol_file: Some(enrol_tok),
-            readers: vec![],
-            packs_dir: None,
-            backfill: false,
-            network_mode: NetworkMode::Isolated,
-            allow_patterns: vec![".airgap.test".into()],
-            state_dir: Some(dir.clone()),
-        })
-        .unwrap();
-        let written: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("enrolment-state.json")).unwrap())
-                .unwrap();
-        assert_eq!(written["state"], "enrolled");
-        assert_eq!(written["server_url"], "https://server.airgap.test:8443");
-        assert!(written.get("deployment_id").is_none());
-        assert!(written.get("pinned_keys").is_none());
-
-        let DeviceLifecycleState::Enrolled {
-            server_url,
-            profile,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            backfill_audit,
-            enrolled_user,
-            history_preserved_entries,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            ..
-        } = joined
-        else {
-            panic!("join must enrol");
-        };
         let pinned = DeviceLifecycleState::Enrolled {
-            server_url,
-            profile,
-            capture_level,
-            local_org_alias,
-            server_org_id,
-            readers,
-            locked_rules,
-            backfill_audit,
-            enrolled_user,
-            history_preserved_entries,
-            joined_at,
-            project_root_fingerprint,
-            deployment_root_fingerprint,
+            server_url: "https://server.airgap.test:8443".into(),
+            profile: InstallProfile::User,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: "org_local_standalone".into(),
+            server_org_id: "org-default".into(),
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+            admission: grdr_model::enrolment::DeviceAdmission::Admitted,
+            backfill_audit: false,
+            history_preserved_entries: 0,
+            joined_at: Timestamp::UNIX_EPOCH,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
             fleet_trust: Box::new(FleetTrust {
                 deployment_id: Some("dep-prod-1".into()),
                 spki_pins: vec!["ab".repeat(32)],
@@ -575,6 +334,7 @@ mod tests {
             }),
         };
         let doc = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(doc["state"], "enrolled");
         assert_eq!(doc["deployment_id"], "dep-prod-1");
         assert_eq!(doc["spki_pins"][0], "ab".repeat(32));
         assert_eq!(doc["pinned_keys"][0]["key_id"], "fleet-k1");
@@ -582,7 +342,46 @@ mod tests {
             serde_json::from_value::<DeviceLifecycleState>(doc).unwrap(),
             pinned
         );
+    }
 
+    #[test]
+    fn join_and_leave_write_no_enrolment_record_of_their_own() {
+        let non_test_sources = [
+            include_str!("enrol.rs"),
+            include_str!("enrol_join.rs"),
+            include_str!("enrol_output.rs"),
+        ];
+        for source in non_test_sources {
+            let prod = source.split("#[cfg(test)]").next().unwrap_or(source);
+            for writer in ["save_state", "atomic_write_bytes", "ENROLMENT_RECORD_FILE"] {
+                assert!(!prod.contains(writer), "{writer}");
+            }
+        }
+        let state_src = include_str!("enrol_state.rs");
+        let state_prod = state_src.split("#[cfg(test)]").next().unwrap_or(state_src);
+        for writer in ["save_state", "atomic_write_bytes"] {
+            assert!(!state_prod.contains(writer), "{writer}");
+        }
+    }
+
+    #[test]
+    fn protect_apply_refuses_without_writing_the_service_record() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-refuse-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let err = execute_protect(&ProtectOptions {
+            from: None,
+            accept_terms: None,
+            expected_fingerprint: None,
+            root: None,
+            apply: true,
+            state_dir: Some(dir.clone()),
+        })
+        .unwrap_err();
+        assert!(matches!(err, EnrolCliError::Invalid(_)), "got: {err}");
+        assert!(!dir.join(ENROLMENT_RECORD_FILE).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

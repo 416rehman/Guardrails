@@ -23,11 +23,11 @@ mod dispatch_hooks;
 mod doctor;
 mod egress;
 mod enrol;
+mod enrol_credential;
+mod enrol_join;
 mod enrol_output;
 mod enrol_state;
 mod enrol_tls;
-#[cfg(test)]
-mod enrol_voucher_tests;
 mod fs_safe;
 mod hook;
 mod import;
@@ -444,6 +444,30 @@ mod tests {
             Effect::Mutate
         );
         assert_eq!(gate(Effect::Mutate, &Caller::Agent), Gate::Refuse);
+    }
+
+    #[test]
+    fn the_join_line_deployment_templates_render_parses() {
+        let join = grdr_model::enrolment_join::JoinCommand {
+            program: "grdr",
+            server_url: "https://grdr.example.test:8443",
+            enrol_file: "/tmp/enrol.toml",
+        };
+        let cli = Cli::try_parse_from(join.argv()).unwrap();
+        let Command::Join(args) = cli.command else {
+            panic!("`{:?}` did not parse as join", join.argv());
+        };
+        assert_eq!(args.server, "https://grdr.example.test:8443");
+        assert_eq!(
+            args.enrol_file.as_deref(),
+            Some(std::path::Path::new("/tmp/enrol.toml"))
+        );
+        let command = Cli::command();
+        let join = command.find_subcommand("join").unwrap();
+        assert!(
+            join.get_arguments().all(|arg| arg.get_id() != "key"),
+            "the enrolment key never travels in argv"
+        );
     }
 
     #[test]

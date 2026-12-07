@@ -89,7 +89,9 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
         request,
         |state, auth, req: RevokeDeviceRequest| async move {
             require_device_administrator(&auth)?;
-            state.revoke_endpoint(&req.device_id).await?;
+            state
+                .revoke_endpoint(&auth.tenant_id, &req.device_id)
+                .await?;
             state
                 .audit_endpoint(
                     "device.revoked",
@@ -117,7 +119,7 @@ pub async fn allow_device_reenrolment(
             let raw_key = req.replacement_key.ok_or_else(invalid_proof)?;
             let replacement = parse_device_key(raw_key)?;
             state
-                .allow_endpoint_reenrolment(&req.device_id, &replacement)
+                .allow_endpoint_reenrolment(&auth.tenant_id, &req.device_id, &replacement)
                 .await?;
             state
                 .audit_endpoint(

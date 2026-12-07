@@ -7,6 +7,32 @@ use std::process::ExitCode;
 use grdr_model::enrolment::DeviceLifecycleState;
 
 use crate::enrol::EnrolCliError;
+use crate::enrol_join::{JoinOutcome, Joined};
+
+pub(crate) fn print_joined(joined: &Joined, json: bool) -> ExitCode {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "apiVersion": "grdr.cli.v1alpha1",
+                "type": "enrol.join",
+                "joined": joined,
+            })
+        );
+    } else {
+        match joined.outcome {
+            JoinOutcome::Joined => println!(
+                "Joined {} ({}). This machine now reports to that server.",
+                joined.server_url, joined.server_org_id
+            ),
+            JoinOutcome::WaitingForApproval => println!(
+                "Joined {} ({}). An administrator approves this machine before organisation rules apply; `grdr status` shows when.",
+                joined.server_url, joined.server_org_id
+            ),
+        }
+    }
+    ExitCode::SUCCESS
+}
 
 pub(crate) fn print_lifecycle_output(
     kind: &str,
@@ -29,8 +55,10 @@ pub(crate) fn print_lifecycle_output(
     } = state
     {
         println!("{kind}: {server_url} ({server_org_id})");
+    } else if let DeviceLifecycleState::Enrolling { server_url, .. } = state {
+        println!("{kind}: still joining {server_url}");
     } else {
-        println!("{kind}: {:?}", state);
+        println!("This machine is standalone. It no longer reports to a server.");
     }
     ExitCode::SUCCESS
 }

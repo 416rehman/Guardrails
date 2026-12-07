@@ -334,6 +334,11 @@ impl DaemonState {
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
             endpoint_gaps: Vec::new(),
+            join: None,
+            server_enrolment: crate::types::ServerEnrolment::default(),
+            verified_record: crate::enrol_files::VerifiedRecord::default(),
+            record_refusal: None,
+            enrolment_auth_epoch: 0,
         };
         let grants = std::mem::take(&mut data.grants);
         data.grants = grants
@@ -377,6 +382,13 @@ impl DaemonState {
         self.inner
             .lock()
             .map_or_else(|_| String::new(), |g| g.device_id.clone())
+    }
+
+    #[must_use]
+    pub(crate) fn enrolment_auth_epoch(&self) -> u64 {
+        self.inner
+            .lock()
+            .map_or(0, |guard| guard.enrolment_auth_epoch)
     }
 
     pub fn prepare_engine_bundle_from_data(&self, guard: &mut DaemonData) -> Result<(), String> {

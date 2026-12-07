@@ -338,7 +338,13 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         stored["Available"]["digest"],
         grdr_crypto::sha256_hex(token.as_bytes())
     );
-    assert_eq!(state.deployment_keys().unwrap().len(), 1);
+    assert_eq!(
+        state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .unwrap()
+            .len(),
+        1
+    );
     drop(browser);
     drop(state);
     std::fs::remove_dir_all(&dir).ok();

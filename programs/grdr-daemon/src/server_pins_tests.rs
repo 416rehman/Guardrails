@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use super::*;
+use std::cell::Cell;
+
 use crate::dir_guard::private_ephemeral_base_dir;
-use crate::enrolment_record::fixtures::{enrolled, record_json};
 use grdr_model::enrolment::FleetTrust;
 use jiff::Timestamp;
 
@@ -11,6 +12,7 @@ const SERVER: &str = "https://fleet.guardrails.test";
 
 struct Device {
     dir: std::path::PathBuf,
+    joined_at: Cell<Timestamp>,
 }
 
 impl Device {
@@ -20,25 +22,21 @@ impl Device {
             uuid::Uuid::now_v7().simple()
         ));
         ensure_dir_secure(&dir, false, DirTrust::UserOwned).expect("state dir");
-        Self { dir }
+        Self {
+            dir,
+            joined_at: Cell::new(Timestamp::UNIX_EPOCH),
+        }
     }
 
-    fn enrol(&self, pins: &[&str], joined_at: Timestamp) {
-        let mut record = enrolled(SERVER, trust(pins));
-        if let DeviceLifecycleState::Enrolled { joined_at: at, .. } = &mut record {
-            *at = joined_at;
-        }
-        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
-            &self.dir.join(ENROLMENT_RECORD_FILE),
-            record_json(&record).as_bytes(),
-        )
-        .expect("record");
+    /// Joins again: the pins a later launch passes belong to an enrolment made at `joined_at`.
+    fn enrol(&self, joined_at: Timestamp) {
+        self.joined_at.set(joined_at);
     }
 
     /// The pins the next uplink enforces and the check-in report.
     fn launch(&self, pins: &[&str], keep: &[&str]) -> (Vec<String>, ServerPinState) {
         let keep: Vec<String> = keep.iter().map(|p| (*p).to_owned()).collect();
-        let (link, state) = with_published_pins(&self.dir, link(pins), &keep);
+        let (link, state) = with_published_pins(&self.dir, link(pins, self.joined_at.get()), &keep);
         (pins_of(&link), state)
     }
 
@@ -64,10 +62,11 @@ fn trust(pins: &[&str]) -> FleetTrust {
     }
 }
 
-fn link(pins: &[&str]) -> FleetLink {
+fn link(pins: &[&str], joined_at: Timestamp) -> FleetLink {
     FleetLink::Enrolled(EnrolledLink {
         server_url: SERVER.to_owned(),
         trust: trust(pins),
+        joined_at: Some(joined_at),
     })
 }
 
@@ -86,7 +85,7 @@ fn pin(c: char) -> String {
 fn published_pins_extend_a_pinning_link_and_never_turn_pinning_on() {
     let device = Device::new("extend");
     let (a, b) = (pin('a'), pin('b'));
-    device.enrol(&[&a], Timestamp::UNIX_EPOCH);
+    device.enrol(Timestamp::UNIX_EPOCH);
     let (before, state) = device.launch(&[&a], &[]);
     assert_eq!(before, std::slice::from_ref(&a));
     let report = state.report.expect("report");
@@ -100,7 +99,7 @@ fn published_pins_extend_a_pinning_link_and_never_turn_pinning_on() {
         [a.clone(), b.clone()]
     );
 
-    let (unpinned, state) = with_published_pins(&device.dir, link(&[]), &[]);
+    let (unpinned, state) = with_published_pins(&device.dir, link(&[], Timestamp::UNIX_EPOCH), &[]);
     assert!(
         pins_of(&unpinned).is_empty(),
         "a reply never turns pinning on"
@@ -113,7 +112,7 @@ fn published_pins_extend_a_pinning_link_and_never_turn_pinning_on() {
 fn a_switched_server_key_from_the_record_is_refused_after_the_reply_withdraws_it() {
     let device = Device::new("withdraw");
     let (a, b) = (pin('a'), pin('b'));
-    device.enrol(&[&a], Timestamp::UNIX_EPOCH);
+    device.enrol(Timestamp::UNIX_EPOCH);
     device.reply(&[&a], &[], &[&a]);
     device.reply(&[&a], &[], &[&a, &b]);
     device.reply(&[&a], &[], &[&b]);
@@ -130,7 +129,7 @@ fn a_switched_server_key_from_the_record_is_refused_after_the_reply_withdraws_it
 fn a_record_pin_the_server_never_published_is_kept_like_a_proxy_pin() {
     let device = Device::new("proxy");
     let (proxy, a, b) = (pin('e'), pin('a'), pin('b'));
-    device.enrol(&[&proxy], Timestamp::UNIX_EPOCH);
+    device.enrol(Timestamp::UNIX_EPOCH);
     device.reply(&[&proxy], &[], &[&a]);
     device.reply(&[&proxy], &[], &[&b]);
     let (enforced, _) = device.launch(&[&proxy], &[]);
@@ -141,7 +140,7 @@ fn a_record_pin_the_server_never_published_is_kept_like_a_proxy_pin() {
 fn a_staged_key_is_kept_while_replicas_disagree_until_the_serving_key_changes() {
     let device = Device::new("flap");
     let (a, b) = (pin('a'), pin('b'));
-    device.enrol(&[&a], Timestamp::UNIX_EPOCH);
+    device.enrol(Timestamp::UNIX_EPOCH);
     device.reply(&[&a], &[], &[&a, &b]);
     device.reply(&[&a], &[], &[&a]);
     let (enforced, _) = device.launch(&[&a], &[]);
@@ -156,11 +155,11 @@ fn a_staged_key_is_kept_while_replicas_disagree_until_the_serving_key_changes() 
 fn enrolling_again_discards_what_the_old_enrolment_learned() {
     let device = Device::new("reenrol");
     let (a, b) = (pin('a'), pin('b'));
-    device.enrol(&[&a], Timestamp::UNIX_EPOCH);
+    device.enrol(Timestamp::UNIX_EPOCH);
     device.reply(&[&a], &[], &[&a]);
     device.reply(&[&a], &[], &[&a, &b]);
 
-    device.enrol(&[&b], Timestamp::now());
+    device.enrol(Timestamp::now());
     let (enforced, state) = device.launch(&[&b], &[]);
     assert_eq!(
         enforced,
@@ -170,7 +169,7 @@ fn enrolling_again_discards_what_the_old_enrolment_learned() {
     assert!(state.report.expect("report").accepted_pins.is_empty());
     assert!(!device.dir.join(SERVER_PINS_FILE).exists());
 
-    device.enrol(&[&a], Timestamp::now());
+    device.enrol(Timestamp::now());
     let (enforced, _) = device.launch(&[&a], &[]);
     assert_eq!(enforced, [a], "the same pins enrolled again start afresh");
 }
@@ -179,7 +178,7 @@ fn enrolling_again_discards_what_the_old_enrolment_learned() {
 fn local_overrides_are_never_withdrawn_and_the_report_lists_published_pins_only() {
     let device = Device::new("overrides");
     let (a, b, c, d, e) = (pin('a'), pin('b'), pin('c'), pin('d'), pin('e'));
-    device.enrol(&[&a, &b], Timestamp::UNIX_EPOCH);
+    device.enrol(Timestamp::UNIX_EPOCH);
     let enforced_by = [a.as_str(), b.as_str(), c.as_str()];
     device.reply(&enforced_by, &[&c], &[&c, &d]);
     device.reply(&enforced_by, &[&c], &[&d, &e]);
@@ -197,7 +196,7 @@ fn local_overrides_are_never_withdrawn_and_the_report_lists_published_pins_only(
 fn a_tampered_pins_file_is_ignored() {
     let device = Device::new("tampered");
     let a = pin('a');
-    device.enrol(&[&a], Timestamp::UNIX_EPOCH);
+    device.enrol(Timestamp::UNIX_EPOCH);
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &device.dir.join(SERVER_PINS_FILE),
         br#"{"binding":"x","serving":"not-a-pin","next":null,"own":[]}"#,

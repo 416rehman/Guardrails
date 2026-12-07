@@ -75,10 +75,24 @@ record_max_bytes = 65536
 credential_file_max_bytes = 65536
 audit_scan_max_bytes = 16777216
 verify_timeout_ms = 15000
+# How long the service waits for the server to admit a joining machine before it stays standalone.
+join_timeout_ms = 30000
+# How often the service checks in while a join waits for admission.
+join_checkin_interval_ms = 2000
+# How often `grdr join` asks the service how a join stands.
+join_poll_interval_ms = 500
+# How long `grdr join` waits for the service to start listening, as after an install.
+service_wait_ms = 60000
+# The shortest and longest enrolment key `grdr join` and the service accept.
+key_min_chars = 8
+key_max_chars = 1024
 # How long a daemon state reset request stays valid after it is written.
 state_reset_request_ttl_s = 86400
 # How far ahead of the daemon clock a state reset request may be dated (clock correction).
 state_reset_request_max_future_s = 300
+# Maximum entries in server-sent reader or locked-rule lists and maximum characters per enrolment text identifier.
+server_list_max_items = 256
+server_text_max_chars = 256
 
 [endpoint.prompts]
 median_per_dev_day = 3
@@ -279,6 +293,8 @@ max_devices_default = 10000
 token_ttl_hours = 24
 verify_rate_per_min_per_ip = 20
 device_request_nonces = 1024
+# Maximum characters in a deployment identifier written or accepted by the server.
+deployment_id_max_chars = 128
 
 [server.tls]
 max_pem_bytes = 131072

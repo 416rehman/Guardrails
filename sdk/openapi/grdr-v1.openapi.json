@@ -3264,6 +3264,27 @@
     },
     {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListDeviceAdmissions",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ApproveDeviceAdmission",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ReleaseDevice",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "DeviceCheckin",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
       "idempotency": "Unknown",

@@ -640,6 +640,30 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest.device_id",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "ApproveDeviceAdmissionRequest",
+      "field": "device_id",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse.admission",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "ApproveDeviceAdmissionResponse",
+      "field": "admission",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.CheckIntegrationReadinessRequest.id",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "CheckIntegrationReadinessRequest",
@@ -693,6 +717,30 @@
       "message": "CreateDeploymentKeyRequest",
       "field": "max_uses",
       "number": 4,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.CreateDeploymentKeyRequest.readers",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "CreateDeploymentKeyRequest",
+      "field": "readers",
+      "number": 7,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.CreateDeploymentKeyRequest.requires_approval",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "CreateDeploymentKeyRequest",
+      "field": "requires_approval",
+      "number": 6,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",
@@ -832,6 +880,30 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.DeploymentKey.readers",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeploymentKey",
+      "field": "readers",
+      "number": 13,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeploymentKey.requires_approval",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeploymentKey",
+      "field": "requires_approval",
+      "number": 12,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.DeploymentKey.status",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeploymentKey",
@@ -872,6 +944,66 @@
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeploymentKey",
       "field": "wave",
+      "number": 5,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceAdmission.deployment_key_id",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceAdmission",
+      "field": "deployment_key_id",
+      "number": 3,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceAdmission.deployment_key_label",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceAdmission",
+      "field": "deployment_key_label",
+      "number": 4,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceAdmission.device_id",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceAdmission",
+      "field": "device_id",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceAdmission.hostname",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceAdmission",
+      "field": "hostname",
+      "number": 2,
+      "data_class": "identifier",
+      "content_kind": null,
+      "commitment_class": "identifier",
+      "policy_readable": false,
+      "sealable": true
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceAdmission.os",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceAdmission",
+      "field": "os",
       "number": 5,
       "data_class": "structural",
       "content_kind": null,
@@ -1000,6 +1132,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.leaving",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceCheckinRequest",
+      "field": "leaving",
+      "number": 16,
+      "data_class": "derived",
+      "content_kind": null,
+      "commitment_class": "derived",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.mcp_servers",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceCheckinRequest",
@@ -1072,6 +1216,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.enrolment",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceCheckinResponse",
+      "field": "enrolment",
+      "number": 8,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.grants",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceCheckinResponse",
@@ -1137,6 +1293,54 @@
       "message": "DeviceCheckinResponse",
       "field": "trusted_keys",
       "number": 6,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceEnrolment.admission",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceEnrolment",
+      "field": "admission",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceEnrolment.locked_rules",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceEnrolment",
+      "field": "locked_rules",
+      "number": 4,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceEnrolment.org_id",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceEnrolment",
+      "field": "org_id",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.DeviceEnrolment.readers",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceEnrolment",
+      "field": "readers",
+      "number": 3,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",
@@ -1588,6 +1792,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse.admissions",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "ListDeviceAdmissionsResponse",
+      "field": "admissions",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.ListDevicesRequest.filter",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "ListDevicesRequest",
@@ -1936,6 +2152,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.ReleaseDeviceRequest.device_id",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "ReleaseDeviceRequest",
+      "field": "device_id",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.RenderMdmConfigRequest.deployment_key_id",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "RenderMdmConfigRequest",
@@ -1946,6 +2174,18 @@
       "commitment_class": "structural",
       "policy_readable": false,
       "sealable": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.RenderMdmConfigRequest.enrolment_key",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "RenderMdmConfigRequest",
+      "field": "enrolment_key",
+      "number": 5,
+      "data_class": "content",
+      "content_kind": "body",
+      "commitment_class": "content.body",
+      "policy_readable": false,
+      "sealable": true
     },
     {
       "path": "grdr.api.inventory.v1alpha1.RenderMdmConfigRequest.format",

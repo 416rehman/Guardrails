@@ -107,12 +107,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_rest::validate_ingest(&s.ingest)?;
     crate::limits_tls::validate_tls(&s.tls)?;
     crate::limits_keys::validate_keys(&s.keys)?;
-    if !(1..=60_000).contains(&s.enrolment.verify_rate_per_min_per_ip) {
-        return Err(bound_err(
-            "server.enrolment.verify_rate_per_min_per_ip",
-            "must be in 1..=60000",
-        ));
-    }
+    crate::limits_validate_enrolment::validate_server_enrolment(&s.enrolment)?;
     for (k, v) in [
         (
             "server.relational.transaction_life_ms",
@@ -131,18 +126,6 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::from(s.lake.row_group_max_rows),
         ),
         ("server.lake.segment_max_bytes", s.lake.segment_max_bytes),
-        (
-            "server.enrolment.max_devices_default",
-            u64::from(s.enrolment.max_devices_default),
-        ),
-        (
-            "server.enrolment.token_ttl_hours",
-            u64::from(s.enrolment.token_ttl_hours),
-        ),
-        (
-            "server.enrolment.device_request_nonces",
-            u64::from(s.enrolment.device_request_nonces),
-        ),
     ] {
         ensure_positive_u64(k, v)?;
     }

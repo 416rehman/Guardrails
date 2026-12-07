@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import type { Mode, Verdict } from "./types";
 
 export type ConfirmationClass = "none" | "consequence" | "typed" | "propose" | "quorum";
@@ -16,6 +18,19 @@ export interface DeploymentKey {
   created_at: string;
   expires_at: string;
   created_by: string;
+  /** New machines wait in the admission queue until an administrator approves them. */
+  requires_approval: boolean;
+  /** Who reads the activity of machines that join with this key, shown to the person joining. */
+  readers: string[];
+}
+
+/** A machine that joined with a key that requires approval and waits for it. */
+export interface DeviceAdmission {
+  device_id: string;
+  hostname: string;
+  deployment_key_id: string;
+  deployment_key_label: string;
+  os: string;
 }
 
 export interface CreateDeploymentKeyResponse {

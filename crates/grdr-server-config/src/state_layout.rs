@@ -16,6 +16,8 @@ pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The secret enrolment keys are stored as keyed digests under, apart from the fleet key.
+pub const ENROLMENT_DIGEST_KEY_FILE: &str = "enrolment-digest.key";
 pub const FEDERATION_FILE: &str = "federation.json";
 pub const RESPOND_FILE: &str = "respond-ops.json";
 pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
@@ -41,6 +43,80 @@ pub const CODE_IMPORT_UNFINISHED: &str = "GRDR-STORE-0004";
 
 /// SQLite files that sit next to a database while it is open or after a crash.
 const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
+
+/// Everything an embedded server keeps in `server.data_dir`.
+pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
+    LayoutEntry {
+        name: RELATIONAL_FILE,
+        kind: EntryKind::Sqlite,
+        migration: Migration::Rows,
+    },
+    LayoutEntry {
+        name: BUS_FILE,
+        kind: EntryKind::Sqlite,
+        migration: Migration::Bus,
+    },
+    LayoutEntry {
+        name: BLOBS_DIR,
+        kind: EntryKind::Dir,
+        migration: Migration::Objects,
+    },
+    LayoutEntry {
+        name: SIGNING_KEY_FILE,
+        kind: EntryKind::File,
+        migration: Migration::Copy(ClusterHome::StateDir),
+    },
+    LayoutEntry {
+        name: LAKE_KEK_FILE,
+        kind: EntryKind::File,
+        migration: Migration::Copy(ClusterHome::StateDir),
+    },
+    LayoutEntry {
+        name: DEPLOYMENT_ID_FILE,
+        kind: EntryKind::File,
+        migration: Migration::Copy(ClusterHome::StateDir),
+    },
+    LayoutEntry {
+        name: ENROLMENT_DIGEST_KEY_FILE,
+        kind: EntryKind::File,
+        migration: Migration::Copy(ClusterHome::StateDir),
+    },
+    LayoutEntry {
+        name: FEDERATION_FILE,
+        kind: EntryKind::File,
+        migration: Migration::Copy(ClusterHome::StateDir),
+    },
+    LayoutEntry {
+        name: RESPOND_FILE,
+        kind: EntryKind::File,
+        migration: Migration::Copy(ClusterHome::ObjectStoreDir),
+    },
+    LayoutEntry {
+        name: LAKE_CATALOGUE_FILE,
+        kind: EntryKind::Sqlite,
+        migration: Migration::Copy(ClusterHome::StateDir),
+    },
+    LayoutEntry {
+        name: JOBS_FILE,
+        kind: EntryKind::Sqlite,
+        migration: Migration::Jobs,
+    },
+    LayoutEntry {
+        name: OUTBOX_JOBS_FILE,
+        kind: EntryKind::Sqlite,
+        migration: Migration::Outbox,
+    },
+    LayoutEntry {
+        name: OUTBOX_SECRETS_DIR,
+        kind: EntryKind::Dir,
+        migration: Migration::HostBound,
+    },
+    LayoutEntry {
+        name: SERVER_LOCK_FILE,
+        kind: EntryKind::File,
+        migration: Migration::Runtime,
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -87,53 +163,52 @@ pub struct LayoutEntry {
     pub migration: Migration,
 }
 
-/// Everything an embedded server keeps in `server.data_dir`.
-pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
-    entry(RELATIONAL_FILE, EntryKind::Sqlite, Migration::Rows),
-    entry(BUS_FILE, EntryKind::Sqlite, Migration::Bus),
-    entry(BLOBS_DIR, EntryKind::Dir, Migration::Objects),
-    entry(
-        SIGNING_KEY_FILE,
-        EntryKind::File,
-        state(ClusterHome::StateDir),
-    ),
-    entry(LAKE_KEK_FILE, EntryKind::File, state(ClusterHome::StateDir)),
-    entry(
-        DEPLOYMENT_ID_FILE,
-        EntryKind::File,
-        state(ClusterHome::StateDir),
-    ),
-    entry(
-        FEDERATION_FILE,
-        EntryKind::File,
-        state(ClusterHome::StateDir),
-    ),
-    entry(
-        RESPOND_FILE,
-        EntryKind::File,
-        state(ClusterHome::ObjectStoreDir),
-    ),
-    entry(
-        LAKE_CATALOGUE_FILE,
-        EntryKind::Sqlite,
-        state(ClusterHome::StateDir),
-    ),
-    entry(JOBS_FILE, EntryKind::Sqlite, Migration::Jobs),
-    entry(OUTBOX_JOBS_FILE, EntryKind::Sqlite, Migration::Outbox),
-    entry(OUTBOX_SECRETS_DIR, EntryKind::Dir, Migration::HostBound),
-    entry(SERVER_LOCK_FILE, EntryKind::File, Migration::Runtime),
-];
+/// The object-store and state directories of an `ha` or `distributed` server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterDirs {
+    pub object_store_dir: PathBuf,
+    pub state_dir: PathBuf,
+}
 
-const fn entry(name: &'static str, kind: EntryKind, migration: Migration) -> LayoutEntry {
-    LayoutEntry {
-        name,
-        kind,
-        migration,
+/// The deployment id that devices pin, generated once and kept in `dir` beside the signing key.
+/// `grdr server init` creates it to sign the enrolment file and the server reads the same file.
+pub fn load_or_create_deployment_id(dir: &Path) -> Result<String, String> {
+    let path = dir.join(DEPLOYMENT_ID_FILE);
+    let mut random = [0_u8; 16];
+    grdr_crypto::fill_random(&mut random).map_err(|e| e.to_string())?;
+    let suffix = grdr_crypto::encode_lower_hex(&random);
+    let id = format!("dep-{suffix}");
+    let staged = dir.join(format!("{DEPLOYMENT_ID_FILE}.{suffix}"));
+    fs::write(&staged, id.as_bytes()).map_err(|e| e.to_string())?;
+    let linked = fs::hard_link(&staged, &path);
+    let _ = fs::remove_file(&staged);
+    match linked {
+        Ok(()) => Ok(id),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let stored = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let id = stored.trim().to_owned();
+            if is_deployment_id(&id) {
+                Ok(id)
+            } else {
+                Err(format!(
+                    "{} holds an unusable deployment id",
+                    path.display()
+                ))
+            }
+        }
+        Err(err) => Err(err.to_string()),
     }
 }
 
-const fn state(home: ClusterHome) -> Migration {
-    Migration::Copy(home)
+fn is_deployment_id(id: &str) -> bool {
+    let Ok(limits) = grdr_schema::limits::embedded_limits() else {
+        return false;
+    };
+    !id.is_empty()
+        && id.len() <= limits.server.enrolment.deployment_id_max_chars
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// The layout entry a directory entry name belongs to, counting SQLite sidecar files as
@@ -161,13 +236,6 @@ pub fn refuse_unfinished_import<J: JobPort + ?Sized>(
         )),
         LeaseState::Vacant | LeaseState::Expired { .. } => Ok(()),
     }
-}
-
-/// The object-store and state directories of an `ha` or `distributed` server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClusterDirs {
-    pub object_store_dir: PathBuf,
-    pub state_dir: PathBuf,
 }
 
 /// Resolves the cluster directories from `server.data_dir` and `storage.object_store.dir`

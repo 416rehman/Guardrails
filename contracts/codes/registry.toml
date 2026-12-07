@@ -268,10 +268,15 @@ GRDR-EXT-0912 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render
 GRDR-EXT-0913 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
 GRDR-EXT-0914 = { owner = "browser-ext", file = "platform/browser-ext/mdm/render-mdm.mjs" }
 GRDR-ENROL-0001 = { owner = "grdr", file = "programs/grdr/src/enrol.rs" }
-GRDR-ENROL-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_state.rs" }
+GRDR-ENROL-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_credential.rs" }
 GRDR-ENROL-0003 = { owner = "grdr-wire", file = "crates/grdr-wire/src/device_request.rs" }
 GRDR-ENROL-0004 = { owner = "grdr-server", file = "programs/grdr-server/src/store/device_credentials.rs" }
 GRDR-ENROL-0005 = { owner = "grdr-server", file = "programs/grdr-server/src/store/device_credentials.rs" }
+GRDR-ENROL-0006 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/enrol_join.rs", shared_with = ["grdr", "grdr-model"] }
+GRDR-ENROL-0007 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/enrol_join.rs", shared_with = ["grdr"] }
+GRDR-ENROL-0008 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/enrol_join.rs" }
+GRDR-ENROL-0009 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/enrol_join.rs", shared_with = ["grdr"] }
+GRDR-ENROL-0010 = { owner = "grdr-server", file = "programs/grdr-server/src/store/device_admission.rs" }
 GRDR-EXP-0001 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0002 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0003 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
@@ -617,6 +622,8 @@ GRDR-UPLINK-0012 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/err
 GRDR-UPLINK-0013 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0014 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0015 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
+GRDR-UPLINK-0016 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
+GRDR-UPLINK-0017 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-WIN-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_discovery.rs" }
 GRDR-WIN-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_process_parse.rs" }
 GRDR-WINSENS-0001 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }

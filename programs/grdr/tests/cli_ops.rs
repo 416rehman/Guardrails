@@ -852,8 +852,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         "all T1..T17 test_green must be false without --acceptance-report",
     )?;
 
-    let enrol_file = dir.join("enrol.tok");
-    fs::write(&enrol_file, b"airgap-anchor-secret")?;
+    let key_file = dir.join("enrol.key");
+    fs::write(&key_file, b"airgap-anchor-secret")?;
     for bad_origin in [
         "http://server.airgap.test:8443",
         "https://[::ffff:169.254.169.254]/latest",
@@ -864,10 +864,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             &[
                 "join",
                 bad_origin,
-                "--enrol-file",
-                p_str(&enrol_file)?,
-                "--state-dir",
-                p_str(&state_dir)?,
+                "--key-file",
+                p_str(&key_file)?,
                 "--json",
             ],
             &dir,
@@ -878,51 +876,67 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         )?;
     }
 
-    let joined = run_cli(
+    // The server cannot be reached, so the key is never proven and never handed to the service.
+    let unreachable = run_cli(
         &[
             "join",
             "https://server.airgap.test:8443",
-            "--enrol-file",
-            p_str(&enrol_file)?,
+            "--key-file",
+            p_str(&key_file)?,
             "--network-mode",
             "isolated",
             "--allow",
             ".airgap.test",
+            "--json",
+        ],
+        &dir,
+    )?;
+    check(
+        !unreachable.status.success(),
+        "join must fail when the server cannot verify the key",
+    )?;
+    check(
+        key_file.exists(),
+        "the key file must stay when the join does not complete",
+    )?;
+    let outside_allow_list = run_cli(
+        &[
+            "join",
+            "https://server.airgap.test:8443",
+            "--key-file",
+            p_str(&key_file)?,
+            "--network-mode",
+            "isolated",
+            "--allow",
+            ".other.test",
+            "--json",
+        ],
+        &dir,
+    )?;
+    check(
+        !outside_allow_list.status.success(),
+        "an isolated join must refuse a server outside the allow list",
+    )?;
+
+    let protect = run_cli(
+        &[
+            "protect",
+            "--from",
+            p_str(&tar_path)?,
+            "--root",
+            p_str(&ceremony.root)?,
+            "--expected-fingerprint",
+            &fp,
+            "--accept-terms",
+            &manifest_sha,
             "--state-dir",
             p_str(&state_dir)?,
             "--json",
         ],
         &dir,
     )?;
-    check(joined.status.success(), "join failed")?;
-    let join_doc: serde_json::Value = serde_json::from_slice(&joined.stdout)?;
-    let has_locked = join_doc
-        .get("lifecycle")
-        .and_then(|v| v.get("locked_rules"))
-        .and_then(|v| v.as_array())
-        .is_some_and(|arr| !arr.is_empty());
-    check(has_locked, "join fallback locked_rules must not be empty")?;
-    check(
-        !enrol_file.exists(),
-        "enrol file must be removed after join",
-    )?;
-
-    let left = run_cli(
-        &["leave", "--state-dir", p_str(&state_dir)?, "--json"],
-        &dir,
-    )?;
-    check(left.status.success(), "leave failed")?;
-    let left_doc: serde_json::Value = serde_json::from_slice(&left.stdout)?;
-    check(
-        left_doc
-            .get("lifecycle")
-            .and_then(|v| v.get("history_preserved_entries"))
-            .and_then(|v| v.as_u64())
-            == Some(1),
-        "history count mismatch after leave",
-    )?;
-
-    let protect = run_cli(
+    check(protect.status.success(), "protect failed")?;
+    let protect_apply = run_cli(
         &[
             "protect",
             "--from",
@@ -940,7 +954,14 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         ],
         &dir,
     )?;
-    check(protect.status.success(), "protect failed")?;
+    check(
+        !protect_apply.status.success(),
+        "protect --apply must refuse writing the service's enrolment record",
+    )?;
+    check(
+        !state_dir.join("enrolment-state.json").exists(),
+        "protect --apply must not write enrolment-state.json",
+    )?;
 
     #[cfg(unix)]
     {

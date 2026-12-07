@@ -9,6 +9,7 @@ pub mod codes;
 pub mod model;
 mod probes_core;
 mod probes_crypto;
+mod probes_enrolment;
 mod probes_env;
 pub mod render;
 mod service_probe;
@@ -36,17 +37,20 @@ use crate::doctor::model::{
     NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
 };
 use crate::doctor::probes_core::SystemDaemonProbe;
-use crate::doctor::probes_env::SystemServerTlsProbe;
+use crate::doctor::probes_enrolment::SystemServerTlsProbe;
 use crate::doctor::render::{compute_verdict, print_human_report, validate_doctor_report_json};
 use crate::doctor::service_probe::SystemServiceProbe;
 use crate::doctor::table::{DOCTOR_SECTIONS, resolve_section_spec, supported_section_ids};
 use crate::egress::NetworkMode;
 use crate::fs_safe::read_bounded_utf8;
 use crate::version::{collect_version_report, load_local_install_config};
-use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState};
+use grdr_model::enrolment::{
+    CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE, LOCAL_ORG_ID,
+};
+use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 
 const MAX_ENROL_STATE_BYTES: u64 = 1024 * 1024;
-const STATE_FILE_NAME: &str = "enrolment-state.json";
+const STATE_FILE_NAME: &str = ENROLMENT_RECORD_FILE;
 
 #[derive(Debug, Args)]
 pub struct DoctorCliArgs {
@@ -335,10 +339,10 @@ pub fn load_enrolment_readonly(
                 };
             }
             match read_bounded_utf8(&path, MAX_ENROL_STATE_BYTES) {
-                Ok(raw) => match serde_json::from_str::<DeviceLifecycleState>(&raw) {
+                Ok(raw) => match SignedEnrolmentRecord::extract_record(raw.as_bytes()) {
                     Ok(state) => EnrolmentLoadResult::Loaded(state),
                     Err(err) => EnrolmentLoadResult::Invalid {
-                        detail: format!("invalid enrolment state JSON: {err}"),
+                        detail: format!("invalid enrolment state: {err}"),
                     },
                 },
                 Err(err) => EnrolmentLoadResult::Invalid {
@@ -350,7 +354,7 @@ pub fn load_enrolment_readonly(
             EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
                 profile,
                 capture_level: CaptureLevel::Metadata,
-                local_org_id: "org_local_standalone".to_owned(),
+                local_org_id: LOCAL_ORG_ID.to_owned(),
                 history_preserved_entries: 0,
                 updated_at: Timestamp::now(),
             })
@@ -415,6 +419,7 @@ mod tests {
         WindowsTelemetryRegistryReader, WindowsTelemetryRegistrySnapshot,
         evaluate_windows_telemetry,
     };
+    use grdr_model::enrolment::{DeviceAdmission, FleetTrust};
     use grdr_model::{
         AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, DiscoveryReport,
         OnFailure, TamperGrade, Visibility,
@@ -647,8 +652,8 @@ mod tests {
             server_org_id: "org_acme".into(),
             readers: vec!["secops".into()],
             locked_rules: vec!["rule-1".into()],
+            admission: DeviceAdmission::Admitted,
             backfill_audit: false,
-            enrolled_user: None,
             history_preserved_entries: 1,
             joined_at: now,
             project_root_fingerprint: None,
@@ -761,8 +766,8 @@ mod tests {
             server_org_id: "org_acme".into(),
             readers: Vec::new(),
             locked_rules: Vec::new(),
+            admission: DeviceAdmission::Admitted,
             backfill_audit: false,
-            enrolled_user: None,
             history_preserved_entries: 0,
             joined_at: now,
             project_root_fingerprint: None,
@@ -830,5 +835,122 @@ mod tests {
             windows: false,
             snapshot: WindowsTelemetryRegistrySnapshot::default(),
         });
+    }
+
+    #[test]
+    fn load_enrolment_readonly_accepts_signed_record_and_rejects_unsigned_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-doctor-enrol-{}-{}",
+            std::process::id(),
+            Timestamp::now().as_nanosecond()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = DeviceLifecycleState::Enrolled {
+            server_url: "https://server.airgap.test:8443".into(),
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: LOCAL_ORG_ID.into(),
+            server_org_id: "org_acme".into(),
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+            admission: DeviceAdmission::Admitted,
+            backfill_audit: false,
+            history_preserved_entries: 0,
+            joined_at: Timestamp::now(),
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            fleet_trust: Box::default(),
+        };
+        let key = grdr_crypto::SigningKeypair::generate().unwrap();
+        let signed = SignedEnrolmentRecord::sign(state.clone(), &key).unwrap();
+        let state_path = dir.join(ENROLMENT_RECORD_FILE);
+        std::fs::write(&state_path, serde_json::to_vec(&signed).unwrap()).unwrap();
+        assert!(matches!(
+            load_enrolment_readonly(InstallProfile::Protected, Some(&dir)),
+            EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled { .. })
+        ));
+
+        std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(matches!(
+            load_enrolment_readonly(InstallProfile::Protected, Some(&dir)),
+            EnrolmentLoadResult::Invalid { .. }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enrolling_state_reports_advisory_and_admits_pinned_loopback() {
+        let now = Timestamp::now();
+        let cfg = LocalInstallConfig::default();
+        let service = ServiceProbeResult::Running {
+            manager: ServiceManagerKind::SystemdSystem,
+            service_name: "grdr-daemon.service".into(),
+            pid: Some(10),
+        };
+        let daemon = DaemonProbeResult::Reachable {
+            pid: 10,
+            floor_digest: "abcd".into(),
+            degraded_reason: String::new(),
+            engine: SubsystemRunState::Running,
+            uplink: SubsystemRunState::Stopped,
+            updater: SubsystemRunState::Running,
+            uplink_health: UplinkHealthKind::Standalone,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: Vec::new(),
+        };
+        let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolling {
+            server_url: "https://127.0.0.1:8443".into(),
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: LOCAL_ORG_ID.into(),
+            backfill_audit: false,
+            history_preserved_entries: 0,
+            started_at: now,
+            deadline: now,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            previous: None,
+            fleet_trust: Box::new(FleetTrust {
+                spki_pins: vec!["a".repeat(64)],
+                ..FleetTrust::default()
+            }),
+        });
+        let discovery = sample_discovery(InstallProfile::Protected, true);
+        let versions = healthy_version_report(InstallProfile::Protected);
+        let net_env = NetworkEnvSnapshot::default();
+        let tls = MockTls(Ok(()));
+        let non_win = MockTelemetry {
+            windows: false,
+            snapshot: WindowsTelemetryRegistrySnapshot::default(),
+        };
+        let processes = MockProcesses(Vec::new());
+        let ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::Protected,
+            detected_profile: InstallProfile::Protected,
+            install_config: &cfg,
+            network_mode: NetworkMode::Standard,
+            allow_patterns: &[],
+            service_result: &service,
+            daemon_result: &daemon,
+            enrolment_result: &enrolment,
+            discovery: &discovery,
+            version_report: &versions,
+            network_env: &net_env,
+            tls_probe: &tls,
+            telemetry_reader: &non_win,
+            process_source: &processes,
+            now,
+        };
+        let enrol_report = build_doctor_report_from_context("host", Some("enrolment"), &ctx);
+        assert_eq!(enrol_report.sections[0].state, DoctorSectionState::Advisory);
+        assert_eq!(
+            enrol_report.sections[0].reason_code,
+            codes::CODE_DOC_ENROL_CHECKIN_DEGRADED
+        );
+        assert!(validate_doctor_report_json(&serde_json::to_value(&enrol_report).unwrap()).is_ok());
+
+        let net_report = build_doctor_report_from_context("host", Some("net"), &ctx);
+        assert_eq!(net_report.sections[0].state, DoctorSectionState::Pass);
+        assert_eq!(net_report.sections[0].reason_code, codes::CODE_DOC_NET_OK);
     }
 }

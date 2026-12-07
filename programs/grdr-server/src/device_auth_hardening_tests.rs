@@ -197,7 +197,7 @@ async fn invalid_enrol_preauth_charges_unauth_limiter_and_protects_victim() {
         .rest
         .rate_limit_default_per_min
         .saturating_add(state.limits.server.rest.rate_limit_burst) as usize;
-    let valid_token = deployment_key(&state, 5).await.plaintext_token;
+    let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let spoofed = TestEndpoint::with_key(
         &state,
         SigningKeypair::generate().unwrap(),
@@ -300,7 +300,7 @@ async fn xff_walks_right_to_left_without_letting_malformed_prefix_throttle_proxy
 async fn valid_enrol_token_with_missing_or_mismatched_key_never_claims_nonce_or_device_audit() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
-    let valid_token = deployment_key(&state, 5).await.plaintext_token;
+    let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let candidate = TestEndpoint::named(&state, "h2-unenrolled");
     let wrong_key = SigningKeypair::generate().unwrap();
 
@@ -367,7 +367,7 @@ async fn valid_enrol_token_with_missing_or_mismatched_key_never_claims_nonce_or_
     assert!(guard.audit.iter().all(|entry| entry.actor != "device"));
     assert!(
         state
-            .deployment_keys()
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
             .unwrap()
             .iter()
             .all(|key| key.used_count == 0)
@@ -412,7 +412,7 @@ fn verify_signed_reply_headers(
 async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolment() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
-    let valid_token = deployment_key(&state, 5).await.plaintext_token;
+    let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let candidate = TestEndpoint::named(&state, "signed-404-candidate");
 
     let mut fleet_public_keys = BTreeMap::new();
@@ -524,9 +524,12 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
     let rep_key = replacement
         .key
         .public_info_for(&grdr_model::KeyPurpose::DEVICE_REPORTED);
-    state.revoke_endpoint(&candidate.id).await.unwrap();
     state
-        .allow_endpoint_reenrolment(&candidate.id, &rep_key)
+        .revoke_endpoint(crate::auth::DEFAULT_TENANT, &candidate.id)
+        .await
+        .unwrap();
+    state
+        .allow_endpoint_reenrolment(crate::auth::DEFAULT_TENANT, &candidate.id, &rep_key)
         .await
         .unwrap();
     let rep_report = replacement.report("candidate-host-2");

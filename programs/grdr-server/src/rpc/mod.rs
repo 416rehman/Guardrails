@@ -5,6 +5,7 @@ pub(crate) mod access;
 pub mod activity;
 mod authorize;
 pub(crate) mod contract;
+pub mod device_admission;
 pub mod device_keys;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
@@ -74,111 +75,6 @@ pub struct CollectionPageSpec {
     pub allowed_filters: &'static [FilterFieldSpec],
     pub allowed_sort: &'static [&'static str],
     pub default_order: OrderSpec,
-}
-
-pub async fn run_rpc<Req, Resp, F, Fut>(
-    method_path: &'static str,
-    state: AppState,
-    request: Request<Body>,
-    handler: F,
-) -> Response
-where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
-    F: FnOnce(AppState, Req) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
-{
-    run_rpc_ctx(method_path, state, request, |state, _auth, req| {
-        handler(state, req)
-    })
-    .await
-}
-
-/// Runs one Connect RPC through its method descriptor's contract: realm, scope and confirmation,
-/// the rate-class quota, the listener's body limit, then for a mutation `If-Match`, dry run and
-/// `Idempotency-Key` replay, and for a sensitive read its `audit.access` record.
-pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
-    method_path: &'static str,
-    state: AppState,
-    request: Request<Body>,
-    handler: F,
-) -> Response
-where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
-    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
-{
-    let (parts, body) = request.with_limited_body().into_parts();
-    let request_id = extract_request_id(&parts.headers);
-    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
-        Ok(enc) => enc,
-        Err(err) => return encode_connect_error(WireEncoding::Json, &request_id, &err),
-    };
-
-    let Some(desc) = find_method(method_path) else {
-        return encode_connect_error(
-            encoding,
-            &request_id,
-            &ApiError::new(ApiErrorInner {
-                code: ConnectCode::Unimplemented,
-                grdr_code: CODE_API_INTERNAL.into(),
-                reason: "METHOD_UNIMPLEMENTED".into(),
-                class: ErrorClass::Internal,
-                message: format!("Unknown RPC method {method_path}"),
-                fix: "Check generated service path.".into(),
-                metadata: std::collections::BTreeMap::new(),
-            }),
-        );
-    };
-
-    let auth = if method_path == PUBLIC_HEALTH_PATH {
-        AuthContext {
-            principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
-            tenant_id: DEFAULT_TENANT.into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["overview:read".into()],
-            confirmation: ConfirmAssertion::None,
-        }
-    } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
-        ctx
-    } else {
-        return encode_connect_error(
-            encoding,
-            &request_id,
-            &ApiError::unauthenticated(
-                "Missing server authentication context.",
-                "Authenticate via Bearer token before invoking this RPC.",
-            ),
-        );
-    };
-
-    if let Err(err) = authorize_descriptor(desc, &auth) {
-        return encode_connect_error(encoding, &request_id, &err);
-    }
-
-    let Some(rpc_contract) = parts.extensions.get::<RpcContract>().cloned() else {
-        return encode_connect_error(encoding, &request_id, &contract::contract_missing());
-    };
-    let quota = match rpc_contract.admit(&state.limits, desc, &auth).await {
-        Ok(quota) => quota,
-        Err(refused) => {
-            let response =
-                encode_connect_error(encoding, &request_id, &contract::rate_limited(&refused));
-            return contract::with_quota(response, Some(&refused), &state.limits);
-        }
-    };
-
-    let limits = state.limits.clone();
-    let call = Call {
-        desc,
-        auth,
-        rpc_contract,
-        request_id,
-        encoding,
-    };
-    let response = call.serve(state, parts, body, handler).await;
-    contract::with_quota(response, quota.as_ref(), &limits)
 }
 
 /// One call past authorisation and its quota.
@@ -386,6 +282,111 @@ impl Execution {
             Replay::Untracked | Replay::Stored(_) => response,
         }
     }
+}
+
+pub async fn run_rpc<Req, Resp, F, Fut>(
+    method_path: &'static str,
+    state: AppState,
+    request: Request<Body>,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
+{
+    run_rpc_ctx(method_path, state, request, |state, _auth, req| {
+        handler(state, req)
+    })
+    .await
+}
+
+/// Runs one Connect RPC through its method descriptor's contract: realm, scope and confirmation,
+/// the rate-class quota, the listener's body limit, then for a mutation `If-Match`, dry run and
+/// `Idempotency-Key` replay, and for a sensitive read its `audit.access` record.
+pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
+    method_path: &'static str,
+    state: AppState,
+    request: Request<Body>,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
+{
+    let (parts, body) = request.with_limited_body().into_parts();
+    let request_id = extract_request_id(&parts.headers);
+    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
+        Ok(enc) => enc,
+        Err(err) => return encode_connect_error(WireEncoding::Json, &request_id, &err),
+    };
+
+    let Some(desc) = find_method(method_path) else {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &ApiError::new(ApiErrorInner {
+                code: ConnectCode::Unimplemented,
+                grdr_code: CODE_API_INTERNAL.into(),
+                reason: "METHOD_UNIMPLEMENTED".into(),
+                class: ErrorClass::Internal,
+                message: format!("Unknown RPC method {method_path}"),
+                fix: "Check generated service path.".into(),
+                metadata: std::collections::BTreeMap::new(),
+            }),
+        );
+    };
+
+    let auth = if method_path == PUBLIC_HEALTH_PATH {
+        AuthContext {
+            principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
+            tenant_id: DEFAULT_TENANT.into(),
+            plane: AuthPlane::Console,
+            scopes: vec!["overview:read".into()],
+            confirmation: ConfirmAssertion::None,
+        }
+    } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
+        ctx
+    } else {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &ApiError::unauthenticated(
+                "Missing server authentication context.",
+                "Authenticate via Bearer token before invoking this RPC.",
+            ),
+        );
+    };
+
+    if let Err(err) = authorize_descriptor(desc, &auth) {
+        return encode_connect_error(encoding, &request_id, &err);
+    }
+
+    let Some(rpc_contract) = parts.extensions.get::<RpcContract>().cloned() else {
+        return encode_connect_error(encoding, &request_id, &contract::contract_missing());
+    };
+    let quota = match rpc_contract.admit(&state.limits, desc, &auth).await {
+        Ok(quota) => quota,
+        Err(refused) => {
+            let response =
+                encode_connect_error(encoding, &request_id, &contract::rate_limited(&refused));
+            return contract::with_quota(response, Some(&refused), &state.limits);
+        }
+    };
+
+    let limits = state.limits.clone();
+    let call = Call {
+        desc,
+        auth,
+        rpc_contract,
+        request_id,
+        encoding,
+    };
+    let response = call.serve(state, parts, body, handler).await;
+    contract::with_quota(response, quota.as_ref(), &limits)
 }
 
 pub fn page_collection_ctx<T: KeysetItem + Clone>(

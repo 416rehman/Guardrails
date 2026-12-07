@@ -11,24 +11,19 @@ use grdr_agents::{
 use grdr_model::InstallProfile;
 
 use crate::doctor::codes::{
-    CODE_DOC_ENROL_CHECKIN_DEGRADED, CODE_DOC_ENROL_CONNECTED, CODE_DOC_ENROL_ISOLATED_BLOCKED,
-    CODE_DOC_ENROL_STANDALONE, CODE_DOC_ENROL_STATE_INVALID, CODE_DOC_ENROL_UNREACHABLE,
-    CODE_DOC_NET_EGRESS_VIOLATION, CODE_DOC_NET_OK, CODE_DOC_NET_PROXY_ADVISORY,
-    CODE_DOC_PROCESSES_OK, CODE_DOC_PROCESSES_UNAVAILABLE, CODE_DOC_TELEMETRY_EXPOSED,
-    CODE_DOC_TELEMETRY_OK, CODE_DOC_UPDATES_ADVISORY, CODE_DOC_UPDATES_OK,
+    CODE_DOC_ENROL_UNREACHABLE, CODE_DOC_NET_EGRESS_VIOLATION, CODE_DOC_NET_OK,
+    CODE_DOC_NET_PROXY_ADVISORY, CODE_DOC_PROCESSES_OK, CODE_DOC_PROCESSES_UNAVAILABLE,
+    CODE_DOC_TELEMETRY_EXPOSED, CODE_DOC_TELEMETRY_OK, CODE_DOC_UPDATES_ADVISORY,
+    CODE_DOC_UPDATES_OK,
 };
 use crate::doctor::model::{
-    AgentProcessGroup, AssuranceRequirement, DaemonProbeResult, DoctorProbeContext,
-    DoctorSectionDetails, DoctorSectionReport, DoctorSectionState, EnrolmentLoadResult,
-    NetworkEnvSnapshot, ProcessObservationDetails, ProxyEnvIndicator, ServerTlsProbePort,
-    ServerTlsProbeResult, SubsystemRunState, UplinkHealthKind,
+    AgentProcessGroup, AssuranceRequirement, DoctorProbeContext, DoctorSectionDetails,
+    DoctorSectionReport, DoctorSectionState, EnrolmentLoadResult, NetworkEnvSnapshot,
+    ProcessObservationDetails, ProxyEnvIndicator, ServerTlsProbeResult,
 };
-use crate::egress::{
-    EgressComponent, EgressEvalOptions, NetworkMode, check_destination_allowed, evaluate_egress,
-    parse_endpoint_host_port,
-};
-use crate::enrol_tls::https_origin;
-use crate::server_preflight::{env_ssl_cert_file, probe_https_endpoint_tls};
+use crate::doctor::probes_enrolment::{daemon_uplink_health, probe_enrolled_server_tls};
+use crate::egress::{EgressComponent, EgressEvalOptions, evaluate_egress};
+use crate::enrol_credential::trust_of;
 use crate::version::ComponentInstallState;
 use grdr_model::enrolment::DeviceLifecycleState;
 
@@ -44,15 +39,6 @@ const PROXY_ENV_KEYS: &[&str] = &[
 ];
 
 const CUSTOM_CA_ENV_KEYS: &[&str] = &["SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"];
-
-pub struct SystemServerTlsProbe;
-
-impl ServerTlsProbePort for SystemServerTlsProbe {
-    fn probe_server_tls(&self, host: &str, port: u16) -> Result<(), String> {
-        let ssl_cert = env_ssl_cert_file();
-        probe_https_endpoint_tls(host, port, &[], ssl_cert.as_deref())
-    }
-}
 
 impl NetworkEnvSnapshot {
     #[must_use]
@@ -76,154 +62,6 @@ impl NetworkEnvSnapshot {
         Self {
             proxy_vars,
             ca_vars,
-        }
-    }
-}
-
-pub fn probe_enrolment(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
-    let uplink_health = daemon_uplink_health(ctx.daemon_result);
-    match ctx.enrolment_result {
-        EnrolmentLoadResult::Invalid { detail } => DoctorSectionReport {
-            id: "enrolment".to_owned(),
-            title: "Enrolment & Server Reachability".to_owned(),
-            state: DoctorSectionState::Fail,
-            severity: DoctorSectionState::Fail.severity(),
-            requirement: AssuranceRequirement::RequiredWhenConfigured,
-            reason_code: CODE_DOC_ENROL_STATE_INVALID.to_owned(),
-            summary: format!("Enrolment state is invalid or unreadable: {detail}"),
-            fix: Some(
-                "Repair or remove the corrupt enrolment-state.json file and re-run `grdr join`."
-                    .to_owned(),
-            ),
-            details: DoctorSectionDetails::Enrolment {
-                enrolled: false,
-                server_origin: None,
-                org_id: None,
-                joined_at: None,
-                uplink_health,
-                tls_probe: ServerTlsProbeResult::NotApplicable,
-            },
-        },
-        EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone { local_org_id, .. }) => {
-            DoctorSectionReport {
-                id: "enrolment".to_owned(),
-                title: "Enrolment & Server Reachability".to_owned(),
-                state: DoctorSectionState::Pass,
-                severity: DoctorSectionState::Pass.severity(),
-                requirement: AssuranceRequirement::RequiredWhenConfigured,
-                reason_code: CODE_DOC_ENROL_STANDALONE.to_owned(),
-                summary: format!(
-                    "Standalone mode (local org `{local_org_id}`); no server enrolment configured."
-                ),
-                fix: None,
-                details: DoctorSectionDetails::Enrolment {
-                    enrolled: false,
-                    server_origin: None,
-                    org_id: Some(local_org_id.clone()),
-                    joined_at: None,
-                    uplink_health: UplinkHealthKind::Standalone,
-                    tls_probe: ServerTlsProbeResult::NotApplicable,
-                },
-            }
-        }
-        EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
-            server_url,
-            server_org_id,
-            joined_at,
-            ..
-        }) => {
-            let safe_origin = sanitize_origin_url(server_url);
-            let tls_probe = probe_enrolled_server_tls(
-                server_url,
-                ctx.network_mode,
-                ctx.allow_patterns,
-                ctx.tls_probe,
-            );
-            let uplink_stopped = matches!(
-                ctx.daemon_result,
-                DaemonProbeResult::Reachable {
-                    uplink: SubsystemRunState::Stopped,
-                    ..
-                }
-            );
-            let (state, reason_code, summary, fix) = match &tls_probe {
-                ServerTlsProbeResult::BlockedByIsolatedMode { host, reason } => (
-                    DoctorSectionState::Fail,
-                    CODE_DOC_ENROL_ISOLATED_BLOCKED,
-                    format!(
-                        "Enrolled in org `{server_org_id}`, but server `{host}` is blocked by isolated network.allow ({reason})."
-                    ),
-                    Some(format!(
-                        "Add `{host}` or its CIDR to network.allow before running in isolated mode."
-                    )),
-                ),
-                ServerTlsProbeResult::Unreachable { host, port, detail } => (
-                    DoctorSectionState::Fail,
-                    CODE_DOC_ENROL_UNREACHABLE,
-                    format!(
-                        "Enrolled in org `{server_org_id}`, but server `{host}:{port}` failed TLS reachability ({detail})."
-                    ),
-                    Some(format!(
-                        "Verify firewall egress, DNS, and TLS trust anchors for `{safe_origin}`."
-                    )),
-                ),
-                ServerTlsProbeResult::Reachable { host, port } => {
-                    if uplink_stopped
-                        || matches!(
-                            uplink_health,
-                            UplinkHealthKind::Disconnected | UplinkHealthKind::Degraded
-                        )
-                    {
-                        (
-                            DoctorSectionState::Fail,
-                            CODE_DOC_ENROL_CHECKIN_DEGRADED,
-                            format!(
-                                "Server `{host}:{port}` is reachable over TLS, but daemon uplink check-in is {:?}.",
-                                uplink_health
-                            ),
-                            Some(
-                                "Inspect `grdr-uplink` health and confirm device credentials are active."
-                                    .to_owned(),
-                            ),
-                        )
-                    } else {
-                        (
-                            DoctorSectionState::Pass,
-                            CODE_DOC_ENROL_CONNECTED,
-                            format!(
-                                "Enrolled in org `{server_org_id}`; server `{host}:{port}` verified over TLS (joined {joined_at})."
-                            ),
-                            None,
-                        )
-                    }
-                }
-                ServerTlsProbeResult::NotApplicable => (
-                    DoctorSectionState::Fail,
-                    CODE_DOC_ENROL_UNREACHABLE,
-                    format!("Enrolled server origin `{safe_origin}` could not be validated."),
-                    Some(
-                        "Re-enrol with a valid https:// server origin via `grdr join`.".to_owned(),
-                    ),
-                ),
-            };
-            DoctorSectionReport {
-                id: "enrolment".to_owned(),
-                title: "Enrolment & Server Reachability".to_owned(),
-                state,
-                severity: state.severity(),
-                requirement: AssuranceRequirement::RequiredWhenConfigured,
-                reason_code: reason_code.to_owned(),
-                summary,
-                fix,
-                details: DoctorSectionDetails::Enrolment {
-                    enrolled: true,
-                    server_origin: Some(safe_origin),
-                    org_id: Some(server_org_id.clone()),
-                    joined_at: Some(*joined_at),
-                    uplink_health,
-                    tls_probe,
-                },
-            }
         }
     }
 }
@@ -317,9 +155,24 @@ pub fn probe_updates(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
 
 pub fn probe_net(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let enrolled_server = match ctx.enrolment_result {
-        EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled { server_url, .. }) => {
-            Some(server_url.clone())
-        }
+        EnrolmentLoadResult::Loaded(
+            DeviceLifecycleState::Enrolled {
+                server_url,
+                fleet_trust,
+                ..
+            }
+            | DeviceLifecycleState::Enrolling {
+                server_url,
+                fleet_trust,
+                ..
+            },
+        ) => Some((
+            server_url.clone(),
+            trust_of(
+                fleet_trust.server_tls_anchors.as_deref(),
+                &fleet_trust.spki_pins,
+            ),
+        )),
         _ => None,
     };
     let egress_eval = evaluate_egress(&EgressEvalOptions {
@@ -329,7 +182,7 @@ pub fn probe_net(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
         allow_patterns: ctx.allow_patterns.to_vec(),
         mirrors: Vec::new(),
         update_sources: Vec::new(),
-        server_origin: enrolled_server.clone(),
+        server_origin: enrolled_server.as_ref().map(|(url, _)| url.clone()),
         export_sinks: Vec::new(),
         updates_enabled: ctx.install_config.updates_enabled.unwrap_or(true),
     });
@@ -346,10 +199,14 @@ pub fn probe_net(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let custom_ca_indicators = ctx.network_env.ca_vars.clone();
     let uplink_health = daemon_uplink_health(ctx.daemon_result);
 
-    let server_tls = match enrolled_server.as_deref() {
-        Some(url) => {
-            probe_enrolled_server_tls(url, ctx.network_mode, ctx.allow_patterns, ctx.tls_probe)
-        }
+    let server_tls = match enrolled_server.as_ref() {
+        Some((url, origin_trust)) => probe_enrolled_server_tls(
+            url,
+            *origin_trust,
+            ctx.network_mode,
+            ctx.allow_patterns,
+            ctx.tls_probe,
+        ),
         None => ServerTlsProbeResult::NotApplicable,
     };
 
@@ -589,48 +446,4 @@ pub fn sanitize_proxy_env_value(var_name: &str, raw: &str) -> String {
         return items.join(", ");
     }
     sanitize_origin_url(raw)
-}
-
-fn daemon_uplink_health(daemon: &DaemonProbeResult) -> UplinkHealthKind {
-    match daemon {
-        DaemonProbeResult::Reachable { uplink_health, .. } => *uplink_health,
-        _ => UplinkHealthKind::Unknown,
-    }
-}
-
-fn probe_enrolled_server_tls(
-    server_url: &str,
-    network_mode: NetworkMode,
-    allow_patterns: &[String],
-    tls_probe: &dyn ServerTlsProbePort,
-) -> ServerTlsProbeResult {
-    if let Err(err) = https_origin(server_url) {
-        return ServerTlsProbeResult::Unreachable {
-            host: sanitize_origin_url(server_url),
-            port: 443,
-            detail: err.to_string(),
-        };
-    }
-    let (host, port) = match parse_endpoint_host_port(server_url) {
-        Ok(hp) => hp,
-        Err(err) => {
-            return ServerTlsProbeResult::Unreachable {
-                host: sanitize_origin_url(server_url),
-                port: 443,
-                detail: err.to_string(),
-            };
-        }
-    };
-    if let Err(err) =
-        check_destination_allowed(network_mode, allow_patterns, &host, "uplink.server_origin")
-    {
-        return ServerTlsProbeResult::BlockedByIsolatedMode {
-            host,
-            reason: err.to_string(),
-        };
-    }
-    match tls_probe.probe_server_tls(&host, port) {
-        Ok(()) => ServerTlsProbeResult::Reachable { host, port },
-        Err(detail) => ServerTlsProbeResult::Unreachable { host, port, detail },
-    }
 }

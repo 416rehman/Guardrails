@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use clap::Args;
 use grdr_model::InstallProfile;
 use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust};
+use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 use grdr_peer_os::OsLocalFs;
 use grdr_wire::data_dirs::{DataDirs, current_platform, data_dirs};
 use grdr_wire::endpoint::PlatformKind;
@@ -31,6 +32,7 @@ const UNINSTALL_TYPE: &str = "uninstall";
 const API_VERSION: &str = "grdr.cli.v1alpha1";
 const REFUSED_EXIT: u8 = 4;
 
+// grdr:allow-s4 clap parses independent CLI flags (--keep-data, --package-removal, --json)
 #[derive(Debug, Clone, Args)]
 pub struct UninstallCliArgs {
     /// Keep this device's state and identity, so a reinstall finds the same device.
@@ -244,8 +246,8 @@ fn enrolled_protected_trust(state_dir: &Path) -> Result<Option<FleetTrust>, Auth
         .enrolment_record_max_bytes;
     let raw = read_bounded_regular(&path, max)
         .map_err(|err| AuthorisationError::RecordUnreadable(err.to_string()))?;
-    let state: DeviceLifecycleState = serde_json::from_slice(&raw)
-        .map_err(|err| AuthorisationError::RecordUnreadable(err.to_string()))?;
+    let state = SignedEnrolmentRecord::extract_record(&raw)
+        .map_err(AuthorisationError::RecordUnreadable)?;
     Ok(match state {
         DeviceLifecycleState::Enrolled {
             profile: InstallProfile::Protected,

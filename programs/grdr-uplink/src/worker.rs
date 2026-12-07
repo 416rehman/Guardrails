@@ -24,11 +24,9 @@ use crate::schedule::ScheduleManager;
 use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions};
 use crate::watermark::WatermarkTracker;
+use crate::worker_checkin::process_checkin_command;
 use crate::worker_connect::{configure_auth, configure_transport};
-use crate::worker_http::{
-    FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
-    validate_worker_config,
-};
+use crate::worker_http::{FlushRequest, LiveEnv, execute_live_flush_batch, validate_worker_config};
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
 use crate::worker_verify::{
@@ -276,6 +274,7 @@ impl UplinkWorkerState {
                 checkin_blob: Vec::new(),
                 staged_manifest_path: String::new(),
                 degraded_reason: format!("GRDR-UPLINK-0001: unsupported command `{other}`"),
+                error_code: "GRDR-UPLINK-0001".to_owned(),
                 ..UplinkEventFrame::default()
             },
         }
@@ -470,7 +469,12 @@ impl UplinkWorkerState {
             }
             Err(err) => {
                 let durable = self.watermarks.durable_through_for(lane);
-                if matches!(err, UplinkError::Transport { .. }) {
+                if matches!(
+                    err,
+                    UplinkError::Transport { .. }
+                        | UplinkError::Refused { .. }
+                        | UplinkError::Unauthenticated
+                ) {
                     let _ = self.batcher.requeue_backfill_for_lane(lane, durable);
                 }
                 degraded_event(&cmd.command_id, &cmd.lane, durable, &err)
@@ -502,14 +506,18 @@ impl UplinkWorkerState {
             }
         };
 
-        let outcome = match process_checkin_command(
+        let step = process_checkin_command(
             &mut self.http_pool,
             cmd,
             self.server_url.as_deref(),
             self.policy.live_env(now_wall_s, now_mono),
             self.verifier.as_mut(),
             &mut self.seen_request_digests,
-        ) {
+        );
+        if step.clear_enroll_token {
+            self.policy.outbound_auth.clear_enroll_token();
+        }
+        let outcome = match step.result {
             Ok(out) => out,
             Err(err) => {
                 return degraded_event(

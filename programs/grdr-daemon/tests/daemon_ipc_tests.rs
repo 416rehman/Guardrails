@@ -11,7 +11,9 @@ use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
-use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
+use grdr_model::enrolment::{
+    CaptureLevel, DeviceAdmission, DeviceLifecycleState, ENROLMENT_RECORD_FILE, LOCAL_ORG_ID,
+};
 use grdr_model::{
     ActionClass, ApprovalGrade, ApprovalState, Grant, GrantScope, InstallProfile, KillSwitchState,
     LocalApproval, Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, verify_receipt,
@@ -1553,12 +1555,12 @@ fn enrolled_record_json() -> Result<String, serde_json::Error> {
         server_url: FLEET_SERVER.to_owned(),
         profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
-        local_org_alias: "org_local_standalone".to_owned(),
+        local_org_alias: LOCAL_ORG_ID.to_owned(),
         server_org_id: "org_test".to_owned(),
         readers: Vec::new(),
         locked_rules: Vec::new(),
+        admission: DeviceAdmission::Admitted,
         backfill_audit: false,
-        enrolled_user: None,
         history_preserved_entries: 0,
         joined_at: Timestamp::UNIX_EPOCH,
         project_root_fingerprint: None,
@@ -1571,7 +1573,7 @@ fn standalone_record_json() -> Result<String, serde_json::Error> {
     record_json(&DeviceLifecycleState::Standalone {
         profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
-        local_org_id: "org_local_standalone".to_owned(),
+        local_org_id: LOCAL_ORG_ID.to_owned(),
         history_preserved_entries: 0,
         updated_at: Timestamp::UNIX_EPOCH,
     })
@@ -1619,8 +1621,26 @@ impl EnrolmentFixture {
         })
     }
 
+    /// The record file as the service writes it: signed with the daemon key it will load.
+    fn signed(&self, json: &str) -> Result<String, Box<dyn Error>> {
+        let data_dir = self.root.join("data");
+        grdr_peer_os::fs_open::create_private_dir_all(&data_dir)?;
+        let key = grdr_crypto::load_or_create_keypair_with_scope(
+            &data_dir.join("daemon-signing.key"),
+            grdr_crypto::KeyFileScope::User,
+        )?;
+        let record: DeviceLifecycleState = serde_json::from_str(json)?;
+        let signed = grdr_model::enrolment_seal::SignedEnrolmentRecord::sign(record, &key)?;
+        Ok(serde_json::to_string_pretty(&signed)?)
+    }
+
     fn write_record(&self, json: &str) -> Result<(), Box<dyn Error>> {
-        std::fs::write(self.root.join("state").join(ENROLMENT_RECORD_FILE), json)?;
+        let signed = self.signed(json)?;
+        self.write_text(&signed)
+    }
+
+    fn write_text(&self, text: &str) -> Result<(), Box<dyn Error>> {
+        std::fs::write(self.root.join("state").join(ENROLMENT_RECORD_FILE), text)?;
         Ok(())
     }
 
@@ -1751,12 +1771,11 @@ fn daemon_with_an_enrolment_record_starts_the_uplink_from_it() {
 #[test]
 fn daemon_refuses_a_tampered_enrolment_record_and_starts_no_uplink() {
     let fixture = EnrolmentFixture::new(840_000).expect("fixture");
+    let signed = fixture
+        .signed(&enrolled_record_json().expect("record json"))
+        .expect("signed record");
     fixture
-        .write_record(
-            &enrolled_record_json()
-                .expect("record json")
-                .replace("https://", "http://"),
-        )
+        .write_text(&signed.replace("https://", "http://"))
         .expect("write record");
     let _daemon = fixture.spawn_daemon().expect("spawn daemon");
     let status = fixture.wait_for_status(|_| true).expect("fleet status");

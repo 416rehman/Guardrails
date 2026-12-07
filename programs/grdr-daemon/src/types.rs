@@ -155,6 +155,35 @@ pub struct DaemonData {
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
     pub endpoint_gaps: Vec<SensorReport>,
+    /// The join `grdr join` asked for, while it runs and after it settles.
+    pub(crate) join: Option<crate::enrol_join::JoinAttempt>,
+    /// The enrolment terms of the latest verified check-in reply.
+    pub(crate) server_enrolment: ServerEnrolment,
+    /// The enrolment record as the service last verified or wrote it.
+    pub(crate) verified_record: crate::enrol_files::VerifiedRecord,
+    /// Why the record on disk was last refused while the service kept `verified_record`.
+    pub(crate) record_refusal: Option<String>,
+    /// Incremented whenever enrolment auth changes on disk so cached uplink leases re-sync.
+    pub(crate) enrolment_auth_epoch: u64,
+}
+
+/// The enrolment terms the server signed in its latest verified reply, and whether the enrolment
+/// record holds them yet. Only the service writes them into the record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum ServerEnrolment {
+    #[default]
+    Unknown,
+    Unapplied(grdr_model::DeviceEnrolment),
+    Applied(grdr_model::DeviceEnrolment),
+}
+
+impl ServerEnrolment {
+    /// Takes the terms of a verified reply; terms the record already holds stay applied.
+    pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
+        if !matches!(self, Self::Applied(held) if *held == terms) {
+            *self = Self::Unapplied(terms);
+        }
+    }
 }
 
 impl DaemonLifecycle {

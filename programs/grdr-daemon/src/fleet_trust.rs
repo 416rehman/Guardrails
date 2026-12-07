@@ -232,6 +232,7 @@ mod tests {
                 pinned_keys: key_ids.iter().map(|id| key(id)).collect(),
                 ..FleetTrust::default()
             },
+            joined_at: None,
         }
     }
 

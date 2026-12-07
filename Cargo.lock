@@ -2532,11 +2532,13 @@ dependencies = [
  "grdr-wire",
  "idna",
  "ipnet",
+ "rcgen",
  "reqwest",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -2882,6 +2884,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

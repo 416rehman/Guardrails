@@ -99,6 +99,7 @@ pub(crate) fn decode_checkin_request(
         device_public_key,
         last_refusal,
         server_tls,
+        leaving: req.leaving,
     })
 }
 

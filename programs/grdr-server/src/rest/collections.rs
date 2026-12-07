@@ -16,9 +16,8 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
-    MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow, SESSION_DEFAULT_ORDER,
-    SESSION_FILTERS, SESSION_SORT,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    MCP_FILTERS, MCP_SORT, SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT,
 };
 use crate::auth::AuthContext;
 use crate::rpc::{PageParams, page_collection_ctx, revision_for_ctx};
@@ -117,7 +116,10 @@ pub async fn list_devices(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
-    let items = state.inner.read().await.devices.clone();
+    let items = match state.devices_in(&auth.tenant_id).await {
+        Ok(items) => items,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -164,19 +166,10 @@ pub async fn list_agents(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
-    let guard = state.inner.read().await;
-    let mut rows = Vec::new();
-    for dev in &guard.devices {
-        for agent in &dev.agents {
-            rows.push(AgentInventoryRow {
-                composite_id: format!("{}:{}", dev.id, agent.id),
-                device_id: dev.id.clone(),
-                device_name: dev.hostname.clone(),
-                agent: agent.clone(),
-            });
-        }
-    }
-    drop(guard);
+    let rows = match state.agent_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -222,19 +215,10 @@ pub async fn list_mcp_servers(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
-    let guard = state.inner.read().await;
-    let mut rows = Vec::new();
-    for dev in &guard.devices {
-        for server in &dev.mcp_servers {
-            rows.push(McpInventoryRow {
-                composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                device_id: dev.id.clone(),
-                device_name: dev.hostname.clone(),
-                server: server.clone(),
-            });
-        }
-    }
-    drop(guard);
+    let rows = match state.mcp_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -280,7 +264,10 @@ pub async fn list_artifacts(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
-    let rows = state.artifacts().await;
+    let rows = match state.artifacts_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,

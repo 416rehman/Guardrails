@@ -3,11 +3,14 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod api;
+pub mod api_sessions;
 pub mod artifacts;
 pub mod browser;
 pub mod connect;
 pub mod domain;
 pub mod enrolment;
+pub mod enrolment_join;
+pub mod enrolment_seal;
 pub mod error;
 pub mod eval;
 mod eval_rules;

@@ -321,6 +321,8 @@ export function normDeploymentKey(raw: RawRecord): DeploymentKey {
     created_at: str(raw.createdAt ?? raw.created_at),
     expires_at: str(raw.expiresAt ?? raw.expires_at),
     created_by: str(raw.createdBy ?? raw.created_by),
+    requires_approval: Boolean(raw.requiresApproval ?? raw.requires_approval),
+    readers: strArr(raw.readers),
   };
 }
 

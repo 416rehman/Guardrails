@@ -10,11 +10,14 @@ mod connect;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod connect_demo;
 mod connect_mdm;
+pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
 mod decision_state;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
+pub(crate) mod device_admission;
 mod device_audit;
+mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]
@@ -190,6 +193,8 @@ pub struct AppState {
     pub(crate) ephemeral_outbox: bool,
     pub(crate) outbox_key_file: Option<PathBuf>,
     pub signing_key: SigningKeypair,
+    /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
+    pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -208,6 +213,16 @@ pub struct AppState {
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
     pub(crate) write_gate: Arc<write_revision::WriteGate>,
+    /// Where machines reach this server and the roots its certificate chains to, written into
+    /// the enrolment files and MDM scripts the console renders.
+    pub(crate) device_endpoint: DeviceEndpoint,
+}
+
+/// The origin joining machines use and the private roots that authenticate it, from boot.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeviceEndpoint {
+    pub(crate) origin: Option<String>,
+    pub(crate) tls_anchors: Option<String>,
 }
 
 impl AppState {
@@ -356,10 +371,19 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
+            identity_dir,
+        )?);
         let write_gate = Arc::new(write_revision::WriteGate::new(
             limits.server.rpc.write_lock_stripes,
         ));
-        Ok(Self {
+        #[cfg(any(test, feature = "demo-seed"))]
+        let demo_devices = if matches!(seed, SeedMode::Demo) {
+            data.devices.clone()
+        } else {
+            Vec::new()
+        };
+        let state = Self {
             limits: Arc::new(limits),
             kv,
             operator_kv,
@@ -376,6 +400,7 @@ impl AppState {
             ephemeral_outbox: false,
             outbox_key_file: None,
             signing_key,
+            enrolment_digest_key,
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
@@ -384,7 +409,13 @@ impl AppState {
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
-        })
+            device_endpoint: DeviceEndpoint::default(),
+        };
+        #[cfg(any(test, feature = "demo-seed"))]
+        if matches!(seed, SeedMode::Demo) {
+            state.seed_demo_credentials(&demo_devices)?;
+        }
+        Ok(state)
     }
 
     pub(crate) fn issue_live_ticket(

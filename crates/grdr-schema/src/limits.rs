@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::OnceLock;
+
 use crate::limits_airgap::parse_airgap;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
@@ -18,9 +20,18 @@ use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
+static CACHED_LIMITS: OnceLock<Result<LimitsConfig, LimitsError>> = OnceLock::new();
 
 pub fn load_embedded_limits() -> Result<LimitsConfig, LimitsError> {
     parse_limits_toml(EMBEDDED_LIMITS_TOML)
+}
+
+/// Cached view of the validated embedded limits loaded from `contracts/limits.toml`.
+pub fn embedded_limits() -> Result<&'static LimitsConfig, LimitsError> {
+    CACHED_LIMITS
+        .get_or_init(load_embedded_limits)
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
@@ -45,11 +56,10 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, en, p, ls, ms, sb) = (
+    let (m, d, l, p, ls, ms, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
-        "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.linux_sensor",
         "endpoint.macos_sensor",
@@ -92,18 +102,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             proxy_first_byte_p99: req_u32(sections, l, "proxy_first_byte_p99")?,
         },
         ipc: crate::limits_ipc::parse_ipc(sections)?,
-        enrolment: EndpointEnrolmentLimits {
-            record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
-            credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
-            audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
-            verify_timeout_ms: req_u64(sections, en, "verify_timeout_ms")?,
-            state_reset_request_ttl_s: req_u64(sections, en, "state_reset_request_ttl_s")?,
-            state_reset_request_max_future_s: req_u64(
-                sections,
-                en,
-                "state_reset_request_max_future_s",
-            )?,
-        },
+        enrolment: crate::limits_validate_enrolment::parse_endpoint_enrolment(sections)?,
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
             p95_per_dev_day: req_u32(sections, p, "p95_per_dev_day")?,
@@ -282,13 +281,12 @@ fn parse_retry(sections: &SectionMap<'_>) -> Result<RetryLimits, LimitsError> {
 }
 
 fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
-    let (i, l, r, t, p, e, o, ob, ig) = (
+    let (i, l, r, t, p, o, ob, ig) = (
         "server.ingest",
         "server.lake",
         "server.relational",
         "server.tenancy",
         "server.preflight",
-        "server.enrolment",
         "server.operator",
         "server.outbox",
         "server.integrations",
@@ -374,14 +372,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             max_cert_pem_bytes: req_usize(sections, p, "max_cert_pem_bytes")?,
             max_drill_marker_bytes: req_usize(sections, p, "max_drill_marker_bytes")?,
         },
-        enrolment: ServerEnrolmentLimits {
-            default_rate_per_hour: req_u32(sections, e, "default_rate_per_hour")?,
-            vdi_pool_rate_per_hour: req_u32(sections, e, "vdi_pool_rate_per_hour")?,
-            max_devices_default: req_u32(sections, e, "max_devices_default")?,
-            token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
-            verify_rate_per_min_per_ip: req_u32(sections, e, "verify_rate_per_min_per_ip")?,
-            device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
-        },
+        enrolment: crate::limits_validate_enrolment::parse_server_enrolment(sections)?,
         tls: crate::limits_tls::parse_tls(sections)?,
         keys: crate::limits_keys::parse_keys(sections)?,
         operator: ServerOperatorLimits {
@@ -453,6 +444,9 @@ mod tests {
         assert_eq!(cfg.endpoint.enrolment.record_max_bytes, 65_536);
         assert_eq!(cfg.endpoint.enrolment.credential_file_max_bytes, 65_536);
         assert_eq!(cfg.endpoint.enrolment.audit_scan_max_bytes, 16_777_216);
+        assert_eq!(cfg.endpoint.enrolment.server_list_max_items, 256);
+        assert_eq!(cfg.endpoint.enrolment.server_text_max_chars, 256);
+        assert_eq!(cfg.server.enrolment.deployment_id_max_chars, 128);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);

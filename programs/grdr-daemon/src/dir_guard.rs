@@ -256,6 +256,9 @@ pub(crate) fn local_caller_access(
     local_caller_access_with_context(&claims, expected_win_sid.as_deref(), my_uid, agent_lineage)
 }
 
+/// The access a local caller gets: privileged administrators get everything, a protected-profile
+/// caller outside any agent's process tree and containment boundary may step up, everyone else
+/// reads status. A caller an agent started never gets more than read access.
 pub(crate) fn local_caller_access_with_context(
     claims: &LocalCallerClaims<'_>,
     expected_win_sid: Option<&str>,

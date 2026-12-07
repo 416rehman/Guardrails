@@ -21,7 +21,9 @@ use crate::child_loop::minimal_child_env;
 use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::child_link::ChildLink;
-use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
+use crate::uplink::{
+    CheckinIntent, apply_checkin_reply_coded, build_checkin_payload_for, record_worker_refusal,
+};
 use crate::uplink_transport::UplinkSession;
 
 mod hook_spool_ingest;
@@ -35,6 +37,7 @@ const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
+const CODE_CHECKIN: &str = "GRDR-DAEM-0002";
 
 #[derive(Debug, Serialize)]
 struct FlushRecordWire {
@@ -74,6 +77,25 @@ pub(crate) struct SchedulerCadence {
     next_hook_spool_tick: u64,
     pub(crate) handover_requested: bool,
     checkin_worker: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A check-in that did not deliver a verified reply: the registered code, the text for the
+/// operator, and whether a retry can fix it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckinFailure {
+    pub(crate) code: String,
+    pub(crate) reason: String,
+    pub(crate) refusal_final: bool,
+}
+
+impl CheckinFailure {
+    fn local(reason: impl Into<String>) -> Self {
+        Self {
+            code: CODE_CHECKIN.to_owned(),
+            reason: reason.into(),
+            refusal_final: false,
+        }
+    }
 }
 
 impl ProxyProcessSlot {
@@ -278,40 +300,67 @@ fn refresh_state_discovery(state: &DaemonState) {
 }
 
 fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
-    let payload = match build_checkin_payload(state) {
-        Ok(p) => p,
-        Err(err) => {
-            tracing::debug!(error = %err, "build uplink check-in payload skipped");
-            return;
-        }
-    };
-    let Some(link) = ready_uplink_link(state) else {
+    if state.inner.lock().is_ok_and(|guard| {
+        guard.join.as_ref().is_some_and(|attempt| {
+            matches!(
+                attempt.progress,
+                grdr_model::enrolment_join::JoinProgress::Joining { .. }
+            )
+        })
+    }) {
         return;
-    };
-    let reply = link.send_uplink_command(UplinkCommandFrame {
-        command_id: format!("sched-checkin-{seq}"),
-        action: "check_in".to_owned(),
-        lane: "decision".to_owned(),
-        seq_hint: 0,
-        payload,
-    });
-    let Ok(frame) = reply else {
-        return;
-    };
+    }
+    if let Err(err) = check_in_now(
+        format!("sched-checkin-{seq}"),
+        state,
+        CheckinIntent::Routine,
+    ) {
+        tracing::debug!(code = %err.code, error = %err.reason, "scheduled check-in skipped");
+    }
+}
+
+/// Runs one check-in through the uplink and applies the verified reply. A failure carries the
+/// uplink's or the daemon's registered code and whether the server or the reply was refused.
+pub(crate) fn check_in_now(
+    command_id: String,
+    state: &DaemonState,
+    intent: CheckinIntent,
+) -> Result<(), CheckinFailure> {
+    let payload = build_checkin_payload_for(state, intent).map_err(CheckinFailure::local)?;
+    let link = ready_uplink_link(state)
+        .ok_or_else(|| CheckinFailure::local("the uplink is not running yet"))?;
+    let frame = link
+        .send_uplink_command(UplinkCommandFrame {
+            command_id,
+            action: "check_in".to_owned(),
+            lane: "decision".to_owned(),
+            seq_hint: 0,
+            payload,
+        })
+        .map_err(|err| CheckinFailure::local(err.to_string()))?;
     let Some(WirePayload::UplinkEvent(ev)) = frame.payload else {
-        return;
+        return Err(CheckinFailure::local("the uplink sent no check-in reply"));
     };
     if ev.checkin_blob.is_empty() {
-        record_worker_refusal(state, &ev.degraded_reason);
-    } else if let Err(err) = apply_checkin_reply(
+        record_worker_refusal(state, &ev.error_code);
+        return Err(CheckinFailure {
+            code: ev.error_code,
+            reason: ev.degraded_reason,
+            refusal_final: ev.refusal_final,
+        });
+    }
+    apply_checkin_reply_coded(
         state,
         &ev.ack_lane,
         &ev.checkin_blob,
         &ev.checkin_signature_b64,
         &ev.checkin_response_cert_b64,
-    ) {
-        tracing::debug!(error = %err, "scheduled check-in apply skipped");
-    }
+    )
+    .map_err(|rejected| CheckinFailure {
+        code: rejected.code.to_owned(),
+        reason: rejected.reason,
+        refusal_final: rejected.refusal_final,
+    })
 }
 
 fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {

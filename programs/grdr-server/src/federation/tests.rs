@@ -1542,13 +1542,18 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dev_kp_m1 = SigningKeypair::generate().expect("dev kp m1");
     let dev_kp_m2 = SigningKeypair::generate().expect("dev kp m2");
     let user_key = state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "UserProfile".into(),
-            wave: "w1".into(),
-            install_profile: "user".into(),
-            max_uses: 2,
-            ttl_days: 7,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "UserProfile".into(),
+                wave: "w1".into(),
+                install_profile: "user".into(),
+                max_uses: 2,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .expect("user key");
 
@@ -1563,8 +1568,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_user_1",
             "hostname": "laptop-u1",
             "boot_id": "boot_u1",
-            "public_key_b64": dev_kp.public_key_b64(),
-            "approve_admission": true
+            "public_key_b64": dev_kp.public_key_b64()
         })),
     )
     .await;
@@ -1608,13 +1612,18 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     assert_eq!(st_key_reuse, StatusCode::FORBIDDEN);
 
     let prot_key = state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "Protected-1".into(),
-            wave: "w1".into(),
-            install_profile: "protected".into(),
-            max_uses: 1,
-            ttl_days: 7,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "Protected-1".into(),
+                wave: "w1".into(),
+                install_profile: "protected".into(),
+                max_uses: 1,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .expect("prot key");
     let (st_admit1, admit1) = send_json(
@@ -1628,8 +1637,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_m1",
             "hostname": "host-1",
             "boot_id": "boot_1",
-            "public_key_b64": dev_kp_m1.public_key_b64(),
-            "approve_admission": true
+            "public_key_b64": dev_kp_m1.public_key_b64()
         })),
     )
     .await;
@@ -2408,13 +2416,18 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     let tok = Some("console-secret");
 
     let key = state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "Fed-Auth".into(),
-            wave: "w1".into(),
-            install_profile: "protected".into(),
-            max_uses: 2,
-            ttl_days: 7,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "Fed-Auth".into(),
+                wave: "w1".into(),
+                install_profile: "protected".into(),
+                max_uses: 2,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .expect("deployment key");
     let dev_kp = SigningKeypair::generate().expect("dev kp");
@@ -2435,7 +2448,10 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     )
     .await;
     assert_eq!(bad_id_status, StatusCode::BAD_REQUEST);
-    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 0);
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        0
+    );
 
     let (admit_status, _) = send_json(
         &app,
@@ -2448,13 +2464,15 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
             "device_id": "dev-fed-auth-1",
             "hostname": "fed-host-1",
             "boot_id": "boot-fed-1",
-            "public_key_b64": dev_kp.public_key_b64(),
-            "approve_admission": true,
+            "public_key_b64": dev_kp.public_key_b64()
         })),
     )
     .await;
     assert_eq!(admit_status, StatusCode::OK);
-    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        1
+    );
 
     let endpoint = crate::device_auth_tests::TestEndpoint::with_key(
         &state,
@@ -2487,13 +2505,15 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
             "device_id": "dev-fed-rollback",
             "hostname": "fed-rollback",
             "boot_id": "boot-rb",
-            "public_key_b64": fail_kp.public_key_b64(),
-            "approve_admission": true,
+            "public_key_b64": fail_kp.public_key_b64()
         })),
     )
     .await;
     assert!(fail_status.is_server_error());
-    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        1
+    );
     assert!(
         state
             .storage
@@ -2513,5 +2533,131 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
             .any(|d| d.id == "dev-fed-rollback")
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_console_admitted_boot_key_follows_the_key_policy_and_a_user_profile_key_always_waits() {
+    use grdr_model::enrolment::DeviceAdmission;
+    let key = |install_profile: &str, requires_approval: bool| grdr_model::DeploymentKey {
+        id: "key-1".into(),
+        label: "Wave".into(),
+        token_preview: "grdr_wk_x".into(),
+        install_profile: install_profile.into(),
+        wave: String::new(),
+        max_uses: 1,
+        used_count: 0,
+        status: grdr_model::DeploymentKeyStatus::Active,
+        created_at: String::new(),
+        expires_at: String::new(),
+        created_by: String::new(),
+        requires_approval,
+        readers: Vec::new(),
+    };
+    for (profile, approval, expected) in [
+        ("protected", false, DeviceAdmission::Admitted),
+        ("protected", true, DeviceAdmission::Pending),
+        ("user", false, DeviceAdmission::Pending),
+    ] {
+        let key = key(profile, approval);
+        assert_eq!(
+            super::enrol::boot_key_admission(&key).expect("profile"),
+            expected
+        );
+        if profile == "protected" {
+            assert_eq!(
+                crate::store::device_credentials::initial_admission(&key),
+                expected,
+                "a check-in join and a console admission agree on a Protected key"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
+    let dir = std::env::temp_dir().join(format!("grdr-fed-admit-iso-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let app_state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
+    let st = FederationState::try_new(
+        app_state.clone(),
+        FederationState::TEST_PUBLIC_URL.to_owned(),
+        test_limits(),
+    )
+    .expect("federation");
+    let app = routes::build_console_router_with_federation(
+        app_state.clone(),
+        None,
+        test_security_config(),
+        st,
+    );
+
+    let key = app_state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "FedIso".into(),
+                wave: String::new(),
+                install_profile: "protected".into(),
+                max_uses: 2,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .expect("create key");
+    let dev_kp = SigningKeypair::generate().expect("dev kp");
+    let dev_info =
+        grdr_model::TrustedKeyInfo::device_key(dev_kp.key_id().to_owned(), dev_kp.public_key_b64());
+
+    // Cross-tenant store check: another tenant cannot admit using DEFAULT_TENANT's deployment key.
+    assert!(
+        app_state
+            .admit_endpoint(
+                "org-other",
+                &key.key.id,
+                "dev-fed-cross",
+                &dev_info,
+                super::enrol::boot_key_admission
+            )
+            .is_err()
+    );
+    // Operator-realm store check.
+    assert!(
+        app_state
+            .admit_endpoint(
+                crate::bff::OPERATOR_TENANT,
+                &key.key.id,
+                "dev-fed-op",
+                &dev_info,
+                super::enrol::boot_key_admission
+            )
+            .is_err()
+    );
+    // Operator bearer HTTP check on AdmitDeploymentKey.
+    let (op_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        Some("operator-secret"),
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "dev-fed-op-http",
+            "hostname": "fed-op-host",
+            "boot_id": "boot-op",
+            "public_key_b64": dev_kp.public_key_b64(),
+        })),
+    )
+    .await;
+    assert_ne!(op_status, StatusCode::OK);
+    assert_eq!(
+        app_state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .unwrap()[0]
+            .used_count,
+        0
+    );
     let _ = fs::remove_dir_all(&dir);
 }

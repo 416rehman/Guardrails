@@ -30,8 +30,8 @@ use jiff::Timestamp;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
-    MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    MCP_FILTERS, MCP_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{
@@ -50,7 +50,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         request,
         |state, auth, req: ListDevicesRequest| async move {
             require_tenant_console(&auth)?;
-            let devices = state.inner.read().await.devices.clone();
+            let devices = state.devices_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -147,19 +147,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         request,
         |state, auth, req: ListAgentsRequest| async move {
             require_tenant_console(&auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for agent in &dev.agents {
-                    rows.push(AgentInventoryRow {
-                        composite_id: format!("{}:{}", dev.id, agent.id),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        agent: agent.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.agent_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -206,19 +194,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         request,
         |state, auth, req: ListMcpServersRequest| async move {
             require_tenant_console(&auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for server in &dev.mcp_servers {
-                    rows.push(McpInventoryRow {
-                        composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        server: server.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.mcp_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -265,7 +241,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         request,
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&auth)?;
-            let artifacts = state.artifacts().await;
+            let artifacts = state.artifacts_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -310,7 +286,7 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
                 CollectionKind::ConnectConfig,
                 "connect_config",
             );
-            let cfg = state.connect_config().await?;
+            let cfg = state.connect_config(&auth.tenant_id).await?;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
     )
@@ -327,21 +303,26 @@ pub async fn create_deployment_key(
         request,
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let out = state
-                .create_deployment_key(ModelCreateKeyReq {
-                    label: req.label,
-                    wave: req.wave,
-                    install_profile: req.install_profile,
-                    max_uses: req.max_uses,
-                    ttl_days: req.ttl_days,
-                })
+            let mut out = state
+                .create_deployment_key(
+                    &auth.tenant_id,
+                    ModelCreateKeyReq {
+                        label: req.label,
+                        wave: req.wave,
+                        install_profile: req.install_profile,
+                        max_uses: req.max_uses,
+                        ttl_days: req.ttl_days,
+                        requires_approval: req.requires_approval,
+                        readers: req.readers,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 CreateDeploymentKeyResponse {
                     key: Some(deployment_key_to_proto(&out.key)),
-                    plaintext_token: out.plaintext_token,
+                    plaintext_token: std::mem::take(&mut out.plaintext_token),
                 },
                 None,
             ))
@@ -360,7 +341,9 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            let key = state
+                .revoke_deployment_key(&auth.tenant_id, &req.id)
+                .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -390,12 +373,16 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                 )
             })?;
             let rendered = state
-                .render_mdm_config(ModelMdmReq {
-                    format,
-                    deployment_key_id: req.deployment_key_id,
-                    include_browser_extension: req.include_browser_extension,
-                    update_authority: req.update_authority,
-                })
+                .render_mdm_config(
+                    &auth.tenant_id,
+                    ModelMdmReq {
+                        format,
+                        deployment_key_id: req.deployment_key_id,
+                        include_browser_extension: req.include_browser_extension,
+                        update_authority: req.update_authority,
+                        enrolment_key: Some(req.enrolment_key).filter(|key| !key.is_empty()),
+                    },
+                )
                 .await?;
             Ok((mdm_render_to_proto(&rendered), None))
         },

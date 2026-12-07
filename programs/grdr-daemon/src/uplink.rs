@@ -11,11 +11,12 @@ use grdr_model::{
     CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, KeyPurpose, SignatureStatus,
     SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
 };
-use grdr_store_local::daemon_codecs::encode_checkin_request_json;
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::open_checkin_reply;
 use grdr_wire::fleet_response::ResponseKeyCertificate;
 use grdr_wire::limits::embedded_limits;
+pub(crate) use grdr_wire::messages::CheckinIntent;
+use grdr_wire::messages::UplinkCheckinCommand;
 use jiff::Timestamp;
 
 use crate::receipt_audit::now_wall_checked;
@@ -32,6 +33,8 @@ const WORKER_REFUSAL_CODES: [&str; 2] = ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007"]
 pub struct CheckinRejected {
     pub code: &'static str,
     pub reason: String,
+    /// A retry cannot fix it: the reply failed the pinned fleet trust.
+    pub refusal_final: bool,
 }
 
 impl CheckinRejected {
@@ -39,6 +42,19 @@ impl CheckinRejected {
         Self {
             code: CODE_DAEMON_CHECKIN,
             reason: format!("{CODE_DAEMON_CHECKIN}: {detail}"),
+            refusal_final: false,
+        }
+    }
+
+    fn push_error(reason: String) -> Self {
+        if reason.starts_with(crate::engine_bundle::ENGINE_UPDATE_PENDING) {
+            Self {
+                code: crate::engine_bundle::ENGINE_UPDATE_PENDING,
+                reason,
+                refusal_final: false,
+            }
+        } else {
+            Self::local(reason)
         }
     }
 
@@ -50,6 +66,7 @@ impl CheckinRejected {
                 "{CODE_DAEMON_CHECKIN_KEY_PURPOSE}: check-in {what} is signed by `{signer}`, which is not trusted for {name}; add {name} to the purposes of its --pinned-key",
                 name = purpose.name()
             ),
+            refusal_final: true,
         }
     }
 
@@ -57,17 +74,26 @@ impl CheckinRejected {
         Self {
             code: err.code(),
             reason: err.to_string(),
+            refusal_final: true,
         }
     }
 }
 
 pub fn build_checkin_payload(state: &DaemonState) -> Result<Vec<u8>, String> {
+    build_checkin_payload_for(state, CheckinIntent::Routine)
+}
+
+pub(crate) fn build_checkin_payload_for(
+    state: &DaemonState,
+    intent: CheckinIntent,
+) -> Result<Vec<u8>, String> {
     let guard = state
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_string())?;
-    let req = build_checkin_request(&guard);
-    encode_checkin_request_json(&req).map_err(|e| e.to_string())
+    let mut request = build_checkin_request(&guard);
+    request.leaving = intent == CheckinIntent::Leave;
+    serde_json::to_vec(&UplinkCheckinCommand { intent, request }).map_err(|e| e.to_string())
 }
 
 pub fn apply_checkin_reply(
@@ -77,13 +103,31 @@ pub fn apply_checkin_reply(
     signature_b64: &str,
     response_cert_b64: &str,
 ) -> Result<(), String> {
+    apply_checkin_reply_coded(
+        state,
+        server_url,
+        response_json,
+        signature_b64,
+        response_cert_b64,
+    )
+    .map_err(|rejected| rejected.reason)
+}
+
+/// [`apply_checkin_reply`] with the registered code of a refusal and whether a retry can fix it.
+pub(crate) fn apply_checkin_reply_coded(
+    state: &DaemonState,
+    server_url: &str,
+    response_json: &[u8],
+    signature_b64: &str,
+    response_cert_b64: &str,
+) -> Result<(), CheckinRejected> {
     let order = state.bundle_order();
-    let now = now_wall_checked()?;
+    let now = now_wall_checked().map_err(CheckinRejected::local)?;
     let outcome = {
         let mut guard = state
             .inner
             .lock()
-            .map_err(|_| "daemon state lock poisoned".to_string())?;
+            .map_err(|_| CheckinRejected::local("daemon state lock poisoned"))?;
         let pinned = guard.trusted_keys.clone();
         let backup = crate::state::RuleStateBackup::capture(&guard);
         let res = apply_verified_checkin(
@@ -101,7 +145,7 @@ pub fn apply_checkin_reply(
                     guard.uplink = UplinkState::Degraded {
                         reason: err.clone(),
                     };
-                    Err(err)
+                    Err(CheckinRejected::local(err))
                 } else {
                     guard.last_refusal = None;
                     guard.uplink = UplinkState::Connected {
@@ -118,17 +162,15 @@ pub fn apply_checkin_reply(
                 guard.uplink = UplinkState::Degraded {
                     reason: rejected.reason.clone(),
                 };
-                Err(rejected.reason)
+                Err(rejected)
             }
         }
     };
-    match outcome {
-        Ok(()) => {
-            store_published_server_pins(state);
-            state.push_checkin_bundle_in_order(&order)
-        }
-        Err(reason) => Err(reason),
-    }
+    outcome?;
+    store_published_server_pins(state);
+    state
+        .push_checkin_bundle_in_order(&order)
+        .map_err(CheckinRejected::push_error)
 }
 
 /// Keeps the server certificate pins of the reply for the next uplink start, which follows the
@@ -155,14 +197,15 @@ fn store_published_server_pins(state: &DaemonState) {
     }
 }
 
-/// Record a refusal that the uplink worker made before it ever handed over a reply. Failures that
-/// are not refusals, such as an unreachable server, are left alone. Only the code is stored: the
-/// worker's text carries server-supplied values.
-pub fn record_worker_refusal(state: &DaemonState, degraded_reason: &str) {
+/// Record a refusal that the uplink worker made before it ever handed over a reply, by the
+/// registered code the worker reported. Failures that are not refusals, such as an unreachable
+/// server, are left alone. Only the code is stored: the worker's text carries server-supplied
+/// values.
+pub fn record_worker_refusal(state: &DaemonState, error_code: &str) {
     let Some(code) = WORKER_REFUSAL_CODES
         .iter()
         .copied()
-        .find(|code| degraded_reason.contains(code))
+        .find(|code| *code == error_code)
     else {
         return;
     };
@@ -200,6 +243,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
         ),
         last_refusal: data.last_refusal.clone(),
         server_tls: data.server_pins.report.clone(),
+        leaving: false,
     }
 }
 
@@ -392,6 +436,9 @@ fn apply_validated_checkin_response(
 
     data.last_checkin_server_s = Some(server_s);
     data.server_pins.published = Some(resp.tls_pins);
+    if let Some(terms) = resp.enrolment.clone() {
+        data.server_enrolment.observe(terms);
+    }
     if let Some(adopted) = adopted {
         data.trusted_keys = adopted;
     }
@@ -605,6 +652,7 @@ mod tests {
             server_time: at,
             trusted_keys: Vec::new(),
             tls_pins: Vec::new(),
+            enrolment: None,
         }
     }
 
@@ -963,6 +1011,7 @@ mod tests {
                     spki_pins: vec!["a".repeat(64)],
                     ..Default::default()
                 },
+                joined_at: None,
             });
         let state_dir = state.inner.lock().expect("lock").state_dir.clone();
         let (_, pin_state) = crate::server_pins::with_published_pins(&state_dir, link.clone(), &[]);
@@ -998,7 +1047,14 @@ mod tests {
         let now = Timestamp::now();
         let chain = Chain::new(now);
         let (state, base) = pinned_state("accept", &chain);
-        let reply = full_reply(&state, &chain, now);
+        let mut reply = full_reply(&state, &chain, now);
+        let terms = grdr_model::DeviceEnrolment {
+            org_id: "org_b".into(),
+            admission: grdr_model::enrolment::DeviceAdmission::Pending,
+            readers: vec!["Security team".into()],
+            locked_rules: Vec::new(),
+        };
+        reply.enrolment = Some(terms.clone());
         let bytes = reply_json(&reply);
         let sig = chain.sign(&bytes);
 
@@ -1017,6 +1073,11 @@ mod tests {
         assert_eq!(guard.kill_switch, reply.kill_switch);
         assert_eq!(guard.trusted_keys, reply.trusted_keys);
         assert!(matches!(guard.uplink, UplinkState::Connected { .. }));
+        assert_eq!(
+            guard.server_enrolment,
+            crate::types::ServerEnrolment::Unapplied(terms),
+            "the signed terms wait for the service to write them into the record"
+        );
         let persisted = guard
             .local_store
             .load_snapshot()
@@ -1125,25 +1186,29 @@ mod tests {
     #[test]
     fn worker_refusals_are_recorded_by_code_and_other_failures_are_not() {
         let (state, base) = private_state("worker");
-        record_worker_refusal(
-            &state,
-            "[GRDR-UPLINK-0013] transport execution failed: timeout",
-        );
-        assert_eq!(
-            build_checkin_request(&state.inner.lock().expect("lock")).last_refusal,
-            None
-        );
-        record_worker_refusal(
-            &state,
-            "[GRDR-UPLINK-0006] server ack failed: key \"<b>x</b>\"",
-        );
+        // A tokenless 404 (the server does not know the device yet) reaches the daemon as a
+        // transport failure, and a 401 as a clock or credential problem: neither is a refusal.
+        for code in [
+            "GRDR-UPLINK-0013",
+            "GRDR-UPLINK-0017",
+            "",
+            "GRDR-UPLINK-0006 ",
+        ] {
+            record_worker_refusal(&state, code);
+            assert_eq!(
+                build_checkin_request(&state.inner.lock().expect("lock")).last_refusal,
+                None,
+                "{code:?}"
+            );
+        }
+        record_worker_refusal(&state, "GRDR-UPLINK-0006");
         let guard = state.inner.lock().expect("lock");
         assert_eq!(
             build_checkin_request(&guard).last_refusal.map(|r| r.code),
             Some("GRDR-UPLINK-0006".to_owned())
         );
         assert!(
-            matches!(&guard.uplink, UplinkState::Degraded { reason } if !reason.contains("<b>"))
+            matches!(&guard.uplink, UplinkState::Degraded { reason } if reason.starts_with("GRDR-UPLINK-0006"))
         );
         drop(guard);
         let _ = std::fs::remove_dir_all(&base);

@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod inventory;
+pub mod inventory_connect;
 pub mod operations;
 pub mod operator;
 pub mod overview;

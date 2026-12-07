@@ -1079,6 +1079,7 @@ dependencies = [
  "rustls-pki-types",
  "rustls-platform-verifier",
  "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -1215,6 +1216,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

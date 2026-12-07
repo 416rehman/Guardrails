@@ -13,6 +13,7 @@ The one way Guardrails sends data out to other systems: SIEM exports, chat and p
 - **Pinned DNS**: a destination is resolved once, every address is checked, and the connection goes to the checked address (`pin_url`, `pin_host_port`). Redirects are refused.
 - **Timeouts and caps** from `[egress.delivery]` in `contracts/limits.toml`, with organisation overrides inside its bounds (`EgressPolicy`).
 - **TLS** with the operating system's roots (`default_tls_client_config`, `connect_tls`).
+- **Enrolment checks** for `grdr join`: the server's TLS is checked against the root an enrolment file handed over, the public roots, or a pinned certificate key fingerprint (`EnrolmentTlsTrust`), and the server's signed enrolment offer is returned for the caller to verify. Enrolment requests use the machine's configured proxy when there is one; the proxy then resolves the server name, so the caller's check of resolved addresses (no loopback, link-local or cloud metadata addresses) covers only names and literal addresses, and TLS alone decides which server receives the key.
 - **One delivery outcome** for every destination (`DeliveryOutcome`).
 
 ## Use it

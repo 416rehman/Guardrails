@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::inventory::{DeploymentKey, InstallerSpec, IntegrationEntry, OtlpFanoutConfig};
+use crate::common::{RevisionMeta, mdm_format_serde};
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetConnectConfigRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetConnectConfigResponse {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "server_origin")]
+    pub server_origin: String,
+    #[prost(message, repeated, tag = "2")]
+    pub installers: Vec<InstallerSpec>,
+    #[prost(message, repeated, tag = "3")]
+    #[serde(alias = "deployment_keys")]
+    pub deployment_keys: Vec<DeploymentKey>,
+    #[prost(message, optional, tag = "4")]
+    pub otlp: Option<OtlpFanoutConfig>,
+    #[prost(message, repeated, tag = "5")]
+    pub integrations: Vec<IntegrationEntry>,
+    #[prost(message, optional, tag = "6")]
+    pub revision: Option<RevisionMeta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CreateDeploymentKeyRequest {
+    #[prost(string, tag = "1")]
+    pub label: String,
+    #[prost(string, tag = "2")]
+    pub wave: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "install_profile")]
+    pub install_profile: String,
+    #[prost(uint32, tag = "4")]
+    #[serde(alias = "max_uses")]
+    pub max_uses: u32,
+    #[prost(uint32, tag = "5")]
+    #[serde(alias = "ttl_days")]
+    pub ttl_days: u32,
+    #[prost(bool, tag = "6")]
+    #[serde(alias = "requires_approval")]
+    pub requires_approval: bool,
+    #[prost(string, repeated, tag = "7")]
+    pub readers: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CreateDeploymentKeyResponse {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<DeploymentKey>,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "plaintext_token")]
+    pub plaintext_token: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RevokeDeploymentKeyRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RevokeDeploymentKeyResponse {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<DeploymentKey>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RenderMdmConfigRequest {
+    #[prost(enumeration = "crate::common::MdmFormat", tag = "1")]
+    #[serde(with = "mdm_format_serde")]
+    pub format: i32,
+    #[prost(string, optional, tag = "2")]
+    #[serde(alias = "deployment_key_id")]
+    pub deployment_key_id: Option<String>,
+    #[prost(bool, tag = "3")]
+    #[serde(alias = "include_browser_extension")]
+    pub include_browser_extension: bool,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "update_authority")]
+    pub update_authority: String,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "enrolment_key")]
+    pub enrolment_key: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RenderMdmConfigResponse {
+    #[prost(enumeration = "crate::common::MdmFormat", tag = "1")]
+    #[serde(with = "mdm_format_serde")]
+    pub format: i32,
+    #[prost(string, tag = "2")]
+    pub filename: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "content_type")]
+    pub content_type: String,
+    #[prost(string, tag = "4")]
+    pub payload: String,
+    #[prost(string, repeated, tag = "5")]
+    #[serde(alias = "deployment_notes")]
+    pub deployment_notes: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceAdmission {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(string, tag = "2")]
+    pub hostname: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "deployment_key_id")]
+    pub deployment_key_id: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "deployment_key_label")]
+    pub deployment_key_label: String,
+    #[prost(string, tag = "5")]
+    pub os: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListDeviceAdmissionsRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListDeviceAdmissionsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub admissions: Vec<DeviceAdmission>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveDeviceAdmissionRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveDeviceAdmissionResponse {
+    #[prost(message, optional, tag = "1")]
+    pub admission: Option<DeviceAdmission>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseDeviceRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseDeviceResponse {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListIntegrationsRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListIntegrationsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub integrations: Vec<IntegrationEntry>,
+    #[prost(message, optional, tag = "2")]
+    pub revision: Option<RevisionMeta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CheckIntegrationReadinessRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CheckIntegrationReadinessResponse {
+    #[prost(message, optional, tag = "1")]
+    pub integration: Option<IntegrationEntry>,
+}

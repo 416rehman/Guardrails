@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use super::methods::{ALL_METHODS, IdempotencyLevel, MethodDescriptor};
+use super::methods_activity::ACTIVITY_METHODS;
 use super::methods_surfaces::SURFACES_AND_OPERATOR_METHODS;
 use super::types::{AuditClass, ConfirmClass, RateClass};
 
@@ -62,6 +63,7 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
 pub fn all_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
     ALL_METHODS
         .iter()
+        .chain(ACTIVITY_METHODS.iter())
         .chain(SURFACES_AND_OPERATOR_METHODS.iter())
         .chain(OPERATIONS_METHODS.iter())
 }

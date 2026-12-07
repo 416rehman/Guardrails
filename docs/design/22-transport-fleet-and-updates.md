@@ -233,7 +233,7 @@ Requires the server's `control` target; attestation also requires 22-11's device
 | Method | Credential | Admission | Use |
 |---|---|---|---|
 | Single-use token | 256-bit random, prefix `grdr_et_`, 7-day default expiry | Admitted | `grdr join` by a person |
-| Deployment key | Per organisation or group, multi-use, expiring, revocable, with configurable `max_uses` (`used / limit`) wave quotas for phased rollouts | `pending`: organisation packs run in Watch until an admin or rule admits | RMM, MDM, images, VDI |
+| Deployment key | Per organisation or group, multi-use, expiring, revocable, with configurable `max_uses` (`used / limit`) wave quotas for phased rollouts | Admitted, or `pending` when the key requires approval: organisation packs wait until an admin admits | RMM, MDM, images, VDI |
 | Attestation | Device key attested by the TPM, or by Apple managed device attestation (prior knowledge, not in a brief; verified by 22-15) | A rule may auto-admit | Zero-touch fleets |
 | Workload federation | Kubernetes projected service-account token, CI OIDC token, cloud instance identity | Federation rule: issuer, audience, subject pattern, group, lifetime | Containers, CI, cloud VMs |
 
@@ -243,20 +243,29 @@ Credentials never appear on a command line (D-59). An enrolment file (server ori
 
 #### 4.2 Flow
 
+The enrolment call is `EnrolDevice`, the check-in that carries the enrolment key, sent once a signed check-in reply says the server does not know the device ([ADR-0059](../decisions/ADR-0059-device-checkin-with-an-enrolment-key-is-the-enrolment-call.md)); `EnrolService` in `grdr.fleet.v1alpha1` is not served.
+
 ```mermaid
 sequenceDiagram
   participant U as grdr join or installer
   participant D as grdr-daemon
   participant L as grdr-uplink
   participant S as control
-  U->>D: enrolment file; step-up shows origin, root fingerprint, capture level, readers, locked rules
+  U->>S: /v1/enrolment/verify with the key
+  S-->>U: EnrolmentOffer signed by the fleet key (deployment, organisation, fleet keys, capture level, readers, locked rules, approval)
+  U->>U: verify against the pinned fleet key; show the terms (D-48) unless --yes
+  U->>D: JoinRequest (origin, key, TLS anchors, SPKI pins, offered fleet keys)
   D->>D: create device key in best store; record key_protection
-  D->>L: EnrolRequest signed by device key (credential, public key, protection, attestation, facts, nonce)
-  L->>S: EnrolService/Enrol
-  S->>S: consume credential atomically; record id in versioned object storage (D-57)
-  S-->>L: EnrolResponse signed by fleet key (device id, organisation, deployment root, roster, epoch, sealed pseudonym key, admission)
-  L->>D: daemon verifies against the pinned fingerprint, certifies transport and per-boot keys, first CheckIn
+  D->>L: start the uplink with the key
+  L->>S: DeviceCheckin signed by the device key, without the key
+  S-->>L: signed 404 not_found: the server does not know the device
+  L->>S: EnrolDevice signed by the device key, carrying the key
+  S->>S: keyed digest lookup; consume one use and write the device record in one CAS; organisation from the key; admission from the key's policy
+  S-->>L: reply signed by a fleet-certified response key, with DeviceEnrolment (organisation, admission, readers, locked rules)
+  L->>D: daemon verifies the reply against the pinned fleet key and settles as Joined or Pending
 ```
+
+A key the offer carries is never trusted for itself: the root is the fleet key in the signed enrolment file, the key presented over a channel whose certificate SPKI the person pinned with `--server-fingerprint`, or a key whose fingerprint the person confirmed at the terminal. The enrolment key reaches `grdr join` only from the enrolment file, `--key-file` (`-` for standard input) or `GRDR_ENROL_KEY`. The server stores a keyed HMAC digest of each key, never the key. A `Pending` device runs Essentials and its local floor, receives no organisation packs or grants, and waits in the console's admission queue until an administrator approves it; `grdr leave` releases a pending device at once, and an admitted device needs the organisation's release (`ReleaseDevice`) or a server-signed release.
 
 `device_id` is SHA-256 of the device public key (04), or of issuer, subject and instance id for workloads. The pseudonym key (custody 21) is D-51's device-side layer only; the server re-pseudonymises at ingest with a key the device never holds. It is sealed with HPKE (RFC 9180, DHKEM P-256) to the device key. That needs ECDH inside each hardware store; SP-22-1 confirms it per platform, and where it fails the server seals to a separate P-256 key held in the OS keystore and the device reports `key_protection` for that key too.
 
