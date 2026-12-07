@@ -26,8 +26,9 @@ use windows_sys::Win32::System::Services::{
 use windows_sys::Win32::System::Threading::SleepEx;
 
 use crate::WindowsSensorError;
+use crate::sensor_limits::windows_sensor_limits;
 use crate::wfp::WfpSublayerPlan;
-use crate::wfp_fences::{BfeTransition, WfpFenceEngine, bfe_transition};
+use crate::wfp_fences::{BfeTransition, BfeWatchPhase, WfpFenceEngine};
 use crate::win_wfp::{AppliedWfpRules, apply_wfp_sublayer_plan, remove_applied_wfp_filters};
 use crate::win_wfp_sys::{GRDR_WFP_PROVIDER_DYNAMIC_GUID, WfpCallError, WfpEngineGuard};
 
@@ -42,12 +43,57 @@ pub struct BfeWfpEngine;
 /// The notification arrives as an APC, so `wait` must run on the opening thread; the type
 /// holds raw pointers and is therefore neither `Send` nor `Sync`.
 pub struct WfpBfeWatch {
+    core: BfeWatchCore<Win32BfeChannel>,
+}
+
+struct BfeWatchCore<C: BfeStatusChannel> {
+    // Drop link (and its open handles, draining APCs) before channel teardown.
+    link: WatchConnection<C::Registration>,
+    phase: BfeWatchPhase,
+    max_lag_rearm_attempts: u32,
+    channel: C,
+}
+
+enum WatchConnection<R> {
+    Closed,
+    Open { reg: R, status: ArmStatus },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArmStatus {
+    Unarmed,
+    Armed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BfeNotifyOutcome {
+    Status { running: bool },
+    ClientLagging,
+    Error(u32),
+}
+
+trait BfeStatusChannel {
+    type Registration;
+
+    fn open(&mut self) -> Result<Self::Registration, WindowsSensorError>;
+
+    fn arm(&mut self, reg: &mut Self::Registration, mask: u32) -> u32;
+
+    fn poll_status(
+        &mut self,
+        reg: &mut Self::Registration,
+        timeout_ms: u32,
+    ) -> Option<BfeNotifyOutcome>;
+}
+
+struct Win32BfeChannel;
+
+struct Win32BfeHandles {
+    // Declared first so handles close and drain APCs before notify and fired drop.
     scm: SC_HANDLE,
     service: SC_HANDLE,
     notify: Box<SERVICE_NOTIFY_2W>,
     fired: Box<AtomicBool>,
-    armed: bool,
-    was_running: Option<bool>,
 }
 
 struct FilterEnumGuard<'a> {
@@ -82,6 +128,188 @@ impl WfpFenceEngine for BfeWfpEngine {
             filter_ids: filter_ids.to_vec(),
             detail: String::new(),
         })
+    }
+}
+
+impl Drop for Win32BfeHandles {
+    fn drop(&mut self) {
+        #[allow(unsafe_code, reason = "Close the BFE service and SCM handles.")]
+        // SAFETY: both handles came from OpenServiceW / OpenSCManagerW and close once here.
+        unsafe {
+            let _ = CloseServiceHandle(self.service);
+            let _ = CloseServiceHandle(self.scm);
+            // Closing the service handle cancels the registration; run any APC already
+            // queued now, while notify and fired are still alive.
+            SleepEx(0, 1);
+        }
+    }
+}
+
+impl BfeStatusChannel for Win32BfeChannel {
+    type Registration = Win32BfeHandles;
+
+    fn open(&mut self) -> Result<Self::Registration, WindowsSensorError> {
+        open_bfe_service()
+    }
+
+    fn arm(&mut self, reg: &mut Self::Registration, mask: u32) -> u32 {
+        reg.fired.store(false, Ordering::Release);
+        *reg.notify = SERVICE_NOTIFY_2W {
+            dwVersion: SERVICE_NOTIFY_STATUS_CHANGE,
+            pfnNotifyCallback: Some(on_bfe_status),
+            pContext: std::ptr::addr_of!(*reg.fired).cast_mut().cast(),
+            ..SERVICE_NOTIFY_2W::default()
+        };
+        #[allow(unsafe_code, reason = "Register for the next BFE status change.")]
+        // SAFETY: reg.service is an open handle with SERVICE_QUERY_STATUS and reg.notify is
+        // boxed inside Win32BfeHandles, whose address stays put until handles close in Drop.
+        unsafe {
+            NotifyServiceStatusChangeW(reg.service, mask, std::ptr::addr_of_mut!(*reg.notify))
+        }
+    }
+
+    fn poll_status(
+        &mut self,
+        reg: &mut Self::Registration,
+        timeout_ms: u32,
+    ) -> Option<BfeNotifyOutcome> {
+        #[allow(unsafe_code, reason = "Alertable wait so the status APC can run.")]
+        // SAFETY: SleepEx has no pointer arguments.
+        unsafe {
+            SleepEx(timeout_ms, 1);
+        }
+        if !reg.fired.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let status = reg.notify.dwNotificationStatus;
+        if status == ERROR_SERVICE_NOTIFY_CLIENT_LAGGING {
+            return Some(BfeNotifyOutcome::ClientLagging);
+        }
+        if status != 0 {
+            return Some(BfeNotifyOutcome::Error(status));
+        }
+        Some(BfeNotifyOutcome::Status {
+            running: reg.notify.ServiceStatus.dwCurrentState == SERVICE_RUNNING,
+        })
+    }
+}
+
+impl<C: BfeStatusChannel> BfeWatchCore<C> {
+    fn open(mut channel: C, max_lag_rearm_attempts: u32) -> Result<Self, WindowsSensorError> {
+        let reg = channel.open()?;
+        Ok(Self {
+            link: WatchConnection::Open {
+                reg,
+                status: ArmStatus::Unarmed,
+            },
+            phase: BfeWatchPhase::Unknown,
+            max_lag_rearm_attempts,
+            channel,
+        })
+    }
+
+    fn wait(&mut self, timeout_ms: u32) -> Result<Option<BfeTransition>, WindowsSensorError> {
+        for attempt in 0..self.max_lag_rearm_attempts {
+            self.arm()?;
+            let poll_timeout = if attempt == 0 { timeout_ms } else { 0 };
+            let outcome = {
+                let WatchConnection::Open { reg, status } = &mut self.link else {
+                    return Err(WindowsSensorError::Wfp(
+                        "BFE watch handles unavailable".to_string(),
+                    ));
+                };
+                let outcome = self.channel.poll_status(reg, poll_timeout);
+                if outcome.is_some() {
+                    *status = ArmStatus::Unarmed;
+                }
+                outcome
+            };
+            let Some(outcome) = outcome else {
+                return Ok(None);
+            };
+            match outcome {
+                BfeNotifyOutcome::Status { running } => {
+                    let (next_phase, transition) = self.phase.advance(running);
+                    self.phase = next_phase;
+                    return Ok(transition);
+                }
+                BfeNotifyOutcome::ClientLagging => {
+                    self.phase = self.phase.on_client_lag();
+                    self.link = WatchConnection::Closed;
+                    if attempt.saturating_add(1) >= self.max_lag_rearm_attempts {
+                        return Err(WindowsSensorError::Wfp(format!(
+                            "BFE notification callback reported client lag after {} attempts",
+                            self.max_lag_rearm_attempts
+                        )));
+                    }
+                }
+                BfeNotifyOutcome::Error(code) => {
+                    self.link = WatchConnection::Closed;
+                    return Err(WindowsSensorError::Wfp(format!(
+                        "BFE status notification failed (win32={code})"
+                    )));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn arm(&mut self) -> Result<(), WindowsSensorError> {
+        for attempt in 0..self.max_lag_rearm_attempts {
+            if matches!(self.link, WatchConnection::Closed) {
+                let reg = self.channel.open()?;
+                self.link = WatchConnection::Open {
+                    reg,
+                    status: ArmStatus::Unarmed,
+                };
+            }
+            let WatchConnection::Open { reg, status } = &mut self.link else {
+                return Err(WindowsSensorError::Wfp(
+                    "BFE watch handles unavailable".to_string(),
+                ));
+            };
+            if matches!(status, ArmStatus::Armed) {
+                return Ok(());
+            }
+            let mask = notify_mask(self.phase);
+            let rc = self.channel.arm(reg, mask);
+            if rc == 0 {
+                *status = ArmStatus::Armed;
+                return Ok(());
+            }
+            if rc == ERROR_SERVICE_NOTIFY_CLIENT_LAGGING {
+                self.phase = self.phase.on_client_lag();
+                self.link = WatchConnection::Closed;
+                if attempt.saturating_add(1) < self.max_lag_rearm_attempts {
+                    continue;
+                }
+                return Err(WindowsSensorError::Wfp(format!(
+                    "NotifyServiceStatusChangeW on {BFE_SERVICE_NAME} kept lagging after {} attempts (win32={rc})",
+                    self.max_lag_rearm_attempts
+                )));
+            }
+            return Err(WindowsSensorError::Wfp(format!(
+                "NotifyServiceStatusChangeW on {BFE_SERVICE_NAME} failed (win32={rc})"
+            )));
+        }
+        Err(WindowsSensorError::Wfp(format!(
+            "NotifyServiceStatusChangeW on {BFE_SERVICE_NAME} did not arm"
+        )))
+    }
+}
+
+impl WfpBfeWatch {
+    pub fn open() -> Result<Self, WindowsSensorError> {
+        let max_lag_rearm_attempts = windows_sensor_limits()?.wfp_bfe_lag_rearm_max_attempts;
+        Ok(Self {
+            core: BfeWatchCore::open(Win32BfeChannel, max_lag_rearm_attempts)?,
+        })
+    }
+
+    /// Waits up to `timeout_ms` for the next BFE state change. The first notification only
+    /// records the current state; later ones report a stop or a restart.
+    pub fn wait(&mut self, timeout_ms: u32) -> Result<Option<BfeTransition>, WindowsSensorError> {
+        self.core.wait(timeout_ms)
     }
 }
 
@@ -166,8 +394,8 @@ fn is_ours(filter: &FWPM_FILTER0) -> bool {
     unsafe_code,
     reason = "Service control manager status callback delivered as an APC."
 )]
-// SAFETY: the parameter is the SERVICE_NOTIFY_2W registered in WfpBfeWatch::arm, whose
-// pContext is the watch's boxed AtomicBool; both outlive any pending notification.
+// SAFETY: the parameter is the SERVICE_NOTIFY_2W registered in Win32BfeChannel::arm, whose
+// pContext is the registration's boxed AtomicBool; both outlive any pending notification.
 unsafe extern "system" fn on_bfe_status(parameter: *const core::ffi::c_void) {
     if parameter.is_null() {
         return;
@@ -175,102 +403,23 @@ unsafe extern "system" fn on_bfe_status(parameter: *const core::ffi::c_void) {
     // SAFETY: see the function-level comment.
     let notify = unsafe { &*parameter.cast::<SERVICE_NOTIFY_2W>() };
     if !notify.pContext.is_null() {
-        // SAFETY: pContext is the watch's boxed AtomicBool.
+        // SAFETY: pContext is the registration's boxed AtomicBool.
         let fired = unsafe { &*notify.pContext.cast::<AtomicBool>() };
         fired.store(true, Ordering::Release);
     }
 }
 
-impl WfpBfeWatch {
-    pub fn open() -> Result<Self, WindowsSensorError> {
-        let (scm, service) = open_bfe_service()?;
-        Ok(Self {
-            scm,
-            service,
-            notify: Box::default(),
-            fired: Box::new(AtomicBool::new(false)),
-            armed: false,
-            was_running: None,
-        })
-    }
-
-    /// Waits up to `timeout_ms` for the next BFE state change. The first notification only
-    /// records the current state; later ones report a stop or a restart.
-    pub fn wait(&mut self, timeout_ms: u32) -> Result<Option<BfeTransition>, WindowsSensorError> {
-        if !self.armed {
-            self.arm()?;
+const fn notify_mask(phase: BfeWatchPhase) -> u32 {
+    match phase {
+        BfeWatchPhase::Unknown | BfeWatchPhase::LagAfterRunning => {
+            SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_STOPPED
         }
-        #[allow(unsafe_code, reason = "Alertable wait so the status APC can run.")]
-        // SAFETY: SleepEx has no pointer arguments.
-        unsafe {
-            SleepEx(timeout_ms, 1);
-        }
-        if !self.fired.swap(false, Ordering::AcqRel) {
-            return Ok(None);
-        }
-        self.armed = false;
-        let running = self.notify.ServiceStatus.dwCurrentState == SERVICE_RUNNING;
-        let transition = bfe_transition(self.was_running, running);
-        self.was_running = Some(running);
-        Ok(transition)
-    }
-
-    fn arm(&mut self) -> Result<(), WindowsSensorError> {
-        let mask = match self.was_running {
-            Some(true) => SERVICE_NOTIFY_STOPPED,
-            Some(false) => SERVICE_NOTIFY_RUNNING,
-            None => SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_STOPPED,
-        };
-        *self.notify = SERVICE_NOTIFY_2W {
-            dwVersion: SERVICE_NOTIFY_STATUS_CHANGE,
-            pfnNotifyCallback: Some(on_bfe_status),
-            pContext: std::ptr::addr_of!(*self.fired).cast_mut().cast(),
-            ..SERVICE_NOTIFY_2W::default()
-        };
-        #[allow(unsafe_code, reason = "Register for the next BFE status change.")]
-        // SAFETY: service is an open handle with SERVICE_QUERY_STATUS and notify is boxed,
-        // so it stays put until the callback runs or the handle closes in Drop.
-        let rc = unsafe {
-            NotifyServiceStatusChangeW(self.service, mask, std::ptr::addr_of_mut!(*self.notify))
-        };
-        if rc == ERROR_SERVICE_NOTIFY_CLIENT_LAGGING {
-            self.close_handles();
-            let (scm, service) = open_bfe_service()?;
-            self.scm = scm;
-            self.service = service;
-            self.was_running = None;
-            return Ok(());
-        }
-        if rc != 0 {
-            return Err(WindowsSensorError::Wfp(format!(
-                "NotifyServiceStatusChangeW on {BFE_SERVICE_NAME} failed (win32={rc})"
-            )));
-        }
-        self.armed = true;
-        Ok(())
-    }
-
-    fn close_handles(&mut self) {
-        #[allow(unsafe_code, reason = "Close the BFE service and SCM handles.")]
-        // SAFETY: both handles came from OpenServiceW / OpenSCManagerW and close once here.
-        unsafe {
-            let _ = CloseServiceHandle(self.service);
-            let _ = CloseServiceHandle(self.scm);
-            // Closing the service handle cancels the registration; run any APC already
-            // queued now, while notify and fired are still alive.
-            SleepEx(0, 1);
-        }
-        self.armed = false;
+        BfeWatchPhase::Running => SERVICE_NOTIFY_STOPPED,
+        BfeWatchPhase::Stopped => SERVICE_NOTIFY_RUNNING,
     }
 }
 
-impl Drop for WfpBfeWatch {
-    fn drop(&mut self) {
-        self.close_handles();
-    }
-}
-
-fn open_bfe_service() -> Result<(SC_HANDLE, SC_HANDLE), WindowsSensorError> {
+fn open_bfe_service() -> Result<Win32BfeHandles, WindowsSensorError> {
     let name: Vec<u16> = BFE_SERVICE_NAME
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -298,12 +447,108 @@ fn open_bfe_service() -> Result<(SC_HANDLE, SC_HANDLE), WindowsSensorError> {
             "OpenServiceW({BFE_SERVICE_NAME}) failed ({err})"
         )));
     }
-    Ok((scm, service))
+    Ok(Win32BfeHandles {
+        scm,
+        service,
+        notify: Box::default(),
+        fired: Box::new(AtomicBool::new(false)),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    #[derive(Clone, Default)]
+    struct FakeChannelState {
+        next_handle: u32,
+        open_results: VecDeque<Result<(), &'static str>>,
+        arm_results: VecDeque<u32>,
+        poll_outcomes: VecDeque<Option<BfeNotifyOutcome>>,
+        opened_handles: Vec<u32>,
+        closed_handles: Vec<u32>,
+        arm_calls: Vec<(u32, u32)>,
+        poll_timeouts: Vec<u32>,
+    }
+
+    struct FakeReg {
+        id: u32,
+        state: Rc<RefCell<FakeChannelState>>,
+    }
+
+    impl Drop for FakeReg {
+        fn drop(&mut self) {
+            self.state.borrow_mut().closed_handles.push(self.id);
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeBfeChannel {
+        state: Rc<RefCell<FakeChannelState>>,
+    }
+
+    impl FakeBfeChannel {
+        fn new() -> Self {
+            Self {
+                state: Rc::new(RefCell::new(FakeChannelState::default())),
+            }
+        }
+
+        fn push_open_ok(&self) {
+            self.state.borrow_mut().open_results.push_back(Ok(()));
+        }
+
+        fn push_open_err(&self, msg: &'static str) {
+            self.state.borrow_mut().open_results.push_back(Err(msg));
+        }
+
+        fn push_arm(&self, rc: u32) {
+            self.state.borrow_mut().arm_results.push_back(rc);
+        }
+
+        fn push_poll(&self, outcome: Option<BfeNotifyOutcome>) {
+            self.state.borrow_mut().poll_outcomes.push_back(outcome);
+        }
+    }
+
+    impl BfeStatusChannel for FakeBfeChannel {
+        type Registration = FakeReg;
+
+        fn open(&mut self) -> Result<Self::Registration, WindowsSensorError> {
+            let mut s = self.state.borrow_mut();
+            match s.open_results.pop_front().unwrap_or(Ok(())) {
+                Ok(()) => {
+                    s.next_handle = s.next_handle.saturating_add(1);
+                    let id = s.next_handle;
+                    s.opened_handles.push(id);
+                    Ok(FakeReg {
+                        id,
+                        state: Rc::clone(&self.state),
+                    })
+                }
+                Err(msg) => Err(WindowsSensorError::Wfp(msg.to_string())),
+            }
+        }
+
+        fn arm(&mut self, reg: &mut Self::Registration, mask: u32) -> u32 {
+            let mut s = self.state.borrow_mut();
+            s.arm_calls.push((reg.id, mask));
+            s.arm_results.pop_front().unwrap_or(0)
+        }
+
+        fn poll_status(
+            &mut self,
+            _reg: &mut Self::Registration,
+            timeout_ms: u32,
+        ) -> Option<BfeNotifyOutcome> {
+            let mut s = self.state.borrow_mut();
+            s.poll_timeouts.push(timeout_ms);
+            s.poll_outcomes.pop_front().unwrap_or(None)
+        }
+    }
 
     #[test]
     fn bfe_watch_learns_the_running_state_without_reporting_a_transition() {
@@ -311,17 +556,257 @@ mod tests {
         let mut first = None;
         for _ in 0..20 {
             first = watch.wait(50).expect("wait");
-            if watch.was_running.is_some() {
+            if watch.core.phase != BfeWatchPhase::Unknown {
                 break;
             }
         }
         assert_eq!(first, None, "the first notification only records state");
         assert_eq!(
-            watch.was_running,
-            Some(true),
+            watch.core.phase,
+            BfeWatchPhase::Running,
             "BFE runs on every supported host"
         );
         assert_eq!(watch.wait(20).expect("quiet wait"), None);
+    }
+
+    #[test]
+    fn lag_while_stopped_reopens_rearms_and_emits_restarted() {
+        let channel = FakeBfeChannel::new();
+        channel.push_open_ok();
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: false }));
+        channel.push_arm(ERROR_SERVICE_NOTIFY_CLIENT_LAGGING);
+        channel.push_open_ok();
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+
+        let max_attempts = windows_sensor_limits()
+            .expect("limits")
+            .wfp_bfe_lag_rearm_max_attempts;
+        let mut watch = BfeWatchCore::open(channel.clone(), max_attempts).expect("open");
+        assert_eq!(watch.wait(50).expect("initial"), None);
+        assert_eq!(
+            watch.wait(50).expect("stopped"),
+            Some(BfeTransition::Stopped)
+        );
+        assert_eq!(
+            watch.wait(50).expect("restarted after lag"),
+            Some(BfeTransition::Restarted)
+        );
+
+        let state = channel.state.borrow();
+        assert_eq!(state.opened_handles, vec![1, 2]);
+        assert_eq!(state.closed_handles, vec![1]);
+        assert_eq!(
+            state.arm_calls,
+            vec![
+                (1, SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_STOPPED),
+                (1, SERVICE_NOTIFY_STOPPED),
+                (1, SERVICE_NOTIFY_RUNNING),
+                (2, SERVICE_NOTIFY_RUNNING),
+            ]
+        );
+    }
+
+    #[test]
+    fn lag_while_stopped_before_restart_stays_armed_and_emits_restarted_later() {
+        let channel = FakeBfeChannel::new();
+        channel.push_open_ok();
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: false }));
+        channel.push_arm(ERROR_SERVICE_NOTIFY_CLIENT_LAGGING);
+        channel.push_open_ok();
+        channel.push_arm(0);
+        channel.push_poll(None);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+
+        let max_attempts = windows_sensor_limits()
+            .expect("limits")
+            .wfp_bfe_lag_rearm_max_attempts;
+        let mut watch = BfeWatchCore::open(channel.clone(), max_attempts).expect("open");
+        assert_eq!(watch.wait(50).expect("initial"), None);
+        assert_eq!(
+            watch.wait(50).expect("stopped"),
+            Some(BfeTransition::Stopped)
+        );
+        assert_eq!(watch.wait(50).expect("still stopped after re-arm"), None);
+        assert!(matches!(
+            watch.link,
+            WatchConnection::Open {
+                status: ArmStatus::Armed,
+                ..
+            }
+        ));
+        assert_eq!(
+            watch.wait(50).expect("restarted on later wait"),
+            Some(BfeTransition::Restarted)
+        );
+
+        let state = channel.state.borrow();
+        assert_eq!(state.arm_calls.len(), 4);
+        assert_eq!(state.arm_calls[3], (2, SERVICE_NOTIFY_RUNNING));
+    }
+
+    #[test]
+    fn lag_after_running_detects_missed_bounce_and_stop() {
+        let channel = FakeBfeChannel::new();
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+        channel.push_arm(ERROR_SERVICE_NOTIFY_CLIENT_LAGGING);
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+        channel.push_arm(ERROR_SERVICE_NOTIFY_CLIENT_LAGGING);
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: false }));
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+
+        let max_attempts = windows_sensor_limits()
+            .expect("limits")
+            .wfp_bfe_lag_rearm_max_attempts;
+        let mut watch = BfeWatchCore::open(channel.clone(), max_attempts).expect("open");
+        assert_eq!(watch.wait(50).expect("initial"), None);
+        assert_eq!(
+            watch.wait(50).expect("missed stop+start emits restarted"),
+            Some(BfeTransition::Restarted)
+        );
+        assert_eq!(
+            watch.wait(50).expect("stopped during lag"),
+            Some(BfeTransition::Stopped)
+        );
+        assert_eq!(
+            watch.wait(50).expect("restarted after stop"),
+            Some(BfeTransition::Restarted)
+        );
+    }
+
+    #[test]
+    fn async_callback_lag_reopens_rearms_and_emits_restarted() {
+        let channel = FakeBfeChannel::new();
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: false }));
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::ClientLagging));
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+
+        let max_attempts = windows_sensor_limits()
+            .expect("limits")
+            .wfp_bfe_lag_rearm_max_attempts;
+        let mut watch = BfeWatchCore::open(channel.clone(), max_attempts).expect("open");
+        assert_eq!(watch.wait(50).expect("initial"), None);
+        assert_eq!(
+            watch.wait(50).expect("stopped"),
+            Some(BfeTransition::Stopped)
+        );
+        assert_eq!(
+            watch.wait(50).expect("async callback lag recovers"),
+            Some(BfeTransition::Restarted)
+        );
+
+        let state = channel.state.borrow();
+        assert_eq!(state.opened_handles, vec![1, 2]);
+        assert_eq!(state.closed_handles, vec![1]);
+        assert_eq!(state.poll_timeouts, vec![50, 50, 50, 0]);
+    }
+
+    #[test]
+    fn repeated_client_lag_stops_at_configured_limit_and_recovers_later() {
+        let max_attempts = windows_sensor_limits()
+            .expect("limits")
+            .wfp_bfe_lag_rearm_max_attempts;
+        assert!(max_attempts >= 2);
+        let channel = FakeBfeChannel::new();
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: false }));
+        for _ in 0..max_attempts {
+            channel.push_arm(ERROR_SERVICE_NOTIFY_CLIENT_LAGGING);
+        }
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+
+        let mut watch = BfeWatchCore::open(channel.clone(), max_attempts).expect("open");
+        assert_eq!(watch.wait(50).expect("initial"), None);
+        assert_eq!(
+            watch.wait(50).expect("stopped"),
+            Some(BfeTransition::Stopped)
+        );
+        let err = watch
+            .wait(50)
+            .expect_err("persistent lag must return a bounded error");
+        assert!(err.to_string().contains("lagging"));
+        assert!(matches!(watch.link, WatchConnection::Closed));
+        assert_eq!(
+            watch
+                .wait(50)
+                .expect("subsequent wait reopens and recovers"),
+            Some(BfeTransition::Restarted)
+        );
+
+        let expected_opens: Vec<u32> = (1..=max_attempts.saturating_add(1)).collect();
+        let expected_closes: Vec<u32> = (1..=max_attempts).collect();
+        drop(watch);
+        let state = channel.state.borrow();
+        assert_eq!(state.opened_handles, expected_opens);
+        assert_eq!(
+            state.closed_handles,
+            [expected_closes, vec![max_attempts.saturating_add(1)]].concat()
+        );
+    }
+
+    #[test]
+    fn lag_on_initial_unknown_state_learns_without_spurious_transition() {
+        let channel = FakeBfeChannel::new();
+        channel.push_arm(ERROR_SERVICE_NOTIFY_CLIENT_LAGGING);
+        channel.push_arm(0);
+        channel.push_poll(Some(BfeNotifyOutcome::Status { running: true }));
+
+        let max_attempts = windows_sensor_limits()
+            .expect("limits")
+            .wfp_bfe_lag_rearm_max_attempts;
+        let mut watch = BfeWatchCore::open(channel.clone(), max_attempts).expect("open");
+        assert_eq!(watch.wait(50).expect("initial after lag"), None);
+        assert_eq!(watch.phase, BfeWatchPhase::Running);
+        let state = channel.state.borrow();
+        assert_eq!(state.opened_handles, vec![1, 2]);
+        assert_eq!(state.closed_handles, vec![1]);
+        assert_eq!(
+            state.arm_calls,
+            vec![
+                (1, SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_STOPPED),
+                (2, SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_STOPPED),
+            ]
+        );
+    }
+
+    #[test]
+    fn non_lag_error_and_reopen_failure_do_not_double_close_handles() {
+        let channel = FakeBfeChannel::new();
+        channel.push_open_ok();
+        channel.push_arm(5);
+        channel.push_arm(ERROR_SERVICE_NOTIFY_CLIENT_LAGGING);
+        channel.push_open_err("OpenServiceW failed");
+
+        let max_attempts = windows_sensor_limits()
+            .expect("limits")
+            .wfp_bfe_lag_rearm_max_attempts;
+        let mut watch = BfeWatchCore::open(channel.clone(), max_attempts).expect("open");
+        assert!(watch.wait(50).is_err());
+        assert_eq!(channel.state.borrow().opened_handles, vec![1]);
+        assert!(channel.state.borrow().closed_handles.is_empty());
+
+        assert!(watch.wait(50).is_err());
+        assert!(matches!(watch.link, WatchConnection::Closed));
+        drop(watch);
+        assert_eq!(channel.state.borrow().closed_handles, vec![1]);
     }
 
     #[test]
