@@ -20,7 +20,6 @@ pub const ID_JAG_TYP_V04: &str = "id-jag+jwt";
 pub const ID_JAG_TYP_V06: &str = "oauth-id-jag+jwt";
 pub const SCIM_CORE_USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 pub const SCIM_AGENT_SCHEMA: &str = "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent";
-const MAX_ID_JAG_REPLAY_ENTRIES: usize = 32_768;
 pub const MAX_STATUS_LIST_BYTES: usize = 131_072;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,11 +34,6 @@ pub struct IdJagClaims {
     pub exp: i64,
     pub scope: String,
     pub spiffe_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct IdJagReplayCache {
-    seen_expiries: BTreeMap<(String, String), i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,141 +122,6 @@ pub struct SecurityEventToken {
     pub iat: i64,
     pub aud: String,
     pub events: BTreeMap<String, serde_json::Value>,
-}
-
-impl IdJagReplayCache {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn validate_unconsumed(
-        &self,
-        trusted_idp_keys: &[OkpEd25519Jwk],
-        trusted_issuers: &[String],
-        assertion_jwt: &str,
-        expected_audience: &str,
-        expected_resource: &str,
-        now: Timestamp,
-    ) -> Result<IdJagClaims, IdentityError> {
-        let claims = match verify_jwt_with_jwks::<IdJagClaims>(
-            assertion_jwt,
-            Some(ID_JAG_TYP_V06),
-            trusted_idp_keys,
-        ) {
-            Ok(c) => c,
-            Err(_) => verify_jwt_with_jwks::<IdJagClaims>(
-                assertion_jwt,
-                Some(ID_JAG_TYP_V04),
-                trusted_idp_keys,
-            )?,
-        };
-        let now_sec = now.as_second();
-        let iss = claims.iss.trim();
-        if iss.is_empty() || !trusted_issuers.iter().any(|allowed| allowed == iss) {
-            return Err(IdentityError::IssuerError(
-                "ID-JAG issuer is not in trusted IdP allow-list".to_string(),
-            ));
-        }
-        if claims.aud != expected_audience {
-            return Err(IdentityError::IssuerError(
-                "ID-JAG aud mismatch".to_string(),
-            ));
-        }
-        if claims.resource != expected_resource || !is_safe_resource_string(&claims.resource) {
-            return Err(IdentityError::ScopeExceedsCeiling(
-                "ID-JAG RFC 8707 resource mismatch or unsafe resource".to_string(),
-            ));
-        }
-        if claims.iat > now_sec.saturating_add(60)
-            || claims.exp <= now_sec
-            || claims.exp.saturating_sub(claims.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
-        {
-            return Err(IdentityError::IssuerError(
-                "ID-JAG assertion iat/exp invalid or exceeds 300s TTL cap".to_string(),
-            ));
-        }
-        if let Some(ref spiffe) = claims.spiffe_id {
-            let _ = SpiffeId::parse(spiffe)?;
-        }
-        let jti = claims.jti.trim();
-        if jti.is_empty() {
-            return Err(IdentityError::IssuerError(
-                "ID-JAG missing jti claim".to_string(),
-            ));
-        }
-        let replay_key = (iss.to_owned(), jti.to_owned());
-        if self
-            .seen_expiries
-            .get(&replay_key)
-            .is_some_and(|exp| *exp > now_sec)
-        {
-            return Err(IdentityError::IssuerError(
-                "ID-JAG single-use jti replay rejected".to_string(),
-            ));
-        }
-        Ok(claims)
-    }
-
-    pub fn record_jti(
-        &mut self,
-        iss: &str,
-        jti: &str,
-        exp: i64,
-        now: Timestamp,
-    ) -> Result<(), IdentityError> {
-        let now_sec = now.as_second();
-        self.seen_expiries.retain(|_, seen_exp| *seen_exp > now_sec);
-        let replay_key = (iss.trim().to_owned(), jti.trim().to_owned());
-        if self.seen_expiries.contains_key(&replay_key) {
-            return Err(IdentityError::IssuerError(
-                "ID-JAG single-use jti replay rejected".to_string(),
-            ));
-        }
-        if self.seen_expiries.len() >= MAX_ID_JAG_REPLAY_ENTRIES {
-            return Err(IdentityError::RateLimitExceeded("id-jag-replay".into()));
-        }
-        self.seen_expiries.insert(replay_key, exp);
-        Ok(())
-    }
-
-    pub fn validate_and_consume(
-        &mut self,
-        trusted_idp_keys: &[OkpEd25519Jwk],
-        trusted_issuers: &[String],
-        assertion_jwt: &str,
-        expected_audience: &str,
-        expected_resource: &str,
-        now: Timestamp,
-    ) -> Result<IdJagClaims, IdentityError> {
-        let claims = self.validate_unconsumed(
-            trusted_idp_keys,
-            trusted_issuers,
-            assertion_jwt,
-            expected_audience,
-            expected_resource,
-            now,
-        )?;
-        self.record_jti(&claims.iss, &claims.jti, claims.exp, now)?;
-        Ok(claims)
-    }
-
-    #[must_use]
-    pub fn export_active(&self, now_sec: i64) -> Vec<(String, String, i64)> {
-        self.seen_expiries
-            .iter()
-            .filter(|(_, exp)| **exp > now_sec)
-            .map(|((iss, jti), exp)| (iss.clone(), jti.clone(), *exp))
-            .collect()
-    }
-
-    pub fn import_active(&mut self, entries: Vec<(String, String, i64)>, now_sec: i64) {
-        for (iss, jti, exp) in entries {
-            if exp > now_sec && self.seen_expiries.len() < MAX_ID_JAG_REPLAY_ENTRIES {
-                self.seen_expiries.insert((iss, jti), exp);
-            }
-        }
-    }
 }
 
 impl CimdClientMetadata {
@@ -415,7 +274,63 @@ impl SecurityEventKind {
     }
 }
 
-#[must_use]
+/// Validate an ID-JAG assertion signature and claims without checking a local replay cache.
+pub fn validate_id_jag_assertion(
+    trusted_idp_keys: &[OkpEd25519Jwk],
+    trusted_issuers: &[String],
+    assertion_jwt: &str,
+    expected_audience: &str,
+    expected_resource: &str,
+    now: Timestamp,
+) -> Result<IdJagClaims, IdentityError> {
+    let claims = match verify_jwt_with_jwks::<IdJagClaims>(
+        assertion_jwt,
+        Some(ID_JAG_TYP_V06),
+        trusted_idp_keys,
+    ) {
+        Ok(c) => c,
+        Err(_) => verify_jwt_with_jwks::<IdJagClaims>(
+            assertion_jwt,
+            Some(ID_JAG_TYP_V04),
+            trusted_idp_keys,
+        )?,
+    };
+    let now_sec = now.as_second();
+    let iss = claims.iss.trim();
+    if iss.is_empty() || !trusted_issuers.iter().any(|allowed| allowed == iss) {
+        return Err(IdentityError::IssuerError(
+            "ID-JAG issuer is not in trusted IdP allow-list".to_string(),
+        ));
+    }
+    if claims.aud != expected_audience {
+        return Err(IdentityError::IssuerError(
+            "ID-JAG aud mismatch".to_string(),
+        ));
+    }
+    if claims.resource != expected_resource || !is_safe_resource_string(&claims.resource) {
+        return Err(IdentityError::ScopeExceedsCeiling(
+            "ID-JAG RFC 8707 resource mismatch or unsafe resource".to_string(),
+        ));
+    }
+    if claims.iat > now_sec.saturating_add(60)
+        || claims.exp <= now_sec
+        || claims.exp.saturating_sub(claims.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
+    {
+        return Err(IdentityError::IssuerError(
+            "ID-JAG assertion iat/exp invalid or exceeds 300s TTL cap".to_string(),
+        ));
+    }
+    if let Some(ref spiffe) = claims.spiffe_id {
+        let _ = SpiffeId::parse(spiffe)?;
+    }
+    if claims.jti.trim().is_empty() {
+        return Err(IdentityError::IssuerError(
+            "ID-JAG missing jti claim".to_string(),
+        ));
+    }
+    Ok(claims)
+}
+
 pub fn build_security_event_token(
     iss: &str,
     aud: &str,

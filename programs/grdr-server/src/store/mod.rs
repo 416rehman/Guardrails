@@ -13,6 +13,7 @@ mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
 mod deployment_credentials;
+pub(crate) mod detection_packs;
 mod device_audit;
 pub(crate) mod device_credentials;
 mod device_inventory;

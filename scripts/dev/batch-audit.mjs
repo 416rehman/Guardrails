@@ -12,6 +12,7 @@ import { parseSimpleToml } from "../toml-parse.mjs";
 import { classifyLane } from "./risk-lane.mjs";
 
 const BUCKETS = ["trust-core-security", "architecture-review", "ui-visual-sweep"];
+const DIFF_CHUNK_SIZE = 80;
 
 export function resolveAuditStateDir(env = process.env) {
   if (env.GRDR_SHIP_STATE_DIR && env.GRDR_SHIP_STATE_DIR.trim()) return resolve(env.GRDR_SHIP_STATE_DIR.trim());
@@ -156,11 +157,17 @@ export function writeWaveManifest(plan, { repoRoot, stateDir }) {
     const diffRange = plan.sinceSha ? `${plan.sinceSha}..${plan.headSha}` : `${plan.headSha}~${Math.max(1, plan.totalCommits)}..${plan.headSha}`;
     let diffText = "";
     try {
-      diffText = execFileSync(
-        "git",
-        ["-C", resolve(repoRoot), "--no-replace-objects", "diff", "--no-renames", diffRange, "--", ...bucket.files.slice(0, 120)],
-        { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
-      );
+      const chunks = [];
+      for (let i = 0; i < bucket.files.length; i += DIFF_CHUNK_SIZE) {
+        const slice = bucket.files.slice(i, i + DIFF_CHUNK_SIZE);
+        const part = execFileSync(
+          "git",
+          ["-C", resolve(repoRoot), "--no-replace-objects", "diff", "--no-renames", diffRange, "--", ...slice],
+          { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+        );
+        if (part) chunks.push(part);
+      }
+      diffText = chunks.join("");
     } catch {
       diffText = "";
     }

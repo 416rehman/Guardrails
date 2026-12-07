@@ -170,6 +170,7 @@ pub trait RelationalStorePort:
     + UserRepo
     + KvSnapshotRepo
     + OperatorKvRepo
+    + crate::token_use::TokenUseRepo
 {
     fn profile(&self) -> ProfileKind;
     fn search_entities(

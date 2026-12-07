@@ -8,7 +8,7 @@ Contributors who add or replace a back end (a database, a message bus, an object
 
 ## What it defines
 
-- Storage: `BlobPort` (object storage), `RelationalStorePort` with its repositories (`DeviceRepo`, `FindingRepo`, `PolicyRepo`, `UserRepo`, ...), `EventsPort` (the event lake), `JobPort` (durable background work).
+- Storage: `BlobPort` (object storage), `RelationalStorePort` with its repositories (`DeviceRepo`, `FindingRepo`, `PolicyRepo`, `UserRepo`, ...), `EventsPort` (the event lake), `JobPort` (durable background work), `TokenUseRepo` (the record of used one-time tokens and revoked token ids, where a use is a conditional insert so only one caller succeeds).
 - Messaging: `BusPort`.
 - Keys: `KeyPort`, the root level that wraps each organisation's key-encryption keys (implemented by [`grdr-keys`](../grdr-keys/)), and the reserved `SealKeyBroker` for fields sensors seal to a customer-held key.
 - Platform: `Clock`, `LocalFsPort`, `SensorPort`, `SandboxPort`, `DecisionEnginePort`, `StorePort`, `EventSinkPort`.

@@ -74,9 +74,9 @@ impl EmbeddedStorage {
     /// only process on `dir`.
     pub(super) fn open_embedded(dir: &Path, lease: LeaseConfig) -> Result<Self, CodedError> {
         let dir_lock = DirLock::acquire(dir)?;
-        let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
+        let relational = ServerRelational::Sqlite(Arc::new(SqliteRelationalStore::open(
             &dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
-        )?);
+        )?));
         let bus = ServerBus::Log(SqliteLogBus::open(
             &dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -155,9 +155,9 @@ impl EmbeddedStorage {
         lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
-        let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
+        let relational = ServerRelational::Sqlite(Arc::new(SqliteRelationalStore::open(
             &state_dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
-        )?);
+        )?));
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -182,7 +182,13 @@ fn connect_cluster_database(
     policy: BackendTransportPolicy,
     ca_pem: Option<&str>,
 ) -> Result<(ServerRelational, Arc<dyn JobPort + Send + Sync>), CodedError> {
-    let store = ServerRelational::connect_postgres_store(postgres_dsn, policy, ca_pem)?;
+    let token_use_timeout_ms = limits()?.server.federation.token_use_timeout_ms;
+    let store = ServerRelational::connect_postgres_store(
+        postgres_dsn,
+        policy,
+        ca_pem,
+        token_use_timeout_ms,
+    )?;
     let jobs: Arc<dyn JobPort + Send + Sync> = store.clone();
     Ok((ServerRelational::Postgres(store), jobs))
 }

@@ -11,8 +11,7 @@ use grdr_identity::attest::{AgentInstanceAliasMap, AgentInstanceRecord};
 use grdr_identity::broker_types::Ceiling;
 use grdr_identity::jwt_keys::{OkpEd25519Jwk, TokenKeyRing};
 use grdr_identity::registry_correlation::{Agent365LicenseState, ExternalRegistryRecord};
-use grdr_identity::standards_adapters::{IdJagReplayCache, SecurityEventToken, TokenStatusList};
-use grdr_identity::token_exchange::{DpopProofVerifier, JtiDenyList};
+use grdr_identity::standards_adapters::{SecurityEventToken, TokenStatusList};
 use grdr_model::{CodedError, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -22,6 +21,7 @@ use zeroize::Zeroizing;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::store::AppState;
 
+use super::ledger::TokenUseLedger;
 use super::trust_anchors::WorkloadTrustAnchor;
 
 pub const FEDERATION_STATE_FILENAME: &str = grdr_server_config::state_layout::FEDERATION_FILE;
@@ -107,7 +107,8 @@ pub struct ActiveServerLease {
     pub status_index: usize,
     pub session_id: String,
     pub instance_agi_id: String,
-    pub device_id: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
     pub sponsor_id: String,
     pub expires_at: i64,
     pub revoked: bool,
@@ -191,11 +192,6 @@ pub struct TenantFederationState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedFederationSnapshot {
     pub tenants: BTreeMap<String, TenantFederationState>,
-    pub active_jti_deny_list: Vec<(String, i64)>,
-    pub active_id_jag_replay: Vec<(String, String, i64)>,
-    pub active_ssf_jti_replay: Vec<(String, i64)>,
-    pub active_oidc_enrol_replay: Vec<(String, i64)>,
-    pub active_hw_nonce_replay: Vec<(String, i64)>,
 }
 
 pub struct FederationRuntime {
@@ -205,12 +201,6 @@ pub struct FederationRuntime {
     pub device_hmac_key: Zeroizing<[u8; 32]>,
     pub snapshot_key: AeadKey,
     pub key_ring: TokenKeyRing,
-    pub dpop_verifier: DpopProofVerifier,
-    pub jti_deny_list: JtiDenyList,
-    pub id_jag_replay: IdJagReplayCache,
-    pub ssf_jti_replay: JtiDenyList,
-    pub oidc_enrol_jti_replay: JtiDenyList,
-    pub hw_nonce_replay: JtiDenyList,
     pub device_codes: BTreeMap<String, DeviceCodeRecord>,
     pub user_code_index: BTreeMap<String, String>,
     pub tenants: BTreeMap<String, TenantFederationState>,
@@ -220,6 +210,7 @@ pub struct FederationRuntime {
 pub struct FederationState {
     pub app: AppState,
     pub runtime: Arc<RwLock<FederationRuntime>>,
+    pub ledger: TokenUseLedger,
     pub state_dir: Option<PathBuf>,
     pub load_error: Option<CodedError>,
 }

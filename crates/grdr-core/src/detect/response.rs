@@ -195,11 +195,18 @@ impl ResponseExecutor {
             req.pack_mode,
             req.external_remediate_approved,
         );
-        if req.pack_mode != Mode::Block
-            || req.binding.mode == ResponseExecutionMode::Simulate
-            || allowed.is_empty()
-        {
+        if req.pack_mode == Mode::Watch || allowed.is_empty() {
             return sim(req.pack_mode, allowed);
+        }
+        if req.pack_mode == Mode::Ask {
+            let simulated = req.ceiling <= FindingCeiling::Notify;
+            return Ok(plan(
+                req,
+                Mode::Ask,
+                allowed,
+                simulated,
+                ResponseBreakerState::Closed,
+            ));
         }
         if !self.hourly_devices_by_rule.contains_key(req.rule_id)
             && self.hourly_devices_by_rule.len() >= limits.max_breaker_rules
@@ -332,6 +339,9 @@ fn filter_verbs_by_ceiling_and_mode(
         return vec!["capture-evidence".into()];
     }
     if pack_mode == Mode::Ask {
+        if binding.verbs.is_empty() {
+            return Vec::new();
+        }
         return vec!["hold-for-grant".into()];
     }
     binding

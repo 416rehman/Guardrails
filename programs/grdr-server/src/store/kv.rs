@@ -33,6 +33,7 @@ enum KvBackend {
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
         #[cfg(test)]
         clock: Arc<Mutex<Option<jiff::Timestamp>>>,
+        token_uses: Arc<grdr_rel_sqlite::SqliteRelationalStore>,
     },
 }
 
@@ -97,6 +98,7 @@ impl DurableKv {
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
                 #[cfg(test)]
                 clock: Arc::new(Mutex::new(None)),
+                token_uses: Arc::new(grdr_rel_sqlite::SqliteRelationalStore::open_in_memory()?),
             },
         };
         Ok(Self {
@@ -159,12 +161,30 @@ impl DurableKv {
         }
     }
 
+    pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
+        match &self.backend {
+            KvBackend::Relational(store) => store.token_use_repo(),
+            KvBackend::Process { token_uses, .. } => {
+                Arc::clone(token_uses) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_trusted_clock_for_test(&self, now: Option<jiff::Timestamp>) {
         if let KvBackend::Process { clock, .. } = &self.backend
             && let Ok(mut guard) = clock.lock()
         {
             *guard = now;
+        }
+    }
+
+    pub(crate) fn jobs_port(&self) -> Arc<dyn grdr_ports::JobPort + Send + Sync> {
+        match &self.backend {
+            KvBackend::Relational(store) => store.jobs_port(),
+            KvBackend::Process { jobs, .. } => {
+                Arc::clone(jobs) as Arc<dyn grdr_ports::JobPort + Send + Sync>
+            }
         }
     }
 
