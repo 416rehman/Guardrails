@@ -9,13 +9,15 @@ use grdr_identity::attest::SponsorState;
 use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
 use grdr_identity::spiffe::{AgentLifecycle, SpiffeId};
 use grdr_identity::standards_adapters::TransactionTokenClaims;
-use grdr_identity::token_exchange::GrdrAccessClaims;
+use grdr_identity::token_exchange::{GrdrAccessClaims, verify_dpop_proof_stateless};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
+use super::issuance::{IssuanceCheck, ensure_still_issuable};
+use super::ledger_revocation::AccessTokenCheck;
 use super::runtime::{
     api_bad_request, api_denied, api_unauthorized, require_console_scope, tenant_trust_domain,
 };
@@ -88,88 +90,174 @@ pub async fn post_transaction_token(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
-    let mut rt = st.runtime.write().await;
-    let subject: GrdrAccessClaims = rt
-        .key_ring
-        .verify_jwt(&req.subject_token, Some("at+jwt"))
-        .map_err(|e| api_unauthorized(&e.to_string()))?;
-    let subj_spiffe =
-        SpiffeId::parse(&subject.spiffe_id).map_err(|e| api_denied(&e.to_string()))?;
-    if subj_spiffe.trust_domain() != tenant_trust_domain(&ctx.tenant_id) {
-        return Err(api_denied("subject token trust domain mismatches tenant"));
-    }
-    if rt.jti_deny_list.is_revoked(&subject.jti)
-        || subject.iss != rt.issuer_url
-        || subject.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
-        || subject.exp <= now_sec
-        || subject.exp.saturating_sub(subject.iat) > MAX_ACCESS_TOKEN_TTL_SECS
+    let (
+        subject,
+        subject_lease,
+        subject_sponsor,
+        subject_domain,
+        expected_issuer,
+        verified_dpop,
+        effective_ttl,
+        txn,
+        claims,
+    ) = {
+        let rt = st.runtime.read().await;
+        let expected_issuer = rt.issuer_url.clone();
+        let subject: GrdrAccessClaims = rt
+            .key_ring
+            .verify_jwt(&req.subject_token, Some("at+jwt"))
+            .map_err(|e| api_unauthorized(&e.to_string()))?;
+        subject
+            .validate_binding_claims()
+            .map_err(|e| api_denied(&e.to_string()))?;
+        let subj_spiffe =
+            SpiffeId::parse(&subject.spiffe_id).map_err(|e| api_denied(&e.to_string()))?;
+        let subject_domain = subj_spiffe.trust_domain().to_owned();
+        if subject_domain != tenant_trust_domain(&ctx.tenant_id)
+            || !rt
+                .tenant(&ctx.tenant_id)
+                .is_some_and(|t| t.trusted_spiffe_domains.contains(&subject_domain))
+        {
+            return Err(api_denied("subject token trust domain mismatches tenant"));
+        }
+        if subject.iss != expected_issuer
+            || subject.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
+            || subject.exp <= now_sec
+            || subject.exp.saturating_sub(subject.iat) > MAX_ACCESS_TOKEN_TTL_SECS
+        {
+            return Err(api_denied("subject token revoked, expired, or untrusted"));
+        }
+        let subject_sponsor = rt
+            .tenant(&ctx.tenant_id)
+            .and_then(|t| t.instances.get(&subject.agi_id))
+            .filter(|inst| {
+                inst.lifecycle == AgentLifecycle::Active
+                    && inst.spiffe_id.as_str() == subject.spiffe_id
+            })
+            .and_then(|inst| inst.sponsor.as_ref())
+            .filter(|sp| sp.state == SponsorState::Active)
+            .map(|sp| sp.sponsor_id.clone())
+            .ok_or_else(|| {
+                api_denied("subject agent instance must be Active with an active sponsor")
+            })?;
+
+        let verified_dpop = if let Some(ref cnf) = subject.cnf {
+            let jwt = dpop_hdr
+                .as_deref()
+                .ok_or_else(|| api_unauthorized("DPoP proof required for bound subject token"))?;
+            let expected_url = format!(
+                "{}/oauth2/transaction-token",
+                expected_issuer.trim_end_matches('/')
+            );
+            let (verified, dpop_iat) = verify_dpop_proof_stateless(
+                jwt,
+                "POST",
+                &expected_url,
+                Some(&req.subject_token),
+                now,
+            )
+            .map_err(|e| api_unauthorized(&e.to_string()))?;
+            if !constant_time_eq(verified.jkt.as_bytes(), cnf.jkt.as_bytes()) {
+                return Err(api_unauthorized(
+                    "DPoP JWK thumbprint mismatches subject cnf.jkt",
+                ));
+            }
+            Some((verified, dpop_iat))
+        } else {
+            None
+        };
+
+        let ttl = req.ttl_secs.unwrap_or(180).clamp(15, 300);
+        let exp = now_sec.saturating_add(ttl).min(subject.exp);
+        if exp <= now_sec {
+            return Err(api_denied("subject token remaining lifetime exhausted"));
+        }
+        let effective_ttl = exp.saturating_sub(now_sec);
+        let txn = format!("txn_{}", Uuid::now_v7().simple());
+        let claims = TransactionTokenClaims {
+            iss: expected_issuer.clone(),
+            sub: subject.sub.clone(),
+            aud: req.audience,
+            txn: txn.clone(),
+            purp: req.purpose,
+            tctx: req.tctx,
+            rctx: req.rctx,
+            iat: now_sec,
+            exp,
+        };
+        claims
+            .validate(now)
+            .map_err(|e| api_bad_request(&e.to_string()))?;
+        // The lease stays on the replica that issued the token; claims carry session, optional
+        // device, and instance sponsor so every replica enforces target revocations.
+        let tenant = rt.tenant(&ctx.tenant_id);
+        let subject_lease = tenant
+            .and_then(|t| t.leases.iter().find(|lease| lease.jti == subject.jti))
+            .cloned();
+        (
+            subject,
+            subject_lease,
+            subject_sponsor,
+            subject_domain,
+            expected_issuer,
+            verified_dpop,
+            effective_ttl,
+            txn,
+            claims,
+        )
+    };
+
+    let subject_check =
+        AccessTokenCheck::of_claims(&subject, subject_lease.as_ref(), Some(&subject_sponsor));
+    if st
+        .ledger
+        .is_access_token_revoked(&ctx.tenant_id, &subject_check, now_sec)
+        .await?
     {
         return Err(api_denied("subject token revoked, expired, or untrusted"));
     }
-    let inst_active = rt
-        .tenant(&ctx.tenant_id)
-        .and_then(|t| t.instances.get(&subject.agi_id))
-        .is_some_and(|inst| {
-            inst.lifecycle == AgentLifecycle::Active
-                && inst
-                    .sponsor
-                    .as_ref()
-                    .is_some_and(|sp| sp.state == SponsorState::Active)
-        });
-    if !inst_active {
+    let signing_targets = subject_check.binding.targets();
+    if st
+        .ledger
+        .is_targets_revoked(&ctx.tenant_id, &signing_targets, now_sec)
+        .await?
+    {
         return Err(api_denied(
-            "subject agent instance must be Active with an active sponsor",
+            "subject instance, session, sponsor, or device target is revoked",
         ));
     }
-
-    let verified_dpop = if let Some(ref cnf) = subject.cnf {
-        let jwt = dpop_hdr
-            .as_deref()
-            .ok_or_else(|| api_unauthorized("DPoP proof required for bound subject token"))?;
-        let expected_url = format!(
-            "{}/oauth2/transaction-token",
-            rt.issuer_url.trim_end_matches('/')
-        );
-        let verified = rt
-            .dpop_verifier
-            .check_proof_unrecorded(jwt, "POST", &expected_url, Some(&req.subject_token), now)
-            .map_err(|e| api_unauthorized(&e.to_string()))?;
-        if !constant_time_eq(verified.jkt.as_bytes(), cnf.jkt.as_bytes()) {
-            return Err(api_unauthorized(
-                "DPoP JWK thumbprint mismatches subject cnf.jkt",
-            ));
-        }
-        Some(verified)
-    } else {
-        None
-    };
-
-    let ttl = req.ttl_secs.unwrap_or(180).clamp(15, 300);
-    let exp = now_sec.saturating_add(ttl).min(subject.exp);
-    if exp <= now_sec {
-        return Err(api_denied("subject token remaining lifetime exhausted"));
+    if let Some((ref verified, dpop_iat)) = verified_dpop {
+        st.ledger
+            .consume_dpop(&ctx.tenant_id, &subject.agi_id, verified, dpop_iat, now_sec)
+            .await?;
     }
-    let effective_ttl = exp.saturating_sub(now_sec);
-    let txn = format!("txn_{}", Uuid::now_v7().simple());
-    let claims = TransactionTokenClaims {
-        iss: rt.issuer_url.clone(),
-        sub: subject.sub,
-        aud: req.audience,
-        txn: txn.clone(),
-        purp: req.purpose,
-        tctx: req.tctx,
-        rctx: req.rctx,
-        iat: now_sec,
-        exp,
-    };
-    claims
-        .validate(now)
-        .map_err(|e| api_bad_request(&e.to_string()))?;
-    if let Some(ref verified) = verified_dpop {
-        rt.dpop_verifier
-            .record_jti(verified, now)
-            .map_err(|e| api_denied(&e.to_string()))?;
+    let rt = st.runtime.read().await;
+    let latest_sponsor = rt
+        .tenant(&ctx.tenant_id)
+        .and_then(|t| t.instances.get(&subject.agi_id))
+        .and_then(|inst| inst.sponsor.as_ref())
+        .map(|sp| sp.sponsor_id.as_str());
+    if rt.issuer_url != expected_issuer
+        || !rt
+            .tenant(&ctx.tenant_id)
+            .is_some_and(|t| t.trusted_spiffe_domains.contains(&subject_domain))
+        || latest_sponsor != Some(subject_sponsor.as_str())
+    {
+        return Err(api_denied(
+            "tenant trust domain, issuer, or sponsor changed",
+        ));
     }
+    ensure_still_issuable(
+        &rt,
+        &IssuanceCheck {
+            tenant_id: &ctx.tenant_id,
+            agi_id: &subject.agi_id,
+            spiffe_id: Some(&subject.spiffe_id),
+            required_leases: &[],
+            unrevoked_jtis: &[subject.jti.as_str()],
+            now_sec,
+        },
+    )?;
     let jwt = rt
         .key_ring
         .sign_jwt("txntoken+jwt", &claims)

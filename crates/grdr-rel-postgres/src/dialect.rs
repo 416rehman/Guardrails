@@ -39,6 +39,14 @@ pub enum PostgresStatementId {
     GetOperatorKv,
     ListOperatorKv,
     DeleteOperatorKv,
+    ConsumeTokenUse,
+    RecordTokenRevocation,
+    CheckTokenUseActive,
+    CheckTokenRevoked,
+    ReleaseTokenUse,
+    CleanupTokenUseSchedule,
+    ListTokenUseOrgs,
+    PruneTokenUseByOrg,
     DeleteSearchParent,
     InsertSearchRow,
     SearchEntities,
@@ -80,6 +88,14 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetOperatorKv,
         PostgresStatementId::ListOperatorKv,
         PostgresStatementId::DeleteOperatorKv,
+        PostgresStatementId::ConsumeTokenUse,
+        PostgresStatementId::RecordTokenRevocation,
+        PostgresStatementId::CheckTokenUseActive,
+        PostgresStatementId::CheckTokenRevoked,
+        PostgresStatementId::ReleaseTokenUse,
+        PostgresStatementId::CleanupTokenUseSchedule,
+        PostgresStatementId::ListTokenUseOrgs,
+        PostgresStatementId::PruneTokenUseByOrg,
         PostgresStatementId::DeleteSearchParent,
         PostgresStatementId::InsertSearchRow,
         PostgresStatementId::SearchEntities,
@@ -263,6 +279,87 @@ impl PostgresSqlRegistry {
             }
             PostgresStatementId::DeleteOperatorKv => {
                 "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2"
+            }
+            // Expiry is judged against the earlier of the caller's clock and the database
+            // clock, so a replica whose clock runs ahead cannot treat a live record as expired.
+            // The schedule insert relies on ON CONFLICT alone: a NOT EXISTS probe would read
+            // the statement snapshot taken before the advisory lock and could miss a prune.
+            PostgresStatementId::ConsumeTokenUse => {
+                "WITH lock_held AS (
+                     SELECT pg_advisory_xact_lock_shared(hashtext('grdr.token_use.schedule'), hashtext($1)) AS locked
+                 ), written AS (
+                     INSERT INTO token_use_ledger (organisation_id, kind, jti, expires_at_secs)
+                     SELECT $1, $2, $3, $4::bigint FROM lock_held
+                     ON CONFLICT (organisation_id, kind, jti) DO UPDATE SET
+                         expires_at_secs = EXCLUDED.expires_at_secs
+                     WHERE token_use_ledger.expires_at_secs
+                         <= LEAST($5::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint)
+                     RETURNING 1
+                 ), scheduled AS (
+                     INSERT INTO token_use_schedule (organisation_id)
+                     SELECT $1 FROM (SELECT 1 FROM written LIMIT 1) AS present
+                     ON CONFLICT (organisation_id) DO NOTHING
+                 )
+                 SELECT 1 FROM written"
+            }
+            PostgresStatementId::RecordTokenRevocation => {
+                "WITH lock_held AS (
+                     SELECT pg_advisory_xact_lock_shared(hashtext('grdr.token_use.schedule'), hashtext($1)) AS locked
+                 ), written AS (
+                     INSERT INTO token_use_ledger (organisation_id, kind, jti, expires_at_secs)
+                     SELECT $1, $2, $3, $4::bigint FROM lock_held
+                     ON CONFLICT (organisation_id, kind, jti) DO UPDATE SET
+                         expires_at_secs = GREATEST(token_use_ledger.expires_at_secs, EXCLUDED.expires_at_secs)
+                     RETURNING 1
+                 )
+                 INSERT INTO token_use_schedule (organisation_id)
+                 SELECT $1 FROM (SELECT 1 FROM written LIMIT 1) AS present
+                 ON CONFLICT (organisation_id) DO NOTHING"
+            }
+            PostgresStatementId::CheckTokenUseActive => {
+                "SELECT 1 FROM token_use_ledger
+                 WHERE organisation_id = $1 AND kind = $2 AND jti = $3
+                   AND expires_at_secs
+                       > LEAST($4::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint)
+                 LIMIT 1"
+            }
+            // Target keys arrive joined by chr(31), a control character no key may hold. A
+            // target record is judged against the target floor, not a clock.
+            PostgresStatementId::CheckTokenRevoked => {
+                "SELECT 1 FROM token_use_ledger
+                 WHERE organisation_id = $1
+                   AND (($2::text IS NOT NULL AND kind = 'revoked_jti' AND jti = $2::text
+                         AND expires_at_secs
+                             > LEAST($3::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint))
+                     OR (kind = 'revoked_target' AND jti = ANY(string_to_array($4, chr(31)))
+                         AND expires_at_secs >= $5::bigint))
+                 LIMIT 1"
+            }
+            PostgresStatementId::ReleaseTokenUse => {
+                "DELETE FROM token_use_ledger
+                 WHERE organisation_id = $1 AND kind = $2 AND jti = $3 AND expires_at_secs = $4::bigint
+                 RETURNING 1"
+            }
+            PostgresStatementId::CleanupTokenUseSchedule => {
+                "DELETE FROM token_use_schedule
+                 WHERE organisation_id = $1
+                   AND NOT EXISTS (SELECT 1 FROM token_use_ledger WHERE organisation_id = $1)"
+            }
+            PostgresStatementId::ListTokenUseOrgs => {
+                "SELECT organisation_id FROM token_use_schedule ORDER BY organisation_id"
+            }
+            PostgresStatementId::PruneTokenUseByOrg => {
+                "WITH lock_held AS (
+                     SELECT pg_advisory_xact_lock(hashtext('grdr.token_use.schedule'), hashtext($1)) AS locked
+                 ), deleted AS (
+                     DELETE FROM token_use_ledger
+                     WHERE EXISTS (SELECT 1 FROM lock_held)
+                       AND organisation_id = $1
+                       AND expires_at_secs
+                           <= LEAST($2::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint)
+                     RETURNING 1
+                 )
+                 SELECT count(*)::bigint FROM deleted"
             }
             PostgresStatementId::DeleteSearchParent => {
                 "DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $2"

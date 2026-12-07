@@ -12,6 +12,7 @@ surface = "public"
 renders = "none"
 
 [dependencies]
+grdr-compat = { workspace = true }
 grdr-model = { workspace = true }
 grdr-schema = { workspace = true }
 jiff = { workspace = true }

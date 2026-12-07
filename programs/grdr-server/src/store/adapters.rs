@@ -4,6 +4,7 @@
 use grdr_bus_log::SqliteLogBus;
 use grdr_bus_nats::NatsJetStreamBus;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo, FencingToken,
     FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, SchemaStatus, SessionSummaryRepo,
@@ -13,7 +14,7 @@ use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 pub(crate) enum ServerRelational {
-    Sqlite(SqliteRelationalStore),
+    Sqlite(std::sync::Arc<SqliteRelationalStore>),
     Postgres(std::sync::Arc<PostgresRelationalStore>),
 }
 
@@ -25,9 +26,12 @@ pub(crate) enum ServerBus {
 impl ServerRelational {
     pub(crate) fn connect_postgres_store(
         dsn: &str,
+        policy: BackendTransportPolicy,
         ca_pem: Option<&str>,
+        token_use_timeout_ms: u32,
     ) -> Result<std::sync::Arc<PostgresRelationalStore>, CodedError> {
-        let config = PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem);
+        let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, ca_pem)?
+            .with_token_use_statement_timeout_ms(token_use_timeout_ms);
         let store = PostgresRelationalStore::connect(config)?;
         store.check_runtime_schema()?;
         grdr_server_config::state_layout::refuse_unfinished_import(

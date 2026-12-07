@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{SchemaApply, SchemaReport};
 
 use crate::{CODE_PG_CONFIG, PostgresConfig, PostgresRelationalStore, PostgresTransport};
@@ -11,20 +12,22 @@ impl PostgresRelationalStore {
     pub fn apply_schema_for_runtime(
         runtime_dsn: &str,
         migration_dsn: &str,
+        policy: BackendTransportPolicy,
         apply: SchemaApply,
     ) -> Result<SchemaReport, CodedError> {
-        Self::apply_schema_for_runtime_with_ca(runtime_dsn, migration_dsn, None, apply)
+        Self::apply_schema_for_runtime_with_ca(runtime_dsn, migration_dsn, policy, None, apply)
     }
 
     /// Validates both DSNs, applies default deployment CA trust when unset, and applies schema steps.
     pub fn apply_schema_for_runtime_with_ca(
         runtime_dsn: &str,
         migration_dsn: &str,
+        policy: BackendTransportPolicy,
         ca_pem: Option<&str>,
         apply: SchemaApply,
     ) -> Result<SchemaReport, CodedError> {
         let (runtime, migration) =
-            parse_runtime_and_migration_configs(runtime_dsn, migration_dsn, ca_pem)?;
+            parse_runtime_and_migration_configs(runtime_dsn, migration_dsn, policy, ca_pem)?;
         let runtime = Self::connect(runtime)?;
         let migration = Self::connect(migration)?;
         if runtime.migration_schema_name()? != migration.migration_schema_name()? {
@@ -41,11 +44,11 @@ impl PostgresRelationalStore {
 fn parse_runtime_and_migration_configs(
     runtime_dsn: &str,
     migration_dsn: &str,
+    policy: BackendTransportPolicy,
     ca_pem: Option<&str>,
 ) -> Result<(PostgresConfig, PostgresConfig), CodedError> {
-    let runtime = PostgresConfig::parse_verified_dsn(runtime_dsn)?.with_default_ca_cert_pem(ca_pem);
-    let migration =
-        PostgresConfig::parse_verified_dsn(migration_dsn)?.with_default_ca_cert_pem(ca_pem);
+    let runtime = PostgresConfig::parse_dsn_for_policy(runtime_dsn, policy, ca_pem)?;
+    let migration = PostgresConfig::parse_dsn_for_policy(migration_dsn, policy, ca_pem)?;
     if !same_database_separate_role(&runtime.transport, &migration.transport) {
         return Err(invalid_migration_target());
     }
@@ -90,6 +93,7 @@ mod tests {
             let err = PostgresRelationalStore::apply_schema_for_runtime(
                 runtime,
                 migration,
+                BackendTransportPolicy::RequireVerifiedTls,
                 SchemaApply::Additive,
             )
             .unwrap_err();
@@ -98,26 +102,71 @@ mod tests {
         }
     }
 
+    const DEPLOYMENT_CA: &str = "-----BEGIN CERTIFICATE-----
+MA==
+-----END CERTIFICATE-----
+";
+
     #[test]
     fn runtime_and_migration_configs_apply_default_ca_when_dsn_omits_it() {
         let (runtime, migration) = parse_runtime_and_migration_configs(
             "postgres://runtime@db/grdr?sslmode=verify-full",
             "postgres://owner@db/grdr?sslmode=verify-full",
-            Some("deployment CA bundle"),
+            BackendTransportPolicy::RequireVerifiedTls,
+            Some(DEPLOYMENT_CA),
         )
         .unwrap();
-        assert_eq!(runtime.ca_cert_pem.as_deref(), Some("deployment CA bundle"));
-        assert_eq!(
-            migration.ca_cert_pem.as_deref(),
-            Some("deployment CA bundle")
-        );
+        assert_eq!(runtime.ca_cert_pem.as_deref(), Some(DEPLOYMENT_CA));
+        assert_eq!(migration.ca_cert_pem.as_deref(), Some(DEPLOYMENT_CA));
 
         let (explicit, _) = parse_runtime_and_migration_configs(
             "postgres://runtime@db/grdr?sslmode=verify-full",
             "postgres://owner@db/grdr?sslmode=verify-full",
+            BackendTransportPolicy::RequireVerifiedTls,
             None,
         )
         .unwrap();
         assert!(explicit.ca_cert_pem.is_none());
+    }
+
+    #[test]
+    fn runtime_and_migration_configs_follow_policy_and_adapter_validation() {
+        let required = BackendTransportPolicy::RequireVerifiedTls;
+        for (runtime, migration) in [
+            (
+                "postgres://runtime@db/grdr?sslmode=require",
+                "postgres://owner@db/grdr?sslmode=verify-full",
+            ),
+            (
+                "postgres://runtime@db/grdr?sslmode=verify-full",
+                "postgres://owner@db/grdr?sslmode=verify-ca",
+            ),
+        ] {
+            let err = parse_runtime_and_migration_configs(
+                runtime,
+                migration,
+                required,
+                Some(DEPLOYMENT_CA),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, grdr_ports::transport::CODE_BACKEND_TLS);
+        }
+        assert!(
+            parse_runtime_and_migration_configs(
+                "postgres://runtime@db/grdr?sslmode=require",
+                "postgres://owner@db/grdr?sslmode=require",
+                BackendTransportPolicy::AdapterDefault,
+                None,
+            )
+            .is_ok()
+        );
+        let err = parse_runtime_and_migration_configs(
+            "postgres://runtime@db/grdr?sslmode=verify-full",
+            "postgres://owner@db/grdr?sslmode=verify-full",
+            required,
+            Some("not a PEM bundle"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, CODE_PG_CONFIG);
     }
 }

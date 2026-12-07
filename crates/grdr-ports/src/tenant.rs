@@ -59,6 +59,8 @@ pub struct TenantPath {
 }
 
 impl ProfileKind {
+    pub const ALL: [Self; 3] = [Self::Embedded, Self::Ha, Self::Distributed];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Embedded => "embedded",
