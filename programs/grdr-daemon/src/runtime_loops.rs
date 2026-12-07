@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
+use grdr_os_keystore::device_keystore::KeyCustodyTier;
 use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_store_local::spool_io::SpoolLane;
-use grdr_wire::frame::WirePayload;
+use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{UpdaterCommandFrame, UplinkCommandFrame};
 use serde::Serialize;
 
@@ -21,8 +22,10 @@ use crate::child_loop::minimal_child_env;
 use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::child_link::ChildLink;
+use crate::supervisor::{RestartSpec, SupervisedChild, SupervisorError};
 use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
 use crate::uplink_transport::UplinkSession;
+use jiff::Timestamp;
 
 mod hook_spool_ingest;
 mod worker_discovery;
@@ -33,6 +36,8 @@ const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
 const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
+const UPDATER_ERROR_PREFIX: &str = "GRDR-UPDATER-";
+const UPDATER_GENERIC_START_ERROR: &str = "GRDR-DAEM-0005";
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
 
@@ -392,10 +397,14 @@ fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) 
         security_floor: 0,
         payload: Vec::new(),
     });
-    if let Ok(frame) = reply
-        && let Some(WirePayload::UpdaterEvent(ev)) = frame.payload
-        && ev.handover_active
-    {
+    let Ok(frame) = reply else {
+        return false;
+    };
+    let Some(WirePayload::UpdaterEvent(ev)) = frame.payload else {
+        return false;
+    };
+    record_journal_key_custody(state, &ev.journal_key_custody);
+    if ev.handover_active {
         let marker = format!(
             "slot={};version={};floor={}\n",
             ev.active_slot, ev.active_version, ev.security_floor
@@ -412,4 +421,102 @@ fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) 
         };
     }
     false
+}
+
+/// Keep the updater's reported journal key custody for `grdr status`; an unknown label clears it.
+pub(crate) fn record_journal_key_custody(state: &DaemonState, label: &str) {
+    let custody = KeyCustodyTier::from_label(label);
+    match state.inner.lock() {
+        Ok(mut guard) => {
+            guard.updater_journal_key_custody = custody;
+            if custody.is_some() {
+                guard.updater_journal_key_error = None;
+            }
+        }
+        Err(_) => tracing::error!("daemon state lock poisoned; journal key custody not recorded"),
+    }
+}
+
+pub(crate) fn record_updater_custody_from_frame(state: &DaemonState, frame: &WireFrame) {
+    if let Some(WirePayload::UpdaterEvent(ev)) = &frame.payload {
+        record_journal_key_custody(state, &ev.journal_key_custody);
+    }
+}
+
+/// Extract the updater's error code or fall back to the daemon child error code for `grdr status`.
+pub(crate) fn record_updater_start_error(state: &DaemonState, raw_error: &str) {
+    let code = extract_updater_error_code(raw_error);
+    match state.inner.lock() {
+        Ok(mut guard) => {
+            guard.updater_journal_key_custody = None;
+            guard.updater_journal_key_error = Some(code);
+        }
+        Err(_) => tracing::error!("daemon state lock poisoned; updater start error not recorded"),
+    }
+}
+
+pub(crate) fn clear_updater_start_error(state: &DaemonState) {
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.updater_journal_key_error = None;
+    }
+}
+
+pub(crate) fn spawn_updater_into_slot(state: &DaemonState, spec: RestartSpec, now: Timestamp) {
+    let retry_s = now.as_second().saturating_add(2);
+    match SupervisedChild::spawn(&spec, now) {
+        Ok(child) => {
+            clear_updater_start_error(state);
+            if let Ok(mut slot) = state.updater_child.lock() {
+                slot.spec = Some(spec);
+                slot.last_ladder_rung = child.ladder.rung();
+                slot.child = Some(child);
+                slot.retry_not_before_s = 0;
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "grdr-updater start refused; retaining spec for backoff");
+            record_updater_start_error(state, &err.to_string());
+            if let Ok(mut slot) = state.updater_child.lock() {
+                slot.spec = Some(spec);
+                slot.child = None;
+                slot.retry_not_before_s = retry_s;
+            }
+        }
+    }
+}
+
+pub(crate) fn record_updater_spawn_outcome(
+    updater_state: Option<&DaemonState>,
+    outcome: &Result<SupervisedChild, SupervisorError>,
+) {
+    let Some(state) = updater_state else {
+        return;
+    };
+    match outcome {
+        Ok(_) => clear_updater_start_error(state),
+        Err(err) => record_updater_start_error(state, &err.to_string()),
+    }
+}
+
+pub(crate) fn retire_updater_status(state: &DaemonState) {
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.updater_journal_key_custody = None;
+        guard.updater_journal_key_error = None;
+    }
+}
+
+fn extract_updater_error_code(raw_error: &str) -> String {
+    if let Some(pos) = raw_error.find(UPDATER_ERROR_PREFIX) {
+        let code_len = UPDATER_ERROR_PREFIX.len().saturating_add(4);
+        if let Some(candidate) = raw_error.get(pos..pos.saturating_add(code_len))
+            && candidate
+                .get(UPDATER_ERROR_PREFIX.len()..)
+                .is_some_and(|digits| {
+                    digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit())
+                })
+        {
+            return candidate.to_owned();
+        }
+    }
+    UPDATER_GENERIC_START_ERROR.to_owned()
 }

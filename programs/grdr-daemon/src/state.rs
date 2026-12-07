@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use grdr_crypto::{KeyFileScope, load_or_create_keypair_with_scope};
-use grdr_identity::device_keystore::{
+use grdr_model::{InstallProfile, PolicyPack};
+use grdr_os_clock::{Clock, SystemClock};
+use grdr_os_keystore::device_keystore::{
     DeviceKeyReport, DeviceKeyStore, open_device_key_store_with_primary,
     open_platform_device_key_store,
 };
-use grdr_model::{InstallProfile, PolicyPack};
-use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
 use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
@@ -310,6 +310,8 @@ impl DaemonState {
             prior_floor_rules: floor.doc.rules.clone(),
             signing_key,
             device_keystore,
+            updater_journal_key_custody: None,
+            updater_journal_key_error: None,
             trusted_keys,
             operator_pinned_keys,
             fleet_pinned_keys: Vec::new(),

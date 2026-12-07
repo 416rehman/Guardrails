@@ -150,8 +150,16 @@ pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_se
     });
 
     supervise_engine_slot(state, hb_seq, mono, epoch, now, now_s, &active_digests);
-    supervise_auxiliary_slot(&state.uplink_child, hb_seq, mono, epoch, now, now_s);
-    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch, now, now_s);
+    supervise_auxiliary_slot(&state.uplink_child, None, hb_seq, mono, epoch, now, now_s);
+    supervise_auxiliary_slot(
+        &state.updater_child,
+        Some(state),
+        hb_seq,
+        mono,
+        epoch,
+        now,
+        now_s,
+    );
 }
 
 fn supervise_engine_slot(
@@ -270,6 +278,7 @@ fn supervise_engine_slot(
 
 fn supervise_auxiliary_slot(
     slot_mutex: &Arc<Mutex<ChildSlot>>,
+    updater_state: Option<&DaemonState>,
     hb_seq: u64,
     mono: u64,
     epoch: u64,
@@ -304,7 +313,9 @@ fn supervise_auxiliary_slot(
         return;
     };
     drop(slot);
-    if let Ok(child) = SupervisedChild::spawn(&spec, now) {
+    let spawn_res = SupervisedChild::spawn(&spec, now);
+    crate::runtime_loops::record_updater_spawn_outcome(updater_state, &spawn_res);
+    if let Ok(child) = spawn_res {
         if let Ok(mut slot) = slot_mutex.lock() {
             slot.child = Some(child);
             slot.retry_not_before_s = 0;
@@ -409,7 +420,7 @@ pub(crate) fn build_updater_args(
     deployment_id: Option<&str>,
     install_profile: InstallProfile,
 ) -> Result<Vec<String>, DaemonError> {
-    let updater_root = state_dir.join("updater-slots");
+    let updater_root = state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF);
     let mut args = vec![
         "daemon-worker".to_string(),
         "--state-root".to_string(),
@@ -481,6 +492,7 @@ pub(crate) fn reconcile_updater_child(
 ) {
     let Some(bin_path) = updater_bin else {
         retire_slot(&state.updater_child);
+        crate::runtime_loops::retire_updater_status(state);
         return;
     };
     let new_spec =
@@ -489,6 +501,7 @@ pub(crate) fn reconcile_updater_child(
             Err(err) => {
                 tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
                 retire_slot(&state.updater_child);
+                crate::runtime_loops::retire_updater_status(state);
                 return;
             }
         };
@@ -510,12 +523,7 @@ pub(crate) fn reconcile_updater_child(
         slot.retry_not_before_s = 0;
         new_spec
     };
-    if let Ok(child) = SupervisedChild::spawn(&updated_spec, now)
-        && let Ok(mut slot) = state.updater_child.lock()
-    {
-        slot.last_ladder_rung = child.ladder.rung();
-        slot.child = Some(child);
-    }
+    crate::runtime_loops::spawn_updater_into_slot(state, updated_spec, now);
 }
 
 #[cfg(test)]

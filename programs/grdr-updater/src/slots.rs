@@ -7,7 +7,6 @@
 
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::SigningKeypair;
 use grdr_update::{PackKind, UpdateSlot, canonical_sha256};
 
 use crate::error::UpdaterError;
@@ -15,6 +14,7 @@ use crate::fs_safe::{
     atomic_write_bytes, ensure_not_symlink, ensure_safe_dir, path_exists_nofollow,
     read_bounded_bytes,
 };
+use crate::journal_signer::JournalSigner;
 use crate::p7_delta::max_bytes_for_pack;
 use crate::signed_state::{
     SLOT_A_BINARY_FILE, SLOT_B_BINARY_FILE, SLOT_JOURNAL_FILE, slot_binary_exists,
@@ -41,7 +41,7 @@ const MAX_SLOT_BINARY_BYTES: u64 = 134_217_728;
 pub struct SlotActivationManager {
     state_root: PathBuf,
     journal_path: PathBuf,
-    journal_signer: SigningKeypair,
+    journal_signer: JournalSigner,
     journal: SlotJournal,
 }
 
@@ -50,11 +50,12 @@ impl SlotActivationManager {
     pub fn init_new(
         state_root: PathBuf,
         authority: UpdateAuthority,
-        journal_signer: SigningKeypair,
+        journal_signer: impl Into<JournalSigner>,
         initial_version: impl Into<String>,
         initial_generation: u64,
         initial_bytes: &[u8],
     ) -> Result<Self, UpdaterError> {
+        let journal_signer = journal_signer.into();
         ensure_safe_dir(&state_root)?;
         let journal_path = state_root.join(SLOT_JOURNAL_FILE);
         if path_exists_nofollow(&journal_path)? {
@@ -84,8 +85,9 @@ impl SlotActivationManager {
     pub fn open_existing(
         state_root: PathBuf,
         authority: UpdateAuthority,
-        journal_signer: SigningKeypair,
+        journal_signer: impl Into<JournalSigner>,
     ) -> Result<Self, UpdaterError> {
+        let journal_signer = journal_signer.into();
         ensure_safe_dir(&state_root)?;
         let journal_path = state_root.join(SLOT_JOURNAL_FILE);
         if !path_exists_nofollow(&journal_path)? {
@@ -108,11 +110,12 @@ impl SlotActivationManager {
     pub fn open_or_init(
         state_root: PathBuf,
         authority: UpdateAuthority,
-        journal_signer: SigningKeypair,
+        journal_signer: impl Into<JournalSigner>,
         initial_version: impl Into<String>,
         initial_generation: u64,
         initial_sha256: impl Into<String>,
     ) -> Result<Self, UpdaterError> {
+        let journal_signer = journal_signer.into();
         ensure_safe_dir(&state_root)?;
         let initial_sha = initial_sha256.into();
         validate_sha256_hex(&initial_sha)?;

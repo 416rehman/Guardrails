@@ -19,7 +19,8 @@ use grdr_sandbox_engine::spawn::{ContainedLaunch, ENGINE_SANDBOX_PARTIAL};
 use grdr_wire::frame::{IPC_WIRE_VERSION, embedded_max_frame_bytes};
 use grdr_wire::messages::{ChannelProfileKind, EndpointServiceKind, HeartbeatFrame, HelloFrame};
 use grdr_wire::peer_auth::{
-    AuthenticatedChannel, ClientIdentityPolicy, FrameStream, OsPeerClaims, Profile, open,
+    AuthenticatedChannel, ClientIdentityPolicy, Evidence, FrameStream, OsPeerClaims, Profile,
+    Refusal, open,
 };
 use jiff::Timestamp;
 use thiserror::Error;
@@ -481,6 +482,12 @@ pub(crate) fn open_child_channel<S: FrameStream>(
     )
     .map(|(channel, _ready)| channel)
     .map_err(|err| {
-        SupervisorError::ChildError(format!("handshake with {} failed: {err}", role.name()))
+        let summary = match &err {
+            Refusal::ProtocolRejected(Evidence::FrameError { detail }) => {
+                crate::p8_scrub::scrub_p8_text(detail)
+            }
+            _ => err.to_string(),
+        };
+        SupervisorError::ChildError(format!("handshake with {} failed: {summary}", role.name()))
     })
 }

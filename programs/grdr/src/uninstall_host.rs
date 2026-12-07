@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use grdr_crypto::KeyFileScope;
-use grdr_identity::device_keystore::open_platform_device_key_store;
+use grdr_os_keystore::device_keystore::open_platform_device_key_store;
 
 const DEVICE_KEY_LABEL: &str = "daemon-device";
 const AUTHORISATION_ENV: &str = "GRDR_UNINSTALL_AUTHORISATION";

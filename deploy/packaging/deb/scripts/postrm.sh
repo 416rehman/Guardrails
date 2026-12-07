@@ -7,6 +7,8 @@ set -euo pipefail
 # match deploy/packaging/uninstall.toml; a test in programs/grdr checks that they do.
 case "${1:-}" in
   purge)
+    # Deleting /var/lib/grdr also clears updater-slots (journals, floor, and the Linux TPM/file key);
+    # /usr/bin/grdr-updater is already removed by dpkg before postrm runs.
     rm -rf /etc/grdr /var/lib/grdr /var/lib/grdr-engine /run/guardrails
     for account in grdr grdr-engine; do
       if getent passwd "$account" >/dev/null 2>&1; then

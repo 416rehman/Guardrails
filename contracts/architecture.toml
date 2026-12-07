@@ -34,6 +34,7 @@ schema = "grdr.architecture.v1"
   "grdr-keys",
   "grdr-lake",
   "grdr-os-clock",
+  "grdr-os-keystore",
   "grdr-os-service",
   "grdr-peer-os",
   "grdr-rel-postgres",
@@ -116,6 +117,7 @@ allowed_privileged_decoders = ["grdr-proto", "grdr-update"]
 os_adapters = [
   "grdr-ipc-os",
   "grdr-os-clock",
+  "grdr-os-keystore",
   "grdr-os-service",
   "grdr-peer-os",
   "grdr-sandbox-engine",

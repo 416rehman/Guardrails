@@ -99,6 +99,7 @@ use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides, resolve_worker_bins,
+    spawn_updater_into_slot,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::SensorThread;
@@ -403,13 +404,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             updater_dep_id.as_deref(),
             is_protected,
         )?;
-        let child = SupervisedChild::spawn(&spec, now_wall())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        if let Ok(mut slot) = state.updater_child.lock() {
-            slot.spec = Some(spec);
-            slot.last_ladder_rung = child.ladder.rung();
-            slot.child = Some(child);
-        }
+        spawn_updater_into_slot(&state, spec, now_wall());
     }
 
     let mut proxy_slot = ProxyProcessSlot::empty();
@@ -488,6 +483,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             Err(err) => {
                 tracing::warn!(error = %err, "invalid deployment_id; retiring updater");
                 retire_slot(&state.updater_child);
+                crate::runtime_loops::retire_updater_status(&state);
             }
         }
         supervise_children(&state, &clock, hb_seq);

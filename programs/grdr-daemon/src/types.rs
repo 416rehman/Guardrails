@@ -128,7 +128,11 @@ pub struct DaemonData {
     pub forced_deny_rule_ids: BTreeSet<String>,
     pub prior_floor_rules: Vec<FloorRuleRecord>,
     pub signing_key: SigningKeypair,
-    pub device_keystore: grdr_identity::device_keystore::ResolvedDeviceKeyStore,
+    pub device_keystore: grdr_os_keystore::device_keystore::ResolvedDeviceKeyStore,
+    /// How the updater holds its journal key, as its last reply reported it.
+    pub updater_journal_key_custody: Option<grdr_os_keystore::device_keystore::KeyCustodyTier>,
+    /// Error code reported when the updater worker fails to start.
+    pub updater_journal_key_error: Option<String>,
     pub trusted_keys: Vec<TrustedKeyInfo>,
     /// The keys of `--pinned-key`; a check-in reply never changes them.
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,

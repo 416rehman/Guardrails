@@ -441,6 +441,40 @@ class DeployManifestTests(unittest.TestCase):
                 pre_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertIn("|| true", pre_txt)
 
+    def test_uninstall_removes_the_updater_journal_key(self) -> None:
+        remove = "grdr-updater remove-journal-key --install-profile protected || true"
+        deb_pre = (ROOT / "deploy/packaging/deb/scripts/preremove.sh").read_text("utf-8")
+        self.assertNotIn("remove-journal-key", deb_pre)
+        self.assertIn("--keep-data", deb_pre)
+        deb_post = (ROOT / "deploy/packaging/deb/scripts/postrm.sh").read_text("utf-8")
+        self.assertIn("purge)", deb_post)
+        self.assertGreater(deb_post.find("/var/lib/grdr"), deb_post.index("purge)"))
+
+        rpm_pre = (ROOT / "deploy/packaging/rpm/scripts/preremove.sh").read_text("utf-8")
+        stop = rpm_pre.index("systemctl disable --now grdr-daemon.service")
+        self.assertGreater(rpm_pre.find(remove), stop, "rpm removes the key after the stop")
+
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
+        action = wxs_tree.find(".//w:CustomAction[@Id='GrdrRemoveJournalKey']", ns)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.attrib["FileRef"], "GrdrUpdaterExe")
+        self.assertEqual(action.attrib["ExeCommand"], "remove-journal-key --install-profile protected")
+        self.assertEqual(action.attrib["Impersonate"], "no")
+        custom = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrRemoveJournalKey']", ns)
+        self.assertEqual(custom.attrib["After"], "StopServices")
+        self.assertIn('REMOVE~="ALL"', custom.attrib["Condition"])
+        self.assertIn("NOT UPGRADINGPRODUCTCODE", custom.attrib["Condition"])
+        self.assertIn("NOT GRDR_KEEP_DATA", custom.attrib["Condition"])
+
+    def test_macos_programs_claim_no_restricted_keychain_entitlement(self) -> None:
+        # A bare command-line binary cannot embed the provisioning profile this entitlement
+        # needs, and macOS kills it at launch.
+        entitlements = ROOT / "deploy/packaging/macos-pkg/entitlements"
+        for name in ("grdr.entitlements.plist", "grdr-updater.entitlements.plist"):
+            plist = plistlib.loads((entitlements / name).read_bytes())
+            self.assertNotIn("keychain-access-groups", plist, name)
+
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (
             ROOT / "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig"

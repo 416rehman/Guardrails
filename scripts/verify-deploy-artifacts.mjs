@@ -64,6 +64,7 @@ const REQUIRED_FILES = [
   "deploy/packaging/rpm/scripts/preremove.sh",
   "deploy/packaging/macos-pkg/distribution.xml",
   "deploy/packaging/macos-pkg/entitlements/grdr.entitlements.plist",
+  "deploy/packaging/macos-pkg/entitlements/grdr-updater.entitlements.plist",
   "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig",
   "deploy/packaging/macos-pkg/scripts/preinstall",
   "deploy/packaging/macos-pkg/scripts/postinstall",
