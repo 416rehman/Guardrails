@@ -39,8 +39,8 @@ impl Drop for Scratch {
 fn quick(holder: &str) -> LeaseConfig {
     LeaseConfig {
         holder: holder.into(),
-        ttl: Duration::from_millis(600),
-        renew: Duration::from_millis(150),
+        ttl: Duration::from_millis(700),
+        renew: Duration::from_millis(50),
         start: LeaseStart::AwaitExpiry,
     }
 }

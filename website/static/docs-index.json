@@ -11,8 +11,8 @@
     {
       "path": "docs/product/embed/port-contracts.md",
       "title": "Port Contracts and Workspace Layers",
-      "sha256": "ffdb6687854108b4b0dbe7ee05d215927c121bde805be9d2faeb15a752cb742c",
-      "bytes": 2036
+      "sha256": "ee2a4077c635f61aaf9546cf34f4662d84335ee70a309b0ebc146b9d795a5d01",
+      "bytes": 2809
     },
     {
       "path": "docs/product/how-to/configure-hooks-and-mcp.md",
@@ -203,8 +203,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "b8ec5cfded145b469a9797fd134fc888afc05db062ea42c89bc16d5e9443f78b",
-      "bytes": 50667
+      "sha256": "7982bf817b50531b498856ee9d537110040fe9fc07057e68ad55644471f19f2b",
+      "bytes": 50907
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
