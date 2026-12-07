@@ -3,7 +3,7 @@
 
 //! Scalar, correlation, modifier, and enum field parsers for Sigma rules (`D-09`).
 
-use grdr_model::FindingClass;
+use grdr_model::{FindingClass, Mode};
 
 use crate::detect::types::{
     CorrelationKind, CorrelationSpec, DeploymentScope, DetectError, FindingCeiling, RuleOrigin,
@@ -249,4 +249,40 @@ pub(super) fn parse_scope_str(raw: &str) -> Result<DeploymentScope, DetectError>
         "any" => Ok(DeploymentScope::Any),
         other => Err(DetectError::InvalidRule(format!("unknown scope `{other}`"))),
     }
+}
+
+/// Parses typed `x_grdr.mode_default` (`Off`, `Watch`, `Ask`, `Block`, or `none`).
+/// Signed shipped catalog rules may also use `"built-in"` or `"<policy> (Off|Watch|Ask|Block)"`.
+pub(super) fn parse_mode_default(
+    raw: &str,
+    allow_signed_label: bool,
+) -> Result<Option<Mode>, DetectError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "off" => return Ok(Some(Mode::Off)),
+        "watch" => return Ok(Some(Mode::Watch)),
+        "ask" => return Ok(Some(Mode::Ask)),
+        "block" => return Ok(Some(Mode::Block)),
+        "none" => return Ok(None),
+        _ => {}
+    }
+    if allow_signed_label {
+        if normalized == "built-in" {
+            return Ok(None);
+        }
+        for (suffix, mode) in [
+            (" (off)", Mode::Off),
+            (" (watch)", Mode::Watch),
+            (" (ask)", Mode::Ask),
+            (" (block)", Mode::Block),
+        ] {
+            if normalized.ends_with(suffix) {
+                return Ok(Some(mode));
+            }
+        }
+    }
+    Err(DetectError::InvalidRule(format!(
+        "invalid `x_grdr.mode_default` `{}` (expected Off, Watch, Ask, Block, or none)",
+        raw.trim()
+    )))
 }
