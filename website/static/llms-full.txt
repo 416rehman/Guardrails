@@ -1267,7 +1267,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:dafa06c2cd2d831a7bbece34eaa9bde996f6bf49f81ecaaa42043502d15b80e3 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:dc0202cfcd40463b7aeaf7bc7e7297d947b8eab099aef528dcd35e21143acbb8 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1289,7 +1289,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (666 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (667 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1757,6 +1757,7 @@ Generated automatically from `contracts/codes/registry.toml` (666 registered cod
 | `GRDR-POL-0009` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0010` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |

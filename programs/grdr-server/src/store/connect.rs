@@ -128,6 +128,7 @@ impl AppState {
             ),
             target: key.id.clone(),
             timestamp: now,
+            policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
             let _ = self.remove_deployment_credential(&key.id);
@@ -152,6 +153,7 @@ impl AppState {
             summary: format!("Revoked deployment key `{}`", updated.label),
             target: updated.id.clone(),
             timestamp: now,
+            policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
             let _ = self.restore_deployment_status(&updated.id, previous_status);
@@ -238,6 +240,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "integration.readiness.checked".into(),
                 actor: "console-operator".into(),

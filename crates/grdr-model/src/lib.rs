@@ -17,6 +17,7 @@ pub mod install_profile;
 pub mod key_purpose;
 pub mod log_safe;
 pub mod policy;
+mod policy_audit;
 pub mod proto_conv;
 pub mod query_catalog;
 pub mod query_ir;

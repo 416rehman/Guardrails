@@ -3,7 +3,7 @@
 
 export type Verdict = "allow" | "modify" | "ask" | "block";
 
-export type FailurePolicy = "fail_closed" | "fail_open" | "local_floor";
+export type FailurePolicy = "fail_closed" | "fail_open";
 
 export interface ToolDeclaration {
   name: string;
@@ -97,7 +97,7 @@ export function parseFailurePolicy(raw: string | undefined): FailurePolicy {
     return "fail_closed";
   }
   const normalized = raw.trim().toLowerCase().replace(/-/g, "_");
-  if (normalized === "fail_closed" || normalized === "fail_open" || normalized === "local_floor") {
+  if (normalized === "fail_closed" || normalized === "fail_open") {
     return normalized;
   }
   throw new GuardrailsError(`invalid GRDR_ON_UNREACHABLE value: ${raw}`);
