@@ -306,7 +306,7 @@ mod tests {
     fn mk_entry(id: &str, org: &str, kind: &str, sec: i64) -> AuditEntry {
         AuditEntry {
             id: id.to_owned(),
-            timestamp: Timestamp::from_second(sec).unwrap_or_else(|_| Timestamp::UNIX_EPOCH),
+            timestamp: Timestamp::from_second(sec).unwrap_or(Timestamp::UNIX_EPOCH),
             kind: kind.to_owned(),
             actor: "acc_test".to_owned(),
             summary: id.to_owned(),
