@@ -33,6 +33,7 @@ enum KvBackend {
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
+        token_uses: Arc<grdr_rel_sqlite::SqliteRelationalStore>,
     },
 }
 
@@ -91,6 +92,7 @@ impl DurableKv {
             None => KvBackend::Process {
                 map: Arc::new(Mutex::new(BTreeMap::new())),
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
+                token_uses: Arc::new(grdr_rel_sqlite::SqliteRelationalStore::open_in_memory()?),
             },
         };
         Ok(Self {
@@ -126,6 +128,24 @@ impl DurableKv {
         match &self.backend {
             KvBackend::Relational { store, .. } => store.jobs(),
             KvBackend::Process { jobs, .. } => jobs.as_ref(),
+        }
+    }
+
+    pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
+        match &self.backend {
+            KvBackend::Relational { store, .. } => store.token_use_repo(),
+            KvBackend::Process { token_uses, .. } => {
+                Arc::clone(token_uses) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
+            }
+        }
+    }
+
+    pub(crate) fn jobs_port(&self) -> Arc<dyn grdr_ports::JobPort + Send + Sync> {
+        match &self.backend {
+            KvBackend::Relational { store, .. } => store.jobs_port(),
+            KvBackend::Process { jobs, .. } => {
+                Arc::clone(jobs) as Arc<dyn grdr_ports::JobPort + Send + Sync>
+            }
         }
     }
 

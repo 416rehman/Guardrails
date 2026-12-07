@@ -3,11 +3,12 @@
 
 //! Server-side operational limits parser split out from `limits.rs`.
 
-use crate::limits_parse::{SectionMap, req_f64, req_str, req_u32, req_u64, req_usize};
+use crate::limits_federation::parse_federation;
+use crate::limits_parse::{SectionMap, req_f64, req_u32, req_u64, req_usize};
 use crate::limits_types::{
-    LimitsError, ServerEnrolmentLimits, ServerFederationLimits, ServerIngestLimits,
-    ServerIntegrationsLimits, ServerLakeLimits, ServerLimits, ServerOperatorLimits,
-    ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
+    LimitsError, ServerEnrolmentLimits, ServerIngestLimits, ServerIntegrationsLimits,
+    ServerLakeLimits, ServerLimits, ServerOperatorLimits, ServerOutboxLimits,
+    ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
 };
 
 pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
@@ -22,30 +23,8 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
         "server.outbox",
         "server.integrations",
     );
-    let f = "server.federation";
     Ok(ServerLimits {
-        federation: ServerFederationLimits {
-            allowed_oidc_scopes: req_str(sections, f, "allowed_oidc_scopes")?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            default_oidc_scopes: req_str(sections, f, "default_oidc_scopes")?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            ssf_events_requested: req_str(sections, f, "ssf_events_requested")?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            max_snapshot_bytes: req_usize(sections, f, "max_snapshot_bytes")?,
-            device_expires_secs: req_u32(sections, f, "device_expires_secs")?,
-            device_poll_interval_secs: req_u32(sections, f, "device_poll_interval_secs")?,
-            max_device_codes: req_usize(sections, f, "max_device_codes")?,
-            max_ssf_events: req_usize(sections, f, "max_ssf_events")?,
-            max_leases: req_usize(sections, f, "max_leases")?,
-            max_workload_issuers: req_usize(sections, f, "max_workload_issuers")?,
-            jwks_cache_secs: req_u32(sections, f, "jwks_cache_secs")?,
-        },
+        federation: parse_federation(sections)?,
         ingest: ServerIngestLimits {
             max_body_bytes: req_usize(sections, i, "max_body_bytes")?,
             max_skew_seconds: req_u64(sections, i, "max_skew_seconds")?,

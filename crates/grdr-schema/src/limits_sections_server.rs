@@ -3,6 +3,7 @@
 
 //! Server section key allowlists partitioned from `limits_sections.rs`.
 
+use crate::limits_federation::{FEDERATION_KEYS, FEDERATION_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
@@ -94,22 +95,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "max_drill_marker_bytes",
         ],
     ),
-    (
-        "server.federation",
-        &[
-            "allowed_oidc_scopes",
-            "default_oidc_scopes",
-            "ssf_events_requested",
-            "max_snapshot_bytes",
-            "device_expires_secs",
-            "device_poll_interval_secs",
-            "max_device_codes",
-            "max_ssf_events",
-            "max_leases",
-            "max_workload_issuers",
-            "jwks_cache_secs",
-        ],
-    ),
+    (FEDERATION_SECTION, FEDERATION_KEYS),
     (
         "server.enrolment",
         &[
