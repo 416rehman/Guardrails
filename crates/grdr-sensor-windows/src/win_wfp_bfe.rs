@@ -556,14 +556,14 @@ mod tests {
         let mut first = None;
         for _ in 0..20 {
             first = watch.wait(50).expect("wait");
-            if watch.core.phase.was_running().is_some() {
+            if watch.core.phase != BfeWatchPhase::Unknown {
                 break;
             }
         }
         assert_eq!(first, None, "the first notification only records state");
         assert_eq!(
-            watch.core.phase.was_running(),
-            Some(true),
+            watch.core.phase,
+            BfeWatchPhase::Running,
             "BFE runs on every supported host"
         );
         assert_eq!(watch.wait(20).expect("quiet wait"), None);

@@ -133,15 +133,6 @@ impl BfeWatchPhase {
         };
         (next, bfe_transition(was_running, running))
     }
-
-    #[cfg(test)]
-    pub(crate) const fn was_running(self) -> Option<bool> {
-        match self {
-            Self::Unknown => None,
-            Self::Running | Self::LagAfterRunning => Some(true),
-            Self::Stopped => Some(false),
-        }
-    }
 }
 
 impl<E: WfpFenceEngine> WfpFenceRegistry<E> {
