@@ -262,6 +262,18 @@ max_ssf_events = 4096
 max_leases = 8192
 max_workload_issuers = 64
 jwks_cache_secs = 300
+# How often a replica removes expired one-time token and revocation records from the shared ledger.
+token_use_prune_secs = 300
+# One-time token records (DPoP proofs, ID-JAG assertions, SET and enrolment ids) one replica may
+# write per organisation per minute; with records kept about 7 minutes this bounds ledger rows
+# per organisation to replicas x 7 x this value.
+token_uses_per_org_per_min = 6000
+# Of those, the records one client (an agent instance, user, device, workload or SET transmitter)
+# may write per replica per minute, so one noisy client cannot spend its organisation's allowance.
+# At most token_uses_per_org_per_min.
+token_uses_per_principal_per_min = 600
+# PostgreSQL statement_timeout for one-time token and revocation checks on the request path.
+token_use_timeout_ms = 2000
 
 [server.enrolment]
 default_rate_per_hour = 6000

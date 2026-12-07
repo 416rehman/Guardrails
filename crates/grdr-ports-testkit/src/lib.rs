@@ -7,12 +7,14 @@ pub mod contract_events;
 pub mod contract_keys;
 pub mod contract_kv_race;
 pub mod contract_rel_bus;
+pub mod contract_token_use;
 pub mod mem_blob;
 pub mod mem_bus;
 pub mod mem_jobs;
 pub mod mem_lake;
 pub mod mem_lake_ops;
 pub mod mem_relational;
+mod mem_relational_token_use;
 pub mod query_eval;
 pub mod transport_cases;
 
@@ -25,6 +27,7 @@ pub use contract_events::assert_events_port_contract;
 pub use contract_keys::assert_key_port_contract;
 pub use contract_kv_race::assert_kv_conditional_write_race;
 pub use contract_rel_bus::{assert_bus_port_contract, assert_relational_store_contract};
+pub use contract_token_use::{assert_token_use_contract, assert_token_use_race};
 pub use mem_blob::MemoryBlobStore;
 pub use mem_bus::MemoryLogBus;
 pub use mem_jobs::MemoryJobJournal;
@@ -490,6 +493,8 @@ mod tests {
         let rel = MemoryRelationalStore::default();
         assert!(assert_relational_store_contract(&rel).is_ok());
         assert_kv_conditional_write_race(&rel).unwrap();
+        assert_token_use_contract(&rel).unwrap();
+        assert_token_use_race(&rel).unwrap();
 
         let bus = MemoryLogBus::default();
         assert!(assert_bus_port_contract(&bus).is_ok());
