@@ -332,31 +332,41 @@ fn sign_draft_as(
 ) -> Result<Output, Box<dyn Error>> {
     let key_dir = files.key(role)?;
     let key_dir = key_dir.parent().ok_or("key file without a directory")?;
-    run_cli(
-        &[
-            "server",
-            "keys",
-            "init",
-            "--ceremony",
-            "--phase",
-            "sign",
-            "--ceremony-id",
-            &files.ceremony_id,
-            "--expires-days",
-            expires_days,
-            "--role",
-            role,
-            "--environment",
-            env,
-            "--key-dir",
-            p_str(key_dir)?,
-            "--draft",
-            p_str(draft)?,
-            "--out",
-            p_str(&signature_path(files, role))?,
-        ],
-        dir,
-    )
+    let sig_path = signature_path(files, role);
+    let mut env_bindings = Vec::new();
+    for (cust_role, cust_env) in &files.custodians {
+        if cust_env == env {
+            let key_path = files.key(cust_role)?;
+            env_bindings.push(format!("{cust_role}={}", p_str(&key_path)?));
+        }
+    }
+    let mut args = vec![
+        "server",
+        "keys",
+        "init",
+        "--ceremony",
+        "--phase",
+        "sign",
+        "--ceremony-id",
+        &files.ceremony_id,
+        "--expires-days",
+        expires_days,
+        "--role",
+        role,
+        "--environment",
+        env,
+        "--key-dir",
+        p_str(key_dir)?,
+        "--draft",
+        p_str(draft)?,
+        "--out",
+        p_str(&sig_path)?,
+    ];
+    for binding in &env_bindings {
+        args.push("--env-key");
+        args.push(binding);
+    }
+    run_cli(&args, dir)
 }
 
 fn private_test_base_dir() -> PathBuf {
@@ -1069,6 +1079,117 @@ fn check_sign_refusals(dir: &Path, files: &CeremonyFiles) -> Result<(), Box<dyn 
     check(
         fs::read(signature_path(files, role))? == signature,
         "a refused sign round must leave the earlier signature untouched",
+    )?;
+    let now = jiff::Timestamp::now();
+    let expires_days_num: i64 = files.expires_days.parse()?;
+    let future_created = jiff::Timestamp::from_second(now.as_second() + 86_400)?;
+    let future_expires =
+        jiff::Timestamp::from_second(future_created.as_second() + expires_days_num * 86_400)?;
+    let mut future_draft: serde_json::Value = serde_json::from_slice(&fs::read(&files.draft)?)?;
+    *future_draft
+        .get_mut("created_at")
+        .ok_or("the draft has no created_at")? = future_created.to_string().into();
+    *future_draft
+        .pointer_mut("/root/expires")
+        .ok_or("the draft has no root expires")? = future_expires.to_string().into();
+    let future_path = files.work.join("future.draft.json");
+    fs::write(&future_path, serde_json::to_vec(&future_draft)?)?;
+    check(
+        !sign_draft_as(dir, files, &future_path, &files.expires_days, role, env)?
+            .status
+            .success(),
+        "a custodian must not sign a draft with a future created_at",
+    )?;
+
+    let skew_created = jiff::Timestamp::from_second(now.as_second() + 120)?;
+    let past_request_expires =
+        jiff::Timestamp::from_second(skew_created.as_second() + expires_days_num * 86_400)?;
+    let mut past_request_draft: serde_json::Value =
+        serde_json::from_slice(&fs::read(&files.draft)?)?;
+    *past_request_draft
+        .get_mut("created_at")
+        .ok_or("the draft has no created_at")? = skew_created.to_string().into();
+    *past_request_draft
+        .pointer_mut("/root/expires")
+        .ok_or("the draft has no root expires")? = past_request_expires.to_string().into();
+    let past_request_path = files.work.join("past-request.draft.json");
+    fs::write(&past_request_path, serde_json::to_vec(&past_request_draft)?)?;
+    check(
+        !sign_draft_as(
+            dir,
+            files,
+            &past_request_path,
+            &files.expires_days,
+            role,
+            env,
+        )?
+        .status
+        .success(),
+        "a custodian must not sign a draft expiring beyond now + expires_days",
+    )?;
+
+    let (rs_role, rs_env) = files
+        .signers
+        .iter()
+        .find(|(_, e)| e == "release-signer")
+        .ok_or("the draft has no release-signer root signer")?;
+    let rs_signature = fs::read(signature_path(files, rs_role))?;
+    let rogue_key = grdr_crypto::SigningKeypair::generate()?;
+    let mut sub_draft: serde_json::Value = serde_json::from_slice(&fs::read(&files.draft)?)?;
+    let mut replaced_kid = String::new();
+    for entry in sub_draft
+        .get_mut("contributions")
+        .and_then(|v| v.as_array_mut())
+        .ok_or("the draft has no contributions")?
+    {
+        if entry.get("role").and_then(|v| v.as_str()) == Some("release-signer-content") {
+            replaced_kid = entry
+                .get("key_id")
+                .and_then(|v| v.as_str())
+                .ok_or("contribution without key_id")?
+                .to_owned();
+            *entry.get_mut("key_id").ok_or("no key_id")? = rogue_key.key_id().into();
+            *entry.get_mut("public_key_b64").ok_or("no public_key_b64")? =
+                rogue_key.public_key_b64().into();
+        }
+    }
+    check(
+        !replaced_kid.is_empty(),
+        "draft missing release-signer-content",
+    )?;
+    if let Some(keys) = sub_draft
+        .pointer_mut("/root/keys")
+        .and_then(|v| v.as_object_mut())
+        && let Some(mut key_obj) = keys.remove(&replaced_kid)
+    {
+        if let Some(obj) = key_obj.as_object_mut() {
+            obj.insert("key_id".into(), rogue_key.key_id().into());
+            obj.insert("public_key_b64".into(), rogue_key.public_key_b64().into());
+        }
+        keys.insert(rogue_key.key_id().to_owned(), key_obj);
+    }
+    if let Some(kids) = sub_draft
+        .pointer_mut("/root/roles/content/key_ids")
+        .and_then(|v| v.as_array_mut())
+    {
+        for kid in kids {
+            if kid.as_str() == Some(replaced_kid.as_str()) {
+                *kid = rogue_key.key_id().into();
+            }
+        }
+    }
+    let sub_path = files.work.join("sub-non-root.draft.json");
+    fs::write(&sub_path, serde_json::to_vec(&sub_draft)?)?;
+    check(
+        !sign_draft_as(dir, files, &sub_path, &files.expires_days, rs_role, rs_env)?
+            .status
+            .success(),
+        "a custodian must not sign a draft with a substituted non-root contribution",
+    )?;
+    check(
+        fs::read(signature_path(files, role))? == signature
+            && fs::read(signature_path(files, rs_role))? == rs_signature,
+        "refused sign rounds must leave earlier signatures untouched",
     )?;
     let one_signature = run_cli(
         &[

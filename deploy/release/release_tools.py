@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -298,7 +298,19 @@ def compute_upgrade_hops(
     return hops
 
 
-def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) -> None:
+def max_root_expires_days(root: Path = ROOT) -> int:
+    limits = tomllib.loads((root / "contracts" / "limits.toml").read_text("utf-8"))
+    value = limits.get("airgap", {}).get("max_root_expires_days")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError("contracts/limits.toml: airgap.max_root_expires_days must be a positive integer")
+    return value
+
+
+def validate_tuf_root_doc(
+    tuf_doc: dict[str, Any],
+    now: datetime | None = None,
+    max_expires_days: int | None = None,
+) -> None:
     if "signed" not in tuf_doc or "signatures" not in tuf_doc:
         raise ValueError("TUF root must contain 'signed' and 'signatures'")
     signed = tuf_doc["signed"]
@@ -313,6 +325,12 @@ def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) 
     ref_now = now or datetime.now(timezone.utc)
     if expires <= ref_now:
         raise ValueError(f"TUF root expired at {expires_raw}")
+    cap_days = max_expires_days if max_expires_days is not None else max_root_expires_days()
+    if isinstance(cap_days, bool) or cap_days < 1:
+        raise ValueError("TUF root max_expires_days must be a positive integer")
+    max_expires = ref_now + timedelta(days=cap_days)
+    if expires > max_expires:
+        raise ValueError(f"TUF root expiry {expires_raw} exceeds max lifetime {cap_days} days from {ref_now.isoformat()}")
 
     keys = signed.get("keys", {})
     roles = signed.get("roles", {})
@@ -478,7 +496,10 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     _extract_dist_oidc(dist, root=root)
     tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
     sigstore_path = _confine_repo_path(root, dist["trust"]["trusted_root_path"])
-    validate_tuf_root_doc(json.loads(tuf_path.read_text("utf-8")))
+    validate_tuf_root_doc(
+        json.loads(tuf_path.read_text("utf-8")),
+        max_expires_days=max_root_expires_days(root),
+    )
     validate_sigstore_trusted_root(json.loads(sigstore_path.read_text("utf-8")))
 
     checklist = tomllib.loads((root / "deploy" / "release" / "checklist.toml").read_text("utf-8"))

@@ -26,7 +26,7 @@ The project's update root (The Update Framework, TUF) is made by the root ceremo
 
 1. Each environment creates its keys with `grdr server keys init --ceremony --phase contribute`, keeps each as its own environment secret (`GRDR_TUF_ROOT_KEY`, `GRDR_TUF_TARGETS_KEY` and so on, as `ceremony.toml` names them) and publishes only the public contributions. It refuses to overwrite a secret that already exists.
 2. A job outside both environments drafts the unsigned root from the contributions.
-3. Each environment rebuilds the draft from the contributions and the ceremony terms, signs it with its root key only if the two are identical, and publishes only the signature.
+3. Each environment checks the draft's `created_at` skew and lifetime against its own clock, rebuilds the draft from the contributions and the ceremony terms, confirms every contribution of its environment against its keys, signs the draft with its root key only if all checks pass, and publishes only the signature.
 4. A last job checks the 2-of-2 root threshold, writes `tuf/1.root.json` (the path `dist.toml` names) and `tuf/1.root.transcript.json`, which lists every custodian, its environment and whether it signed, checks both with `ceremony_tools.py check-root`, and opens a pull request with them.
 
 Before the first run:

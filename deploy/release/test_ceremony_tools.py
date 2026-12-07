@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -62,7 +63,11 @@ def _tuf_role(role: str) -> str:
     return role.split("-")[-1]
 
 
-def _ceremony(signing_roles: tuple[str, ...] = ROOT_SIGNERS, roles_override=None) -> tuple[dict, dict]:
+def _ceremony(
+    signing_roles: tuple[str, ...] = ROOT_SIGNERS,
+    roles_override=None,
+    expires_days: int | None = None,
+) -> tuple[dict, dict]:
     """A root in the ceremony's layout, signed by `signing_roles`, and its transcript."""
     custodians = REQUEST["custodians"]
     keys = json.loads(_node(NODE_KEYGEN, {"count": len(custodians)}))
@@ -75,10 +80,12 @@ def _ceremony(signing_roles: tuple[str, ...] = ROOT_SIGNERS, roles_override=None
         role["threshold"] += 1
     if roles_override:
         roles_override(roles, kids)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    lifetime = REQUEST["expires_days"] if expires_days is None else expires_days
     signed = {
         "root_kind": "project",
         "version": 1,
-        "expires": "2099-01-01T00:00:00Z",
+        "expires": (now + timedelta(days=lifetime)).isoformat().replace("+00:00", "Z"),
         "keys": {kids[r]: {"key_id": kids[r], "public_key_b64": k["pub_b64"]} for r, k in by_role.items()},
         "roles": roles,
     }
@@ -94,7 +101,7 @@ def _ceremony(signing_roles: tuple[str, ...] = ROOT_SIGNERS, roles_override=None
         "ceremony_id": REQUEST["ceremony_id"],
         "root_kind": "project",
         "root_version": 1,
-        "created_at": "2026-12-05T00:00:00Z",
+        "created_at": now.isoformat().replace("+00:00", "Z"),
         "root_sha256": digest,
         "root_fingerprint": f"fp_{digest}",
         "participants": [
@@ -120,7 +127,9 @@ def _draft(root_doc: dict, transcript: dict) -> dict:
 
 
 def _repo(tmp: Path, request: dict | None = None) -> Path:
-    """A repository root holding dist.toml, a ceremony request and the ceremony workflow."""
+    """A repository root holding contracts/limits.toml, dist.toml, a ceremony request and workflow."""
+    (tmp / "contracts").mkdir(parents=True)
+    shutil.copy(rt.ROOT / "contracts" / "limits.toml", tmp / "contracts" / "limits.toml")
     (tmp / "deploy" / "release" / "ceremony").mkdir(parents=True)
     (tmp / "deploy" / "release" / "tuf").mkdir(parents=True)
     (tmp / ct.WORKFLOWS_DIR).mkdir(parents=True)
@@ -169,6 +178,19 @@ class LayoutTests(unittest.TestCase):
         root_doc, _ = _ceremony(roles_override=shared)
         with self.assertRaises(ValueError):
             rt.validate_tuf_root_doc(root_doc)
+
+    def test_root_lifetime_above_limit_fails_both_gates(self) -> None:
+        root_doc, transcript = _ceremony(expires_days=rt.max_root_expires_days() + 1)
+        with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+            rt.validate_tuf_root_doc(root_doc)
+        with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+            ct.check_root(root_doc, transcript, REQUEST)
+
+    def test_root_lifetime_above_request_fails_check_root(self) -> None:
+        root_doc, transcript = _ceremony(expires_days=400)
+        shorter = {**REQUEST, "expires_days": 365}
+        with self.assertRaisesRegex(ValueError, "exceeds max lifetime"):
+            ct.check_root(root_doc, transcript, shorter)
 
 
 class CheckRootTests(unittest.TestCase):
@@ -253,6 +275,12 @@ class RoundTests(unittest.TestCase):
             signers = json.loads(ct.root_signers(draft, dry_run=False, root=repo)["signers"])["include"]
             self.assertEqual([s["role"] for s in signers], ["release-signer-root", "rebuilder-root"])
             self.assertEqual({s["secret"] for s in signers}, {"GRDR_TUF_ROOT_KEY"})
+            self.assertEqual(len(signers[0]["env_keys"].split()), 7)
+            self.assertIn("release-signer-content=GRDR_TUF_CONTENT_KEY", signers[0]["env_keys"].split())
+            self.assertEqual(len(signers[1]["env_keys"].split()), 3)
+            self.assertIn("rebuilder-binaries=GRDR_TUF_BINARIES_KEY", signers[1]["env_keys"].split())
+            dry_signers = json.loads(ct.root_signers(draft, dry_run=True, root=repo)["signers"])["include"]
+            self.assertIn("release-signer-content=GRDR_TUF_DRYRUN_CONTENT_KEY", dry_signers[0]["env_keys"].split())
             moved = copy.deepcopy(draft)
             next(c for c in moved["contributions"] if c["role"] == "rebuilder-root")["environment"] = "release-signer"
             with self.assertRaises(ValueError):
@@ -334,6 +362,7 @@ class RoundTests(unittest.TestCase):
                 {"role": "b-root", "environment": "e", "secret": "GRDR_TUF_ROOT_KEY"}]},
             "dry-run secret kept": {"custodians": [
                 {"role": "a-root", "environment": "e", "secret": "GRDR_TUF_DRYRUN_ROOT_KEY"}]},
+            "excessive expires_days": {"expires_days": rt.max_root_expires_days() + 1},
         }
         for name, change in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:

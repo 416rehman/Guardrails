@@ -160,6 +160,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            contracts
             deploy/release
             .github/actions/tree-paths
       - id: toolchain
@@ -242,6 +243,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            contracts
             deploy/release
             .github/actions/tree-paths
       - id: toolchain
@@ -311,6 +313,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            contracts
             deploy/release
             .github/actions/tree-paths
       - id: toolchain
@@ -337,37 +340,79 @@ jobs:
       - name: Sign the draft this environment agreed to and export only the signature
         shell: bash
         env:
-          # Each environment holds one root key (ceremony.toml `secret`). Both names are read and
-          # the run's mode picks one, with no fallback from a throwaway key to a kept one.
-          KEPT_KEY: ${{ secrets.GRDR_TUF_ROOT_KEY }}
-          DRY_RUN_KEY: ${{ secrets.GRDR_TUF_DRYRUN_ROOT_KEY }}
+          # Each environment holds only its own custodian secrets (ceremony.toml `secret`); secrets
+          # absent from an environment evaluate to empty strings.
+          GRDR_TUF_ROOT_KEY: ${{ secrets.GRDR_TUF_ROOT_KEY }}
+          GRDR_TUF_DRYRUN_ROOT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_ROOT_KEY }}
+          GRDR_TUF_TARGETS_KEY: ${{ secrets.GRDR_TUF_TARGETS_KEY }}
+          GRDR_TUF_DRYRUN_TARGETS_KEY: ${{ secrets.GRDR_TUF_DRYRUN_TARGETS_KEY }}
+          GRDR_TUF_BINARIES_KEY: ${{ secrets.GRDR_TUF_BINARIES_KEY }}
+          GRDR_TUF_DRYRUN_BINARIES_KEY: ${{ secrets.GRDR_TUF_DRYRUN_BINARIES_KEY }}
+          GRDR_TUF_CONTENT_KEY: ${{ secrets.GRDR_TUF_CONTENT_KEY }}
+          GRDR_TUF_DRYRUN_CONTENT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_CONTENT_KEY }}
+          GRDR_TUF_ROLLOUT_KEY: ${{ secrets.GRDR_TUF_ROLLOUT_KEY }}
+          GRDR_TUF_DRYRUN_ROLLOUT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_ROLLOUT_KEY }}
+          GRDR_TUF_SNAPSHOT_KEY: ${{ secrets.GRDR_TUF_SNAPSHOT_KEY }}
+          GRDR_TUF_DRYRUN_SNAPSHOT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_SNAPSHOT_KEY }}
+          GRDR_TUF_TIMESTAMP_KEY: ${{ secrets.GRDR_TUF_TIMESTAMP_KEY }}
+          GRDR_TUF_DRYRUN_TIMESTAMP_KEY: ${{ secrets.GRDR_TUF_DRYRUN_TIMESTAMP_KEY }}
           SECRET: ${{ matrix.secret }}
           ROLE: ${{ matrix.role }}
+          ENV_KEYS: ${{ matrix.env_keys }}
           ENVIRONMENT_NAME: ${{ matrix.environment }}
           DRY_RUN: ${{ needs.plan.outputs.dry_run }}
         run: |
           case "$DRY_RUN:$SECRET" in
-            true:GRDR_TUF_DRYRUN_ROOT_KEY) CUSTODIAN_KEY="$DRY_RUN_KEY" ;;
-            false:GRDR_TUF_ROOT_KEY) CUSTODIAN_KEY="$KEPT_KEY" ;;
+            true:GRDR_TUF_DRYRUN_ROOT_KEY|false:GRDR_TUF_ROOT_KEY) ;;
             *)
               echo "::error::$ROLE keeps its root key in $SECRET; this job reads only GRDR_TUF_ROOT_KEY (GRDR_TUF_DRYRUN_ROOT_KEY in a dry run)"
               exit 1
               ;;
           esac
-          unset KEPT_KEY DRY_RUN_KEY
-          : "${CUSTODIAN_KEY:?the $ENVIRONMENT_NAME environment holds no $SECRET for $ROLE; the contribute round stores it}"
           umask 077
-          key_dir="$RUNNER_TEMP/keys/$ROLE"
-          trap 'find "$RUNNER_TEMP/keys" -type f -exec shred --remove {} + 2> /dev/null; rm -rf "$RUNNER_TEMP/keys"' EXIT
+          keys="$RUNNER_TEMP/keys"
+          trap 'find "$keys" -type f -exec shred --remove {} + 2> /dev/null; rm -rf "$keys"' EXIT
+          env_key_args=()
+          saw_own=false
+          for entry in $ENV_KEYS; do
+            r="${entry%%=*}"
+            s="${entry#*=}"
+            case "$DRY_RUN:$s" in
+              true:GRDR_TUF_DRYRUN_ROOT_KEY|true:GRDR_TUF_DRYRUN_TARGETS_KEY|true:GRDR_TUF_DRYRUN_BINARIES_KEY|true:GRDR_TUF_DRYRUN_CONTENT_KEY|true:GRDR_TUF_DRYRUN_ROLLOUT_KEY|true:GRDR_TUF_DRYRUN_SNAPSHOT_KEY|true:GRDR_TUF_DRYRUN_TIMESTAMP_KEY) ;;
+              false:GRDR_TUF_ROOT_KEY|false:GRDR_TUF_TARGETS_KEY|false:GRDR_TUF_BINARIES_KEY|false:GRDR_TUF_CONTENT_KEY|false:GRDR_TUF_ROLLOUT_KEY|false:GRDR_TUF_SNAPSHOT_KEY|false:GRDR_TUF_TIMESTAMP_KEY) ;;
+              *)
+                echo "::error::unexpected secret $s for $r in $ENVIRONMENT_NAME (dry_run=$DRY_RUN)"
+                exit 1
+                ;;
+            esac
+            val="${!s:-}"
+            : "${val:?the $ENVIRONMENT_NAME environment holds no $s for $r; the contribute round stores it}"
+            mkdir -p "$keys/$r"
+            printf '%s' "$val" > "$keys/$r/$r.key"
+            env_key_args+=(--env-key "$r=$keys/$r/$r.key")
+            [ "$r" = "$ROLE" ] && saw_own=true
+          done
+          unset \
+            GRDR_TUF_ROOT_KEY GRDR_TUF_DRYRUN_ROOT_KEY \
+            GRDR_TUF_TARGETS_KEY GRDR_TUF_DRYRUN_TARGETS_KEY \
+            GRDR_TUF_BINARIES_KEY GRDR_TUF_DRYRUN_BINARIES_KEY \
+            GRDR_TUF_CONTENT_KEY GRDR_TUF_DRYRUN_CONTENT_KEY \
+            GRDR_TUF_ROLLOUT_KEY GRDR_TUF_DRYRUN_ROLLOUT_KEY \
+            GRDR_TUF_SNAPSHOT_KEY GRDR_TUF_DRYRUN_SNAPSHOT_KEY \
+            GRDR_TUF_TIMESTAMP_KEY GRDR_TUF_DRYRUN_TIMESTAMP_KEY
+          if [ "$saw_own" != true ] || [ ! -f "$keys/$ROLE/$ROLE.key" ]; then
+            echo "::error::ENV_KEYS did not include signer role $ROLE"
+            exit 1
+          fi
           # The terms come from this commit's request, not from the jobs outside the environment.
           terms=$(python3 -I -B deploy/release/ceremony_tools.py plan --dry-run true)
           ceremony_id=$(sed -n 's/^ceremony_id=//p' <<< "$terms")
           expires_days=$(sed -n 's/^expires_days=//p' <<< "$terms")
-          mkdir -p "$key_dir" "signature-$ROLE"
-          printf '%s' "$CUSTODIAN_KEY" > "$key_dir/$ROLE.key"
+          mkdir -p "signature-$ROLE"
           "$RUNNER_TEMP/cli/grdr" server keys init --ceremony --phase sign \
             --ceremony-id "$ceremony_id" --expires-days "$expires_days" \
-            --role "$ROLE" --environment "$ENVIRONMENT_NAME" --key-dir "$key_dir" \
+            --role "$ROLE" --environment "$ENVIRONMENT_NAME" --key-dir "$keys/$ROLE" \
+            "${env_key_args[@]}" \
             --draft "$RUNNER_TEMP/draft/root.draft.json" --out "signature-$ROLE/$ROLE.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

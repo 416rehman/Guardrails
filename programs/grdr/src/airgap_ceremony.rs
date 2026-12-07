@@ -4,23 +4,27 @@
 //! `contribute` and `sign` phases on its own machine with its own `--key-dir`; `draft` and
 //! `combine` handle public material only.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use grdr_crypto::SigningKeypair;
 use grdr_update::{
     CeremonyContribution, DraftSignature, FreshnessVouchRequest, RootDraft, RootMetadata,
-    SignedMetadata, SnapshotMetadata, TufRootKind, UpdateError, combine_draft, contribute,
-    draft_deployment_root, draft_project_root, issue_freshness_vouch, sign_draft, verify_root_self,
+    SignDraftRequest, SignedMetadata, SnapshotMetadata, TufRootKind, UpdateError, combine_draft,
+    contribute, draft_deployment_root, draft_project_root, issue_freshness_vouch, sign_draft,
+    verify_root_self,
 };
 use jiff::Timestamp;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::airgap::AirgapCliError;
-use crate::airgap::airgap_bundle_sign::refuse_shared_key_directory;
-use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
+use crate::airgap::airgap_bundle_sign::{
+    refuse_shared_key_directory, refuse_shared_key_file_directory,
+};
+use crate::airgap::airgap_bundle_tuf::{load_deployment_signers, load_existing_private_keypair};
 use crate::airgap::airgap_state::validate_safe_path_segment;
-use crate::airgap_limits::{airgap_limits, resolve_vouch_hours};
+use crate::airgap_limits::{airgap_limits, resolve_root_expires_days, resolve_vouch_hours};
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, load_or_create_private_keypair, read_bounded_regular,
 };
@@ -102,10 +106,17 @@ pub struct KeysCeremonyArgs {
     pub draft: Option<PathBuf>,
     #[arg(long, default_value_t = 2)]
     pub threshold: u32,
-    /// Root lifetime in days; defaults to `airgap.default_root_expires_days`. `sign` refuses a draft
-    /// whose lifetime, ceremony id or threshold differs from its own terms.
+    /// Root lifetime in days; defaults to `airgap.default_root_expires_days` and is capped by
+    /// `airgap.max_root_expires_days`. `sign` checks time, lifetime, and terms against the draft.
     #[arg(long)]
     pub expires_days: Option<i64>,
+    /// Additional private keys held by the signer's environment (`ROLE=PATH`, repeatable) so `sign`
+    /// checks every contribution of that environment.
+    #[arg(long = "env-key")]
+    pub env_keys: Vec<String>,
+    /// Verified contribution digests from the signer's environment (`ROLE=SHA256`, repeatable).
+    #[arg(long = "contribution-digest")]
+    pub contribution_digests: Vec<String>,
     /// Output file (`contribute`, `draft`, `sign`).
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -286,10 +297,20 @@ fn run_sign(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliError> 
             "the draft is a different root kind than --kind".into(),
         ));
     }
+    let expires_days = resolve_root_expires_days(args.expires_days)?;
     let expected = draft_from_terms(args, kind, &draft.contributions, draft.created_at)?;
-    let keypair =
-        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&key_file(key_dir, role))?;
-    let signature = sign_draft(&draft, &expected, role, environment, &keypair)?;
+    let keypair = load_existing_private_keypair(&key_file(key_dir, role))?;
+    let env_digests = collect_env_digests(args, &draft, role, environment, &keypair)?;
+    let signature = sign_draft(&SignDraftRequest {
+        draft: &draft,
+        expected: &expected,
+        role,
+        environment,
+        keypair: &keypair,
+        now: Timestamp::now(),
+        expires_days,
+        env_contribution_digests: &env_digests,
+    })?;
     write_json_pretty(out, &signature)?;
     Ok(CeremonyOutcome {
         phase,
@@ -326,15 +347,90 @@ fn run_combine(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliErro
 }
 
 fn root_expiry(args: &KeysCeremonyArgs, now: Timestamp) -> Result<Timestamp, AirgapCliError> {
-    let days = match args.expires_days {
-        Some(days) => days,
-        None => i64::from(airgap_limits()?.default_root_expires_days),
-    };
+    let days = i64::from(resolve_root_expires_days(args.expires_days)?);
     Timestamp::from_second(
         now.as_second()
-            .saturating_add(days.max(1).saturating_mul(SECONDS_PER_DAY)),
+            .saturating_add(days.saturating_mul(SECONDS_PER_DAY)),
     )
     .map_err(|e| AirgapCliError::InvalidInput(format!("root expiry: {e}")))
+}
+
+fn collect_env_digests(
+    args: &KeysCeremonyArgs,
+    draft: &RootDraft,
+    role: &str,
+    environment: &str,
+    keypair: &SigningKeypair,
+) -> Result<BTreeMap<String, String>, AirgapCliError> {
+    let own = contribute(
+        &draft.ceremony_id,
+        draft.root.root_kind,
+        role,
+        environment,
+        keypair,
+    )?;
+    let mut digests = BTreeMap::from([(role.trim().to_owned(), own.sha256()?)]);
+    for entry in &args.env_keys {
+        let (env_role, path_str) = parse_role_binding(entry, "--env-key")?;
+        validate_safe_path_segment(env_role, "env-key role")?;
+        let key_path = Path::new(path_str);
+        refuse_shared_key_file_directory(key_path)?;
+        let env_kp = load_existing_private_keypair(key_path)?;
+        let digest = contribute(
+            &draft.ceremony_id,
+            draft.root.root_kind,
+            env_role,
+            environment,
+            &env_kp,
+        )?
+        .sha256()?;
+        insert_env_digest(&mut digests, env_role, digest)?;
+    }
+    for entry in &args.contribution_digests {
+        let (digest_role, hex_raw) = parse_role_binding(entry, "--contribution-digest")?;
+        let normalized = hex_raw.trim().to_ascii_lowercase();
+        if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "--contribution-digest `{digest_role}` must be a 64-char SHA-256 hex digest"
+            )));
+        }
+        insert_env_digest(&mut digests, digest_role, normalized)?;
+    }
+    Ok(digests)
+}
+
+fn parse_role_binding<'a>(
+    entry: &'a str,
+    flag: &str,
+) -> Result<(&'a str, &'a str), AirgapCliError> {
+    let Some((role, value)) = entry.split_once('=') else {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "{flag} expects ROLE=VALUE, got `{entry}`"
+        )));
+    };
+    let role = role.trim();
+    if role.is_empty() || value.trim().is_empty() {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "{flag} expects non-empty ROLE=VALUE, got `{entry}`"
+        )));
+    }
+    Ok((role, value))
+}
+
+fn insert_env_digest(
+    digests: &mut BTreeMap<String, String>,
+    role: &str,
+    digest: String,
+) -> Result<(), AirgapCliError> {
+    if let Some(existing) = digests.get(role)
+        && *existing != digest
+    {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "conflicting environment contribution digest for `{role}`"
+        )));
+    }
+    digests.insert(role.to_owned(), digest);
+    Ok(())
 }
 
 const fn ceremony_root_kind(kind: CeremonyKindCli) -> TufRootKind {

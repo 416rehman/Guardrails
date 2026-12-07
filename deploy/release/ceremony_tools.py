@@ -12,6 +12,7 @@ transcript before they are proposed or committed.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -55,8 +56,9 @@ def load_request(root: Path = rt.ROOT, rel: str = REQUEST_PATH) -> dict[str, Any
     if request["kind"] not in KINDS:
         raise ValueError(f"{rel}: kind must be one of {', '.join(KINDS)}")
     expires_days = request.get("expires_days")
-    if not isinstance(expires_days, int) or isinstance(expires_days, bool) or expires_days < 1:
-        raise ValueError(f"{rel}: expires_days must be a positive integer")
+    max_days = rt.max_root_expires_days(root)
+    if isinstance(expires_days, bool) or not isinstance(expires_days, int) or expires_days < 1 or expires_days > max_days:
+        raise ValueError(f"{rel}: expires_days must be an integer between 1 and {max_days}")
     rt._confine_repo_path(root, request["transcript_path"])
     workflows = request.get("workflows")
     if not isinstance(workflows, list) or not workflows or not all(isinstance(w, str) for w in workflows):
@@ -161,6 +163,11 @@ def root_signers(draft: dict[str, Any], dry_run: bool, root: Path = rt.ROOT) -> 
     request = load_request(root)
     if draft.get("ceremony_id") != request["ceremony_id"]:
         raise ValueError("draft belongs to a different ceremony than the request")
+    env_keys: dict[str, list[str]] = {}
+    for custodian in request["custodians"]:
+        env_keys.setdefault(custodian["environment"], []).append(
+            f"{custodian['role']}={secret_name(custodian, dry_run)}"
+        )
     root_kids = set(draft["root"]["roles"]["root"]["key_ids"])
     contributions = {c["role"]: c for c in draft["contributions"]}
     entries = []
@@ -170,8 +177,12 @@ def root_signers(draft: dict[str, Any], dry_run: bool, root: Path = rt.ROOT) -> 
             continue
         if contribution.get("environment") != custodian["environment"]:
             raise ValueError(f"`{custodian['role']}` contributed from another environment than the request names")
-        entries.append({"environment": custodian["environment"], "role": custodian["role"],
-                        "secret": secret_name(custodian, dry_run)})
+        entries.append({
+            "environment": custodian["environment"],
+            "role": custodian["role"],
+            "secret": secret_name(custodian, dry_run),
+            "env_keys": " ".join(env_keys[custodian["environment"]]),
+        })
     if len(entries) < int(draft["root"]["roles"]["root"]["threshold"]):
         raise ValueError("the request's custodians cannot reach the draft's root threshold")
     return {"signers": json.dumps({"include": entries})}
@@ -248,10 +259,22 @@ def canonical_root_sha256(signed: dict[str, Any]) -> str:
     return hashlib.sha256(message[len(SIGNATURE_DOMAIN_PREFIX):]).hexdigest()
 
 
-def check_root(root_doc: dict[str, Any], transcript: dict[str, Any], request: dict[str, Any]) -> str:
+def check_root(
+    root_doc: dict[str, Any],
+    transcript: dict[str, Any],
+    request: dict[str, Any],
+    root: Path = rt.ROOT,
+) -> str:
     """Checks a combined root against its transcript and the request; returns the root fingerprint."""
-    rt.validate_tuf_root_doc(root_doc)
+    ref_now = datetime.now(timezone.utc)
+    max_days = min(rt.max_root_expires_days(root), int(request["expires_days"]))
+    rt.validate_tuf_root_doc(root_doc, now=ref_now, max_expires_days=max_days)
     signed = root_doc["signed"]
+    expires = rt.parse_utc_timestamp(str(signed["expires"]))
+    if transcript.get("created_at"):
+        created_at = rt.parse_utc_timestamp(str(transcript["created_at"]))
+        if expires <= created_at or expires > created_at + timedelta(days=max_days):
+            raise ValueError(f"root expiry {signed['expires']} exceeds {max_days} days from transcript created_at")
     digest = canonical_root_sha256(signed)
     if transcript.get("root_sha256") != digest or transcript.get("root_fingerprint") != f"fp_{digest}":
         raise ValueError("transcript does not describe this root")
