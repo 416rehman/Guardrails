@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod access_audit;
 mod adapters;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -21,6 +22,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_realm;
 mod overview;
@@ -115,6 +117,7 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
 pub(crate) mod users;
+mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
@@ -200,6 +203,8 @@ pub struct AppState {
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) operation_waits: Arc<operations::WaitSlots>,
+    pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
 
 impl AppState {
@@ -348,6 +353,9 @@ impl AppState {
             identity_dir,
             limits.server.keys.max_deployment_id_bytes,
         )?));
+        let write_gate = Arc::new(write_revision::WriteGate::new(
+            limits.server.rpc.write_lock_stripes,
+        ));
         Ok(Self {
             limits: Arc::new(limits),
             kv,
@@ -355,6 +363,8 @@ impl AppState {
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            operation_waits: Arc::default(),
+            write_gate,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
