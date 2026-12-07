@@ -19,7 +19,7 @@ use crate::wire_codec::{
     encode_startup_packet, encode_sync_message, encode_terminate_message, wire_io_err,
 };
 
-const MAX_WIRE_ROWS: usize = 100_000;
+pub(crate) const MAX_WIRE_ROWS: usize = 100_000;
 const MAX_WIRE_CONTROL_FRAMES: usize = 4_096;
 
 #[derive(Debug)]

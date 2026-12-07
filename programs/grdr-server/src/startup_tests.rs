@@ -514,9 +514,16 @@ impl FakeSeedStore {
 }
 
 impl crate::store::outbox::store::SharedMetadata for FakeSeedStore {
-    fn outbox_signing_seed(&self, sealed: &str) -> Result<String, grdr_model::CodedError> {
-        let mut guard = self.seed.lock().unwrap();
-        Ok(guard.get_or_insert_with(|| sealed.to_owned()).clone())
+    fn outbox_delivery_signer(
+        &self,
+        seal: &grdr_rel_postgres::OutboxSeal,
+    ) -> Result<grdr_crypto::SigningKeypair, grdr_model::CodedError> {
+        let candidate = seal.seal_new_signer()?;
+        let stored = {
+            let mut guard = self.seed.lock().unwrap();
+            guard.get_or_insert(candidate).clone()
+        };
+        seal.open_signer(&stored)
     }
 
     fn outbox_organisations(&self) -> Result<Vec<grdr_ports::OrgId>, grdr_model::CodedError> {

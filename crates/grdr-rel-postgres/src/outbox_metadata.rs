@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_crypto::SigningKeypair;
 use grdr_model::CodedError;
 use grdr_ports::{FencingToken, OrgId, SingleCtx};
 
 use crate::PostgresRelationalStore;
 use crate::jobs::{job_scope, strings};
 use crate::outbox::required_column;
+use crate::outbox_seal::OutboxSeal;
 use crate::store::decode_json;
 use crate::wire::WireStatement;
 
@@ -94,7 +96,15 @@ impl PostgresRelationalStore {
         ).map(|version| version.is_some())
     }
 
-    pub fn outbox_signing_seed(&self, sealed: &str) -> Result<String, CodedError> {
+    /// The cluster's delivery signing key: the one `grdr_delivery_key` holds, or a new one
+    /// stored there when it holds none. Fails when `seal` cannot open the stored key.
+    pub fn outbox_delivery_signer(&self, seal: &OutboxSeal) -> Result<SigningKeypair, CodedError> {
+        seal.open_signer(&self.outbox_signing_seed(&seal.seal_new_signer()?)?)
+    }
+
+    /// Stores `sealed` as the delivery signing key unless one is stored, and returns the
+    /// stored one.
+    pub(crate) fn outbox_signing_seed(&self, sealed: &str) -> Result<String, CodedError> {
         self.execute_wire_statements(
             &[],
             &[

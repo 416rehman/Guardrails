@@ -15,13 +15,30 @@ use crate::fs_safe;
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly};
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_IO};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DigestAlgorithm {
+    Sha256,
+    PerRunHmacSha256,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParityRecord {
     pub item: String,
+    pub digest_algorithm: DigestAlgorithm,
     pub source_count: u64,
     pub target_count: u64,
     pub source_digest: String,
     pub target_digest: String,
+}
+
+impl DigestAlgorithm {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::PerRunHmacSha256 => "keyed per-run hmac-sha256",
+        }
+    }
 }
 
 impl ParityRecord {
@@ -60,6 +77,7 @@ fn copy_file(
         .map_err(|e| io_err(format!("Failed re-reading {name}: {e}")))?;
     Ok(ParityRecord {
         item: name.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count,
         target_count,
         source_digest,
@@ -124,6 +142,7 @@ fn copy_sqlite(src: &Path, dst: Option<&Path>, name: &str) -> Result<ParityRecor
     let (target_count, target_digest) = sqlite_fingerprint(&open_sqlite_readonly(dst)?)?;
     Ok(ParityRecord {
         item: name.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count,
         target_count,
         source_digest,
@@ -212,6 +231,7 @@ fn copy_tree(
     }
     Ok(ParityRecord {
         item: item.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count: count,
         target_count: count,
         source_digest,
@@ -250,8 +270,18 @@ fn collect_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
 }
 
 pub(super) fn planned(item: &str, count: u64, digest: String) -> ParityRecord {
+    planned_with(item, DigestAlgorithm::Sha256, count, digest)
+}
+
+pub(super) fn planned_with(
+    item: &str,
+    digest_algorithm: DigestAlgorithm,
+    count: u64,
+    digest: String,
+) -> ParityRecord {
     ParityRecord {
         item: item.to_string(),
+        digest_algorithm,
         source_count: count,
         target_count: 0,
         source_digest: digest,

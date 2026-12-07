@@ -16,7 +16,6 @@ use grdr_ports::{JobPort, OrgId};
 use grdr_rel_postgres::PostgresRelationalStore;
 use jiff::Timestamp;
 use serde::Deserialize;
-use zeroize::Zeroizing;
 
 use super::OutboxWorker;
 use super::dispatch::OutboxDestinationSpec;
@@ -287,19 +286,9 @@ pub(super) fn read_shared_key(configured: Option<&Path>) -> Result<AeadKey, Code
     let path = configured
         .or(env_path.as_deref().map(Path::new))
         .ok_or_else(missing_shared_key)?;
-    let mut file =
+    let file =
         grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| missing_shared_key())?;
-    let mut key = Zeroizing::new([0_u8; 32]);
-    file.read_exact(key.as_mut())
-        .map_err(|_| missing_shared_key())?;
-    if file
-        .read(&mut [0_u8; 1])
-        .map_err(|_| missing_shared_key())?
-        != 0
-    {
-        return Err(missing_shared_key());
-    }
-    Ok(AeadKey::from_bytes(*key))
+    grdr_server_config::outbox_key::read_outbox_key(file).map_err(|_| missing_shared_key())
 }
 
 pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {
