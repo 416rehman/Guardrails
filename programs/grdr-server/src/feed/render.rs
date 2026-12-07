@@ -120,7 +120,8 @@ fn render_batch(
         OutboxSinkKind::WebhookEd25519
         | OutboxSinkKind::SplunkHec { .. }
         | OutboxSinkKind::OtlpHttpJson
-        | OutboxSinkKind::OtlpHttpProtobuf => OutboxDispatchPayload::ExportEnvelopes {
+        | OutboxSinkKind::OtlpHttpProtobuf
+        | OutboxSinkKind::GrpcPlugin { .. } => OutboxDispatchPayload::ExportEnvelopes {
             envelopes: envelopes(organisation, batch)?,
         },
         OutboxSinkKind::ElasticBulk { index } => OutboxDispatchPayload::ElasticBulk {

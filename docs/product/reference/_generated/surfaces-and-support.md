@@ -30,7 +30,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -86,3 +86,4 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `proto:api.surfaces.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.tenancy.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.verdict.v1alpha1` | `experimental` | `contracts/proto/grdr` |
+| `proto:plugin.v1alpha1` | `experimental` | `contracts/proto/grdr` |

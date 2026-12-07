@@ -17,9 +17,9 @@ use crate::IntegrationError;
 use crate::manifest::SecretRef;
 pub use crate::plugin_creds::{
     HighWaterCursor, MintedShortLivedCredential, PluginCredentialKind, PluginRegistration,
-    PortableIntegrationMember, ReconcilePlan, ReconcilerObject, TenantIntegrationBundle,
-    filter_post_import_replay, mint_short_lived_plugin_credential, plan_siem_reconcile,
-    verify_bundle_secret_free,
+    PluginRootCredential, PortableIntegrationMember, ReconcilePlan, ReconcilerObject,
+    TenantIntegrationBundle, exchange_short_lived_plugin_credential, filter_post_import_replay,
+    plan_siem_reconcile, verify_bundle_secret_free,
 };
 pub use crate::wasm_verify::validate_wasm_component_bytes;
 

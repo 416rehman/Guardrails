@@ -358,16 +358,18 @@ async fn wasm_adversarial_import_lifecycle_and_host_intersection_work() {
         credential_kind: PluginCredentialKind::OAuthAccessToken,
         allowed_egress_hosts: vec![],
     };
-    assert!(
-        mint_short_lived_plugin_credential(
-            &reg,
-            "root",
-            &rt.signing_key,
-            120,
-            Timestamp::UNIX_EPOCH
-        )
-        .is_err()
-    );
+    let root = PluginRootCredential::OAuthClientCredentials {
+        token_endpoint: "https://idp.example.com/oauth/token".to_owned(),
+        client_id: "cid".to_owned(),
+        client_secret: zeroize::Zeroizing::new("root-secret".to_owned()),
+        scope: None,
+    };
+    let policy = strict_policy();
+    let exchange_err =
+        exchange_short_lived_plugin_credential(&reg, &root, 120, &policy, Timestamp::UNIX_EPOCH)
+            .await
+            .unwrap_err();
+    assert!(exchange_err.to_string().contains("GRDR-INTEG-0002"));
 
     let bundle = TenantIntegrationBundle {
         organisation_id: "org-1".to_owned(),

@@ -41,6 +41,13 @@ mod outbox_tests;
 #[cfg(test)]
 #[path = "outbox_trust_tests.rs"]
 mod outbox_trust_tests;
+#[path = "outbox_plugin.rs"]
+pub(crate) mod plugin;
+#[path = "outbox_plugin_platform.rs"]
+mod plugin_platform;
+#[cfg(test)]
+#[path = "outbox_plugin_tests.rs"]
+mod plugin_tests;
 #[cfg(test)]
 #[path = "outbox_reliability_tests.rs"]
 mod reliability_tests;
@@ -105,6 +112,7 @@ pub struct OutboxWorker {
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
+    pub(crate) plugin_hosts: Arc<plugin::GrpcPluginManager>,
 }
 
 impl OutboxWorker {
@@ -231,6 +239,7 @@ impl OutboxWorker {
             keystore_usable: AtomicBool::new(true),
             secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
+            plugin_hosts: Arc::new(plugin::GrpcPluginManager::default()),
         })
     }
 
@@ -287,6 +296,7 @@ impl OutboxWorker {
             ));
         }
         self.store.save_destination(org_id, &spec)?;
+        self.plugin_hosts.sync_destination(org_id, &spec);
         let destination_id = spec.destination_id.clone();
         let replaced = self
             .lock_engine()?
@@ -475,7 +485,29 @@ impl OutboxWorker {
         } else if let Ok(last_delivery) = self.store.local_last_delivery_at(org_id, dest_id) {
             snapshot.last_delivery_at = last_delivery;
         }
+        self.plugin_hosts
+            .apply_snapshot_health(org_id, dest_id, &mut snapshot);
         snapshot
+    }
+
+    pub(crate) async fn probe_destination_health(
+        &self,
+        org_id: &OrgId,
+        dest_id: &str,
+    ) -> DestinationRuntimeSnapshot {
+        let _ = self
+            .plugin_hosts
+            .probe_destination_health(org_id, dest_id)
+            .await;
+        self.snapshot_destination(org_id, dest_id)
+    }
+
+    pub(crate) fn existing_for_state(state: &AppState) -> Option<Arc<Self>> {
+        let key = storage_key_for_state(state);
+        OUTBOX_WORKERS
+            .get()
+            .and_then(|reg| reg.lock().ok())
+            .and_then(|g| g.get(&key).cloned())
     }
 
     pub(crate) fn lock_engine(

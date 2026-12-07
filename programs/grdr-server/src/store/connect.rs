@@ -6,11 +6,14 @@ use jiff::Timestamp;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use grdr_integrations::manifest::ConnectorHealth;
 use grdr_model::{
     AuditEntry, CREDENTIAL_EXPIRY_WARNING_DAYS, CodedError, ConnectConfigResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeploymentKey, DeploymentKeyStatus,
-    IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
+    IntegrationCategory, IntegrationEntry, IntegrationHealthState, MdmRenderRequest,
+    MdmRenderResponse, ReadinessCheck,
 };
+use grdr_ports::OrgId;
 
 use super::AppState;
 use super::connect_mdm::{
@@ -184,16 +187,28 @@ impl AppState {
     }
 
     pub async fn list_integrations(&self) -> Vec<IntegrationEntry> {
-        let guard = self.inner.read().await;
-        guard
-            .integrations
-            .iter()
-            .cloned()
-            .map(|mut item| {
-                item.state = item.evaluate_health();
-                item
-            })
-            .collect()
+        let mut entries: Vec<IntegrationEntry> = {
+            let guard = self.inner.read().await;
+            guard
+                .integrations
+                .iter()
+                .cloned()
+                .map(|mut item| {
+                    item.state = item.evaluate_health();
+                    item
+                })
+                .collect()
+        };
+        if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
+            && let Ok(org_id) = OrgId::new(crate::auth::DEFAULT_TENANT)
+        {
+            for (dest_id, plugin_id, health) in
+                worker.plugin_hosts.integration_snapshots_for_org(&org_id)
+            {
+                entries.push(plugin_integration_entry(&dest_id, &plugin_id, health));
+            }
+        }
+        entries
     }
 
     pub async fn check_integration_readiness(
@@ -201,52 +216,118 @@ impl AppState {
         id: &str,
     ) -> Result<IntegrationEntry, CodedError> {
         let now = Timestamp::now();
-        let mut guard = self.inner.write().await;
-        let idx = guard
-            .integrations
-            .iter()
-            .position(|item| item.id == id)
-            .ok_or_else(|| {
-                CodedError::new(
-                    CODE_CONNECT_NOT_FOUND,
-                    format!("Integration `{id}` was not found."),
-                    "Return to Connect & Integrations to pick a configured provider.",
-                )
-            })?;
+        {
+            let mut guard = self.inner.write().await;
+            if let Some(idx) = guard.integrations.iter().position(|item| item.id == id) {
+                let updated = {
+                    let entry = guard.integrations.get_mut(idx).ok_or_else(|| {
+                        CodedError::new(CODE_CONNECT_NOT_FOUND, "Missing entry", "Retry")
+                    })?;
+                    if entry.state != IntegrationHealthState::NotConfigured {
+                        entry.last_sync_at = Some(now.to_string());
+                        if let Some(days) = entry.credential_expires_in_days
+                            && days <= CREDENTIAL_EXPIRY_WARNING_DAYS
+                            && let Some(check) = entry.readiness_checks.first_mut()
+                        {
+                            check.passed = true;
+                            check.detail = format!(
+                                "Secret expires in {days} days (below {CREDENTIAL_EXPIRY_WARNING_DAYS}d threshold)"
+                            );
+                        }
+                    }
+                    entry.state = entry.evaluate_health();
+                    entry.clone()
+                };
 
-        let updated = {
-            let entry = guard
-                .integrations
-                .get_mut(idx)
-                .ok_or_else(|| CodedError::new(CODE_CONNECT_NOT_FOUND, "Missing entry", "Retry"))?;
-            if entry.state != IntegrationHealthState::NotConfigured {
-                entry.last_sync_at = Some(now.to_string());
-                if let Some(days) = entry.credential_expires_in_days
-                    && days <= CREDENTIAL_EXPIRY_WARNING_DAYS
-                    && let Some(check) = entry.readiness_checks.first_mut()
-                {
-                    check.passed = true;
-                    check.detail = format!(
-                        "Secret expires in {days} days (below {CREDENTIAL_EXPIRY_WARNING_DAYS}d threshold)"
-                    );
-                }
+                guard.audit.insert(
+                    0,
+                    AuditEntry {
+                        id: format!("aud-{}", Uuid::now_v7().simple()),
+                        kind: "integration.readiness.checked".into(),
+                        actor: "console-operator".into(),
+                        summary: format!("Checked readiness for `{}`", updated.name),
+                        target: updated.id.clone(),
+                        timestamp: now,
+                    },
+                );
+                self.persist_store(&guard)?;
+                return Ok(updated);
             }
-            entry.state = entry.evaluate_health();
-            entry.clone()
-        };
+        }
 
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud-{}", Uuid::now_v7().simple()),
-                kind: "integration.readiness.checked".into(),
-                actor: "console-operator".into(),
-                summary: format!("Checked readiness for `{}`", updated.name),
-                target: updated.id.clone(),
-                timestamp: now,
-            },
-        );
-        self.persist_store(&guard)?;
-        Ok(updated)
+        if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
+            && let Ok(org_id) = OrgId::new(crate::auth::DEFAULT_TENANT)
+            && let Some(plugin_id) = worker
+                .plugin_hosts
+                .integration_snapshots_for_org(&org_id)
+                .into_iter()
+                .find(|(dest_id, _, _)| dest_id == id)
+                .map(|(_, pid, _)| pid)
+        {
+            worker.probe_destination_health(&org_id, id).await;
+            let health = worker
+                .plugin_hosts
+                .integration_snapshots_for_org(&org_id)
+                .into_iter()
+                .find(|(dest_id, _, _)| dest_id == id)
+                .map(|(_, _, h)| h)
+                .ok_or_else(|| {
+                    CodedError::new(CODE_CONNECT_NOT_FOUND, "Plugin host missing", "Retry")
+                })?;
+            let entry = plugin_integration_entry(id, &plugin_id, health);
+            let mut guard = self.inner.write().await;
+            guard.audit.insert(
+                0,
+                AuditEntry {
+                    id: format!("aud-{}", Uuid::now_v7().simple()),
+                    kind: "integration.readiness.checked".into(),
+                    actor: "console-operator".into(),
+                    summary: format!("Checked readiness for `{}`", entry.name),
+                    target: entry.id.clone(),
+                    timestamp: now,
+                },
+            );
+            self.persist_store(&guard)?;
+            return Ok(entry);
+        }
+
+        Err(CodedError::new(
+            CODE_CONNECT_NOT_FOUND,
+            format!("Integration `{id}` was not found."),
+            "Return to Connect & Integrations to pick a configured provider.",
+        ))
+    }
+}
+
+fn plugin_integration_entry(
+    dest_id: &str,
+    plugin_id: &str,
+    health: grdr_integrations::adapter::AdapterHealthStatus,
+) -> IntegrationEntry {
+    let state = match health.state {
+        ConnectorHealth::Healthy => IntegrationHealthState::Connected,
+        ConnectorHealth::AtRisk => IntegrationHealthState::AtRisk,
+        ConnectorHealth::Paused => IntegrationHealthState::NotConfigured,
+        ConnectorHealth::Degraded
+        | ConnectorHealth::Lagging
+        | ConnectorHealth::Failing
+        | ConnectorHealth::Misconfigured => IntegrationHealthState::Degraded,
+    };
+    let ok = health.state == ConnectorHealth::Healthy;
+    IntegrationEntry {
+        id: dest_id.to_owned(),
+        name: format!("gRPC Plugin ({plugin_id})"),
+        provider: plugin_id.to_owned(),
+        category: IntegrationCategory::ExportSink,
+        state,
+        synced_users: u32::try_from(health.delivered_total).unwrap_or(u32::MAX),
+        last_sync_at: None,
+        credential_expires_in_days: None,
+        detail: health.detail.clone(),
+        readiness_checks: vec![ReadinessCheck {
+            name: "Out-of-process gRPC plugin".into(),
+            passed: ok,
+            detail: health.detail,
+        }],
     }
 }

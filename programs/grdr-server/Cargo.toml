@@ -33,6 +33,7 @@ grdr-egress = { workspace = true }
 grdr-export = { workspace = true }
 grdr-identity = { workspace = true }
 grdr-integrations = { workspace = true }
+grdr-ipc-os = { workspace = true }
 grdr-jobs = { workspace = true }
 grdr-lake = { workspace = true }
 grdr-messages = { workspace = true }

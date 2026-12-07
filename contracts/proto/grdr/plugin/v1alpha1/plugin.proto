@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Out-of-process gRPC plugin contract hosted over peer-checked local IPC (25 section 5, INT-7).
+syntax = "proto3";
+
+package grdr.plugin.v1alpha1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/export/v1alpha1/export.proto";
+
+// Short-lived credential exchange kind minted by the host for an out-of-process plugin.
+enum PluginCredentialKind {
+  // Unspecified credential kind.
+  PLUGIN_CREDENTIAL_KIND_UNSPECIFIED = 0;
+  // OAuth2 client-credentials bearer access token.
+  PLUGIN_CREDENTIAL_KIND_OAUTH_ACCESS_TOKEN = 1 [(grdr.common.v1alpha1.wire_name) = "oauth_access_token"];
+  // Short-lived AWS STS temporary security session.
+  PLUGIN_CREDENTIAL_KIND_AWS_STS_SESSION = 2 [(grdr.common.v1alpha1.wire_name) = "aws_sts_session"];
+  // Kafka SASL/OAUTHBEARER token exchanged by the host.
+  PLUGIN_CREDENTIAL_KIND_KAFKA_SASL_OAUTHBEARER = 3 [(grdr.common.v1alpha1.wire_name) = "kafka_sasl_oauthbearer"];
+  // Microsoft Entra ID client-credentials access token.
+  PLUGIN_CREDENTIAL_KIND_ENTRA_TOKEN = 4 [(grdr.common.v1alpha1.wire_name) = "entra_token"];
+}
+
+// Operational health state reported by an out-of-process integration plugin.
+enum PluginHealthState {
+  // Unspecified plugin health state.
+  PLUGIN_HEALTH_STATE_UNSPECIFIED = 0;
+  // Plugin process and downstream target are healthy.
+  PLUGIN_HEALTH_STATE_HEALTHY = 1 [(grdr.common.v1alpha1.wire_name) = "healthy"];
+  // Plugin is running with partial errors or recovering from restart.
+  PLUGIN_HEALTH_STATE_DEGRADED = 2 [(grdr.common.v1alpha1.wire_name) = "degraded"];
+  // Plugin delivery or polling queue is lagging behind schedule.
+  PLUGIN_HEALTH_STATE_LAGGING = 3 [(grdr.common.v1alpha1.wire_name) = "lagging"];
+  // Plugin exceeded failure or restart budget and is failing.
+  PLUGIN_HEALTH_STATE_FAILING = 4 [(grdr.common.v1alpha1.wire_name) = "failing"];
+  // Plugin has been paused by operator or safety policy.
+  PLUGIN_HEALTH_STATE_PAUSED = 5 [(grdr.common.v1alpha1.wire_name) = "paused"];
+  // Plugin configuration or credential exchange setup is invalid.
+  PLUGIN_HEALTH_STATE_MISCONFIGURED = 6 [(grdr.common.v1alpha1.wire_name) = "misconfigured"];
+  // Plugin credential is nearing expiry or trust verification degraded.
+  PLUGIN_HEALTH_STATE_AT_RISK = 7 [(grdr.common.v1alpha1.wire_name) = "at_risk"];
+}
+
+// Non-secret key/value configuration or credential metadata entry.
+message ConfigEntry {
+  // Configuration or metadata entry key.
+  string key = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Configuration or metadata entry value.
+  string value = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Discovery request probing a plugin binary for declared capabilities and constraints.
+message DescribeRequest {
+  // Host protocol or server version string.
+  string host_version = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Declared plugin capabilities and egress/credential constraints returned on startup.
+message DescribeResponse {
+  // Stable identifier of the plugin implementation.
+  string plugin_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Semantic version of the plugin binary.
+  string version = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Declared RPC capabilities such as deliver, poll, act, or health.
+  repeated string capabilities = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Short-lived credential kinds accepted by this plugin.
+  repeated PluginCredentialKind supported_credentials = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Destination hostnames or suffixes permitted for this plugin.
+  repeated string allowed_egress_hosts = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Instance configuration request excluding stored root secrets.
+message ConfigureRequest {
+  // Configured integration instance identifier.
+  string instance_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Owning tenant or organisation identifier.
+  string organisation_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Non-secret operator configuration entries (topics, endpoints, regions).
+  repeated ConfigEntry settings = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Enforced capture ceiling label (metadata, redacted_arguments, content).
+  string capture_ceiling = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Configuration acknowledgement and initial readiness state returned by the plugin.
+message ConfigureResponse {
+  // Whether configuration was accepted by the plugin.
+  bool accepted = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Operator-safe acceptance or rejection summary.
+  string message = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Post-configuration plugin health state.
+  PluginHealthState state = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Host-minted short-lived credential delivery message (stored root secrets never cross IPC).
+message CredentialRequest {
+  // Correlation identifier for this credential lease.
+  string credential_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Short-lived credential kind.
+  PluginCredentialKind kind = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Minted bearer token or SASL OAUTHBEARER token.
+  string bearer_token = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY];
+  // Ephemeral AWS STS AccessKeyId when kind is PLUGIN_CREDENTIAL_KIND_AWS_STS_SESSION.
+  optional string access_key_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY];
+  // Ephemeral AWS STS SecretAccessKey when kind is PLUGIN_CREDENTIAL_KIND_AWS_STS_SESSION.
+  optional string secret_access_key = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY];
+  // Ephemeral AWS STS SessionToken when kind is PLUGIN_CREDENTIAL_KIND_AWS_STS_SESSION.
+  optional string session_token = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY];
+  // Hard expiry timestamp clamped by server integration limits.
+  google.protobuf.Timestamp expires_at = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Non-secret token metadata such as token_type or scope.
+  repeated ConfigEntry metadata = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Credential installation confirmation returned by the plugin.
+message CredentialResponse {
+  // Whether the plugin installed the short-lived credential.
+  bool accepted = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Active credential expiration timestamp observed by the plugin.
+  google.protobuf.Timestamp expires_at = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator-safe confirmation or error message.
+  string message = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Single record envelope dispatched to a plugin destination.
+message DeliveryItem {
+  // Stable idempotency deduplication key.
+  string dedup_key = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Source export stream name.
+  string stream = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Stable record identifier within the stream.
+  string record_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Monotonic record revision number.
+  uint64 revision = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // UTC emission timestamp.
+  google.protobuf.Timestamp emitted_at = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // UTF-8 serialized JSON payload clamped to the configured capture ceiling.
+  bytes payload_json = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY];
+  // Optional typed canonical export envelope when available.
+  optional grdr.export.v1alpha1.ExportRecord export_record = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Batch delivery request sent by the host to the plugin.
+message DeliverRequest {
+  // Target integration instance identifier.
+  string instance_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Owning tenant or organisation identifier.
+  string organisation_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Ordered batch of records for delivery.
+  repeated DeliveryItem items = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Delivery batch outcome reported by the plugin.
+message DeliverResponse {
+  // Count of records accepted by the downstream target.
+  uint32 accepted_count = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Count of records rejected by the downstream target.
+  uint32 rejected_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Deduplication keys of rejected items for retry or dead-letter accounting.
+  repeated string rejected_keys = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Whether failed deliveries are transient and safe to retry.
+  bool retryable = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Operator-safe failure summary.
+  string error_message = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Incremental polling request asking a streaming plugin for new records.
+message PollRequest {
+  // Target integration instance identifier.
+  string instance_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Owning tenant or organisation identifier.
+  string organisation_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Opaque resume cursor from the previous poll.
+  string cursor = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Maximum events requested in this page.
+  uint32 max_events = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Single event pulled by a streaming plugin from an external source.
+message PolledEvent {
+  // Source-unique event identifier.
+  string event_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Connector-reported source kind label.
+  string source_kind = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Observation timestamp.
+  google.protobuf.Timestamp observed_at = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // UTF-8 serialized JSON event payload.
+  bytes payload_json = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY];
+  reserved 900 to 999;
+}
+
+// Incremental polling response returning ingested events and high-water cursor.
+message PollResponse {
+  // Pulled event records.
+  repeated PolledEvent events = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // High-water cursor for the next Poll call.
+  string next_cursor = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Whether additional buffered events are immediately available.
+  bool has_more = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Restrictive external response action invoked on a response-capable plugin.
+message ActRequest {
+  // Target integration instance identifier.
+  string instance_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Owning tenant or organisation identifier.
+  string organisation_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Action kind such as revoke_token or notify_channel.
+  string action_kind = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Target resource or subject reference.
+  string target_ref = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT];
+  // Typed non-secret parameters for the action.
+  repeated ConfigEntry parameters = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Stable idempotency key preventing duplicate execution on retry.
+  string idempotency_key = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// External response action result returned by the plugin.
+message ActResponse {
+  // Whether the external action succeeded.
+  bool succeeded = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // External system action or ticket identifier.
+  string external_action_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator-safe action outcome summary.
+  string summary = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Whether failures may be retried safely with the same idempotency_key.
+  bool retryable = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Health check probe request sent by the host supervisor.
+message HealthRequest {
+  // Target integration instance identifier.
+  string instance_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Health status report returned by the plugin subprocess.
+message HealthResponse {
+  // Current plugin health state.
+  PluginHealthState state = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Concise operator-safe health detail.
+  string detail = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Plugin subprocess uptime duration.
+  google.protobuf.Duration uptime = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Cumulative records delivered by this plugin process.
+  uint64 delivered_total = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Cumulative delivery or poll errors observed by this plugin process.
+  uint64 error_total = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Out-of-process gRPC plugin contract hosted over peer-checked local IPC (25 section 5).
+service Plugin {
+  // Returns plugin identifier, version, supported credentials, and egress declarations.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+  // Applies non-secret operator configuration to a plugin instance.
+  rpc Configure(ConfigureRequest) returns (ConfigureResponse);
+  // Delivers a host-minted short-lived credential without exposing stored root secrets.
+  rpc Credential(CredentialRequest) returns (CredentialResponse);
+  // Delivers an ordered batch of export records to an external sink.
+  rpc Deliver(DeliverRequest) returns (DeliverResponse);
+  // Polls an incremental stream source for new events.
+  rpc Poll(PollRequest) returns (PollResponse);
+  // Executes a bounded external response or notification action.
+  rpc Act(ActRequest) returns (ActResponse);
+  // Reports subprocess operational health and counters to the host supervisor.
+  rpc Health(HealthRequest) returns (HealthResponse);
+}

@@ -225,6 +225,54 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
             1,
             1_048_576,
         ),
+        (
+            "server.integrations.plugin_credential_min_ttl_secs",
+            u64::try_from(g.plugin_credential_min_ttl_secs).unwrap_or(0),
+            1,
+            900,
+        ),
+        (
+            "server.integrations.plugin_credential_max_ttl_secs",
+            u64::try_from(g.plugin_credential_max_ttl_secs).unwrap_or(0),
+            60,
+            3_600,
+        ),
+        (
+            "server.integrations.plugin_rpc_timeout_ms",
+            g.plugin_rpc_timeout_ms,
+            100,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_startup_timeout_ms",
+            g.plugin_startup_timeout_ms,
+            100,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_max_message_bytes",
+            u64::try_from(g.plugin_max_message_bytes).unwrap_or(u64::MAX),
+            1_024,
+            16_777_216,
+        ),
+        (
+            "server.integrations.plugin_restart_initial_backoff_ms",
+            g.plugin_restart_initial_backoff_ms,
+            1,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_restart_max_backoff_ms",
+            g.plugin_restart_max_backoff_ms,
+            10,
+            300_000,
+        ),
+        (
+            "server.integrations.plugin_restart_max_attempts",
+            u64::from(g.plugin_restart_max_attempts),
+            1,
+            100,
+        ),
     ] {
         if !(min..=max).contains(&value) {
             return Err(bound(key, &format!("must be in {min}..={max}")));
@@ -240,6 +288,18 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
         return Err(bound(
             "server.integrations.poller_min_interval_secs",
             "must not exceed poller_max_interval_secs",
+        ));
+    }
+    if g.plugin_credential_min_ttl_secs > g.plugin_credential_max_ttl_secs {
+        return Err(bound(
+            "server.integrations.plugin_credential_min_ttl_secs",
+            "must not exceed plugin_credential_max_ttl_secs",
+        ));
+    }
+    if g.plugin_restart_initial_backoff_ms > g.plugin_restart_max_backoff_ms {
+        return Err(bound(
+            "server.integrations.plugin_restart_initial_backoff_ms",
+            "must not exceed plugin_restart_max_backoff_ms",
         ));
     }
     Ok(())
@@ -284,6 +344,18 @@ mod tests {
             |l: &mut LimitsConfig| {
                 l.server.integrations.poller_min_interval_secs = 600;
                 l.server.integrations.poller_max_interval_secs = 60;
+            },
+            |l: &mut LimitsConfig| l.server.integrations.plugin_credential_max_ttl_secs = 0,
+            |l: &mut LimitsConfig| {
+                l.server.integrations.plugin_credential_min_ttl_secs = 1200;
+                l.server.integrations.plugin_credential_max_ttl_secs = 900;
+            },
+            |l: &mut LimitsConfig| l.server.integrations.plugin_rpc_timeout_ms = 0,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_max_message_bytes = 512,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_restart_max_attempts = 0,
+            |l: &mut LimitsConfig| {
+                l.server.integrations.plugin_restart_initial_backoff_ms = 5_000;
+                l.server.integrations.plugin_restart_max_backoff_ms = 500;
             },
         ] {
             let mut bad = good.clone();

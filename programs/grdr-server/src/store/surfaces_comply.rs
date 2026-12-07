@@ -115,7 +115,21 @@ impl AppState {
                     u32::try_from(status.delivered_count).unwrap_or(u32::MAX);
                 connector.last_delivery_at = status.last_delivery_at.map(|time| time.to_string());
                 connector.circuit_state = match status.circuit_state {
-                    grdr_integrations::outbox::CircuitState::Closed { .. } => "closed".into(),
+                    grdr_integrations::outbox::CircuitState::Closed { .. } => {
+                        match status.plugin_health {
+                            Some(
+                                grdr_integrations::manifest::ConnectorHealth::Degraded
+                                | grdr_integrations::manifest::ConnectorHealth::Lagging
+                                | grdr_integrations::manifest::ConnectorHealth::AtRisk,
+                            ) => "degraded".into(),
+                            Some(
+                                grdr_integrations::manifest::ConnectorHealth::Failing
+                                | grdr_integrations::manifest::ConnectorHealth::Misconfigured
+                                | grdr_integrations::manifest::ConnectorHealth::Paused,
+                            ) => "open".into(),
+                            _ => "closed".into(),
+                        }
+                    }
                     grdr_integrations::outbox::CircuitState::Open { .. } => "open".into(),
                     grdr_integrations::outbox::CircuitState::HalfOpen { .. } => "half_open".into(),
                 };

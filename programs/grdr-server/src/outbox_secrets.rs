@@ -192,6 +192,14 @@ pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
             secret_access_key,
             ..
         } => vec![access_key_id, secret_access_key],
+        OutboxSinkKind::GrpcPlugin {
+            credential_flow: Some(flow),
+            ..
+        } => {
+            let mut refs = Vec::new();
+            flow.push_secret_refs(&mut refs);
+            refs
+        }
         _ => Vec::new(),
     }
 }

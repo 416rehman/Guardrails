@@ -1,0 +1,1096 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! End-to-end integration tests for `grdr.plugin.v1alpha1.Plugin`, binary verification,
+//! short-lived credential exchange, crash/backoff recovery, and `IntegrationAdapter`.
+
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use grdr_crypto::{Sha256Hasher, SigningKeypair};
+use grdr_egress::{EgressPolicy, OrgEgressSettings};
+use grdr_integrations::adapter::{
+    AdapterActRequest, AdapterDeliverRequest, AdapterDeliveryItem, AdapterKind, AdapterPollRequest,
+    IntegrationAdapter, ManifestSinkAdapter, WasmComponentAdapter,
+};
+use grdr_integrations::manifest::{
+    AuthScheme, CaptureCeiling, CodecKind, ConfigFieldSpec, ConfigFieldType, ConnectorDirection,
+    ConnectorHealth, ConnectorKind, ConnectorManifest, IntegrationInstance, StabilityClass,
+    SupportTier, VendorApiCompat,
+};
+use grdr_integrations::plugin_creds::{
+    PluginCredentialKind, PluginRegistration, PluginRootCredential,
+    exchange_short_lived_plugin_credential,
+};
+use grdr_integrations::plugin_host::{
+    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PluginLifecycleState,
+    PluginPlatform, PluginProcessHandle, SpawnedPluginProcess, detached_sig_path,
+    verify_plugin_binary_file,
+};
+use grdr_integrations::wasm_runtime::{
+    WasmComponentLimits, WasmComponentManifest, WasmComponentRuntime, WasmExportKind, WasmGrant,
+};
+use grdr_ipc_os::LocalEndpointAddress;
+use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline};
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
+    open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
+};
+use grdr_wire::peer_auth::Profile;
+use jiff::Timestamp;
+use serde_json::json;
+use tokio::net::TcpListener;
+use zeroize::Zeroizing;
+
+type TestRes<T = ()> = Result<T, Box<dyn Error>>;
+
+fn check(cond: bool, msg: &str) -> TestRes {
+    if !cond {
+        return Err(msg.into());
+    }
+    Ok(())
+}
+
+static PIPE_SEQ: AtomicU32 = AtomicU32::new(1);
+
+struct TestTempDir(PathBuf);
+
+fn private_test_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = PathBuf::from(val);
+            if candidate.is_absolute()
+                && check_no_ancestor_symlinks(&candidate).is_ok()
+                && open_nofollow_dir(&candidate)
+                    .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
+impl TestTempDir {
+    fn new(label: &str) -> TestRes<Self> {
+        let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = private_test_base_dir().join(format!(
+            "grdr_plugin_e2e_{label}_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        create_private_dir_all(&path)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn loopback_policy() -> TestRes<EgressPolicy> {
+    Ok(EgressPolicy::for_org(&OrgEgressSettings {
+        allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+        ..OrgEgressSettings::default()
+    })?)
+}
+
+struct ChildProcessWrapper {
+    child: Child,
+    pid: u32,
+    #[cfg(windows)]
+    _job: grdr_peer_os::win_job::KillOnCloseJob,
+}
+
+impl PluginProcessHandle for ChildProcessWrapper {
+    fn child_pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn is_running(&mut self) -> Result<bool, grdr_integrations::IntegrationError> {
+        match self.child.try_wait() {
+            Ok(None) => Ok(true),
+            Ok(Some(_)) => Ok(false),
+            Err(e) => Err(grdr_integrations::IntegrationError::PluginSupervisor(
+                e.to_string(),
+            )),
+        }
+    }
+
+    fn kill(&mut self) -> Result<(), grdr_integrations::IntegrationError> {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        Ok(())
+    }
+}
+
+struct TestOsPlatform {
+    plugin_id: String,
+    state_file: Option<PathBuf>,
+    last_pid: Mutex<Option<u32>>,
+}
+
+impl TestOsPlatform {
+    fn new(plugin_id: &str, state_file: Option<PathBuf>) -> Self {
+        Self {
+            plugin_id: plugin_id.to_owned(),
+            state_file,
+            last_pid: Mutex::new(None),
+        }
+    }
+}
+
+impl PluginPlatform for TestOsPlatform {
+    fn verify_binary(
+        &self,
+        path: &Path,
+        expected_sha256: &str,
+        expected_signing_identity: &str,
+    ) -> Result<PinnedPluginBinary, grdr_integrations::IntegrationError> {
+        check_no_ancestor_symlinks(path).map_err(|e| {
+            grdr_integrations::IntegrationError::PluginBinaryUntrusted(e.to_string())
+        })?;
+        let mut file =
+            open_nofollow_file(path, OpenNofollowAccess::ExecuteImage, 0).map_err(|e| {
+                grdr_integrations::IntegrationError::PluginBinaryUntrusted(e.to_string())
+            })?;
+        verify_open_file_trust(&file, false).map_err(|e| {
+            grdr_integrations::IntegrationError::PluginBinaryUntrusted(e.to_string())
+        })?;
+        let digest_hex = verify_plugin_binary_file(
+            &mut file,
+            path,
+            expected_sha256,
+            None,
+            expected_signing_identity,
+        )?;
+        Ok(PinnedPluginBinary {
+            path: path.to_path_buf(),
+            sha256_hex: digest_hex,
+            signing_identity: expected_signing_identity.to_owned(),
+            pinned_file: Some(Arc::new(file)),
+        })
+    }
+
+    fn spawn_and_connect(
+        &self,
+        binary: &PinnedPluginBinary,
+        ipc_endpoint: &str,
+        startup_timeout: Duration,
+    ) -> grdr_integrations::adapter::AdapterFuture<'_, SpawnedPluginProcess> {
+        let bin_path = binary.path.clone();
+        let endpoint = ipc_endpoint.to_owned();
+        let plugin_id = self.plugin_id.clone();
+        let state_file = self.state_file.clone();
+        Box::pin(async move {
+            #[cfg(unix)]
+            if let Ok(meta) = std::fs::symlink_metadata(&endpoint)
+                && !meta.is_dir()
+            {
+                let _ = std::fs::remove_file(&endpoint);
+            }
+            let mut cmd = Command::new(&bin_path);
+            cmd.arg("--serve-plugin")
+                .arg("--endpoint")
+                .arg(&endpoint)
+                .arg("--plugin-id")
+                .arg(&plugin_id)
+                .env_remove("GRDR_OUTBOX_SECRET")
+                .env_remove("GRDR_OPENBAO_TOKEN")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit());
+            if let Some(ref sf) = state_file {
+                cmd.arg("--state-file").arg(sf);
+            }
+            let mut child = cmd.spawn().map_err(|e| {
+                grdr_integrations::IntegrationError::PluginTransport(format!(
+                    "spawn {}: {e}",
+                    bin_path.display()
+                ))
+            })?;
+            let pid = child.id();
+            if let Ok(mut guard) = self.last_pid.lock() {
+                *guard = Some(pid);
+            }
+
+            #[cfg(windows)]
+            let job = {
+                use std::os::windows::io::AsHandle as _;
+                let job = grdr_peer_os::win_job::KillOnCloseJob::create().map_err(|e| {
+                    grdr_integrations::IntegrationError::PluginSupervisor(e.to_string())
+                })?;
+                job.assign(child.as_handle()).map_err(|e| {
+                    grdr_integrations::IntegrationError::PluginSupervisor(e.to_string())
+                })?;
+                job
+            };
+
+            let stream: Box<dyn AsyncReadWrite> = match connect_peer_verified_ipc(
+                &mut child,
+                pid,
+                &endpoint,
+                startup_timeout,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(err);
+                }
+            };
+            Ok(SpawnedPluginProcess {
+                process: Box::new(ChildProcessWrapper {
+                    child,
+                    pid,
+                    #[cfg(windows)]
+                    _job: job,
+                }),
+                stream,
+            })
+        })
+    }
+}
+
+async fn connect_peer_verified_ipc(
+    child: &mut Child,
+    expected_pid: u32,
+    endpoint: &str,
+    startup_timeout: Duration,
+) -> Result<Box<dyn AsyncReadWrite>, grdr_integrations::IntegrationError> {
+    let deadline = Instant::now() + startup_timeout;
+    let clock = FixedTimestampSource::new(Timestamp::now());
+    #[cfg(unix)]
+    let addr = LocalEndpointAddress::UnixSocket {
+        path: PathBuf::from(endpoint),
+    };
+    #[cfg(windows)]
+    let addr = LocalEndpointAddress::WindowsPipe {
+        pipe_name: endpoint.to_owned(),
+    };
+
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(grdr_integrations::IntegrationError::PluginTransport(
+                format!("plugin exited during startup with status {status}"),
+            ));
+        }
+        let call_dl = IpcDeadline::from_millis_capped(250, 5_000);
+        #[cfg(unix)]
+        {
+            use grdr_ipc_os::unix_domain::UnixDomainConnector;
+            match UnixDomainConnector.connect(&addr, call_dl, &clock) {
+                Ok(link) => {
+                    let my_uid = grdr_peer_os::unix_path::current_effective_ids()
+                        .map(|(u, _)| u)
+                        .ok_or_else(|| {
+                            grdr_integrations::IntegrationError::PluginTransport(
+                                "current uid unavailable".into(),
+                            )
+                        })?;
+                    let peer_hold = grdr_peer_os::unix_peer::read_unix_socket_peer(
+                        link.borrowed_fd(),
+                        grdr_peer_os::unix_peer::UnixConnectStamp::default(),
+                    )
+                    .map_err(|e| {
+                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
+                    })?;
+                    if peer_hold.claims.uid != my_uid {
+                        return Err(grdr_integrations::IntegrationError::PluginTransport(
+                            "unix peer uid mismatch".into(),
+                        ));
+                    }
+                    if let Some(pid) = peer_hold.claims.pid
+                        && pid != expected_pid
+                    {
+                        return Err(grdr_integrations::IntegrationError::PluginTransport(
+                            format!("unix peer pid mismatch: {pid} != {expected_pid}"),
+                        ));
+                    }
+                    let std_stream = link.try_clone_stream().map_err(|e| {
+                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
+                    })?;
+                    std_stream.set_nonblocking(true).map_err(|e| {
+                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
+                    })?;
+                    let tokio_stream =
+                        tokio::net::UnixStream::from_std(std_stream).map_err(|e| {
+                            grdr_integrations::IntegrationError::PluginTransport(e.to_string())
+                        })?;
+                    return Ok(Box::new(tokio_stream));
+                }
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                Err(e) => {
+                    return Err(grdr_integrations::IntegrationError::PluginTransport(
+                        e.to_string(),
+                    ));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            use grdr_ipc_os::windows_pipe::WindowsNamedPipeConnector;
+            let connector = WindowsNamedPipeConnector::default();
+            match connector.connect(&addr, call_dl, &clock) {
+                Ok(link) => {
+                    let my_sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| {
+                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
+                    })?;
+                    let server_claims = grdr_peer_os::win_peer::read_windows_pipe_server(
+                        link.borrowed_handle(),
+                        Profile::User,
+                        &[],
+                        &[],
+                    )
+                    .map_err(|e| {
+                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
+                    })?;
+                    if server_claims.pid != expected_pid || server_claims.peer_sid != my_sid {
+                        return Err(grdr_integrations::IntegrationError::PluginTransport(
+                            format!(
+                                "named pipe peer mismatch: pid={} expected={expected_pid}",
+                                server_claims.pid
+                            ),
+                        ));
+                    }
+                    return Ok(support::bridge_windows_pipe_async(Arc::new(link)));
+                }
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                Err(e) => {
+                    return Err(grdr_integrations::IntegrationError::PluginTransport(
+                        e.to_string(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn prepare_signed_test_binary(dir: &Path) -> TestRes<(PathBuf, String, SigningKeypair, String)> {
+    use std::io::Write as _;
+
+    let src = std::env::current_exe()?;
+    let file_name = src.file_name().ok_or("missing binary file name")?;
+    let dst = dir.join(file_name);
+    let bytes = std::fs::read(&src)?;
+    {
+        let mut out = open_nofollow_file(&dst, OpenNofollowAccess::TruncateCreate, 0o700)?;
+        out.write_all(&bytes)?;
+        out.flush()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsHandle as _;
+            grdr_peer_os::win_peer::restrict_windows_file_handle_dacl(out.as_handle())?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            out.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        }
+        out.sync_all()?;
+    }
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(&bytes);
+    let sha_hex = hasher.finalize_hex();
+    let kp = SigningKeypair::generate()?;
+    let msg = format!("grdr.plugin.binary.v1:{sha_hex}");
+    let sig = kp.sign_ed25519_raw(msg.as_bytes());
+    std::fs::write(detached_sig_path(&dst), STANDARD.encode(sig))?;
+    let pub_identity = format!("ed25519:{}", kp.public_key_b64());
+    Ok((dst, sha_hex, kp, pub_identity))
+}
+
+fn test_endpoint(_dir: &Path, label: &str) -> String {
+    #[cfg(unix)]
+    {
+        _dir.join(format!("{label}.sock")).display().to_string()
+    }
+    #[cfg(windows)]
+    {
+        let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+        format!(
+            r"\\.\pipe\grdr-plugin-test-{label}-{}-{seq}",
+            std::process::id()
+        )
+    }
+}
+
+async fn prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_error() -> TestRes {
+    let dir = TestTempDir::new("reject")?;
+    let (bin_path, sha_hex, _kp, signing_identity) = prepare_signed_test_binary(dir.path())?;
+    let platform = Arc::new(TestOsPlatform::new("reference-siem", None));
+    let endpoint = test_endpoint(dir.path(), "reject");
+
+    let bad_digest_host = GrpcPluginHost::new(
+        GrpcPluginConfig {
+            instance_id: "inst-bad-sha".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            registration: PluginRegistration {
+                plugin_id: "reference-siem".to_owned(),
+                unix_socket_path: endpoint.clone(),
+                binary_sha256: "00".repeat(32),
+                signing_identity: signing_identity.clone(),
+                credential_kind: PluginCredentialKind::OAuthAccessToken,
+                allowed_egress_hosts: vec![],
+            },
+            binary_path: bin_path.clone(),
+            settings: BTreeMap::new(),
+            capture_ceiling: "metadata".to_owned(),
+            root_credential: None,
+            credential_ttl_secs: 120,
+            egress: loopback_policy()?,
+            extra_args: vec![],
+        },
+        Arc::clone(&platform) as Arc<dyn PluginPlatform>,
+    )?;
+    let err = bad_digest_host
+        .start_or_recover()
+        .await
+        .err()
+        .ok_or("expected digest mismatch error")?;
+    check(
+        err.to_string().contains("GRDR-INTEG-0002") && err.to_string().contains("SHA-256"),
+        &format!("expected coded digest mismatch GRDR-INTEG-0002, got: {err}"),
+    )?;
+    check(
+        matches!(
+            bad_digest_host.lifecycle_state().await,
+            PluginLifecycleState::Misconfigured { .. }
+        ),
+        "expected Misconfigured state on digest mismatch",
+    )?;
+
+    let wrong_kp = SigningKeypair::generate()?;
+    let wrong_identity = format!("ed25519:{}", wrong_kp.public_key_b64());
+    let bad_sig_host = GrpcPluginHost::new(
+        GrpcPluginConfig {
+            instance_id: "inst-bad-sig".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            registration: PluginRegistration {
+                plugin_id: "reference-siem".to_owned(),
+                unix_socket_path: endpoint,
+                binary_sha256: sha_hex,
+                signing_identity: wrong_identity,
+                credential_kind: PluginCredentialKind::OAuthAccessToken,
+                allowed_egress_hosts: vec![],
+            },
+            binary_path: bin_path,
+            settings: BTreeMap::new(),
+            capture_ceiling: "metadata".to_owned(),
+            root_credential: None,
+            credential_ttl_secs: 120,
+            egress: loopback_policy()?,
+            extra_args: vec![],
+        },
+        platform,
+    )?;
+    let sig_err = bad_sig_host
+        .start_or_recover()
+        .await
+        .err()
+        .ok_or("expected sig mismatch error")?;
+    check(
+        sig_err.to_string().contains("GRDR-INTEG-0002")
+            && sig_err.to_string().contains("signature"),
+        &format!("expected coded signature mismatch GRDR-INTEG-0002, got: {sig_err}"),
+    )?;
+    Ok(())
+}
+
+async fn credential_exchanges_mint_short_lived_tokens_over_egress_and_cap_ttl() -> TestRes {
+    let seen_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_bodies_oauth = Arc::clone(&seen_bodies);
+    let seen_sts_auth: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let seen_sts_auth_inner = Arc::clone(&seen_sts_auth);
+
+    let app = Router::new()
+        .route(
+            "/oauth/token",
+            post(move |body: String| {
+                let captured = Arc::clone(&seen_bodies_oauth);
+                async move {
+                    if let Ok(mut g) = captured.lock() {
+                        g.push(body);
+                    }
+                    axum::Json(json!({
+                        "access_token": "ephemeral-oauth-jwt-001",
+                        "token_type": "Bearer",
+                        "expires_in": 86400,
+                        "scope": "logs.write"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/sts",
+            post(move |headers: axum::http::HeaderMap, _body: String| {
+                let auth_cap = Arc::clone(&seen_sts_auth_inner);
+                async move {
+                    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok())
+                        && let Ok(mut g) = auth_cap.lock()
+                    {
+                        *g = Some(auth.to_owned());
+                    }
+                    r#"<AssumeRoleResponse><AssumeRoleResult><Credentials>
+                        <AccessKeyId>ASIAEXAMPLE123</AccessKeyId>
+                        <SecretAccessKey>temp-sts-secret-key</SecretAccessKey>
+                        <SessionToken>FwoGZXIvYXdzEBYaDH</SessionToken>
+                        <Expiration>2026-12-07T02:00:00Z</Expiration>
+                    </Credentials></AssumeRoleResult></AssumeRoleResponse>"#
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = format!("http://{addr}");
+    let policy = loopback_policy()?;
+    let now = "2026-12-07T00:00:00Z".parse::<Timestamp>()?;
+
+    let oauth_reg = PluginRegistration {
+        plugin_id: "oauth-plug".to_owned(),
+        unix_socket_path: "/tmp/oauth.sock".to_owned(),
+        binary_sha256: "ab".repeat(32),
+        signing_identity: "ed25519:test".to_owned(),
+        credential_kind: PluginCredentialKind::KafkaSaslOAuthBearer,
+        allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
+    };
+    let kafka_cred = exchange_short_lived_plugin_credential(
+        &oauth_reg,
+        &PluginRootCredential::KafkaOAuthBearer {
+            token_endpoint: format!("{base}/oauth/token"),
+            client_id: "kafka-client".to_owned(),
+            client_secret: Zeroizing::new("root-kafka-secret".to_owned()),
+            scope: Some("topics.produce".to_owned()),
+            logical_cluster: Some("lkc-123".to_owned()),
+            identity_pool_id: Some("pool-abc".to_owned()),
+        },
+        3600,
+        &policy,
+        now,
+    )
+    .await?;
+    check(
+        kafka_cred.bearer_token == "ephemeral-oauth-jwt-001",
+        "unexpected kafka bearer token",
+    )?;
+    check(
+        kafka_cred.expires_at.as_second() <= now.as_second() + 900,
+        "kafka credential TTL exceeded limits cap",
+    )?;
+    check(
+        kafka_cred
+            .metadata
+            .get("sasl_mechanism")
+            .map(String::as_str)
+            == Some("OAUTHBEARER"),
+        "missing sasl_mechanism metadata",
+    )?;
+    check(
+        kafka_cred
+            .metadata
+            .get("extension_logicalCluster")
+            .map(String::as_str)
+            == Some("lkc-123"),
+        "missing extension_logicalCluster",
+    )?;
+
+    let sts_reg = PluginRegistration {
+        plugin_id: "sts-plug".to_owned(),
+        unix_socket_path: "/tmp/sts.sock".to_owned(),
+        binary_sha256: "cd".repeat(32),
+        signing_identity: "ed25519:test".to_owned(),
+        credential_kind: PluginCredentialKind::AwsStsSession,
+        allowed_egress_hosts: vec![],
+    };
+    let sts_cred = exchange_short_lived_plugin_credential(
+        &sts_reg,
+        &PluginRootCredential::AwsStsAssumeRole {
+            sts_endpoint: format!("{base}/sts"),
+            region: "us-east-1".to_owned(),
+            role_arn: "arn:aws:iam::123456789012:role/GrdrPlugin".to_owned(),
+            role_session_name: "grdr-plugin-1".to_owned(),
+            external_id: Some("ext-9".to_owned()),
+            access_key_id: Zeroizing::new("AKIAIOSFODNN7EXAMPLE".to_owned()),
+            secret_access_key: Zeroizing::new(
+                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_owned(),
+            ),
+        },
+        900,
+        &policy,
+        now,
+    )
+    .await?;
+    check(
+        sts_cred.access_key_id.as_deref() == Some("ASIAEXAMPLE123"),
+        "unexpected STS AccessKeyId",
+    )?;
+    check(
+        sts_cred.secret_access_key.as_deref() == Some("temp-sts-secret-key"),
+        "unexpected STS SecretAccessKey",
+    )?;
+    check(
+        sts_cred.session_token.as_deref() == Some("FwoGZXIvYXdzEBYaDH"),
+        "unexpected STS SessionToken",
+    )?;
+    check(
+        sts_cred.expires_at.as_second() <= now.as_second() + 900,
+        "STS TTL exceeded limits cap",
+    )?;
+    let auth_header = seen_sts_auth
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or("missing SigV4 authorization header")?;
+    check(
+        auth_header.starts_with("AWS4-HMAC-SHA256 "),
+        "STS request missing SigV4 signature header",
+    )?;
+
+    let entra_reg = PluginRegistration {
+        plugin_id: "entra-plug".to_owned(),
+        unix_socket_path: "/tmp/entra.sock".to_owned(),
+        binary_sha256: "ef".repeat(32),
+        signing_identity: "ed25519:test".to_owned(),
+        credential_kind: PluginCredentialKind::EntraToken,
+        allowed_egress_hosts: vec![],
+    };
+    let entra_cred = exchange_short_lived_plugin_credential(
+        &entra_reg,
+        &PluginRootCredential::EntraClientCredentials {
+            tenant_id: "contoso.onmicrosoft.com".to_owned(),
+            token_endpoint_override: Some(format!("{base}/oauth/token")),
+            client_id: "entra-client".to_owned(),
+            client_secret: Zeroizing::new("root-entra-secret".to_owned()),
+            scope: "https://graph.microsoft.com/.default".to_owned(),
+        },
+        300,
+        &policy,
+        now,
+    )
+    .await?;
+    check(
+        entra_cred.bearer_token == "ephemeral-oauth-jwt-001",
+        "unexpected entra bearer token",
+    )?;
+    check(
+        entra_cred.expires_at.as_second() <= now.as_second() + 300,
+        "entra credential TTL exceeded requested cap",
+    )?;
+
+    let bad_ttl_err = exchange_short_lived_plugin_credential(
+        &entra_reg,
+        &PluginRootCredential::EntraClientCredentials {
+            tenant_id: "contoso.onmicrosoft.com".to_owned(),
+            token_endpoint_override: Some(format!("{base}/oauth/token")),
+            client_id: "entra-client".to_owned(),
+            client_secret: Zeroizing::new("root-entra-secret".to_owned()),
+            scope: "https://graph.microsoft.com/.default".to_owned(),
+        },
+        59,
+        &policy,
+        now,
+    )
+    .await
+    .err()
+    .ok_or("expected below-minimum TTL error")?;
+    check(
+        bad_ttl_err.to_string().contains("GRDR-INTEG-0005"),
+        &format!("expected GRDR-INTEG-0005 for below-minimum TTL, got: {bad_ttl_err}"),
+    )?;
+    Ok(())
+}
+
+async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery() -> TestRes {
+    let root_secret = "super-sensitive-root-secret-never-crosses-ipc";
+    let app = Router::new().route(
+        "/token",
+        post(|| async {
+            axum::Json(json!({
+                "access_token": "ephem-access-token-42",
+                "token_type": "Bearer",
+                "expires_in": 300
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TestTempDir::new("e2e")?;
+    let state_file = dir.path().join("plugin-state.json");
+    let (bin_path, sha_hex, _kp, signing_identity) = prepare_signed_test_binary(dir.path())?;
+    let endpoint = test_endpoint(dir.path(), "e2e");
+    let platform = Arc::new(TestOsPlatform::new(
+        "reference-siem",
+        Some(state_file.clone()),
+    ));
+
+    let host = Arc::new(GrpcPluginHost::new(
+        GrpcPluginConfig {
+            instance_id: "siem-inst-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            registration: PluginRegistration {
+                plugin_id: "reference-siem".to_owned(),
+                unix_socket_path: endpoint,
+                binary_sha256: sha_hex,
+                signing_identity,
+                credential_kind: PluginCredentialKind::OAuthAccessToken,
+                allowed_egress_hosts: vec![],
+            },
+            binary_path: bin_path,
+            settings: BTreeMap::from([("index".to_owned(), "sec-logs".to_owned())]),
+            capture_ceiling: "metadata".to_owned(),
+            root_credential: Some(PluginRootCredential::OAuthClientCredentials {
+                token_endpoint: format!("http://{addr}/token"),
+                client_id: "grdr-host".to_owned(),
+                client_secret: Zeroizing::new(root_secret.to_owned()),
+                scope: Some("siem.write".to_owned()),
+            }),
+            credential_ttl_secs: 300,
+            egress: loopback_policy()?,
+            extra_args: vec![],
+        },
+        Arc::clone(&platform) as Arc<dyn PluginPlatform>,
+    )?);
+
+    let deliver_res = host
+        .deliver(&AdapterDeliverRequest {
+            instance_id: "siem-inst-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            items: vec![AdapterDeliveryItem {
+                dedup_key: "dedup-1".to_owned(),
+                stream: "decision".to_owned(),
+                record_id: "rec-1".to_owned(),
+                revision: 1,
+                emitted_at: Timestamp::now(),
+                payload_json: br#"{"verdict":"allow"}"#.to_vec(),
+            }],
+        })
+        .await?;
+    check(
+        deliver_res.accepted_count == 1,
+        "deliver accepted_count != 1",
+    )?;
+
+    let poll_res = host
+        .poll(&AdapterPollRequest {
+            instance_id: "siem-inst-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            cursor: String::new(),
+            max_events: 5,
+        })
+        .await?;
+    check(poll_res.events.len() == 1, "poll events.len() != 1")?;
+    check(
+        poll_res.next_cursor == "cursor-1",
+        "poll next_cursor mismatch",
+    )?;
+
+    let act_res = host
+        .act(&AdapterActRequest {
+            instance_id: "siem-inst-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            action_kind: "notify_channel".to_owned(),
+            target_ref: "soc-alerts".to_owned(),
+            parameters: BTreeMap::new(),
+            idempotency_key: "idem-1".to_owned(),
+        })
+        .await?;
+    check(act_res.succeeded, "act did not succeed")?;
+    check(
+        act_res.external_action_id == "act-idem-1",
+        "act external_action_id mismatch",
+    )?;
+
+    let health = host.health().await?;
+    check(
+        health.state == ConnectorHealth::Healthy,
+        "initial plugin health not Healthy",
+    )?;
+    check(health.delivered_total == 1, "health delivered_total != 1")?;
+
+    let observed_text = std::fs::read_to_string(&state_file)?;
+    check(
+        observed_text.contains("ephem-access-token-42"),
+        "plugin must receive minted short-lived token",
+    )?;
+    check(
+        !observed_text.contains(root_secret),
+        "stored root secret must never cross IPC boundary",
+    )?;
+
+    let adapters: Vec<Arc<dyn IntegrationAdapter>> = vec![
+        build_manifest_adapter()?,
+        build_wasm_adapter()?,
+        Arc::clone(&host) as Arc<dyn IntegrationAdapter>,
+    ];
+    check(
+        adapters.first().map(|a| a.adapter_kind()) == Some(AdapterKind::ManifestSink),
+        "adapter[0] must be ManifestSink",
+    )?;
+    check(
+        adapters.get(1).map(|a| a.adapter_kind()) == Some(AdapterKind::WasmComponent),
+        "adapter[1] must be WasmComponent",
+    )?;
+    check(
+        adapters.get(2).map(|a| a.adapter_kind()) == Some(AdapterKind::GrpcPlugin),
+        "adapter[2] must be GrpcPlugin",
+    )?;
+
+    let crashed_pid = platform
+        .last_pid
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .ok_or("missing spawned child pid")?;
+    kill_pid(crashed_pid);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    let degraded = host.health().await?;
+    check(
+        degraded.state == ConnectorHealth::Degraded,
+        "crashed plugin health must report Degraded",
+    )?;
+
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    host.start_or_recover().await?;
+    let recovered = host.health().await?;
+    check(
+        recovered.state == ConnectorHealth::Healthy,
+        "recovered plugin health must return to Healthy",
+    )?;
+
+    host.stop().await?;
+    Ok(())
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F", "/T"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn build_manifest_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
+    let manifest = ConnectorManifest {
+        integration: "siem".to_owned(),
+        publisher: "acme".to_owned(),
+        version: "1.0.0".to_owned(),
+        kind: ConnectorKind::Sink,
+        family: "siem".to_owned(),
+        direction: ConnectorDirection::Out,
+        support_tier: SupportTier::Tier1,
+        stability: StabilityClass::Stable,
+        vendor_api: VendorApiCompat {
+            name: "acme-siem".to_owned(),
+            tested: "1.0".to_owned(),
+            verified: true,
+            sunset: None,
+        },
+        config: vec![ConfigFieldSpec {
+            key: "base_url".to_owned(),
+            field_type: ConfigFieldType::HttpsUrl,
+            required: true,
+            host_constraints: vec!["127.0.0.1".to_owned()],
+        }],
+        auth_scheme: AuthScheme::HeaderToken,
+        codec: CodecKind::Json,
+        request_path: "/events".to_owned(),
+        data_classes_read: vec!["structural".to_owned()],
+        capture_max: CaptureCeiling::Metadata,
+        required_scopes: vec!["events.write".to_owned()],
+        prohibited_commands: vec![],
+        prohibited_env_sets: vec![],
+    };
+    let instance = IntegrationInstance {
+        instance_id: "manifest-1".to_owned(),
+        org_id: "org-1".to_owned(),
+        manifest_key: "acme/siem@1.0.0".to_owned(),
+        base_url: "https://127.0.0.1:9443".to_owned(),
+        secret_refs: BTreeMap::new(),
+        health: ConnectorHealth::Healthy,
+    };
+    Ok(Arc::new(ManifestSinkAdapter::new(
+        manifest,
+        instance,
+        loopback_policy()?,
+    )?))
+}
+
+fn build_wasm_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
+    let kp = SigningKeypair::generate()?;
+    let rt = WasmComponentRuntime::new(
+        WasmComponentManifest {
+            world: "grdr:integration/deliver@0.1.0".to_owned(),
+            wasm_sha256: "ef".repeat(32),
+            grants: BTreeSet::from([WasmGrant::Egress]),
+            allowed_hosts: vec!["127.0.0.1".to_owned()],
+            allowed_secret_refs: BTreeSet::new(),
+            exported_entry: WasmExportKind::Deliver,
+        },
+        WasmComponentLimits {
+            max_memory_bytes: 1_048_576,
+            max_fuel: 1_000_000,
+            max_wall_time_ms: 5_000,
+            max_send_calls: 10,
+            max_emitted_records: 100,
+            max_kv_bytes: 65_536,
+        },
+        BTreeMap::new(),
+        kp,
+    );
+    Ok(Arc::new(WasmComponentAdapter::new(
+        "wasm-1".to_owned(),
+        "https://127.0.0.1:9443/wasm".to_owned(),
+        Arc::new(tokio::sync::Mutex::new(rt)),
+        loopback_policy()?,
+    )))
+}
+
+fn main() -> ExitCode {
+    if std::env::args().any(|a| a == "--serve-plugin") {
+        return support::run_server_from_args();
+    }
+    let mut filter: Option<String> = None;
+    let mut exact = false;
+    let mut list_only = false;
+    let mut skip_value = false;
+    for arg in std::env::args().skip(1) {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        match arg.as_str() {
+            "--list" => list_only = true,
+            "--exact" => exact = true,
+            "--nocapture" | "--quiet" | "--ignored" | "--include-ignored" | "--show-output" => {}
+            "--format" | "--color" | "--test-threads" => skip_value = true,
+            other if other.starts_with("--") => {}
+            other => filter = Some(other.to_owned()),
+        }
+    }
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("failed to build tokio test runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    type TestCase = (&'static str, fn(&tokio::runtime::Runtime) -> TestRes);
+    let cases: [TestCase; 3] = [
+        (
+            "prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_error",
+            |rt| {
+                rt.block_on(
+                    prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_error(),
+                )
+            },
+        ),
+        (
+            "credential_exchanges_mint_short_lived_tokens_over_egress_and_cap_ttl",
+            |rt| {
+                rt.block_on(credential_exchanges_mint_short_lived_tokens_over_egress_and_cap_ttl())
+            },
+        ),
+        (
+            "reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery",
+            |rt| {
+                rt.block_on(
+                    reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(),
+                )
+            },
+        ),
+    ];
+
+    let selected: Vec<_> = cases
+        .iter()
+        .filter(|(name, _)| match filter.as_deref() {
+            Some(f) if exact => *name == f,
+            Some(f) => name.contains(f),
+            None => true,
+        })
+        .collect();
+
+    if list_only {
+        for (name, _) in &selected {
+            println!("{name}: test");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for (name, run) in selected {
+        match run(&rt) {
+            Ok(()) => {
+                passed = passed.saturating_add(1);
+                println!("test {name} ... ok");
+            }
+            Err(err) => {
+                failed = failed.saturating_add(1);
+                eprintln!("test {name} ... FAILED: {err}");
+            }
+        }
+    }
+    println!(
+        "test result: {}; {passed} passed; {failed} failed",
+        if failed == 0 { "ok" } else { "FAILED" }
+    );
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

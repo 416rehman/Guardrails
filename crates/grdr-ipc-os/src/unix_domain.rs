@@ -65,6 +65,19 @@ impl UnixDomainLink {
         self.inner.write_deadline()
     }
 
+    #[must_use]
+    pub fn borrowed_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd as _;
+        self.inner.stream().as_fd()
+    }
+
+    pub fn try_clone_stream(&self) -> Result<UnixStream, IpcError> {
+        self.inner
+            .stream()
+            .try_clone()
+            .map_err(|err| IpcError::Io(err.to_string()))
+    }
+
     pub(crate) fn read_chunk_cumulative(
         &mut self,
         buf: &mut [u8],

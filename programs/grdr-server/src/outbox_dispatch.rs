@@ -7,7 +7,7 @@ use grdr_crypto::sha256_hex;
 use grdr_export::codecs::StreamExportEnvelope;
 use grdr_integrations::grc::GrcPushEnvelope;
 use grdr_integrations::mailer::{MailMessage, SmtpSmartHostConfig};
-use grdr_integrations::manifest::SecretRef;
+use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
 use grdr_integrations::notifications::{
     ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationSigningKeys,
     QuietHoursPolicy,
@@ -20,6 +20,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::plugin::GrpcPluginCredentialSpec;
 use super::tuning::tuning;
 use crate::feed::{FEED_STREAMS, FeedSubscription};
 
@@ -59,6 +60,24 @@ pub enum OutboxSinkKind {
         secret_access_key: SecretRef,
         region: String,
     },
+    /// Out-of-process gRPC integration plugin hosted over peer-checked local IPC.
+    GrpcPlugin {
+        plugin_id: String,
+        binary_path: String,
+        binary_sha256: String,
+        signing_identity: String,
+        ipc_endpoint: String,
+        #[serde(default)]
+        credential_flow: Option<Box<GrpcPluginCredentialSpec>>,
+        #[serde(default)]
+        settings: BTreeMap<String, String>,
+        #[serde(default = "default_capture_ceiling")]
+        capture_ceiling: String,
+    },
+}
+
+fn default_capture_ceiling() -> String {
+    "metadata".to_owned()
 }
 
 impl OutboxSinkKind {
@@ -74,6 +93,7 @@ impl OutboxSinkKind {
             Self::Notification { .. } => "notification",
             Self::SmtpSmartHost { .. } => "smtp_smart_host",
             Self::ObjectStorage { .. } => "object_storage",
+            Self::GrpcPlugin { .. } => "grpc_plugin",
         }
     }
 
@@ -95,7 +115,8 @@ impl OutboxSinkKind {
             | Self::OtlpHttpJson
             | Self::OtlpHttpProtobuf
             | Self::SyslogRfc5425 { .. }
-            | Self::ObjectStorage { .. } => FEED_STREAMS.contains(&stream),
+            | Self::ObjectStorage { .. }
+            | Self::GrpcPlugin { .. } => FEED_STREAMS.contains(&stream),
         }
     }
 }
@@ -231,6 +252,8 @@ pub struct DestinationRuntimeSnapshot {
     pub last_delivery_at: Option<Timestamp>,
     pub dead_letter_count: usize,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_health: Option<ConnectorHealth>,
 }
 
 impl OutboxDispatchPayload {
@@ -292,6 +315,7 @@ pub fn empty_snapshot(dest_id: &str) -> DestinationRuntimeSnapshot {
         last_delivery_at: None,
         dead_letter_count: 0,
         last_error: None,
+        plugin_health: None,
     }
 }
 

@@ -49,6 +49,14 @@ pub struct ServerIntegrationsLimits {
     pub jwks_max_keys: usize,
     pub deny_reason_max_chars: usize,
     pub identifier_max_chars: usize,
+    pub plugin_credential_min_ttl_secs: i64,
+    pub plugin_credential_max_ttl_secs: i64,
+    pub plugin_rpc_timeout_ms: u64,
+    pub plugin_startup_timeout_ms: u64,
+    pub plugin_max_message_bytes: usize,
+    pub plugin_restart_initial_backoff_ms: u64,
+    pub plugin_restart_max_backoff_ms: u64,
+    pub plugin_restart_max_attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

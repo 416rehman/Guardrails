@@ -476,6 +476,7 @@ impl OutboxEngineState {
             last_delivery_at: None,
             dead_letter_count,
             last_error: org_state.last_errors.get(dest_id).cloned(),
+            plugin_health: None,
         }
     }
 }

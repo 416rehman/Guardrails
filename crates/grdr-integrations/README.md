@@ -16,7 +16,7 @@ The server. Developers extending Guardrails with a new connector use its SDK hel
 - **Rule compilation**: turns portable detections into queries for other tools (`compile_down_to_target`).
 - **SaaS and registry pollers**: parses Anthropic activity pages and Model Context Protocol (MCP) registry pages.
 - **Cloud agent callouts**: parses Anthropic hook and Copilot Studio requests and returns a decision.
-- **Plugins**: a manifest format for connectors, and a WebAssembly component runtime with fixed limits and grants.
+- **Plugins**: a manifest format for connectors, a WebAssembly component runtime with fixed limits and grants, a shared `IntegrationAdapter` contract, and a supervised out-of-process gRPC plugin host (`grdr.plugin.v1alpha1.Plugin`) with binary digest/signature checks and short-lived credential exchange (`OAuth2`/`Entra`, AWS `STS`, Kafka `OAUTHBEARER`).
 - **SDK helpers**: scaffolds a new connector, records HTTP cassettes with secrets scrubbed, checks vendor sunset dates and runs fault-injection suites.
 - Notifications, pollers and mail sent through the shared outbound transport in [`grdr-egress`](../grdr-egress/).
 

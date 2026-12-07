@@ -490,6 +490,34 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             jwks_max_keys: req_usize(sections, ig, "jwks_max_keys")?,
             deny_reason_max_chars: req_usize(sections, ig, "deny_reason_max_chars")?,
             identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
+            plugin_credential_min_ttl_secs: i64::try_from(req_u64(
+                sections,
+                ig,
+                "plugin_credential_min_ttl_secs",
+            )?)
+            .map_err(|_| LimitsError::InvalidBound {
+                key: "server.integrations.plugin_credential_min_ttl_secs".to_owned(),
+                reason: "overflows i64".to_owned(),
+            })?,
+            plugin_credential_max_ttl_secs: i64::try_from(req_u64(
+                sections,
+                ig,
+                "plugin_credential_max_ttl_secs",
+            )?)
+            .map_err(|_| LimitsError::InvalidBound {
+                key: "server.integrations.plugin_credential_max_ttl_secs".to_owned(),
+                reason: "overflows i64".to_owned(),
+            })?,
+            plugin_rpc_timeout_ms: req_u64(sections, ig, "plugin_rpc_timeout_ms")?,
+            plugin_startup_timeout_ms: req_u64(sections, ig, "plugin_startup_timeout_ms")?,
+            plugin_max_message_bytes: req_usize(sections, ig, "plugin_max_message_bytes")?,
+            plugin_restart_initial_backoff_ms: req_u64(
+                sections,
+                ig,
+                "plugin_restart_initial_backoff_ms",
+            )?,
+            plugin_restart_max_backoff_ms: req_u64(sections, ig, "plugin_restart_max_backoff_ms")?,
+            plugin_restart_max_attempts: req_u32(sections, ig, "plugin_restart_max_attempts")?,
         },
     })
 }

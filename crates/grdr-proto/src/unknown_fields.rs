@@ -39,7 +39,7 @@ use crate::canonical::{
         AgentBom, AgentDeclaration, BomComponent, BomEdge, DeclaredSourceRow, DeclaredToolSpec,
         DiscoveryEvidence, InventoryChange,
     },
-    local, operator, provider,
+    local, operator, plugin, provider,
 };
 use crate::common::{ErrorDetail, ErrorInfo, PageInfo, RevisionMeta};
 use crate::descriptor_wire::skip_other_field;
@@ -271,6 +271,23 @@ impl_known_field_tags!(
     operator_rpc::GetServerCertificateRotationResponse => [1, 2, 3],
     operator_rpc::ApproveServerCertificateSwitchRequest => [1],
     operator_rpc::ApproveServerCertificateSwitchResponse => [1],
+    plugin::ConfigEntry => [1, 2],
+    plugin::DescribeRequest => [1],
+    plugin::DescribeResponse => [1, 2, 3, 4, 5],
+    plugin::ConfigureRequest => [1, 2, 3, 4],
+    plugin::ConfigureResponse => [1, 2, 3],
+    plugin::CredentialRequest => [1, 2, 3, 4, 5, 6, 7, 8],
+    plugin::CredentialResponse => [1, 2, 3],
+    plugin::DeliveryItem => [1, 2, 3, 4, 5, 6, 7],
+    plugin::DeliverRequest => [1, 2, 3],
+    plugin::DeliverResponse => [1, 2, 3, 4, 5],
+    plugin::PollRequest => [1, 2, 3, 4],
+    plugin::PolledEvent => [1, 2, 3, 4],
+    plugin::PollResponse => [1, 2, 3],
+    plugin::ActRequest => [1, 2, 3, 4, 5, 6],
+    plugin::ActResponse => [1, 2, 3, 4],
+    plugin::HealthRequest => [1],
+    plugin::HealthResponse => [1, 2, 3, 4, 5],
 );
 
 impl UnknownFields {

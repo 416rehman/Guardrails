@@ -1262,7 +1262,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:5c30279dfb6df54bd9a8910f84ea5e0dc2aa0c8f4483491b1ea30be2e0a69bda -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:d8ee82331f0a5e52e5e5cdb3fa9e727395873069ef9a3334c70805b023dc01a1 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1284,7 +1284,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (662 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (667 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1622,6 +1622,11 @@ Generated automatically from `contracts/codes/registry.toml` (662 registered cod
 | `GRDR-INT-0009` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0010` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEG-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0002` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0003` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0004` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0005` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0006` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEL-0001` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0002` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0003` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
@@ -2045,7 +2050,7 @@ Generated automatically from `contracts/architecture.toml` (69 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:8b99bc4ff1e6e6aa77e50c82234dd6328de36c26ffb789964bb99d9f4a692e2c -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2078,7 +2083,7 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -2134,3 +2139,4 @@ Generated automatically from `contracts/surfaces.toml` and `contracts/support.to
 | `proto:api.surfaces.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.tenancy.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.verdict.v1alpha1` | `experimental` | `contracts/proto/grdr` |
+| `proto:plugin.v1alpha1` | `experimental` | `contracts/proto/grdr` |

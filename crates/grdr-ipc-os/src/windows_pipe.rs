@@ -444,6 +444,37 @@ impl WindowsNamedPipeLink {
         use std::os::windows::io::AsHandle;
         self.pipe.as_handle()
     }
+
+    pub fn read_chunk_overlapped(
+        &self,
+        buf: &mut [u8],
+        deadline: IpcDeadline,
+    ) -> Result<usize, IpcError> {
+        overlapped_read(&self.pipe, buf, deadline.as_duration(), deadline)
+    }
+
+    pub fn write_all_overlapped(
+        &self,
+        mut buf: &[u8],
+        deadline: IpcDeadline,
+    ) -> Result<(), IpcError> {
+        let start = Instant::now();
+        while !buf.is_empty() {
+            let Some(remaining) = deadline.as_duration().checked_sub(start.elapsed()) else {
+                return Err(IpcError::DeadlineExceeded {
+                    timeout_ms: deadline.as_millis_u64(),
+                });
+            };
+            let n = overlapped_write(&self.pipe, buf, remaining, deadline)?;
+            if n == 0 {
+                return Err(IpcError::Io("broken pipe during write".to_owned()));
+            }
+            buf = buf
+                .get(n..)
+                .ok_or_else(|| IpcError::Io("overlapped write offset overflow".to_owned()))?;
+        }
+        Ok(())
+    }
 }
 
 impl std::os::windows::io::AsRawHandle for WindowsNamedPipeLink {

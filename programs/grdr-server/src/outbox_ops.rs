@@ -231,6 +231,22 @@ impl OutboxWorker {
             {
                 return outcome;
             }
+            if matches!(
+                dest.sink_kind,
+                super::dispatch::OutboxSinkKind::GrpcPlugin { .. }
+            ) {
+                return super::plugin::dispatch_grpc_plugin(
+                    &self.plugin_hosts,
+                    org_id,
+                    dest,
+                    org_secrets,
+                    &egress,
+                    &job.dispatch,
+                    now,
+                )
+                .await
+                .map(OutboxSend::Outcome);
+            }
             dispatch_to_destination(
                 &self.signing_key,
                 &self.mail_ledger,

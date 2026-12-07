@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod adapter;
+mod adapter_wasm;
 pub mod compile_targets;
 pub mod enrichment;
 #[cfg(test)]
@@ -15,17 +17,20 @@ pub mod manifest;
 pub mod notifications;
 pub(crate) mod notifications_ops;
 pub mod outbox;
-#[cfg(test)]
-pub(crate) mod plugin_creds;
+pub mod plugin_binary;
+pub mod plugin_creds;
+pub mod plugin_grpc;
+pub mod plugin_host;
+mod plugin_host_adapter;
+mod plugin_sts;
 pub mod pollers;
+pub mod portability;
 pub mod saas;
 pub mod vpa;
 pub(crate) mod vpa_auth;
 pub mod vpa_callout;
 pub mod vpa_jwks;
-#[cfg(test)]
 pub mod wasm_runtime;
-#[cfg(test)]
 pub(crate) mod wasm_verify;
 pub mod yaml_manifest;
 
@@ -40,6 +45,11 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use adapter::{
+    AdapterActRequest, AdapterActResponse, AdapterDeliverRequest, AdapterDeliverResponse,
+    AdapterFuture, AdapterHealthStatus, AdapterKind, AdapterPollRequest, AdapterPollResponse,
+    AdapterPolledEvent, IntegrationAdapter, ManifestSinkAdapter, WasmComponentAdapter,
+};
 pub use compile_targets::{CompileTargetKind, CompileTargetOutput, compile_down_to_target};
 pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context};
 #[cfg(test)]
@@ -81,6 +91,18 @@ pub use outbox::{
     CircuitBreakerConfig, CircuitState, ExportCursor, ExportEnvelope, ExportStream, OutboxItem,
     OutboxItemState, OutboxLimits, OutboxQueue,
 };
+pub use plugin_creds::{
+    HighWaterCursor, MintedShortLivedCredential, PluginCredentialKind, PluginRegistration,
+    PluginRootCredential, PortableIntegrationMember, ReconcilePlan, ReconcilerObject,
+    TenantIntegrationBundle, exchange_short_lived_plugin_credential, filter_post_import_replay,
+    plan_siem_reconcile, verify_bundle_secret_free,
+};
+pub use plugin_grpc::{GrpcPluginClient, GrpcPluginHandler, serve_plugin_connection};
+pub use plugin_host::{
+    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PluginBinaryPolicy,
+    PluginLifecycleState, PluginPlatform, PluginProcessHandle, SpawnedPluginProcess,
+    verify_plugin_binary_file,
+};
 pub use pollers::{
     CompliancePage, CompliancePollRequest, McpRegistryEntry, McpRegistryPage, TimeWindowSlice,
     parse_defender_agents_info, parse_falcon_guardian_entities, parse_mcp_registry_page,
@@ -103,23 +125,34 @@ pub use vpa_callout::{
     CalloutBounds, CalloutOutcome, CalloutProvider, call_restrict_only_provider,
 };
 pub use vpa_jwks::{JwksCache, jwt_key_id};
-#[cfg(test)]
 pub use wasm_runtime::{
-    ComponentLifecycle, EmittedConnectorRecord, HighWaterCursor, MintedShortLivedCredential,
-    PluginCredentialKind, PluginRegistration, PortableIntegrationMember, ReconcilePlan,
-    ReconcilerObject, TenantIntegrationBundle, WasmComponentLimits, WasmComponentManifest,
+    ComponentLifecycle, EmittedConnectorRecord, WasmComponentLimits, WasmComponentManifest,
     WasmComponentRuntime, WasmExportKind, WasmGrant, WasmInvocationReport, detect_grant_widening,
-    detect_manifest_widening, filter_post_import_replay, mint_short_lived_plugin_credential,
-    plan_siem_reconcile, validate_wasm_component_bytes, verify_bundle_secret_free,
+    detect_manifest_widening, validate_wasm_component_bytes,
 };
 pub use yaml_manifest::parse_integration_yaml_manifest;
 
 pub const CODE_WEBHOOK_SIGNING: &str = "GRDR-INTEG-0001";
+pub const CODE_PLUGIN_BINARY_UNTRUSTED: &str = "GRDR-INTEG-0002";
+pub const CODE_PLUGIN_TRANSPORT: &str = "GRDR-INTEG-0003";
+pub const CODE_PLUGIN_RPC: &str = "GRDR-INTEG-0004";
+pub const CODE_PLUGIN_CREDENTIAL_EXCHANGE: &str = "GRDR-INTEG-0005";
+pub const CODE_PLUGIN_SUPERVISOR: &str = "GRDR-INTEG-0006";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IntegrationError {
     #[error("{code}: invalid Signed webhook signing configuration: {0}", code = CODE_WEBHOOK_SIGNING)]
     WebhookSigning(&'static str),
+    #[error("{code}: plugin binary trust verification failed: {0}", code = CODE_PLUGIN_BINARY_UNTRUSTED)]
+    PluginBinaryUntrusted(String),
+    #[error("{code}: plugin local IPC transport failed: {0}", code = CODE_PLUGIN_TRANSPORT)]
+    PluginTransport(String),
+    #[error("{code}: plugin gRPC request failed: {0}", code = CODE_PLUGIN_RPC)]
+    PluginRpc(String),
+    #[error("{code}: plugin short-lived credential exchange failed: {0}", code = CODE_PLUGIN_CREDENTIAL_EXCHANGE)]
+    PluginCredentialExchange(String),
+    #[error("{code}: plugin supervisor failed: {0}", code = CODE_PLUGIN_SUPERVISOR)]
+    PluginSupervisor(String),
     #[error("GRDR-INT-0001: manifest validation failed: {0}")]
     InvalidManifest(String),
     #[error("GRDR-INT-0002: forbidden action scope `{0}` rejected by SR-33")]
