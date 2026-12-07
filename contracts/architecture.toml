@@ -86,7 +86,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-peer-os" = ["grdr-os-service"]
 "grdr-ports-testkit" = ["grdr-ports"]
 "grdr-review" = ["grdr-crypto", "grdr-model"]
-"grdr-sandbox-engine" = ["grdr-sensor-windows"]
+"grdr-sandbox-engine" = ["grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
 "grdr-wasm" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 

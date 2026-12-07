@@ -269,7 +269,7 @@ pub(crate) async fn require_device_proof(
         }
     }
     let presented = verify_request(&state, &app, uri, &parts, body).await;
-    let (scope, endpoint, body) = match presented {
+    let (scope, endpoint, body_bytes) = match presented {
         Ok(ok) => ok,
         Err(ProofFailure::Request(err)) => {
             return encode_connect_error(encoding, &request_id, &err);
@@ -323,9 +323,12 @@ pub(crate) async fn require_device_proof(
     if !device_decision.allowed {
         return rate_limited_response(&device_decision, window_secs);
     }
-    if let Err(err) =
-        crate::auth::check_device_admission(&app, uri.path(), endpoint.enrol_token.is_some())
-    {
+    if let Err(err) = crate::auth::check_device_request_admission(
+        &app,
+        uri.path(),
+        endpoint.enrol_token.is_some(),
+        Some((encoding, &body_bytes)),
+    ) {
         return encode_connect_error(encoding, &request_id, &err);
     }
     parts.headers.remove(ENROL_TOKEN_HEADER);
@@ -340,7 +343,8 @@ pub(crate) async fn require_device_proof(
         confirmation: ConfirmAssertion::None,
     });
     parts.extensions.insert(Arc::new(endpoint));
-    next.run(Request::from_parts(parts, body)).await
+    next.run(Request::from_parts(parts, Body::from(body_bytes)))
+        .await
 }
 
 async fn verify_request(
@@ -349,7 +353,7 @@ async fn verify_request(
     uri: &Uri,
     parts: &axum::http::request::Parts,
     body: Body,
-) -> Result<(&'static str, EndpointRequest, Body), ProofFailure> {
+) -> Result<(&'static str, EndpointRequest, axum::body::Bytes), ProofFailure> {
     let auth_err = |error| ProofFailure::Auth {
         error,
         checkin_binding: None,
@@ -393,7 +397,7 @@ async fn verify_request(
             enrol_token: token,
             _sealed: (),
         },
-        Body::from(body),
+        body,
     ))
 }
 
@@ -493,8 +497,16 @@ pub(crate) async fn audit_denial<T>(
 ) -> Result<T, ApiError> {
     match result {
         Ok(value) => Ok(value),
-        // A standby process is unavailable, not denying the device, and may not write audit.
-        Err(error) if error.code == crate::store::CODE_STORE_WRITER_STANDBY => Err(error.into()),
+        // A standby or deferred process is unavailable, not denying the device, and may not write audit.
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                crate::store::CODE_STORE_WRITER_STANDBY
+                    | crate::store::organisation::CODE_ORGANISATION_DEFERRED
+            ) =>
+        {
+            Err(error.into())
+        }
         Err(error) => {
             state
                 .audit_endpoint(kind, "device", &endpoint.proof.device_id, &error.code)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import type { Device, NavRoute, SetupStep } from "@grdr/api";
-import { pluralize } from "@grdr/i18n";
+import type { Device, SetupStep } from "@grdr/api";
+import { CONSOLE_ROUTES, pluralize, routeTitle, type ConsoleRouteId } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget, OsLabel } from "@grdr/kit";
 import { Badge, Button, EmptyState, GrdrIcon, HStack, ProgressBar, Text, VStack } from "@grdr/ui";
 
@@ -16,7 +16,7 @@ export function SetupReadinessCard({
   completedSteps: number;
   totalSteps: number;
   readinessPct: number;
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (route: ConsoleRouteId) => void;
 }) {
   return (
     <div className="ledger-section">
@@ -50,7 +50,7 @@ export function SetupReadinessCard({
                 size="sm"
                 variant="ghost"
                 label="Finish"
-                onClick={() => onNavigate("protect")}
+                onClick={() => onNavigate("setup")}
               />
             )}
           </div>
@@ -66,7 +66,7 @@ export function EnrolledEndpointsCard({
   onOpenEntity,
 }: {
   devices: Device[];
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (route: ConsoleRouteId) => void;
   onOpenEntity: (target: EntityTarget) => void;
 }) {
   return (
@@ -91,9 +91,9 @@ export function EnrolledEndpointsCard({
             <Button
               size="sm"
               variant="primary"
-              label="Connect & MDM"
+              label={routeTitle(CONSOLE_ROUTES["inventory.devices.add"])}
               endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("inventory")}
+              onClick={() => onNavigate("inventory.devices.add")}
             />
           }
         />

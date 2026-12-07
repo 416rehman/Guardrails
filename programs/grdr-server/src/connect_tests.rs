@@ -1346,7 +1346,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             .migrate_postgres_with_dsn("postgres://owner@localhost:5432/grdr?sslmode=require", None)
             .unwrap_err()
             .code,
-        grdr_rel_postgres::CODE_PG_CONFIG
+        grdr_ports::transport::CODE_BACKEND_TLS
     );
 
     let secret_ha = StorageBackend::Ha {

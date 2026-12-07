@@ -41,8 +41,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "b7a63b1451c3057eda922d1e9fe4ddbc522b32450a1996a8ea541ab926fd45a6",
-      "bytes": 7219
+      "sha256": "11b474fe9d0bf079370d505c875b064375617c7b7acd0657940e010ca04997e4",
+      "bytes": 9025
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -59,8 +59,8 @@
     {
       "path": "docs/product/tutorials/quickstart.md",
       "title": "Quickstart",
-      "sha256": "8d730d08760f39cb596d51132eca1e4b504ff912ab544b4f4e626277e864ce52",
-      "bytes": 2040
+      "sha256": "28270ad46e01d1a39cc286d84d3a8471e4f776b1bba71af006bcc19da478aac8",
+      "bytes": 2061
     },
     {
       "path": "docs/runbooks/FLEET-VERIFY.md",
@@ -203,8 +203,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "f3c25d4f6dce9206d01b0c60b2e5c774d0403d13a3f76d3f13ac15749d5bb8f7",
-      "bytes": 47584
+      "sha256": "f43d73c69e019c9e741b3665c95c4336d8938002c0a92d1b2bb161b997874c31",
+      "bytes": 50431
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
@@ -215,8 +215,8 @@
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "7aa99ec2b88bf5ba76e2b1a3535ed4eb215642ff38a2ba854c7a0e6816af906b",
-      "bytes": 5166
+      "sha256": "da467bb105a1a2e0377a64f56c4cc0aedb14b61515e3f9bf885a334c84af3a7c",
+      "bytes": 5244
     }
   ]
 }

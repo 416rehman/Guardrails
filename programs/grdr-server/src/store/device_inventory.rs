@@ -65,11 +65,15 @@ impl AppState {
             ));
         }
         let mut guard = self.inner.write().await;
-        let organisation = self.organisation_directory.get(self.org_id())?;
+        let dir_now = self.organisation_directory.now();
+        let organisation = self.organisation_directory.current(self.org_id())?;
         if !organisation.is_some_and(|org| match org.state {
             crate::store::organisation::OrganisationState::Active => true,
             crate::store::organisation::OrganisationState::Suspended => {
                 endpoint.enrol_token.is_none()
+            }
+            crate::store::organisation::OrganisationState::Deleting => {
+                !org.writes_fenced(dir_now) && endpoint.enrol_token.is_none()
             }
             _ => false,
         }) {

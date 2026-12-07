@@ -2425,7 +2425,20 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         uuid::Uuid::now_v7().simple()
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init sqlite");
+    let mut state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init sqlite");
+    let mut limits = (*state.limits).clone();
+    let budget = u32::try_from(
+        limits
+            .server
+            .operator
+            .max_config_revisions
+            .saturating_add(limits.server.operator.max_backup_drills)
+            .saturating_mul(2),
+    )
+    .unwrap_or(u32::MAX);
+    limits.server.rpc.critical_per_window = budget;
+    limits.server.rpc.bulk_per_window = budget;
+    state.limits = std::sync::Arc::new(limits);
     let sec = test_security();
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
     let operator_app =

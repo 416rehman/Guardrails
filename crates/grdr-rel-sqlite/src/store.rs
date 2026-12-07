@@ -90,10 +90,7 @@ impl SqliteRelationalStore {
     /// Deletes all tenant relational rows belonging to `ctx`'s bound organisation.
     pub fn purge_organisation(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
         let mut conn = self.lock_single(ctx)?;
-        let tx = conn.transaction().map_err(sql_io_err)?;
-        let deleted = crate::purge::purge_organisation_rows(&tx, ctx.organisation_id())?;
-        tx.commit().map_err(sql_io_err)?;
-        Ok(deleted)
+        crate::purge::purge_connection(&mut conn, ctx.organisation_id())
     }
 
     pub(crate) fn lock_single(

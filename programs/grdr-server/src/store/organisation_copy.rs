@@ -13,11 +13,20 @@ use std::time::{Duration, Instant};
 
 use grdr_model::CodedError;
 use grdr_ports::{CODE_TENANT_INVALID_ID, OrgId};
+use grdr_rel_postgres::InsertIdempotentOutcome;
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::organisation::{
-    DirectoryBackend, Organisation, OrganisationDirectory, TenancyCopy, storage_error,
+    DirectoryBackend, Organisation, OrganisationDirectory, TenancyCopy, decode, decode_record,
+    lock, single_organisation_storage, storage_error,
 };
+
+#[derive(Debug, Clone)]
+pub(crate) enum CreateOutcome {
+    Created(Organisation),
+    Existing(Organisation),
+}
 
 impl OrganisationDirectory {
     pub(super) fn with_backend(backend: DirectoryBackend) -> Result<Self, CodedError> {
@@ -128,6 +137,168 @@ impl OrganisationDirectory {
         let copy = self.copy.read().ok()?;
         let copy = copy.as_ref()?;
         (copy.confirmed_at.elapsed() < self.copy_life).then(|| read(&copy.records))
+    }
+
+    pub(crate) fn find_by_request_id(
+        &self,
+        created_by: &str,
+        request_id: &str,
+    ) -> Result<Option<Organisation>, CodedError> {
+        let trimmed = request_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let record: Option<String> = match &self.backend {
+            DirectoryBackend::Embedded(conn) => lock(conn)?
+                .query_row(
+                    "SELECT record FROM organisation WHERE created_by = ?1 AND request_id = ?2",
+                    params![created_by, trimmed],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage_error)?,
+            DirectoryBackend::Postgres(store) => store.find_by_request_id(created_by, trimmed)?,
+        };
+        decode(record)
+    }
+
+    pub(crate) fn has_live_embedded_organisation(&self) -> Result<bool, CodedError> {
+        let DirectoryBackend::Embedded(conn) = &self.backend else {
+            return Ok(false);
+        };
+        let conn = lock(conn)?;
+        let mut stmt = conn
+            .prepare("SELECT record FROM organisation")
+            .map_err(storage_error)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(storage_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage_error)?;
+        for raw in rows {
+            if decode_record(&raw)?.has_tenant_data() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Inserts an organisation idempotently by `(created_by, request_id)`. In embedded single-org
+    /// mode, allows creating a replacement initial organisation when only Deleted tombstones
+    /// remain.
+    pub(crate) fn create_idempotent(
+        &self,
+        org: &Organisation,
+    ) -> Result<CreateOutcome, CodedError> {
+        let record = serde_json::to_string(org).map_err(storage_error)?;
+        let req_id = org
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        match &self.backend {
+            DirectoryBackend::Postgres(store) => {
+                match store.insert_idempotent(&org.id, &org.created_by, req_id, &record)? {
+                    InsertIdempotentOutcome::Inserted => {
+                        self.forget();
+                        Ok(CreateOutcome::Created(org.clone()))
+                    }
+                    InsertIdempotentOutcome::Existing(raw) => {
+                        Ok(CreateOutcome::Existing(decode_record(&raw)?))
+                    }
+                }
+            }
+            DirectoryBackend::Embedded(conn) => {
+                let mut conn = lock(conn)?;
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(storage_error)?;
+                if let Some(id) = req_id
+                    && let Some(existing) = tx
+                        .query_row(
+                            "SELECT record FROM organisation WHERE created_by = ?1 AND request_id = ?2",
+                            params![org.created_by.as_str(), id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()
+                        .map_err(storage_error)?
+                {
+                    return Ok(CreateOutcome::Existing(decode_record(&existing)?));
+                }
+                let mut stmt = tx
+                    .prepare("SELECT record FROM organisation")
+                    .map_err(storage_error)?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(storage_error)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(storage_error)?;
+                drop(stmt);
+                for raw in rows {
+                    if decode_record(&raw)?.has_tenant_data() {
+                        return Err(single_organisation_storage());
+                    }
+                }
+                tx.execute(
+                    "UPDATE organisation SET initial = NULL WHERE initial = 1",
+                    [],
+                )
+                .map_err(storage_error)?;
+                tx.execute(
+                    "INSERT INTO organisation (organisation_id, initial, created_by, request_id, record)
+                     VALUES (?1, 1, ?2, ?3, ?4)",
+                    params![org.id.as_str(), org.created_by.as_str(), req_id, record],
+                )
+                .map_err(storage_error)?;
+                tx.commit().map_err(storage_error)?;
+                self.forget();
+                Ok(CreateOutcome::Created(org.clone()))
+            }
+        }
+    }
+
+    pub(crate) fn list_page(
+        &self,
+        after: Option<&OrgId>,
+        limit: usize,
+    ) -> Result<Vec<Organisation>, CodedError> {
+        let fetch = limit.saturating_add(1);
+        match &self.backend {
+            DirectoryBackend::Embedded(conn) => {
+                let conn = lock(conn)?;
+                let limit_sql = i64::try_from(fetch).unwrap_or(i64::MAX);
+                let records = match after {
+                    Some(last) => {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT record FROM organisation WHERE organisation_id > ?1 ORDER BY organisation_id ASC LIMIT ?2",
+                            )
+                            .map_err(storage_error)?;
+                        stmt.query_map(params![last.as_str(), limit_sql], |row| {
+                            row.get::<_, String>(0)
+                        })
+                        .map_err(storage_error)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(storage_error)?
+                    }
+                    None => {
+                        let mut stmt = conn
+                            .prepare("SELECT record FROM organisation ORDER BY organisation_id ASC LIMIT ?1")
+                            .map_err(storage_error)?;
+                        stmt.query_map(params![limit_sql], |row| row.get::<_, String>(0))
+                            .map_err(storage_error)?
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(storage_error)?
+                    }
+                };
+                records.iter().map(|record| decode_record(record)).collect()
+            }
+            DirectoryBackend::Postgres(store) => store
+                .list_page(after, limit)?
+                .iter()
+                .map(|record| decode_record(record))
+                .collect(),
+        }
     }
 }
 

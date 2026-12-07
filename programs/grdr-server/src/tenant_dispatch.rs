@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,15 +31,16 @@ use crate::store::AppState;
 
 const REST_INGEST_PATH: &str = "/v1/ingest";
 
-/// Serves every organisation on one listener. Each organisation holding data is opened once, by
-/// the reconcile loop or by its first request, and requests are routed to it by credential or
-/// hint.
+/// Serves every organisation on one listener. Secondary organisations open on authenticated demand up
+/// to the per-replica open budget and close on deletion or least-recently-used eviction; requests
+/// are routed by verified credential or by an already-open routing key or hint.
 pub(super) struct TenantListener {
     pub(super) primary: AppState,
     pub(super) primary_router: Router,
     pub(super) primary_bff: Option<Arc<Bff>>,
     pub(super) federation: FederationState,
     pub(super) others: Arc<Mutex<BTreeMap<OrgId, Router>>>,
+    pub(super) lru_order: Mutex<VecDeque<OrgId>>,
     pub(super) other_bffs: Mutex<BTreeMap<OrgId, Arc<Bff>>>,
     pub(super) federations: Mutex<BTreeMap<OrgId, FederationState>>,
     pub(super) deployment_orgs: Mutex<BTreeMap<String, OrgId>>,
@@ -52,10 +53,10 @@ pub(super) struct TenantListener {
     pub(super) security: ServerSecurityConfig,
 }
 
-/// Where a request said it belongs. Only a verified credential may be refused outright; a hint
-/// that names no organisation holding data goes to the primary router, which answers it exactly
-/// as it answers a request with no hint, so a hint never tells a caller which organisations
-/// exist.
+/// Where a request said it belongs. Only a verified credential may open a secondary organisation or
+/// be refused outright; an unverified hint or lookup key routes only if the organisation is
+/// already open on this replica and otherwise falls back to the primary router without hitting the
+/// directory, so hints cannot trigger storage allocation or reveal which organisations exist.
 pub(super) enum Target {
     Credential(String),
     Hint(String),
@@ -101,6 +102,7 @@ pub(crate) fn build_tenant_listener(
         primary_bff,
         federation,
         others,
+        lru_order: Mutex::new(VecDeque::new()),
         other_bffs: Mutex::new(BTreeMap::new()),
         federations: Mutex::new(fed_map),
         deployment_orgs: Mutex::new(deployment_map),
@@ -146,6 +148,8 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
     let target = if let Some(id) = resolve_credential_org(&listener, &request, &path, &default_org)
     {
         Some(Target::Credential(id))
+    } else if let Some(id) = resolve_bff_session_org(&listener, request.headers()).await {
+        Some(Target::Credential(id))
     } else if is_device_route(&path) {
         resolve_device_org(&listener, request.headers())
             .await
@@ -155,10 +159,6 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
             .split_once('.')
             .and_then(|(id, _)| OrgId::new(id).ok())
             .map(|id| Target::Hint(id.to_string()))
-    } else if let Some(id) =
-        resolve_bff_org(&listener, request.headers(), request.uri().query()).await
-    {
-        Some(Target::Hint(id))
     } else if let Some(instance) = adapter_instance_id(&path) {
         let found = listener
             .webhook_orgs
@@ -184,7 +184,7 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
             None => None,
         }
     } else {
-        None
+        explicit_org_hint(request.headers(), request.uri().query()).map(Target::Hint)
     };
 
     let router = match target {
@@ -239,11 +239,7 @@ async fn resolve_device_org(listener: &TenantListener, headers: &HeaderMap) -> O
     explicit_org_hint(headers, None)
 }
 
-async fn resolve_bff_org(
-    listener: &TenantListener,
-    headers: &HeaderMap,
-    query: Option<&str>,
-) -> Option<String> {
+async fn resolve_bff_session_org(listener: &TenantListener, headers: &HeaderMap) -> Option<String> {
     if listener
         .primary_bff
         .as_deref()
@@ -256,7 +252,7 @@ async fn resolve_bff_org(
             return Some(org.to_string());
         }
     }
-    explicit_org_hint(headers, query)
+    None
 }
 
 async fn resolve_federation_body_org(

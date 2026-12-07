@@ -341,3 +341,14 @@ fn codec_err(err: serde_json::Error) -> CodedError {
         "Inspect lake catalogue rows.",
     )
 }
+
+impl<B: BlobPort> crate::LakeStore<B> {
+    /// Active legal-hold identifiers currently stored in this catalogue for `org_id`.
+    pub fn active_hold_ids(&self, org_id: &OrgId, now_ms: i64) -> Result<Vec<String>, CodedError> {
+        let conn = self.lock_cat()?;
+        Ok(load_active_holds(&conn, org_id, now_ms)?
+            .into_iter()
+            .map(|hold| hold.hold_id)
+            .collect())
+    }
+}

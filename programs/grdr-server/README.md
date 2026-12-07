@@ -72,7 +72,7 @@ Terminate external edge TLS at a reverse proxy or load balancer only on private/
 
 The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
 
-The server also accepts `--memory`, `--demo-seed`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`.
+The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
@@ -118,6 +118,17 @@ For endpoints in an additional organisation, configure a dedicated principal wit
   - The event feed cannot record its starting point because an in-memory lock is poisoned. The writes above have been written.
   - The Operator bootstrap token cannot be drawn or stored, or its record, readable before bind, can no longer be read. The writes above have been written, and the next start issues the token.
 
+## Calling the API
+
+Every API method declares its rate class, idempotency, etag and audit class, and the server applies them the same way to every call:
+
+- **Rate limits.** Each signed-in principal of an organisation has its own budget per rate class (`interactive`, `standard`, `critical`, `bulk`), and the organisation has one budget for all its principals, for each `server.rest.rate_limit_window_secs` window, set in `[server.rpc]` of [`contracts/limits.toml`](../../contracts/limits.toml). Responses carry `RateLimit-Policy` and `RateLimit` headers naming the budget that applies; a call over budget gets `resource_exhausted` (HTTP 429, `GRDR-API-0020`) with `Retry-After`. One organisation never uses up another's budget. Health checks and device ingest are never throttled. Each server replica counts the calls it serves.
+- **Safe retries.** Send an `Idempotency-Key` header (a UUID) on a change. A retry with the same key and the same request within 24 hours returns the first response, marked `Idempotent-Replay: true`, and does nothing twice, even when the first attempt's connection dropped. The same key with a different request is refused with `IDEMPOTENCY_KEY_REUSED` (`GRDR-API-0021`). Reads of sensitive data are never kept for replay.
+- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas.
+- **Dry runs.** No method has a dry run yet: a change sent with `Grdr-Validate-Only: true` is refused with `VALIDATE_ONLY_UNSUPPORTED` and nothing is checked or written.
+- **Access history.** Reading sensitive data (users, sessions, audit exports and the like), through the API or an agent's MCP tool call, writes an `audit.access` record naming who read what, through which channel and in which request, before the data is returned; if the record cannot be written, the read is refused. These records never push administrative audit records out.
+- **Long-running work.** `OperationsService` lists the organisation's background operations newest first, returns one, waits for one to finish (`WaitOperation`, up to `server.rpc.operation_wait_max_ms`, with a few waits open at once per person and organisation), and cancels one that has not finished. Only the kinds in `server.rpc.cancellable_job_kinds` can be cancelled; audit and SIEM deliveries always run to the end. Each cancellation is recorded in the administrative audit trail.
+
 ## Device enrollment and reporting
 
 Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. Give the device the enrollment secret through its private uplink configuration. The server stores a digest and shows the secret only when it creates the key. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
@@ -136,7 +147,7 @@ Review device enrollment, credential changes, and refused reports in the organis
 
 ## Limits
 
-- `--demo-seed` is for trying the product; do not use it on a real deployment.
+- `--demo-seed` is not part of a release build. A development build with `--features demo-seed` accepts it to fill a local server with sample data; the feature cannot be enabled in a release build.
 - Run `grdr server preflight` before a production start (see [`grdr`](../grdr/)).
 
 ## Related

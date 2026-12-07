@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use super::methods::{ALL_METHODS, IdempotencyLevel, MethodDescriptor};
+use super::methods::{IdempotencyLevel, MethodDescriptor};
 use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
 
 const USER_SVC: &str = "grdr.api.tenancy.v1alpha1.UserService";
@@ -74,7 +74,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::PrivacyConfig)
     ),
     ext_rpc!(
         RESPONSE_SVC,
@@ -98,7 +98,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Approvals)
     ),
     ext_rpc!(
         RESPONSE_SVC,
@@ -122,7 +122,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::None,
         false,
-        None
+        Some(CollectionKind::Findings)
     ),
     ext_rpc!(
         RESPONSE_SVC,
@@ -158,7 +158,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Typed,
         false,
-        None
+        Some(CollectionKind::KillSwitch)
     ),
     ext_rpc!(
         RESPONSE_SVC,
@@ -206,7 +206,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::ReviewQueue)
     ),
     ext_rpc!(
         SURFACES_SVC,
@@ -230,7 +230,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Propose,
         false,
-        None
+        Some(CollectionKind::ComplianceWorkspace)
     ),
     ext_rpc!(
         SURFACES_SVC,
@@ -242,7 +242,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::ComplianceWorkspace)
     ),
     ext_rpc!(
         SURFACES_SVC,
@@ -254,7 +254,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Quorum,
         false,
-        None
+        Some(CollectionKind::ComplianceWorkspace)
     ),
     ext_rpc!(
         SURFACES_SVC,
@@ -338,7 +338,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::ProviderWorkspace)
     ),
     ext_rpc!(
         SURFACES_SVC,
@@ -350,7 +350,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Propose,
         false,
-        None
+        Some(CollectionKind::ProviderWorkspace)
     ),
     ext_rpc!(
         OPERATOR_SVC,
@@ -398,7 +398,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Propose,
         false,
-        None
+        Some(CollectionKind::OperatorState)
     ),
     ext_rpc!(
         OPERATOR_SVC,
@@ -410,7 +410,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::OperatorState)
     ),
     ext_rpc!(
         OPERATOR_SVC,
@@ -422,7 +422,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         RateClass::Critical,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::OperatorState)
     ),
     ext_rpc!(
         OPERATOR_SVC,
@@ -497,11 +497,3 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
         None
     ),
 ];
-
-pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
-    ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS.iter())
-        .chain(crate::api::operator_organisation::METHODS)
-        .find(|entry| entry.path == path)
-}

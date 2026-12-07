@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub(crate) mod access_audit;
 mod adapters;
 mod browser;
+#[cfg(any(test, feature = "demo-seed"))]
+pub(crate) mod browser_demo;
 mod connect;
+#[cfg(any(test, feature = "demo-seed"))]
+pub(crate) mod connect_demo;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
@@ -18,11 +23,12 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_realm;
 pub(crate) mod operator_state;
 pub(crate) mod organisation;
-mod organisation_copy;
+pub(crate) mod organisation_copy;
 mod organisation_delete;
 #[cfg(test)]
 pub(crate) mod organisation_delete_tests;
@@ -127,7 +133,10 @@ mod surfaces_review;
 mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
+#[cfg(test)]
+mod transport_parity_tests;
 pub(crate) mod users;
+mod write_revision;
 
 pub(crate) use operator_state::OperatorPlaneState;
 #[cfg(test)]
@@ -158,12 +167,12 @@ use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use operator_realm::OperatorAuditRecord;
 use organisation::{Organisation, OrganisationDirectory};
+pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
-pub use profile::{StorageBackend, validate_backend_endpoints};
 pub use state_types::DeviceOwner;
 pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
@@ -176,6 +185,14 @@ pub(crate) struct TenantLiveEvent {
     pub tenant: String,
     pub scope: &'static str,
     pub event: LiveEvent,
+}
+
+/// What a freshly opened store starts with. `Demo` exists only in development builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedMode {
+    Empty,
+    #[cfg(any(test, feature = "demo-seed"))]
+    Demo,
 }
 
 #[derive(Clone)]
@@ -194,6 +211,7 @@ pub struct AppState {
     pub(crate) outbox_key_file: Option<PathBuf>,
     pub(crate) boot_ca_pem: Option<String>,
     pub(crate) boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
+    pub(crate) boot_object_store_endpoint: Option<String>,
     pub signing_key: SigningKeypair,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
@@ -208,6 +226,8 @@ pub struct AppState {
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) operation_waits: Arc<operations::WaitSlots>,
+    pub(crate) write_gate: Arc<write_revision::WriteGate>,
 }
 
 impl AppState {
@@ -218,6 +238,18 @@ impl AppState {
     pub(crate) fn register_active_storage(&self, org: &OrgId, storage: &Arc<EmbeddedStorage>) {
         if let Ok(mut guard) = self.active_storages.lock() {
             guard.insert(org.clone(), Arc::downgrade(storage));
+        }
+    }
+
+    pub(crate) fn retire_active_storage(&self, org: &OrgId) {
+        let storage = self
+            .active_storages
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(org))
+            .and_then(|weak| weak.upgrade());
+        if let Some(storage) = storage {
+            storage.retire_key();
         }
     }
 

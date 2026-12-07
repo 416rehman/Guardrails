@@ -88,6 +88,22 @@ impl RpcState for OperatorPlaneState {
     fn organisation(&self) -> Option<&OrgId> {
         None
     }
+
+    fn limits(&self) -> &Arc<LimitsConfig> {
+        &self.limits
+    }
+
+    fn app_state(&self) -> Option<&super::AppState> {
+        None
+    }
+
+    fn record_access(&self, read: super::access_audit::AccessRead<'_>) -> Result<(), CodedError> {
+        super::access_audit::record_kv_access(
+            &self.kv,
+            super::access_audit::operator_access_namespace(),
+            read,
+        )
+    }
 }
 
 impl OperatorPlaneState {
@@ -166,7 +182,7 @@ impl OperatorPlaneState {
         scope_key: &str,
     ) -> RevisionMeta {
         self.revisions
-            .meta_for(collection, &auth.tenant_id, scope_key)
+            .meta_for(collection, &auth.tenant_id, 0, scope_key)
     }
 
     pub(crate) fn deployment_health(&self) -> GetHealthResponse {

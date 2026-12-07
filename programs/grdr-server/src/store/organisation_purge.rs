@@ -5,28 +5,29 @@
 //! stopping it, and destroying its key, rows, files, blobs and delivery credentials with the
 //! tenant's own connections. The operator plane reaches this only through [`TenantPort`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use jiff::Timestamp;
 use serde::Deserialize;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_lake::{LocalLakeKek, catalogue_active_hold_ids};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_ports::{JobPort as _, KvSnapshotRepo as _, LeaseState, OrgId, SingleCtx, TenantCtx};
+use grdr_ports::{KvSnapshotRepo as _, OrgId, SingleCtx, TenantCtx};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::{SqliteRelationalStore, purge_organisation_file};
 use grdr_server_config::state_layout;
 
 use super::kv::ProcessMap;
 use super::operator_state::{PortFuture, ShredOutcome, TenantPort};
+use super::organisation::OrganisationDirectory;
 use super::organisation_lifecycle::held_error;
 use super::outbox::OutboxWorker;
 use super::persistence::EmbeddedStorage;
+use super::persistence::lake_ops::{collect_ha_lake_holds_from_ports, served_elsewhere_via};
 use super::profile::existing_organisation_state_dir;
 use super::{AppState, LiveStreamTicket, StorageBackend, StoreData, surfaces_respond_store};
 
@@ -57,12 +58,17 @@ struct HeldCompliance {
     legal_holds: Vec<grdr_comply::Hold>,
 }
 
-/// Deletes organisations for the operator plane. Holds weak handles only, so it never keeps
-/// a closed organisation alive.
+/// Accepted in-process D-70 boundary for organisation deletion: the Operator Plane never touches
+/// tenant DSNs, `StoreData`, or KV handles directly and calls this only through [`TenantPort`],
+/// receiving only an aggregate hold count or [`ShredOutcome`]. In PostgreSQL profiles the database
+/// role separation verified by `OPERATOR_SCOPE` keeps operator queries off tenant tables, while in
+/// single-process servers this implementation executes hold reads and purges with tenant handles
+/// and holds weak references only so closed organisations are never pinned alive.
 #[derive(Clone)]
 pub(crate) struct TenantMaintenance {
     backend: StorageBackend,
     primary_org: OrgId,
+    directory: Arc<OrganisationDirectory>,
     boot_ca_pem: Option<String>,
     boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
     inner: Weak<tokio::sync::RwLock<StoreData>>,
@@ -78,6 +84,7 @@ impl TenantMaintenance {
         Self {
             backend: app.backend.clone(),
             primary_org: app.org_id().clone(),
+            directory: Arc::clone(&app.organisation_directory),
             boot_ca_pem: app.boot_ca_pem.clone(),
             boot_bus_credentials: app.boot_bus_credentials.clone(),
             inner: Arc::downgrade(&app.inner),
@@ -118,8 +125,8 @@ impl TenantMaintenance {
     }
 
     fn tenant_postgres(&self, dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
-        let cfg = PostgresConfig::parse_verified_dsn(dsn)?
-            .with_default_ca_cert_pem(self.boot_ca_pem.as_deref());
+        let policy = self.backend.transport_policy()?;
+        let cfg = PostgresConfig::parse_dsn_for_policy(dsn, policy, self.boot_ca_pem.as_deref())?;
         PostgresRelationalStore::connect(cfg)
     }
 
@@ -142,17 +149,15 @@ impl TenantMaintenance {
         else {
             return Ok(false);
         };
-        if self
+        let local_writer_active = self
             .open_storage(org)
-            .is_some_and(|storage| storage.claim_store_writer().is_ok())
-        {
-            return Ok(false);
-        }
-        let lease = self.tenant_postgres(postgres_dsn)?.inspect_lease(
+            .is_some_and(|storage| storage.claim_store_writer().is_ok());
+        served_elsewhere_via(
+            &self.directory,
+            &self.tenant_postgres(postgres_dsn)?,
             &state_layout::event_store_lease(org.as_str()),
-            Timestamp::now().as_millisecond(),
-        )?;
-        Ok(matches!(lease.state, LeaseState::Held { .. }))
+            local_writer_active,
+        )
     }
 
     async fn compliance_holds(&self, org: &OrgId) -> Result<Vec<grdr_comply::Hold>, CodedError> {
@@ -209,9 +214,41 @@ impl TenantMaintenance {
         }
     }
 
-    /// How many legal holds pin the organisation: those in its compliance ledger, kept in the
-    /// shared store, and the lake holds in this replica's catalogue.
+    fn collect_ha_lake_holds(
+        &self,
+        org: &OrgId,
+        now_ms: i64,
+        lake_ids: &mut BTreeSet<String>,
+    ) -> Result<(), CodedError> {
+        let (StorageBackend::Ha { postgres_dsn, .. }
+        | StorageBackend::Distributed { postgres_dsn, .. }) = &self.backend
+        else {
+            return Ok(());
+        };
+        let postgres = self.tenant_postgres(postgres_dsn)?;
+        let active_holder = self
+            .open_storage(org)
+            .filter(|storage| storage.claim_store_writer().is_ok())
+            .inspect(|storage| {
+                let _ = storage.report_lake_holds(now_ms);
+            })
+            .map(|storage| storage.writer_holder().to_owned());
+        collect_ha_lake_holds_from_ports(
+            &postgres,
+            &postgres,
+            &state_layout::event_store_lease(org.as_str()),
+            org,
+            active_holder.as_deref(),
+            now_ms,
+            lake_ids,
+        )
+    }
+
+    /// How many legal holds pin the organisation: those in its compliance ledger, plus lake holds
+    /// from the local catalogue and any mirrored replica reports. On HA, refuses if an expired
+    /// lease holder has not reported holds for its fence.
     async fn held(&self, org: &OrgId) -> Result<usize, CodedError> {
+        let now_ms = self.directory.now().as_millisecond();
         let ledger = self
             .compliance_holds(org)
             .await?
@@ -219,16 +256,21 @@ impl TenantMaintenance {
             .filter(|hold| hold.lifecycle != grdr_comply::HoldLifecycle::Released)
             .filter(|hold| hold.organisation == org.as_str())
             .count();
-        let lake = match self.organisation_dir(org)? {
-            Some(dir) => catalogue_active_hold_ids(
-                &dir.join(state_layout::LAKE_CATALOGUE_FILE),
-                org,
-                Timestamp::now().as_millisecond(),
-            )?
-            .len(),
-            None => 0,
+        let mut lake_ids: BTreeSet<String> = match self.open_storage(org) {
+            Some(storage) => storage.active_lake_hold_ids(now_ms)?.into_iter().collect(),
+            None => match self.organisation_dir(org)? {
+                Some(dir) => catalogue_active_hold_ids(
+                    &dir.join(state_layout::LAKE_CATALOGUE_FILE),
+                    org,
+                    now_ms,
+                )?
+                .into_iter()
+                .collect(),
+                None => BTreeSet::new(),
+            },
         };
-        Ok(ledger.saturating_add(lake))
+        self.collect_ha_lake_holds(org, now_ms, &mut lake_ids)?;
+        Ok(ledger.saturating_add(lake_ids.len()))
     }
 
     /// Stops serving the organisation on this replica and retires its store keys.
@@ -309,12 +351,14 @@ impl TenantMaintenance {
             }
         }
         if let StorageBackend::Distributed { nats_url, .. } = &self.backend {
-            let cfg = grdr_bus_nats::NatsConfig::for_server(
+            let policy = self.backend.transport_policy()?;
+            let cfg = grdr_bus_nats::NatsConfig::for_policy(
                 nats_url,
                 self.boot_ca_pem.as_deref(),
                 self.boot_bus_credentials
                     .as_deref()
                     .map(|secret| secret.as_str()),
+                policy,
             )?;
             grdr_bus_nats::NatsJetStreamBus::connect(cfg)?.purge_organisation(org)?;
         }
@@ -378,6 +422,7 @@ impl TenantMaintenance {
     /// done, so each replica does this once.
     async fn forget_here(&self, org: &OrgId) -> Result<(), CodedError> {
         self.close(org).await;
+        OutboxWorker::evict_organisation_from_workers(org).await?;
         if !self.holds_local_state(org)? {
             return Ok(());
         }

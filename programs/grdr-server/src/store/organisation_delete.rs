@@ -276,16 +276,28 @@ impl OperatorPlaneState {
         shred
     }
 
-    /// Runs `work` while renewing the shred claim every third of its life, so a long purge
-    /// never outlives it. Returns the claim's last version, to release it with.
+    /// Runs `work` while renewing the shred claim every third of its life, cancelling `work` and
+    /// returning the renewal error as soon as a renewal fails so two replicas cannot purge the same
+    /// organisation at once.
     async fn while_claimed<T>(
         &self,
         org: &OrgId,
-        mut version: u64,
-        work: impl Future<Output = T>,
-    ) -> (T, u64) {
+        version: u64,
+        work: impl Future<Output = Result<T, ApiError>>,
+    ) -> (Result<T, ApiError>, u64) {
         let third = u64::try_from(self.fence() / 3).unwrap_or(1).max(1);
-        let mut renew = tokio::time::interval(std::time::Duration::from_secs(third));
+        self.while_claimed_every(org, version, std::time::Duration::from_secs(third), work)
+            .await
+    }
+
+    pub(super) async fn while_claimed_every<T>(
+        &self,
+        org: &OrgId,
+        mut version: u64,
+        interval: std::time::Duration,
+        work: impl Future<Output = Result<T, ApiError>>,
+    ) -> (Result<T, ApiError>, u64) {
+        let mut renew = tokio::time::interval(interval);
         renew.tick().await;
         tokio::pin!(work);
         loop {
@@ -298,11 +310,14 @@ impl OperatorPlaneState {
                         });
                     match renewed {
                         Ok(next) => version = next,
-                        Err(err) => tracing::warn!(
-                            organisation = %org,
-                            code = %err.code,
-                            "Shred claim not renewed"
-                        ),
+                        Err(err) => {
+                            tracing::warn!(
+                                organisation = %org,
+                                code = %err.code,
+                                "Shred claim renewal failed; aborting shred"
+                            );
+                            return (Err(err.into()), version);
+                        }
                     }
                 }
             }

@@ -25,6 +25,7 @@ mod scram;
 mod store;
 mod tls;
 mod tls_hash;
+mod transport_policy;
 pub mod wire;
 pub mod wire_codec;
 mod wire_repos;
@@ -38,7 +39,7 @@ pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
 };
 pub use migrations::POSTGRES_MIGRATIONS;
-pub use organisations::PostgresOrganisationDirectory;
+pub use organisations::{InsertIdempotentOutcome, PostgresOrganisationDirectory};
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };
@@ -49,6 +50,7 @@ pub use pool::{PgConnectionPool, PgPoolStats};
 pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
+pub use transport_policy::PostgresCaSource;
 pub use wire::{PostgresWireState, TransactionStatus, WireConnParams};
 
 #[cfg(test)]
@@ -131,17 +133,22 @@ mod tests {
 
     #[test]
     fn server_storage_requires_full_tls_verification() {
+        let policy = grdr_ports::transport::BackendTransportPolicy::RequireVerifiedTls;
         for mode in ["disable", "prefer", "require", "verify-ca"] {
             let dsn = format!("postgres://grdr@localhost:5432/grdr?sslmode={mode}");
-            let config = PostgresConfig::parse_dsn(&dsn).unwrap();
+            let config = PostgresConfig::parse_dsn(&dsn)
+                .unwrap()
+                .with_transport_policy(policy);
             assert_eq!(
-                config.validate_for_server().unwrap_err().code,
-                CODE_PG_CONFIG
+                config.validate().unwrap_err().code,
+                grdr_ports::transport::CODE_BACKEND_TLS
             );
         }
         let dsn = "postgres://grdr@localhost:5432/grdr?sslmode=verify-full";
-        let config = PostgresConfig::parse_dsn(dsn).unwrap();
-        assert!(config.validate_for_server().is_ok());
+        let config = PostgresConfig::parse_dsn(dsn)
+            .unwrap()
+            .with_transport_policy(policy);
+        assert!(config.validate().is_ok());
         assert_eq!(
             config
                 .with_ca_cert_pem("DSN roots")
@@ -314,7 +321,8 @@ mod tests {
         let cfg = PostgresConfig::parse_dsn(&format!(
             "postgres://grdr@{addr}/guardrails?sslmode=disable"
         ))
-        .unwrap();
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         let store = PostgresRelationalStore::connect(cfg).unwrap();
         let ctx = SingleCtx::new(OrgId::new("org-wire-kv").unwrap());
         store.put_kv(&ctx, "ns", "k1", "{\"ok\":true}").unwrap();
@@ -568,7 +576,8 @@ mod tests {
         let cfg = PostgresConfig::parse_dsn(&format!(
             "postgres://grdr@{addr}/guardrails?sslmode=disable"
         ))
-        .unwrap();
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
         let store = PostgresRelationalStore::connect(cfg).unwrap();
         let report = store
             .apply_schema(grdr_ports::SchemaApply::Additive)

@@ -155,7 +155,7 @@ pub(super) async fn callback(
     };
     if !state
         .organisation_directory
-        .get(state.org_id())
+        .current(state.org_id())
         .is_ok_and(|org| {
             org.is_some_and(|o| o.state == crate::store::organisation::OrganisationState::Active)
         })

@@ -60,6 +60,13 @@ const TENANT_SCOPE: &str = "EXISTS (
       )
 )";
 
+/// Result of [`PostgresOrganisationDirectory::insert_idempotent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsertIdempotentOutcome {
+    Inserted,
+    Existing(String),
+}
+
 /// Organisation metadata through the operator's separate database role.
 pub struct PostgresOrganisationDirectory(PostgresRelationalStore);
 
@@ -99,6 +106,66 @@ impl PostgresOrganisationDirectory {
         Ok(())
     }
 
+    pub fn insert_idempotent(
+        &self,
+        org: &OrgId,
+        created_by: &str,
+        request_id: Option<&str>,
+        record: &str,
+    ) -> Result<InsertIdempotentOutcome, CodedError> {
+        let trimmed = request_id.map(str::trim).filter(|id| !id.is_empty());
+        let Some(req_id) = trimmed else {
+            self.query(
+                "INSERT INTO organisation (organisation_id, created_by, request_id, record)
+                 VALUES ($1, $2, NULL, $3) RETURNING record",
+                vec![
+                    Some(org.as_str().into()),
+                    Some(created_by.into()),
+                    Some(record.into()),
+                ],
+            )?;
+            return Ok(InsertIdempotentOutcome::Inserted);
+        };
+        let inserted = self.query(
+            "INSERT INTO organisation (organisation_id, created_by, request_id, record)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (created_by, request_id)
+             WHERE request_id IS NOT NULL AND request_id <> ''
+             DO NOTHING
+             RETURNING record",
+            vec![
+                Some(org.as_str().into()),
+                Some(created_by.into()),
+                Some(req_id.into()),
+                Some(record.into()),
+            ],
+        )?;
+        if !inserted.is_empty() {
+            return Ok(InsertIdempotentOutcome::Inserted);
+        }
+        if let Some(existing) = self.find_by_request_id(created_by, req_id)? {
+            return Ok(InsertIdempotentOutcome::Existing(existing));
+        }
+        Err(CodedError::new(
+            CODE_PG_IO,
+            "Organisation request idempotency lookup found no existing record after conflict.",
+            "Retry CreateOrganisation with a fresh request_id.",
+        ))
+    }
+
+    pub fn find_by_request_id(
+        &self,
+        created_by: &str,
+        request_id: &str,
+    ) -> Result<Option<String>, CodedError> {
+        Ok(self
+            .query(
+                "SELECT record FROM organisation WHERE created_by = $1 AND request_id = $2",
+                vec![Some(created_by.into()), Some(request_id.into())],
+            )?
+            .pop())
+    }
+
     pub fn record(&self, org: &OrgId) -> Result<Option<String>, CodedError> {
         Ok(self
             .query(
@@ -113,6 +180,24 @@ impl PostgresOrganisationDirectory {
             "SELECT record FROM organisation ORDER BY organisation_id",
             vec![],
         )
+    }
+
+    pub fn list_page(
+        &self,
+        after: Option<&OrgId>,
+        limit: usize,
+    ) -> Result<Vec<String>, CodedError> {
+        let fetch = limit.saturating_add(1).to_string();
+        match after {
+            Some(last) => self.query(
+                "SELECT record FROM organisation WHERE organisation_id > $1 ORDER BY organisation_id ASC LIMIT $2::bigint",
+                vec![Some(last.as_str().into()), Some(fetch)],
+            ),
+            None => self.query(
+                "SELECT record FROM organisation ORDER BY organisation_id ASC LIMIT $1::bigint",
+                vec![Some(fetch)],
+            ),
+        }
     }
 
     /// The database clock in Unix milliseconds.
@@ -310,6 +395,22 @@ mod tests {
             assert!(read(&[]).iter().all(Vec::is_empty), "{table}");
         }
 
+        let directory_db = PostgresRelationalStore::connect(config(&directory_dsn)).unwrap();
+        for table in ["device", "finding", "tenant_kv"] {
+            assert!(
+                directory_db
+                    .execute_wire_statements(
+                        &[],
+                        &[WireStatement {
+                            sql: &format!("SELECT * FROM {table} LIMIT 1"),
+                            params: vec![],
+                        }],
+                    )
+                    .is_err(),
+                "operator directory role must not SELECT tenant table {table}"
+            );
+        }
+
         let set = TenantCtx::set("missing_snapshot", vec![a.organisation_id().clone()]).unwrap();
         let binding = tenant.rls_guard_sql_for_read(&set).unwrap();
         let set_query = WireStatement {
@@ -346,6 +447,8 @@ mod tests {
             assert!(!sql.contains("'SET'"));
             assert!(!sql.contains("'organisation'::regclass"));
         }
+        assert!(operator_sql.contains("'SELECT,INSERT,UPDATE,REFERENCES'"));
+        assert!(operator_sql.contains("'DELETE,TRUNCATE,TRIGGER,MAINTAIN'"));
         for sql in [&tenant_sql, &operator_sql] {
             assert!(!sql.contains("outbox_schedule"));
         }
@@ -355,6 +458,8 @@ mod tests {
         assert!(
             core_sql.contains("delegation_snapshot_delete_scope ON delegation_snapshot FOR DELETE")
         );
+        assert!(core_sql.contains("idx_organisation_create_request"));
+        assert!(core_sql.contains("UNIQUE INDEX IF NOT EXISTS idx_organisation_create_request"));
 
         let outbox_sql = crate::POSTGRES_MIGRATIONS[3].sql;
         assert!(!outbox_sql.contains("outbox_schedule"));

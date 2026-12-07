@@ -216,7 +216,7 @@ fn accessibility_and_catalogue_icon_resolution_work_without_hardcoded_vendors() 
 
     assert_eq!(
         resolve_agent_icon_key("cli", &["terminal".to_owned()]),
-        "nav.tester"
+        "nav.test"
     );
     assert_eq!(
         resolve_agent_icon_key("ide", &["editor".to_owned()]),

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,8 +17,8 @@ use grdr_model::{
     TrustedKeyInfo,
 };
 use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
-    verify_open_dir_trust, verify_open_file_trust,
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir_for_inspection,
+    open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
 };
 use grdr_wire::{
     MAX_FRAME_BYTES, WIRE_PROTOCOL_VERSION, WireEnvelope, decode_frame, encode_frame,
@@ -148,7 +149,7 @@ pub(crate) fn verify_infer_binary_trust(
         if anc.as_os_str().is_empty() || anc.parent().is_none() {
             continue;
         }
-        let dir = open_nofollow_dir(anc).map_err(|err| {
+        let dir = open_nofollow_dir_for_inspection(anc).map_err(|err| {
             EngineError::PeerRejected(format!("infer ancestor dir unsafe: {err}"))
         })?;
         verify_open_dir_trust(&dir, anc, protected).map_err(|err| {
@@ -163,6 +164,15 @@ pub(crate) fn verify_infer_binary_trust(
     Ok(())
 }
 
+/// Says once per engine run, on stderr the daemon logs, that advisory inference is off and why,
+/// so a sandbox or install fault that disables it is never silent.
+fn report_infer_unavailable(reason: &str) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    if !REPORTED.swap(true, Ordering::Relaxed) {
+        eprintln!("GRDR-ENGINE-0007: advisory inference cannot run: {reason}");
+    }
+}
+
 pub(crate) fn run_advisory_infer_check(
     infer_bin: &Path,
     install_profile: InstallProfile,
@@ -171,7 +181,8 @@ pub(crate) fn run_advisory_infer_check(
     device_name: &str,
     findings: &mut Vec<Finding>,
 ) {
-    if verify_infer_binary_trust(infer_bin, install_profile).is_err() {
+    if let Err(err) = verify_infer_binary_trust(infer_bin, install_profile) {
+        report_infer_unavailable(&err.to_string());
         return;
     }
     let Ok(caller_kp) = SigningKeypair::generate() else {
@@ -192,8 +203,12 @@ pub(crate) fn run_advisory_infer_check(
     .stderr(Stdio::null());
     copy_safe_spawn_env(&mut cmd);
 
-    let Ok(mut child) = cmd.spawn() else {
-        return;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            report_infer_unavailable(&format!("start failed: {err}"));
+            return;
+        }
     };
     let Some(mut child_stdin) = child.stdin.take() else {
         let _ = child.kill();

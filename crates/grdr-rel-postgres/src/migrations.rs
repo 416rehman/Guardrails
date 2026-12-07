@@ -11,8 +11,16 @@ const CORE_TABLES_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS organisation (
     organisation_id TEXT PRIMARY KEY,
     initial INTEGER UNIQUE CHECK (initial = 1),
+    created_by TEXT,
+    request_id TEXT,
     record TEXT NOT NULL
 );
+
+ALTER TABLE organisation ADD COLUMN IF NOT EXISTS created_by TEXT;
+ALTER TABLE organisation ADD COLUMN IF NOT EXISTS request_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_organisation_create_request
+    ON organisation (created_by, request_id)
+    WHERE request_id IS NOT NULL AND request_id <> '';
 
 DO $org_acl$
 DECLARE

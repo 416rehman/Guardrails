@@ -20,10 +20,11 @@ use grdr_proto::api::operator_organisation::{
 
 use crate::connect_error::{ApiError, CODE_API_PAGE_TOKEN_INVALID};
 use crate::rpc::run_rpc_ctx;
-use crate::store::OperatorPlaneState;
 use crate::store::organisation::{
     BACKUP_LIMITATION, LifecycleChange, Organisation, OwnerOfRecord, single_organisation_storage,
 };
+use crate::store::organisation_copy::CreateOutcome;
+use crate::store::{OperatorPlaneState, StorageBackend};
 
 pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
@@ -33,15 +34,9 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
         |state, auth, req: CreateOrganisationRequest| async move {
             let request_id = Some(req.request_id.trim().to_owned()).filter(|id| !id.is_empty());
             if let Some(id) = &request_id
-                && let Some(existing) =
-                    state
-                        .organisation_directory
-                        .list()?
-                        .into_iter()
-                        .find(|org| {
-                            org.request_id.as_deref() == Some(id.as_str())
-                                && org.created_by == auth.principal_id
-                        })
+                && let Some(existing) = state
+                    .organisation_directory
+                    .find_by_request_id(&auth.principal_id, id)?
             {
                 return Ok((
                     CreateOrganisationResponse {
@@ -50,6 +45,13 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                     None,
                 ));
             }
+            if !state.organisation_directory.holds_many()
+                && state
+                    .organisation_directory
+                    .has_live_embedded_organisation()?
+            {
+                return Err(single_organisation_storage().into());
+            }
             state.organisation_directory.check_name(&req.name)?;
             let mut org = Organisation::new(
                 &req.name,
@@ -57,19 +59,29 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                 auth.principal_id.clone(),
             )?;
             org.request_id = request_id;
-            if !state.organisation_directory.holds_many() {
-                return Err(single_organisation_storage().into());
-            }
-            state
+            let outcome = state
                 .audited(
                     "operator.organisation.created",
                     &auth.principal_id,
                     org.id.as_str(),
                     &format!("Created organisation {} ({})", org.id, org.name),
-                    || state.organisation_directory.create(&org),
+                    || state.organisation_directory.create_idempotent(&org),
                 )
                 .await?;
-            let _ = state.org_lifecycle_tx.send(org.id.clone());
+            let org = match outcome {
+                CreateOutcome::Created(created) => {
+                    if let StorageBackend::Disk(dir) = &state.backend {
+                        let marker =
+                            dir.join(grdr_server_config::state_layout::ORGANISATION_DELETED_FILE);
+                        let _ = std::fs::remove_file(marker);
+                        grdr_lake::LocalLakeKek::open(dir)?
+                            .clear_destroyed_marker_for_new_organisation()?;
+                    }
+                    let _ = state.org_lifecycle_tx.send(created.id.clone());
+                    created
+                }
+                CreateOutcome::Existing(existing) => existing,
+            };
             Ok((
                 CreateOrganisationResponse {
                     organisation: Some(project(org)),
@@ -119,12 +131,9 @@ pub async fn list(State(state): State<OperatorPlaneState>, request: Request<Body
                 .unwrap_or(usize::try_from(rest.page_size_default).unwrap_or(usize::MAX))
                 .min(usize::try_from(rest.page_size_max).unwrap_or(usize::MAX));
             let after = decode_page_token(&req.page_token)?;
-            let mut records: Vec<Organisation> = state
+            let mut records = state
                 .organisation_directory
-                .list()?
-                .into_iter()
-                .filter(|org| after.as_ref().is_none_or(|last| &org.id > last))
-                .collect();
+                .list_page(after.as_ref(), page_size)?;
             let next_page_token = if records.len() > page_size {
                 records.truncate(page_size);
                 records

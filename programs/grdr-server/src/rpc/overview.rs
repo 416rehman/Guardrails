@@ -44,7 +44,7 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
         |state, _auth, _req: GetHealthRequest| async move {
             let org_available = state
                 .organisation_directory
-                .get(state.org_id())
+                .current(state.org_id())
                 .map_err(ApiError::from_coded)?
                 .is_some_and(|org| {
                     matches!(
@@ -240,13 +240,16 @@ pub async fn live_stream(
 }
 
 fn is_org_stream_open(state: &AppState, org_id: &grdr_ports::OrgId) -> bool {
-    state.organisation_directory.get(org_id).is_ok_and(|org| {
-        org.is_some_and(|org| {
-            matches!(
-                org.state,
-                crate::store::organisation::OrganisationState::Active
-                    | crate::store::organisation::OrganisationState::Suspended
-            )
+    state
+        .organisation_directory
+        .current(org_id)
+        .is_ok_and(|org| {
+            org.is_some_and(|org| {
+                matches!(
+                    org.state,
+                    crate::store::organisation::OrganisationState::Active
+                        | crate::store::organisation::OrganisationState::Suspended
+                )
+            })
         })
-    })
 }

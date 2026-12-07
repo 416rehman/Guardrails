@@ -42,9 +42,23 @@ pub fn purge_organisation_file(path: &Path, org: &OrgId) -> Result<usize, CodedE
     let mut conn = Connection::open(path).map_err(sql_io_err)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(sql_io_err)?;
+    purge_connection(&mut conn, org)
+}
+
+/// Deletes every row belonging to `org` with `secure_delete` enabled, then checkpoints and
+/// compacts the file so deleted tenant payloads cannot remain in free pages or the `-wal` file.
+pub(crate) fn purge_connection(conn: &mut Connection, org: &OrgId) -> Result<usize, CodedError> {
+    conn.execute_batch("PRAGMA secure_delete = ON;")
+        .map_err(sql_io_err)?;
     let tx = conn.transaction().map_err(sql_io_err)?;
     let deleted = purge_organisation_rows(&tx, org)?;
     tx.commit().map_err(sql_io_err)?;
+    if deleted > 0 {
+        conn.execute_batch(
+            "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .map_err(sql_io_err)?;
+    }
     Ok(deleted)
 }
 
@@ -79,6 +93,46 @@ fn organisation_tables(conn: &Connection) -> Result<Vec<String>, CodedError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wal_purge_zeroes_deleted_rows_from_db_and_wal_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-sqlite-shred-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("relational.sqlite3");
+        let canary = "GRDR_CANARY_PURGE_ROW_869";
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE events (organisation_id TEXT, payload TEXT);
+                 INSERT INTO events VALUES ('org_shred', 'GRDR_CANARY_PURGE_ROW_869');
+                 INSERT INTO events VALUES ('org_keep', 'KEPT_TENANT_ROW');",
+            )
+            .unwrap();
+        }
+        let org_shred = OrgId::new("org_shred").unwrap();
+        assert_eq!(purge_organisation_file(&db_path, &org_shred).unwrap(), 1);
+        let db_bytes = std::fs::read(&db_path).unwrap();
+        assert!(
+            !db_bytes
+                .windows(canary.len())
+                .any(|w| w == canary.as_bytes()),
+            "deleted row canary remained in SQLite database pages"
+        );
+        let wal_path = dir.join("relational.sqlite3-wal");
+        if wal_path.exists() {
+            let wal_bytes = std::fs::read(&wal_path).unwrap();
+            assert!(wal_bytes.is_empty(), "WAL should be truncated after purge");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn purges_every_organisation_keyed_table_and_keeps_other_organisations() {

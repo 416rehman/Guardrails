@@ -4,6 +4,7 @@
 use clap::Parser;
 
 use grdr_ports::RELATIONAL_SCHEMA_STEPS;
+use grdr_ports::transport::CODE_BACKEND_TLS;
 
 use super::*;
 use crate::server_cmd::ServerCommand;
@@ -123,8 +124,8 @@ fn schema_command_requires_a_verified_postgres_endpoint() {
             mode,
         })
         .unwrap_err();
-        assert_eq!(err.code, grdr_rel_postgres::CODE_PG_CONFIG);
-        assert!(err.message.contains("sslmode=verify-full"));
+        assert_eq!(err.code, CODE_BACKEND_TLS);
+        assert!(err.next_step.contains("sslmode=verify-full"));
     }
 }
 
@@ -289,5 +290,40 @@ fn resolve_cli_schema_inputs_reads_boot_config_without_falling_back_to_sqlite_in
     )
     .unwrap_err();
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn embedded_boot_profile_still_needs_verified_tls_for_a_postgres_target() {
+    let dir = temp_dir("embedded-pg");
+    create_private_dir(&dir);
+    let cfg = dir.join("embedded.toml");
+    write_private_file(
+        &cfg,
+        &format!(
+            "[server]\nprofile = \"embedded\"\ndata_dir = {:?}\n",
+            dir.join("state").to_str().unwrap()
+        ),
+    );
+    let inputs = resolve_cli_schema_inputs(
+        &SchemaCliOptions {
+            config: Some(&cfg),
+            postgres_dsn: Some("postgres://owner@db.example.invalid/grdr?sslmode=disable"),
+            migration_dsn: None,
+            data_dir: None,
+            mode: SchemaMode::Additive,
+        },
+        &|_| None,
+    )
+    .unwrap();
+    let err = migrate_schema(&SchemaMigrateOptions {
+        postgres_dsn: inputs.postgres_dsn.as_deref().map(String::as_str),
+        migration_dsn: None,
+        ca_pem: None,
+        data_dir: None,
+        mode: SchemaMode::Additive,
+    })
+    .unwrap_err();
+    assert_eq!(err.code, CODE_BACKEND_TLS);
     let _ = std::fs::remove_dir_all(&dir);
 }

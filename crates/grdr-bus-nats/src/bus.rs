@@ -60,9 +60,9 @@ impl NatsJetStreamBus {
         &self.inner.config
     }
 
-    /// Connects over verified TLS and asks JetStream for the account's limits.
+    /// Connects under the profile transport rule and asks JetStream for the account's limits.
     pub fn check_connectivity(&self) -> Result<JetStreamAccountReport, CodedError> {
-        let server_url = self.inner.config.verified_server_url()?;
+        let server_url = self.inner.config.checked_server_url()?;
         self.with_jetstream_conn(server_url, query_js_account)
     }
 

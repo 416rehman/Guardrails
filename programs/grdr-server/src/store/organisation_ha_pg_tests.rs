@@ -189,3 +189,40 @@ async fn a_fenced_organisation_is_refused_sign_in_on_every_replica() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL with migrations and separate tenant and directory roles"]
+async fn lake_hold_placed_on_lease_holder_blocks_standby_shred_after_release() {
+    let dir = std::env::temp_dir().join(format!("grdr-org-ha-lake-{}", uuid::Uuid::now_v7()));
+    let holder = replica(&dir, "a");
+    let standby = replica(&dir, "b");
+    let org = holder.org_id().clone();
+    holder
+        .storage
+        .as_ref()
+        .unwrap()
+        .place_lake_hold(&grdr_ports::LegalHoldRequest {
+            hold_id: "lh-ha-pg".into(),
+            scope: grdr_ports::LegalHoldScope {
+                tables: vec![grdr_ports::RetentionClass::Activity],
+                day_start: None,
+                day_end: None,
+                device_ids: Vec::new(),
+                root_session_ids: Vec::new(),
+            },
+            reason: "preserve".into(),
+            incident_ref: None,
+            created_by: "legal".into(),
+            created_at_ms: Timestamp::now().as_millisecond(),
+            expires_at_ms: None,
+        })
+        .unwrap();
+    holder.release_store_writer();
+
+    standby
+        .operator_plane
+        .request_deletion(org.as_str(), org.as_str(), "opr_a")
+        .await
+        .unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+}

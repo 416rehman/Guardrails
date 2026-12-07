@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (616 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (657 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -69,6 +69,9 @@ Generated automatically from `contracts/codes/registry.toml` (616 registered cod
 | `GRDR-API-0011` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0012` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0015` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0020` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0021` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0022` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0099` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
@@ -204,7 +207,41 @@ Generated automatically from `contracts/codes/registry.toml` (616 registered cod
 | `GRDR-DLP-0004` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0005` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DOC-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_telemetry.rs` |
-| `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor.rs` |
+| `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0003` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0010` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0011` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0012` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0013` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0020` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0021` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0022` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0023` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0030` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0031` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0040` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0041` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0042` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0043` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0044` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0045` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0050` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0051` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0052` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0053` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0054` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0060` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0061` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0070` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0071` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0072` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0080` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0081` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0090` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0091` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0100` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0101` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0102` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-EGRESS-0001` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0002` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0003` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
@@ -216,6 +253,7 @@ Generated automatically from `contracts/codes/registry.toml` (616 registered cod
 | `GRDR-ENGINE-0004` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0005` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
+| `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_state.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
@@ -226,6 +264,7 @@ Generated automatically from `contracts/codes/registry.toml` (616 registered cod
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0006` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
@@ -423,6 +462,7 @@ Generated automatically from `contracts/codes/registry.toml` (616 registered cod
 | `GRDR-ORG-0002` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-ORG-0003` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-ORG-0004` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
+| `GRDR-ORG-0005` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -523,6 +563,7 @@ Generated automatically from `contracts/codes/registry.toml` (616 registered cod
 | `GRDR-STORE-0005` | `grdr-server` | `programs/grdr-server/src/store/persistence_lease.rs` |
 | `GRDR-STORE-0006` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STORE-0007` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
+| `GRDR-STORE-0008` | `grdr-ports` | `crates/grdr-ports/src/transport.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |

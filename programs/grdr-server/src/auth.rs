@@ -33,10 +33,9 @@ use crate::auth_principals::{
 #[path = "auth_tenant.rs"]
 mod tenant;
 pub(crate) use tenant::{
-    LifecycleAdmission, LifecycleClass, check_device_admission, lifecycle_admission, with_lifecycle,
+    LifecycleAdmission, LifecycleClass, attempt_is_spine, check_device_admission,
+    check_device_request_admission, lifecycle_admission, with_lifecycle,
 };
-
-pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
 pub(crate) use grdr_wire::device_request::{
@@ -205,6 +204,7 @@ impl AuthContext {
     }
 }
 
+#[cfg(test)]
 impl Default for ServerSecurityConfig {
     fn default() -> Self {
         Self {
@@ -216,7 +216,11 @@ impl Default for ServerSecurityConfig {
             cors_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
             trusted_proxies: Vec::new(),
-            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            max_body_bytes: grdr_schema::limits::load_embedded_limits()
+                .expect("embedded limits")
+                .server
+                .rest
+                .max_body_bytes,
             principal_tokens: BTreeMap::new(),
             principal_token_hashes: BTreeMap::new(),
             step_up_public_keys: BTreeMap::new(),

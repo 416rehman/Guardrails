@@ -327,6 +327,33 @@ impl SqliteJobJournal {
         }))
     }
 
+    pub(crate) fn cancel_impl(
+        &self,
+        ctx: &SingleCtx,
+        job_id: &str,
+        now_ms: i64,
+    ) -> Result<JobRecord, CodedError> {
+        let org = ctx.organisation_id().as_str();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(jobs_sql_err)?;
+        let job = fetch_job_by_id(&tx, org, job_id)?.ok_or_else(|| job_not_found(job_id))?;
+        if let Some(refusal) = grdr_ports::cancellation_refusal(&job) {
+            return Err(refusal);
+        }
+        let state = JobState::Cancelled {
+            finished_at_ms: now_ms,
+        };
+        tx.execute(
+            "UPDATE job SET status_tag = 'cancelled', state_json = ?1, lease_expires_at_ms = NULL
+             WHERE organisation_id = ?2 AND id = ?3",
+            rusqlite::params![encode_json(&state)?, org, job_id],
+        )
+        .map_err(jobs_sql_err)?;
+        let cancelled = fetch_job_by_id(&tx, org, job_id)?.ok_or_else(|| job_not_found(job_id))?;
+        tx.commit().map_err(jobs_sql_err)?;
+        Ok(cancelled)
+    }
+
     pub(crate) fn get_job_impl(
         &self,
         ctx: &TenantCtx,
@@ -380,6 +407,14 @@ pub(crate) fn finish_job(
     })?;
     tx.commit().map_err(jobs_sql_err)?;
     Ok(updated)
+}
+
+fn job_not_found(job_id: &str) -> CodedError {
+    CodedError::new(
+        CODE_JOBS_NOT_FOUND,
+        format!("Job `{job_id}` was not found."),
+        "Verify job_id and organisation context.",
+    )
 }
 
 pub(crate) fn allocate_fence(tx: &rusqlite::Transaction<'_>) -> Result<FencingToken, CodedError> {

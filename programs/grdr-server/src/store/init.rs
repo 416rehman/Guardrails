@@ -13,6 +13,7 @@ use tokio::sync::{RwLock, broadcast};
 
 use crate::aip::revision::RevisionTable;
 use crate::chat::ChatCallbacks;
+#[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
@@ -23,8 +24,8 @@ use super::organisation::{BootstrapNaming, Organisation, OrganisationDirectory};
 use super::organisation_purge::TenantMaintenance;
 use super::persistence::{EmbeddedStorage, LeaseStart};
 use super::{
-    AppState, StorageBackend, StoreData, browser, connect_mdm, kv, policy_ops,
-    surfaces_respond_store, validate_backend_endpoints,
+    AppState, BackendTrust, SeedMode, StorageBackend, StoreData, kv, policy_ops,
+    surfaces_respond_store, validate_backend_endpoints, write_revision,
 };
 
 impl AppState {
@@ -47,7 +48,8 @@ impl AppState {
         organisation_name: Option<String>,
         operator_postgres_dsn: Option<&str>,
     ) -> Result<Self, CodedError> {
-        validate_backend_endpoints(profile, &backend)?;
+        let trust = BackendTrust::default();
+        validate_backend_endpoints(profile, &backend, trust)?;
         let directory = open_directory(&backend, operator_postgres_dsn, None)?;
         let fixture = Organisation {
             id: grdr_ports::OrgId::new(super::organisation_tests::FIXTURE_ID)?,
@@ -58,36 +60,41 @@ impl AppState {
             )?
         };
         directory.insert_initial(&fixture)?;
-        Self::init_with_directory(backend, directory, demo_seed, None, None, organisation_name)
+        let seed = if demo_seed {
+            SeedMode::Demo
+        } else {
+            SeedMode::Empty
+        };
+        Self::init_with_directory(backend, directory, seed, trust, organisation_name)
+    }
+
+    pub fn init_with_boot_trust(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+    ) -> Result<Self, CodedError> {
+        Self::init_with_boot_trust_and_org(profile, backend, seed, trust, None, None)
     }
 
     pub fn init_with_boot_trust_and_org(
         profile: ProfileKind,
         backend: StorageBackend,
-        demo_seed: bool,
-        ca_pem: Option<&str>,
-        bus_credentials: Option<&str>,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
         organisation_name: Option<String>,
         operator_postgres_dsn: Option<&str>,
     ) -> Result<Self, CodedError> {
-        validate_backend_endpoints(profile, &backend)?;
-        let directory = open_directory(&backend, operator_postgres_dsn, ca_pem)?;
-        Self::init_with_directory(
-            backend,
-            directory,
-            demo_seed,
-            ca_pem,
-            bus_credentials,
-            organisation_name,
-        )
+        validate_backend_endpoints(profile, &backend, trust)?;
+        let directory = open_directory(&backend, operator_postgres_dsn, trust.ca_pem)?;
+        Self::init_with_directory(backend, directory, seed, trust, organisation_name)
     }
 
     fn init_with_directory(
         backend: StorageBackend,
         directory: OrganisationDirectory,
-        demo_seed: bool,
-        ca_pem: Option<&str>,
-        bus_credentials: Option<&str>,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
         organisation_name: Option<String>,
     ) -> Result<Self, CodedError> {
         let naming = match &backend {
@@ -117,9 +124,8 @@ impl AppState {
             organisation,
             directory,
             operator_plane.clone(),
-            demo_seed,
-            ca_pem,
-            bus_credentials,
+            seed,
+            trust,
             LeaseStart::AwaitExpiry,
         )?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
@@ -133,13 +139,17 @@ impl AppState {
         organisation_directory: Arc<OrganisationDirectory>,
         demo_seed: bool,
     ) -> Result<Self, CodedError> {
+        let seed = if demo_seed {
+            SeedMode::Demo
+        } else {
+            SeedMode::Empty
+        };
         Self::open_organisation_with_boot_trust(
             backend,
             organisation,
             organisation_directory,
-            demo_seed,
-            None,
-            None,
+            seed,
+            BackendTrust::default(),
         )
     }
 
@@ -148,9 +158,8 @@ impl AppState {
         backend: StorageBackend,
         organisation: Organisation,
         organisation_directory: Arc<OrganisationDirectory>,
-        demo_seed: bool,
-        ca_pem: Option<&str>,
-        bus_credentials: Option<&str>,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
     ) -> Result<Self, CodedError> {
         let limits = Arc::new(grdr_schema::limits::load_embedded_limits().map_err(|e| {
             CodedError::new(
@@ -169,9 +178,8 @@ impl AppState {
             organisation,
             organisation_directory,
             operator_plane.clone(),
-            demo_seed,
-            ca_pem,
-            bus_credentials,
+            seed,
+            trust,
             LeaseStart::AwaitExpiry,
         )?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
@@ -184,9 +192,8 @@ impl AppState {
         organisation: Organisation,
         organisation_directory: Arc<OrganisationDirectory>,
         operator_plane: Arc<OperatorPlaneState>,
-        demo_seed: bool,
-        ca_pem: Option<&str>,
-        bus_credentials: Option<&str>,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
         lease_start: LeaseStart,
     ) -> Result<Self, CodedError> {
         let org = &organisation.id;
@@ -229,6 +236,7 @@ impl AppState {
             })?,
         };
 
+        let policy = backend.transport_policy()?;
         let storage = match &backend {
             StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir, org)?)),
             StorageBackend::Memory => None,
@@ -241,7 +249,8 @@ impl AppState {
                 object_store_dir,
                 postgres_dsn,
                 org,
-                ca_pem,
+                policy,
+                trust,
                 lease_start,
             )?)),
             StorageBackend::Distributed {
@@ -255,8 +264,8 @@ impl AppState {
                 postgres_dsn,
                 nats_url,
                 org,
-                ca_pem,
-                bus_credentials,
+                policy,
+                trust,
                 lease_start,
             )?)),
         };
@@ -283,24 +292,10 @@ impl AppState {
         }
         data.respond.validate_on_restore()?;
 
-        if demo_seed && data.devices.is_empty() && data.attempts.is_empty() {
-            let seed = demo::build_demo_seed(now);
-            data.user_directory = seed.user_directory;
-            data.devices = seed.devices;
-            data.attempts = seed.attempts;
-            data.receipts = seed.receipts;
-            data.approvals = seed.approvals;
-            data.grants = seed.grants;
-            data.findings = seed.findings;
-            data.audit = seed.audit;
-        }
-        if demo_seed && data.integrations.is_empty() {
-            let demo_connect = connect_mdm::demo_connect_state(now);
-            data.integrations = demo_connect.integrations;
-            data.otlp_config = demo_connect.otlp_config;
-        }
-        if demo_seed && data.browser_policies.is_empty() {
-            data.browser_policies = browser::demo_browser_policies();
+        match seed {
+            SeedMode::Empty => {}
+            #[cfg(any(test, feature = "demo-seed"))]
+            SeedMode::Demo => demo::apply_demo_seed(&mut data, now),
         }
 
         data.bind_organisation(org)?;
@@ -337,6 +332,9 @@ impl AppState {
             &organisation.id,
             &[signing_key.public_info_for(&KeyPurpose::fleet_delegable())],
         )?;
+        let write_gate = Arc::new(write_revision::WriteGate::new(
+            limits.server.rpc.write_lock_stripes,
+        ));
         Ok(Self {
             organisation: Arc::new(organisation),
             organisation_directory,
@@ -345,6 +343,8 @@ impl AppState {
             kv,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            operation_waits: Arc::default(),
+            write_gate,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -354,9 +354,11 @@ impl AppState {
             backend,
             ephemeral_outbox: false,
             outbox_key_file: None,
-            boot_ca_pem: ca_pem.map(ToString::to_string),
-            boot_bus_credentials: bus_credentials
+            boot_ca_pem: trust.ca_pem.map(ToString::to_string),
+            boot_bus_credentials: trust
+                .bus_credentials
                 .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
+            boot_object_store_endpoint: trust.object_store_endpoint.map(ToString::to_string),
             signing_key,
             fleet_replies,
             page_key,
@@ -402,7 +404,8 @@ fn open_directory(
                     "Set GRDR_OPERATOR_POSTGRES_DSN to the directory-only role connection string.",
                 )
             })?;
-            OrganisationDirectory::open_postgres_with_ca(dsn, ca_pem)
+            let policy = backend.transport_policy()?;
+            OrganisationDirectory::open_postgres_with_policy(dsn, policy, ca_pem)
         }
     }
 }

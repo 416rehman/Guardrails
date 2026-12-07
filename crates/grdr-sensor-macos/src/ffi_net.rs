@@ -289,6 +289,7 @@ pub unsafe extern "C" fn grdr_macos_plan_seatbelt_c(
         };
         let spec = SeatbeltProfileSpec {
             session_id: session_id.to_string(),
+            agent_kind: agent.to_string(),
             workspace_root: workspace_root.to_string(),
             state_dirs,
             protected_paths,
@@ -511,47 +512,51 @@ mod tests {
                 "api.example.com"
             );
 
-            let mut small_buf = [0u8; 16];
-            let req = GrdrMacSeatbeltRequestC {
-                agent_ptr: b"cursor".as_ptr(),
-                agent_len: 6,
-                session_id_ptr: b"sess-ffi-sb".as_ptr(),
-                session_id_len: 11,
-                workspace_ptr: b"/Users/dev/ws".as_ptr(),
-                workspace_len: 13,
-                decide_socket_ptr: b"/var/run/grdr.sock".as_ptr(),
-                decide_socket_len: 18,
-                state_dirs_ptr: null(),
-                state_dirs_len: 0,
-                protected_paths_ptr: null(),
-                protected_paths_len: 0,
-                proxy_port: 44444,
-                agent_has_own_seatbelt: 0,
-                deny_elevation_binaries: 1,
-            };
-            let mut plan = GrdrMacSeatbeltPlanC {
-                containment_code: 0,
-                visibility_is_claimed: 0,
-                on_failure_closed: 0,
-                has_profile: 0,
-                reserved: 0,
-                profile_len: 0,
-                profile_buf: small_buf.as_mut_ptr(),
-                profile_buf_cap: small_buf.len(),
-            };
-            assert_eq!(
-                grdr_macos_plan_seatbelt_c(&req, &mut plan),
-                GrdrMacFfiStatus::ErrBufferTooSmall as i32
-            );
-            assert!(plan.profile_len > 16);
+            // A Seatbelt profile needs the home folder from a Unix user database.
+            #[cfg(unix)]
+            {
+                let mut small_buf = [0u8; 16];
+                let req = GrdrMacSeatbeltRequestC {
+                    agent_ptr: b"cursor".as_ptr(),
+                    agent_len: 6,
+                    session_id_ptr: b"sess-ffi-sb".as_ptr(),
+                    session_id_len: 11,
+                    workspace_ptr: b"/Users/dev/ws".as_ptr(),
+                    workspace_len: 13,
+                    decide_socket_ptr: b"/var/run/grdr.sock".as_ptr(),
+                    decide_socket_len: 18,
+                    state_dirs_ptr: null(),
+                    state_dirs_len: 0,
+                    protected_paths_ptr: null(),
+                    protected_paths_len: 0,
+                    proxy_port: 44444,
+                    agent_has_own_seatbelt: 0,
+                    deny_elevation_binaries: 1,
+                };
+                let mut plan = GrdrMacSeatbeltPlanC {
+                    containment_code: 0,
+                    visibility_is_claimed: 0,
+                    on_failure_closed: 0,
+                    has_profile: 0,
+                    reserved: 0,
+                    profile_len: 0,
+                    profile_buf: small_buf.as_mut_ptr(),
+                    profile_buf_cap: small_buf.len(),
+                };
+                assert_eq!(
+                    grdr_macos_plan_seatbelt_c(&req, &mut plan),
+                    GrdrMacFfiStatus::ErrBufferTooSmall as i32
+                );
+                assert!(plan.profile_len > 16);
 
-            let mut full_buf = vec![0u8; plan.profile_len];
-            plan.profile_buf = full_buf.as_mut_ptr();
-            plan.profile_buf_cap = full_buf.len();
-            assert_eq!(grdr_macos_plan_seatbelt_c(&req, &mut plan), 0);
-            let sbpl = std::str::from_utf8(&full_buf[..plan.profile_len]).unwrap();
-            assert!(sbpl.contains("44444"));
-            assert!(!sbpl.contains("(allow file-write* (subpath \"/private/tmp\"))"));
+                let mut full_buf = vec![0u8; plan.profile_len];
+                plan.profile_buf = full_buf.as_mut_ptr();
+                plan.profile_buf_cap = full_buf.len();
+                assert_eq!(grdr_macos_plan_seatbelt_c(&req, &mut plan), 0);
+                let sbpl = std::str::from_utf8(&full_buf[..plan.profile_len]).unwrap();
+                assert!(sbpl.contains("44444"));
+                assert!(!sbpl.contains("(allow file-write* (subpath \"/private/tmp\"))"));
+            }
 
             // Verify TLS SNI takes precedence when host_name is an IP literal, and bare IP is opaque.
             let mut bin_buf = vec![0u8; 4_096];

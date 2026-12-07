@@ -632,6 +632,7 @@ fn postgres_tls_verify_full_verify_ca_require_and_scram_plus() {
             mode.as_str()
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(pki.ca_pem.clone());
         let store = PostgresRelationalStore::connect(cfg).unwrap();
         let ctx = TenantCtx::Single(SingleCtx::new(OrgId::new("org-tls").unwrap()));
@@ -682,6 +683,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             mode.as_str()
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(good_pki.ca_pem.clone());
         let err = PostgresRelationalStore::connect(cfg).unwrap_err();
         assert_eq!(err.code, CODE_PG_WIRE);
@@ -717,6 +719,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             mode.as_str()
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(wrong_host_pki.ca_pem.clone());
         let res = PostgresRelationalStore::connect(cfg);
         assert_eq!(res.is_ok(), expect_ok);
@@ -748,6 +751,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             "postgres://grdr:secret-password@{addr}/guardrails?sslmode=verify-full"
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(expired_pki.ca_pem.clone());
         assert_eq!(
             PostgresRelationalStore::connect(cfg).unwrap_err().code,
@@ -779,6 +783,7 @@ fn postgres_tls_rejects_untrusted_ca_wrong_host_expired_cert_and_refusal() {
             "postgres://grdr:secret-password@{addr}/guardrails?sslmode=require"
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(good_pki.ca_pem);
         assert_eq!(
             PostgresRelationalStore::connect(cfg).unwrap_err().code,
@@ -836,6 +841,7 @@ fn postgres_scram_adversarial_and_pool_poison_eviction() {
             "postgres://grdr:{client_pw}@{addr}/guardrails?sslmode=verify-full"
         ))
         .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
         .with_ca_cert_pem(pki.ca_pem.clone());
         let err = PostgresRelationalStore::connect(cfg).unwrap_err();
         assert_eq!(err.code, CODE_PG_WIRE);
@@ -868,7 +874,8 @@ fn postgres_scram_adversarial_and_pool_poison_eviction() {
         "postgres://grdr:pool-password@{addr}/guardrails?sslmode=verify-full&pool_size=2"
     ))
     .unwrap()
-    .with_ca_cert_pem(pki.ca_pem);
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
+    .with_ca_cert_pem(pki.ca_pem.clone());
     let pool = grdr_rel_postgres::PgConnectionPool::new(&cfg).unwrap();
     let _ = pool.execute_simple("SELECT 1", 2_000).unwrap();
     assert!(pool.execute_simple("SELECT 'force_error'", 2_000).is_err());
@@ -967,6 +974,7 @@ fn postgres_tls_scram_omitted_plus_sends_y_flag_and_rejects_cleartext_everywhere
         "postgres://grdr:pw123@{addr}/guardrails?sslmode=verify-full"
     ))
     .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
     .with_ca_cert_pem(pki.ca_pem.clone());
     assert!(PostgresRelationalStore::connect(cfg).is_err());
     srv.join().unwrap();
@@ -992,7 +1000,8 @@ fn postgres_tls_scram_omitted_plus_sends_y_flag_and_rejects_cleartext_everywhere
         "postgres://grdr:pw123@{addr}/guardrails?sslmode=verify-full"
     ))
     .unwrap()
-    .with_ca_cert_pem(pki.ca_pem);
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
+    .with_ca_cert_pem(pki.ca_pem.clone());
     let err = PostgresRelationalStore::connect(cfg).unwrap_err();
     assert_eq!(err.code, CODE_PG_WIRE);
     srv.join().unwrap();
@@ -1118,7 +1127,8 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
         "postgres://grdr:{bus_pw}@{addr}/guardrails?sslmode=verify-full"
     ))
     .unwrap()
-    .with_ca_cert_pem(pki.ca_pem);
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
+    .with_ca_cert_pem(pki.ca_pem.clone());
     let bus = PostgresLogBus::connect(cfg).unwrap();
     let snapshot =
         grdr_ports::TenantCtx::set("snapshot", vec![grdr_ports::OrgId::new("org_bus").unwrap()])
@@ -1191,6 +1201,7 @@ fn postgres_pool_pins_search_path_resets_discard_all_and_evicts_failed_reset() {
         "postgres://grdr:pool-password@{addr}/guardrails?sslmode=verify-full&pool_size=1"
     ))
     .unwrap()
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
     .with_ca_cert_pem(pki.ca_pem.clone());
     let pool = grdr_rel_postgres::PgConnectionPool::new(&cfg).unwrap();
     let _ = pool.execute_simple("SELECT 11", 2_000).unwrap();
@@ -1238,7 +1249,8 @@ fn postgres_pool_pins_search_path_resets_discard_all_and_evicts_failed_reset() {
         "postgres://grdr:pool-password@{addr}/guardrails?sslmode=verify-full&pool_size=1"
     ))
     .unwrap()
-    .with_ca_cert_pem(pki.ca_pem);
+    .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault)
+    .with_ca_cert_pem(pki.ca_pem.clone());
     let pool = grdr_rel_postgres::PgConnectionPool::new(&cfg).unwrap();
     let _ = pool.execute_simple("SELECT 1", 2_000).unwrap();
     let stats = pool.stats().unwrap();
@@ -1325,7 +1337,7 @@ fn postgres_role_verification_and_wire_purge_cover_every_tenant_table() {
         "postgres://grdr:pw@{addr}/guardrails?sslmode=verify-full&pool_size=1"
     ))
     .unwrap()
-    .with_ca_cert_pem(pki.ca_pem);
+    .with_ca_cert_pem(pki.ca_pem.clone());
     let store = PostgresRelationalStore::connect(cfg).unwrap();
     store.verify_tenant_role().unwrap();
     let org = OrgId::new("org_wire_purge").unwrap();
@@ -1353,5 +1365,64 @@ fn postgres_role_verification_and_wire_purge_cover_every_tenant_table() {
     assert!(
         !queries.iter().any(|q| q.starts_with("DELETE")),
         "a schema with no organisation-keyed tables deletes nothing"
+    );
+
+    // 3. Operator directory idempotent insert and pushed-down keyset pagination queries.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_cfg = Arc::clone(&pki.server_config);
+    let leaf = pki.leaf_der.clone();
+    let dir_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let dir_log_srv = Arc::clone(&dir_log);
+    let srv = thread::spawn(move || {
+        if let Ok((tcp, _)) = listener.accept() {
+            serve_pg_session_with_row(
+                tcp,
+                &ServerTlsMode::AcceptTls(srv_cfg),
+                Some(&leaf),
+                ServerAuthMode::Scram {
+                    password: "pw",
+                    iterations: 4_096,
+                    tamper_server_sig: false,
+                },
+                Some(&dir_log_srv),
+                false,
+                None,
+            );
+        }
+    });
+    let dir_cfg = PostgresConfig::parse_dsn(&format!(
+        "postgres://grdr:pw@{addr}/guardrails?sslmode=verify-full&pool_size=1"
+    ))
+    .unwrap()
+    .with_ca_cert_pem(pki.ca_pem.clone());
+    let dir = PostgresOrganisationDirectory::connect(dir_cfg).unwrap();
+    let after = OrgId::new("org_0000").unwrap();
+    assert!(dir.list_page(Some(&after), 25).unwrap().is_empty());
+    // When ON CONFLICT DO NOTHING returns no row, insert_idempotent falls back to SELECT by (created_by, request_id).
+    let insert_err = dir
+        .insert_idempotent(&after, "opr_1", Some("req-1"), "{}")
+        .unwrap_err();
+    assert_eq!(insert_err.code, grdr_rel_postgres::CODE_PG_IO);
+    drop(dir);
+    srv.join().unwrap();
+
+    let dir_queries = dir_log.lock().unwrap();
+    assert!(
+        dir_queries.iter().any(|q| q
+            .contains("WHERE organisation_id > $1 ORDER BY organisation_id ASC LIMIT $2::bigint")),
+        "list_page must push keyset pagination down to Postgres"
+    );
+    assert!(
+        dir_queries
+            .iter()
+            .any(|q| q.contains("ON CONFLICT (created_by, request_id)") && q.contains("DO NOTHING")),
+        "insert_idempotent must enforce unique (created_by, request_id) in Postgres"
+    );
+    assert!(
+        dir_queries
+            .iter()
+            .any(|q| q.contains("WHERE created_by = $1 AND request_id = $2")),
+        "insert_idempotent must look up by (created_by, request_id) on conflict"
     );
 }

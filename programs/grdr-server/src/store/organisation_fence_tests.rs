@@ -14,7 +14,8 @@ use super::organisation::{
     OrganisationState, OwnerOfRecord,
 };
 use super::{AppState, StorageBackend};
-use crate::auth::{DEVICE_INGEST, check_device_admission};
+use crate::auth::{DEVICE_INGEST, check_device_admission, check_device_request_admission};
+use crate::connect_error::WireEncoding;
 
 fn open(record: Organisation) -> AppState {
     let directory = OrganisationDirectory::open_embedded(None).unwrap();
@@ -59,8 +60,36 @@ async fn the_end_of_the_cancel_window_refuses_device_writes_and_cancellation() {
     let app = tenant();
     schedule(&app, shifted(3_600));
     assert!(
-        check_device_admission(&app, DEVICE_INGEST, false).is_ok(),
-        "deleting behaves as suspended inside the cancel window"
+        check_device_request_admission(
+            &app,
+            DEVICE_INGEST,
+            false,
+            Some((WireEncoding::Json, br#"{"deviceId":"dev","receipts":[]}"#)),
+        )
+        .is_ok(),
+        "deleting behaves as suspended for decision ingest inside the cancel window"
+    );
+    assert!(
+        check_device_request_admission(
+            &app,
+            DEVICE_INGEST,
+            false,
+            Some((
+                WireEncoding::Json,
+                br#"{"deviceId":"dev","attempts":[{"id":"att-1"}]}"#,
+            )),
+        )
+        .is_err(),
+        "bulk and evidence ingest is deferred while deleting inside the cancel window"
+    );
+    assert!(
+        check_device_admission(
+            &app,
+            grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH,
+            false
+        )
+        .is_ok(),
+        "device key rotation is admitted as Maintain while deleting inside the cancel window"
     );
 
     let fenced = tenant();
@@ -366,4 +395,54 @@ fn a_replica_releases_only_its_own_shred_claim() {
     assert_eq!(first.claim_shred(&org, now).unwrap(), None);
     second.drop_shred_claim(&org, taken).unwrap();
     assert!(first.claim_shred(&org, now).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn shred_stops_and_cancels_work_when_claim_renewal_fails() {
+    let app = tenant();
+    let org = app.org_id().clone();
+    let first = (*app.operator_plane).clone();
+    let mut second = first.clone();
+    second.replica_id = "grdr-server/taker".into();
+    let now = shifted(0);
+
+    let version = first.claim_shred(&org, now).unwrap().unwrap();
+    // Simulate claim takeover by expiring and advancing the claim under another replica.
+    first
+        .write_shred_claim(
+            &org,
+            super::kv::Expect::Version(version),
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+    second.claim_shred(&org, now).unwrap().unwrap();
+
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished_purge = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started_ref = Arc::clone(&started);
+    let finished_ref = Arc::clone(&finished_purge);
+
+    let (result, _) = first
+        .while_claimed_every(
+            &org,
+            version,
+            std::time::Duration::from_millis(10),
+            async move {
+                started_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                finished_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok::<(), crate::connect_error::ApiError>(())
+            },
+        )
+        .await;
+
+    assert!(
+        result.is_err(),
+        "failed claim renewal must abort shred work"
+    );
+    assert!(started.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        !finished_purge.load(std::sync::atomic::Ordering::SeqCst),
+        "purge work must be cancelled on claim renewal failure"
+    );
 }

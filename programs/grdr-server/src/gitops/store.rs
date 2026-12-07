@@ -27,7 +27,6 @@ use super::types::{
 pub(crate) const NS_CHANGES: &str = "gitops.changes";
 pub(crate) const NS_CANDIDATES: &str = "gitops.candidates";
 pub(crate) const NS_BINDING: &str = grdr_ports::operator_namespaces::GITOPS_BINDING;
-pub(crate) const NS_CANCELLED_OPS: &str = "gitops.cancelled_ops";
 pub(crate) const NS_OPERATIONS: &str = grdr_ports::operator_namespaces::GITOPS_OPERATIONS;
 pub(crate) const BINDING_KEY: &str = "global";
 

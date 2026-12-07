@@ -21,9 +21,11 @@ pub(crate) const CODE_ORGANISATION_SHRED_EARLY: &str = "GRDR-ORG-0001";
 pub(crate) const CODE_ORGANISATION_HELD: &str = "GRDR-ORG-0002";
 pub(crate) const CODE_ORGANISATION_CONFIRMATION: &str = "GRDR-ORG-0003";
 pub(crate) const CODE_ORGANISATION_SECOND_OPERATOR: &str = "GRDR-ORG-0004";
+pub(crate) const CODE_ORGANISATION_DEFERRED: &str = "GRDR-ORG-0005";
 /// What deleting an organisation leaves behind, told to the operator who deletes it.
 pub(crate) const BACKUP_LIMITATION: &str = "Rows are deleted, not crypto-shredded (#143): \
-     database backups, WAL archives and point-in-time recovery keep them until they expire.";
+     deleted PostgreSQL tuples remain in the table heap until VACUUM, and \
+     database backups, WAL archives and point-in-time recovery keep prior blocks until they expire.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -228,14 +230,15 @@ impl StoreData {
 }
 
 impl OrganisationDirectory {
-    pub(crate) fn open_postgres_with_ca(
+    pub(crate) fn open_postgres_with_policy(
         dsn: &str,
+        policy: grdr_ports::transport::BackendTransportPolicy,
         ca_pem: Option<&str>,
     ) -> Result<Self, CodedError> {
         Self::with_backend(DirectoryBackend::Postgres(
-            PostgresOrganisationDirectory::connect(
-                PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem),
-            )?,
+            PostgresOrganisationDirectory::connect(PostgresConfig::parse_dsn_for_policy(
+                dsn, policy, ca_pem,
+            )?)?,
         ))
     }
 
@@ -255,10 +258,13 @@ impl OrganisationDirectory {
              CREATE TABLE IF NOT EXISTS organisation (
                  organisation_id TEXT PRIMARY KEY,
                  initial INTEGER UNIQUE CHECK (initial = 1),
+                 created_by TEXT,
+                 request_id TEXT,
                  record TEXT NOT NULL
              );",
         )
         .map_err(storage_error)?;
+        ensure_embedded_organisation_schema(&conn)?;
         conn.execute_batch(grdr_ports::SQLITE_OPERATOR_KV_SQL)
             .map_err(storage_error)?;
         Self::with_backend(DirectoryBackend::Embedded(Mutex::new(conn)))
@@ -310,18 +316,6 @@ impl OrganisationDirectory {
             DirectoryBackend::Postgres(store) => store.initial()?,
         };
         decode(record)
-    }
-
-    pub(crate) fn create(&self, org: &Organisation) -> Result<(), CodedError> {
-        let record = serde_json::to_string(org).map_err(storage_error)?;
-        match &self.backend {
-            DirectoryBackend::Embedded(_) => Err(single_organisation_storage()),
-            DirectoryBackend::Postgres(store) => {
-                store.insert(&org.id, &record)?;
-                self.forget();
-                Ok(())
-            }
-        }
     }
 
     pub(crate) fn get(&self, org: &OrgId) -> Result<Option<Organisation>, CodedError> {
@@ -390,12 +384,38 @@ pub(super) fn lock(conn: &Mutex<Connection>) -> Result<MutexGuard<'_, Connection
     conn.lock().map_err(|_| storage_error("lock poisoned"))
 }
 
-fn decode(record: Option<String>) -> Result<Option<Organisation>, CodedError> {
+pub(super) fn decode(record: Option<String>) -> Result<Option<Organisation>, CodedError> {
     record.as_deref().map(decode_record).transpose()
 }
 
-fn decode_record(record: &str) -> Result<Organisation, CodedError> {
+pub(super) fn decode_record(record: &str) -> Result<Organisation, CodedError> {
     serde_json::from_str(record).map_err(storage_error)
+}
+
+fn ensure_embedded_organisation_schema(conn: &Connection) -> Result<(), CodedError> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(organisation)")
+        .map_err(storage_error)?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(storage_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage_error)?;
+    for column in ["created_by", "request_id"] {
+        if !columns.iter().any(|existing| existing == column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE organisation ADD COLUMN {column} TEXT;"
+            ))
+            .map_err(storage_error)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_organisation_create_request
+         ON organisation (created_by, request_id)
+         WHERE request_id IS NOT NULL AND request_id <> '';",
+    )
+    .map_err(storage_error)?;
+    Ok(())
 }
 
 pub(crate) fn single_organisation_storage() -> CodedError {

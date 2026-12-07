@@ -7,10 +7,11 @@
 use std::sync::Arc;
 
 use grdr_model::eval::FourBucketSummary;
-use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, OrgId, SingleCtx};
+use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobState, OrgId, SingleCtx};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::store::operations::OperationJournal;
 use crate::store::{EmbeddedStorage, LeaseConfig};
 
 use super::store::GitopsStore;
@@ -43,7 +44,14 @@ fn summary() -> FourBucketSummary {
 async fn operations_stay_inside_their_organisation_on_postgres() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let pg = Arc::new(
-        PostgresRelationalStore::connect(PostgresConfig::parse_dsn(&dsn).unwrap()).unwrap(),
+        PostgresRelationalStore::connect(
+            PostgresConfig::parse_dsn(&dsn)
+                .unwrap()
+                .with_transport_policy(
+                    grdr_ports::transport::BackendTransportPolicy::AdapterDefault,
+                ),
+        )
+        .unwrap(),
     );
     pg.check_runtime_schema().unwrap();
     let dir = std::env::temp_dir().join(format!("grdr-gitops-pg-{}", uuid::Uuid::now_v7()));
@@ -64,7 +72,7 @@ async fn operations_stay_inside_their_organisation_on_postgres() {
         .unwrap(),
     );
     let limits = Arc::new(grdr_schema::limits::load_embedded_limits().unwrap());
-    let store = GitopsStore::over_storage(Some(storage.clone()), limits).unwrap();
+    let store = GitopsStore::over_storage(Some(storage.clone()), limits.clone()).unwrap();
     let suffix = uuid::Uuid::now_v7().simple().to_string();
     let (tenant_a, tenant_b) = (format!("org-a-{suffix}"), format!("org-b-{suffix}"));
     let (alice, bob) = (operator(&tenant_a), operator(&tenant_b));
@@ -99,10 +107,11 @@ async fn operations_stay_inside_their_organisation_on_postgres() {
     else {
         panic!("a fresh key enqueues");
     };
-    let refused = store.cancel_operation(&bob, &queued.id).await.unwrap_err();
+    let journal = OperationJournal::new(&store.kv, &limits);
+    let refused = journal.cancel(&tenant_b, &queued.id).unwrap_err();
     assert_eq!(refused.reason(), "OPERATION_NOT_FOUND");
-    let cancelled = store.cancel_operation(&alice, &queued.id).await.unwrap();
-    assert_eq!(cancelled["state"]["state"], "cancelled");
+    let cancelled = journal.cancel(&tenant_a, &queued.id).unwrap();
+    assert!(matches!(cancelled.state, JobState::Cancelled { .. }));
     let after = store.get_operation(&alice, &queued.id).await.unwrap();
     assert_eq!(after.unwrap()["state"]["state"], "cancelled");
 

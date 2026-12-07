@@ -58,6 +58,7 @@ pub(crate) struct LeaseConfig {
 pub(super) struct LeaseScope {
     pub(super) name: String,
     pub(super) stream: String,
+    pub(super) on_acquired: Option<Arc<dyn Fn(&str, FencingToken) + Send + Sync>>,
 }
 
 pub(super) struct WriterLease {
@@ -65,6 +66,8 @@ pub(super) struct WriterLease {
     bus: Arc<ServerBus>,
     config: LeaseConfig,
     scope: LeaseScope,
+    renew_op: Mutex<()>,
+    renewer: Mutex<Option<thread::JoinHandle<()>>>,
     state: Mutex<StoreWriter>,
     stopped: Mutex<bool>,
     wake: Condvar,
@@ -115,6 +118,8 @@ impl WriterLease {
             jobs,
             bus,
             scope,
+            renew_op: Mutex::new(()),
+            renewer: Mutex::new(None),
             state: Mutex::new(StoreWriter::Standby),
             stopped: Mutex::new(false),
             wake: Condvar::new(),
@@ -132,7 +137,7 @@ impl WriterLease {
             lease.renew()?;
         }
         let weak = Arc::downgrade(&lease);
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("grdr-store-lease".into())
             .spawn(move || renew_until_stopped(&weak))
             .map_err(|e| {
@@ -142,12 +147,19 @@ impl WriterLease {
                     "Restart the server.",
                 )
             })?;
+        if let Ok(mut slot) = lease.renewer.lock() {
+            *slot = Some(handle);
+        }
         Ok(lease)
     }
 
     /// Takes or renews the lease once. Only a failure to reach the lease store returns an
     /// error, and then the current state stands until its own deadline passes.
     pub(super) fn renew(&self) -> Result<(), CodedError> {
+        let _op = self.renew_op.lock().map_err(|_| poisoned())?;
+        if *self.lock()? == StoreWriter::Released {
+            return Ok(());
+        }
         let started = Instant::now();
         let ttl_ms = i64::try_from(self.config.ttl.as_millis()).unwrap_or(i64::MAX);
         let outcome = self.jobs.acquire_lease(
@@ -192,6 +204,10 @@ impl WriterLease {
             fence,
             valid_until: started.checked_add(usable).unwrap_or(started),
         };
+        drop(state);
+        if let Some(callback) = &self.scope.on_acquired {
+            callback(&self.config.holder, fence);
+        }
         Ok(())
     }
 
@@ -219,10 +235,10 @@ impl WriterLease {
 
     /// Stops renewing and frees the lease, so the next process takes it at once.
     pub(super) fn release(&self) {
-        if let Ok(mut stopped) = self.stopped.lock() {
-            *stopped = true;
-        }
-        self.wake.notify_all();
+        self.stop_renewal();
+        let Ok(_op) = self.renew_op.lock() else {
+            return;
+        };
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -236,10 +252,38 @@ impl WriterLease {
     }
 
     #[cfg(test)]
+    pub(super) fn stop_renewing_without_release_for_test(&self) {
+        self.stop_renewal();
+        let Ok(_op) = self.renew_op.lock() else {
+            return;
+        };
+        if let Ok(mut state) = self.state.lock() {
+            *state = StoreWriter::Released;
+        }
+    }
+
+    fn stop_renewal(&self) {
+        if let Ok(mut stopped) = self.stopped.lock() {
+            *stopped = true;
+        }
+        self.wake.notify_all();
+        let handle = self.renewer.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(handle) = handle
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn set_for_test(&self, writer: StoreWriter) {
         if let Ok(mut state) = self.state.lock() {
             *state = writer;
         }
+    }
+
+    pub(super) fn holder(&self) -> &str {
+        &self.config.holder
     }
 
     #[cfg(test)]

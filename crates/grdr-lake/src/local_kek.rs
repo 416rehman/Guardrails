@@ -93,6 +93,16 @@ impl LocalLakeKek {
             .map_err(key_io)
     }
 
+    /// Removes the prior organisation's retired-key marker once a replacement embedded
+    /// organisation has been created.
+    pub fn clear_destroyed_marker_for_new_organisation(&self) -> Result<(), CodedError> {
+        match fs::remove_file(self.directory.join(DESTROYED_FILE)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(key_io(error)),
+        }
+    }
+
     fn refuse_destroyed(&self) -> Result<(), CodedError> {
         match fs::symlink_metadata(self.directory.join(DESTROYED_FILE)) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

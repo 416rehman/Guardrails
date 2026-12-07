@@ -305,8 +305,9 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
     let (status, body) = call(&operator, DELETE, "operator-2", delete.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
-        body["retentionNotice"].as_str().unwrap().contains("#143"),
-        "the operator is told what backups keep: {body}"
+        body["retentionNotice"].as_str().unwrap().contains("#143")
+            && body["retentionNotice"].as_str().unwrap().contains("VACUUM"),
+        "the operator is told what PostgreSQL heap/VACUUM and backups keep: {body}"
     );
     assert_eq!(body["organisation"]["deletionProposedBy"], "");
     assert_eq!(body["organisation"]["state"], "ORGANISATION_STATE_DELETING");
@@ -553,5 +554,266 @@ async fn a_replica_forgets_a_deleted_initial_organisation_once() {
         .unwrap();
     assert!(dir.join(state_layout::SIGNING_KEY_FILE).is_file());
     drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mirrored_ha_lake_holds_block_shred_and_unreported_expired_holder_is_refused() {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::Ordering;
+
+    use grdr_jobs::SqliteJobJournal;
+    use grdr_ports::{
+        JobPort as _, KvSnapshotRepo as _, LeaseAcquireOutcome, LegalHoldRequest, LegalHoldScope,
+        RetentionClass,
+    };
+    use grdr_rel_sqlite::SqliteRelationalStore;
+
+    let dir = std::env::temp_dir().join(format!("grdr-ha-holds-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = open_disk(&dir);
+    let org = app.org_id().clone();
+    let storage = app.storage.as_ref().unwrap();
+    let shared_kv = SqliteRelationalStore::open_in_memory().unwrap();
+    let shared_jobs = SqliteJobJournal::open(&dir.join("shared-jobs.sqlite3")).unwrap();
+    let lease_name = state_layout::event_store_lease(org.as_str());
+    let now_ms = Timestamp::now().as_millisecond();
+
+    let hold = storage
+        .place_lake_hold(&LegalHoldRequest {
+            hold_id: "lh-ha-remote".into(),
+            scope: LegalHoldScope {
+                tables: vec![RetentionClass::Activity],
+                day_start: None,
+                day_end: None,
+                device_ids: Vec::new(),
+                root_session_ids: Vec::new(),
+            },
+            reason: "litigation".into(),
+            incident_ref: None,
+            created_by: "legal".into(),
+            created_at_ms: now_ms,
+            expires_at_ms: None,
+        })
+        .unwrap();
+    assert_eq!(hold.hold_id, "lh-ha-remote");
+
+    let local_report_json = storage
+        .kv_get(
+            super::persistence::lake_ops::LAKE_HOLDS_MIRROR_NS,
+            storage.writer_holder(),
+        )
+        .unwrap()
+        .expect("lake hold report must mirror when placing hold");
+    let ctx = SingleCtx::new(org.clone());
+    shared_kv
+        .put_kv(
+            &ctx,
+            super::persistence::lake_ops::LAKE_HOLDS_MIRROR_NS,
+            "other-replica",
+            &local_report_json,
+        )
+        .unwrap();
+
+    // Another replica that has no local holds sees the mirrored hold.
+    let mut remote_seen = BTreeSet::new();
+    super::persistence::lake_ops::collect_ha_lake_holds_from_ports(
+        &shared_kv,
+        &shared_jobs,
+        &lease_name,
+        &org,
+        None,
+        now_ms,
+        &mut remote_seen,
+    )
+    .unwrap();
+    assert!(remote_seen.contains("lh-ha-remote"));
+
+    // Once released on the original holder and mirrored cleanly, another replica sees zero holds.
+    storage
+        .release_lake_hold("lh-ha-remote", now_ms + 1)
+        .unwrap();
+    let cleared_json = storage
+        .kv_get(
+            super::persistence::lake_ops::LAKE_HOLDS_MIRROR_NS,
+            storage.writer_holder(),
+        )
+        .unwrap()
+        .unwrap();
+    shared_kv
+        .put_kv(
+            &ctx,
+            super::persistence::lake_ops::LAKE_HOLDS_MIRROR_NS,
+            "other-replica",
+            &cleared_json,
+        )
+        .unwrap();
+    let mut after_release = BTreeSet::new();
+    super::persistence::lake_ops::collect_ha_lake_holds_from_ports(
+        &shared_kv,
+        &shared_jobs,
+        &lease_name,
+        &org,
+        None,
+        now_ms + 2,
+        &mut after_release,
+    )
+    .unwrap();
+    assert!(after_release.is_empty());
+
+    // An expired holder whose latest fence has no mirrored report must refuse the shred.
+    let LeaseAcquireOutcome::Acquired(record) = shared_jobs
+        .acquire_lease(&lease_name, "unreported-holder", now_ms, 50)
+        .unwrap()
+    else {
+        panic!("expected lease acquire");
+    };
+    assert!(matches!(record.state, grdr_ports::LeaseState::Held { .. }));
+
+    // Also prove Finding 4: served_elsewhere checks lease expiry using directory.now() clock offset.
+    app.organisation_directory
+        .clock_offset_ms
+        .store(0, Ordering::SeqCst);
+    assert!(
+        super::persistence::lake_ops::served_elsewhere_via(
+            &app.organisation_directory,
+            &shared_jobs,
+            &lease_name,
+            false,
+        )
+        .unwrap(),
+        "before expiry on DB clock the lease is held"
+    );
+    app.organisation_directory
+        .clock_offset_ms
+        .store(60_000, Ordering::SeqCst);
+    assert!(
+        !super::persistence::lake_ops::served_elsewhere_via(
+            &app.organisation_directory,
+            &shared_jobs,
+            &lease_name,
+            false,
+        )
+        .unwrap(),
+        "with DB clock past expiry served_elsewhere follows directory.now()"
+    );
+
+    let mut expired_check = BTreeSet::new();
+    let err = super::persistence::lake_ops::collect_ha_lake_holds_from_ports(
+        &shared_kv,
+        &shared_jobs,
+        &lease_name,
+        &org,
+        None,
+        now_ms + 60_000,
+        &mut expired_check,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, super::organisation::CODE_ORGANISATION_HELD);
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn embedded_install_can_host_a_new_organisation_after_tombstone() {
+    use grdr_proto::api::operator_organisation::CREATE;
+
+    let dir = std::env::temp_dir().join(format!("grdr-emb-recreate-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let initial_org = Organisation::new(
+        "Initial Embedded Co",
+        OwnerOfRecord::Customer,
+        "operator-admin".into(),
+    )
+    .unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&initial_org)
+        .unwrap();
+    let app = open_disk(&dir);
+    let old_org_id = app.org_id().clone();
+    seed_tenant_data(&app, &old_org_id).await;
+
+    let security = with_second_operator(ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    });
+    let operator =
+        crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
+
+    // Refuse creating a second embedded organisation while an active one exists.
+    assert_eq!(
+        call(&operator, CREATE, "operator", json!({"name": "Blocked"}))
+            .await
+            .0,
+        StatusCode::PRECONDITION_FAILED
+    );
+
+    // Shred the sole organisation.
+    let delete_req = json!({
+        "organisationId": old_org_id.as_str(),
+        "confirmation": old_org_id.as_str()
+    });
+    assert_eq!(
+        call(&operator, DELETE, "operator", delete_req.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&operator, DELETE, "operator-2", delete_req).await.0,
+        StatusCode::OK
+    );
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            (i64::from(app.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+        ))
+        .unwrap();
+    app.operator_plane.sweep_deletions(future).await.unwrap();
+    assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+
+    // Normal restart preserves the Deleted tombstone until the operator creates a replacement.
+    drop(operator);
+    drop(app);
+    let tombstone_boot = open_disk(&dir);
+    assert_eq!(tombstone_boot.org_id(), &old_org_id);
+    assert!(tombstone_boot.storage.is_none());
+
+    let operator =
+        crate::routes::build_operator_router_with_security(tombstone_boot.clone(), None, security);
+    let (status, created) = call(
+        &operator,
+        CREATE,
+        "operator",
+        json!({"name": "Replacement Co", "requestId": "req-emb-replace-1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let new_org_id =
+        OrgId::new(created["organisation"]["organisationId"].as_str().unwrap()).unwrap();
+    assert_ne!(new_org_id, old_org_id);
+    assert!(
+        !dir.join(state_layout::ORGANISATION_DELETED_FILE).exists(),
+        "creating a replacement organisation clears the deleted marker"
+    );
+
+    // Next start boots the replacement organisation with live storage while keeping old history.
+    drop(operator);
+    drop(tombstone_boot);
+    let reborn = open_disk(&dir);
+    assert_eq!(reborn.org_id(), &new_org_id);
+    assert!(reborn.storage.is_some());
+    assert_eq!(
+        reborn
+            .organisation_directory
+            .get(&old_org_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OrganisationState::Deleted
+    );
+    drop(reborn);
     let _ = std::fs::remove_dir_all(&dir);
 }

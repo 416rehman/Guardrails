@@ -18,7 +18,10 @@ max_rounds = 1
 severity_floor = "blocker_or_major"
 
 [limits]
-max_rounds = 2
+max_rounds = 3
+reconsider_after_failed_rounds = 3
+subsequent_rounds_delta_only = true
+group_similar_bugs = true
 
 [trust_core]
 paths_file = "security/trust-core.paths"
@@ -78,5 +81,5 @@ dependency = "Verify new dependencies against security/supply-chain/licences.tom
 installer = "Verify platform signing, uninstall cleanup, and OS path conventions."
 content = "Check pack/rule schema validity, false-positive edge cases, and licence allow-list."
 adapter = "Verify OS/engine adapter trait compliance and parity across supported platforms."
-rfc = "Reviewed by eval-review + eval-security only (no persona council fan-out; max 2 rounds)."
+rfc = "Reviewed by eval-review + eval-security only (no persona council fan-out; max 3 rounds, reconsider approach after 3 failed rounds)."
 runtime_trust_core = "Confirm reference model, differential tests, and D-62/D-63 boundary checks."

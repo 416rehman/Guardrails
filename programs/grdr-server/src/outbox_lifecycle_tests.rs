@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::Path;
+use axum::routing::{delete, get};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_integrations::manifest::SecretRef;
@@ -212,4 +214,125 @@ async fn shredding_a_fenced_organisation_deletes_its_shared_credentials() {
     )
     .unwrap();
     shredding_deletes_credentials_the_engine_no_longer_holds(pg, store, &org).await;
+}
+
+#[tokio::test]
+async fn evicting_shared_worker_forgets_cached_secrets_without_deleting_store_keys() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let deletes = Arc::new(AtomicUsize::new(0));
+    let reads_ref = Arc::clone(&reads);
+    let deletes_ref = Arc::clone(&deletes);
+    let app = Router::new()
+        .route(
+            "/v1/secret/data/{key}",
+            get(move || {
+                let reads_ref = Arc::clone(&reads_ref);
+                async move {
+                    reads_ref.fetch_add(1, Ordering::SeqCst);
+                    format!(
+                        r#"{{"data":{{"data":{{"value_b64":"{}"}}}}}}"#,
+                        B64.encode(b"shared-secret")
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/secret/metadata/{key}",
+            delete(move || {
+                let deletes_ref = Arc::clone(&deletes_ref);
+                async move {
+                    deletes_ref.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let openbao = OpenBaoSecretStore::new(
+        &format!("http://{addr}"),
+        "secret",
+        None,
+        None,
+        "bao-token",
+        true,
+    )
+    .unwrap();
+    let (journal, store) = bootstrap::open_journal_and_store(&StorageBackend::Memory).unwrap();
+    let mut worker = OutboxWorker::new(
+        "shared-evict-test".into(),
+        journal,
+        Arc::new(store),
+        SigningKeypair::generate().unwrap(),
+    )
+    .unwrap();
+    worker.openbao = Some(Arc::new(openbao));
+    let worker = Arc::new(worker);
+    let org = OrgId::new("org_shared_cache_evict").unwrap();
+    let other_org = OrgId::new("org_shared_cache_keep").unwrap();
+    let secret_ref = SecretRef {
+        store: secrets::OPENBAO_REF_STORE.into(),
+        key: "hec".into(),
+    };
+
+    assert_eq!(
+        worker
+            .resolve_secret_refs_cached(&org, &[&secret_ref])
+            .await
+            .unwrap()
+            .get("hec")
+            .map(String::as_str),
+        Some("shared-secret")
+    );
+    assert_eq!(
+        worker
+            .resolve_secret_refs_cached(&other_org, &[&secret_ref])
+            .await
+            .unwrap()
+            .get("hec")
+            .map(String::as_str),
+        Some("shared-secret")
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // Warm reads hit the in-memory secret cache.
+    worker
+        .resolve_secret_refs_cached(&org, &[&secret_ref])
+        .await
+        .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // Register the shared worker without an owning org and run process-wide eviction.
+    super::OUTBOX_WORKERS
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap()
+        .insert("shared-evict-test".into(), Arc::clone(&worker));
+    OutboxWorker::evict_organisation_from_workers(&org)
+        .await
+        .unwrap();
+    if let Some(reg) = super::OUTBOX_WORKERS.get()
+        && let Ok(mut guard) = reg.lock()
+    {
+        guard.remove("shared-evict-test");
+    }
+
+    assert_eq!(
+        deletes.load(Ordering::SeqCst),
+        0,
+        "replica eviction must not delete shared OpenBao secrets owned by the shredder"
+    );
+    // Evicted org must miss the secret cache; unrelated org stays cached.
+    worker
+        .resolve_secret_refs_cached(&other_org, &[&secret_ref])
+        .await
+        .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    worker
+        .resolve_secret_refs_cached(&org, &[&secret_ref])
+        .await
+        .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
 }

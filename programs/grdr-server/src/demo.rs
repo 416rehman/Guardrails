@@ -313,3 +313,25 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
         audit,
     }
 }
+
+pub(crate) fn apply_demo_seed(data: &mut crate::store::StoreData, now: Timestamp) {
+    if data.devices.is_empty() && data.attempts.is_empty() {
+        let seed = build_demo_seed(now);
+        data.user_directory = seed.user_directory;
+        data.devices = seed.devices;
+        data.attempts = seed.attempts;
+        data.receipts = seed.receipts;
+        data.approvals = seed.approvals;
+        data.grants = seed.grants;
+        data.findings = seed.findings;
+        data.audit = seed.audit;
+    }
+    if data.integrations.is_empty() {
+        let connect = crate::store::connect_demo::demo_connect_state(now);
+        data.integrations = connect.integrations;
+        data.otlp_config = connect.otlp_config;
+    }
+    if data.browser_policies.is_empty() {
+        data.browser_policies = crate::store::browser_demo::demo_browser_policies();
+    }
+}

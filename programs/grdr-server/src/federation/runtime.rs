@@ -149,7 +149,7 @@ impl FederationState {
         let state = self
             .app
             .organisation_directory
-            .get(self.app.org_id())
+            .current(self.app.org_id())
             .map_err(|e| FedError(ApiError::from_coded(e)))?;
         if state.as_ref().is_some_and(|org| org.has_tenant_data()) {
             return Ok(());
@@ -164,7 +164,7 @@ impl FederationState {
         let state = self
             .app
             .organisation_directory
-            .get(self.app.org_id())
+            .current(self.app.org_id())
             .map_err(|e| FedError(ApiError::from_coded(e)))?;
         if matches!(
             state.as_ref().map(|o| o.state),

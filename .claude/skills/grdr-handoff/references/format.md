@@ -4,7 +4,7 @@ Keep the final message brief and factual (never claim a command result you did n
 
 ```markdown
 Status: done | partial | blocked | impossible   (evaluators: pass | fail | cannot-evaluate)
-Issue: #<n>   Branch: <branch>   Commit: <sha>   Round: <1|2>
+Issue: #<n>   Branch: <branch>   Commit: <sha>   Round: <1|2|3>
 Provider: <anthropic|google|openai>   Model: <exact-model-id>   # required for evaluators
 
 Summary: 1 to 2 concise sentences on what changed and current state.

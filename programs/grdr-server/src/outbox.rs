@@ -265,7 +265,7 @@ impl OutboxWorker {
 
     pub(crate) fn evict_organisation(&self, org_id: &OrgId) -> Result<(), CodedError> {
         self.lock_engine()?.orgs.remove(org_id);
-        Ok(())
+        self.forget_cached_secrets(org_id)
     }
 
     pub fn ensure_background_loop(self: &Arc<Self>, app_state: AppState) {
@@ -420,7 +420,7 @@ impl OutboxWorker {
                 continue;
             }
             if let Some(dir) = &self.directory {
-                match dir.get(&org_id) {
+                match dir.current(&org_id) {
                     Ok(Some(org))
                         if org.state == crate::store::organisation::OrganisationState::Active => {}
                     Ok(Some(org))

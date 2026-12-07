@@ -153,6 +153,18 @@ where
     Ok((encoding, parsed))
 }
 
+pub(crate) fn decode_body<M: Message + Default + DeserializeOwned>(
+    encoding: WireEncoding,
+    body: &[u8],
+) -> Result<M, ApiError> {
+    let payload = if encoding.is_framed() {
+        unwrap_connect_frame(body)?
+    } else {
+        body
+    };
+    decode_payload(encoding, payload)
+}
+
 pub fn encode_connect_response<M: Message + Serialize>(
     encoding: WireEncoding,
     http_method: &Method,

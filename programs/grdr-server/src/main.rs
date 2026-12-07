@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[cfg(all(feature = "demo-seed", not(debug_assertions)))]
+compile_error!(
+    "The `demo-seed` feature is for development builds and cannot be enabled in a release build."
+);
+
 mod aip;
 mod auth;
 mod auth_principals;
@@ -12,7 +17,9 @@ mod connect_error;
 #[cfg(test)]
 mod connect_tests;
 mod console_launch;
+#[cfg(any(test, feature = "demo-seed"))]
 mod demo;
+#[cfg(any(test, feature = "demo-seed"))]
 mod demo_devices;
 mod device_auth;
 #[cfg(test)]
@@ -33,6 +40,8 @@ mod pollers;
 mod principals;
 mod routes;
 mod rpc;
+#[cfg(test)]
+mod rpc_contract_tests;
 mod shutdown;
 mod startup;
 mod step_up;
@@ -55,13 +64,13 @@ use std::sync::Arc;
 
 use clap::Parser;
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootReferences;
+use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
+use crate::auth::{AuthPlane, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 
 pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
@@ -112,6 +121,8 @@ struct Args {
     #[arg(long)]
     ephemeral_outbox: bool,
 
+    /// Seed sample devices, integrations and browser policies. Development builds only.
+    #[cfg(feature = "demo-seed")]
     #[arg(long, default_value_t = false)]
     demo_seed: bool,
 
@@ -137,8 +148,10 @@ struct Args {
     #[arg(long, env = "GRDR_TRUSTED_PROXIES", value_delimiter = ',')]
     trusted_proxies: Vec<String>,
 
-    #[arg(long, env = "GRDR_MAX_BODY_BYTES", default_value_t = DEFAULT_MAX_BODY_BYTES)]
-    max_body_bytes: usize,
+    /// Largest request body the API listeners read; `server.rest.max_body_bytes` in
+    /// `contracts/limits.toml` when unset.
+    #[arg(long, env = "GRDR_MAX_BODY_BYTES")]
+    max_body_bytes: Option<usize>,
 }
 
 #[tokio::main]
@@ -238,12 +251,26 @@ async fn main() -> ExitCode {
         .ok()
         .filter(|dsn| !dsn.trim().is_empty())
         .map(zeroize::Zeroizing::new);
+    #[cfg(feature = "demo-seed")]
+    let seed_mode = if args.demo_seed {
+        tracing::warn!(
+            "Seeding sample data for local development; do not use this server for real traffic"
+        );
+        SeedMode::Demo
+    } else {
+        SeedMode::Empty
+    };
+    #[cfg(not(feature = "demo-seed"))]
+    let seed_mode = SeedMode::Empty;
     let mut state = match AppState::init_with_boot_trust_and_org(
         profile,
         backend,
-        args.demo_seed,
-        ca_pem.as_deref(),
-        bus_credentials.as_deref().map(String::as_str),
+        seed_mode,
+        BackendTrust {
+            ca_pem: ca_pem.as_deref(),
+            bus_credentials: bus_credentials.as_deref().map(String::as_str),
+            object_store_endpoint: boot.object_store.endpoint.as_deref(),
+        },
         args.organisation_name,
         operator_postgres_dsn.as_deref().map(String::as_str),
     ) {
@@ -286,6 +313,18 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let rest_limits = &state.limits.server.rest;
+    let max_body_bytes = args.max_body_bytes.unwrap_or(rest_limits.max_body_bytes);
+    if max_body_bytes < rest_limits.min_body_bytes {
+        error!(
+            code = CODE_BOOT_CONFIG_INVALID,
+            max_body_bytes,
+            min_body_bytes = rest_limits.min_body_bytes,
+            "--max-body-bytes is below server.rest.min_body_bytes"
+        );
+        return ExitCode::FAILURE;
+    }
+
     let mut security = ServerSecurityConfig {
         api_token: tokens.api.map(SecretToken::from_zeroizing),
         operator_token: tokens.operator.map(SecretToken::from_zeroizing),
@@ -295,7 +334,7 @@ async fn main() -> ExitCode {
         cors_origins: args.cors_origins,
         operator_cors_origins: args.operator_cors_origins,
         trusted_proxies: args.trusted_proxies,
-        max_body_bytes: args.max_body_bytes.max(16 * 1024),
+        max_body_bytes,
         principal_tokens: std::collections::BTreeMap::new(),
         principal_token_hashes: principals.by_token_sha256,
         step_up_public_keys: principals.step_up_public_keys,
@@ -503,7 +542,6 @@ async fn main() -> ExitCode {
         outbox = state.outbox_mode().status(),
         web_dir = ?boot.api.web_dir,
         operator_web_dir = ?boot.operator.web_dir,
-        demo_seed = args.demo_seed,
         "Guardrails ADR Console and isolated Operator Plane listeners ready"
     );
     if let Some(notice) = bootstrap_notice {
@@ -544,4 +582,56 @@ async fn main() -> ExitCode {
     }
     info!("Server stopped");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::Args;
+    use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
+
+    #[cfg(not(feature = "demo-seed"))]
+    #[test]
+    fn release_flags_refuse_demo_seed() {
+        assert!(Args::try_parse_from(["grdr-server", "--demo-seed"]).is_err());
+    }
+
+    #[cfg(feature = "demo-seed")]
+    #[test]
+    fn development_flags_accept_demo_seed() {
+        let args = Args::try_parse_from(["grdr-server", "--demo-seed"]).expect("flags");
+        assert!(args.demo_seed);
+    }
+
+    #[test]
+    fn empty_seed_leaves_the_store_without_sample_data() {
+        let state = AppState::init_with_boot_trust(
+            grdr_ports::ProfileKind::Embedded,
+            StorageBackend::Memory,
+            SeedMode::Empty,
+            BackendTrust::default(),
+        )
+        .expect("state");
+        let data = state.inner.blocking_read();
+        assert!(data.devices.is_empty());
+        assert!(data.attempts.is_empty());
+        assert!(data.integrations.is_empty());
+        assert!(data.browser_policies.is_empty());
+    }
+
+    #[test]
+    fn demo_seed_populates_sample_data() {
+        let state = AppState::init_with_boot_trust(
+            grdr_ports::ProfileKind::Embedded,
+            StorageBackend::Memory,
+            SeedMode::Demo,
+            BackendTrust::default(),
+        )
+        .expect("state");
+        let data = state.inner.blocking_read();
+        assert!(!data.devices.is_empty());
+        assert!(!data.integrations.is_empty());
+        assert!(!data.browser_policies.is_empty());
+    }
 }

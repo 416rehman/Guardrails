@@ -12,13 +12,13 @@ use crate::WindowsSensorError;
 use crate::brand_config::load_windows_brand_config;
 
 pub use grdr_windows_wire::amsi_frame::{
-    AMSI_FAULT_MAGIC, AMSI_FORWARD_MAGIC, AMSI_HEADER_BYTES, AMSI_LINEAGE_BITMAP_BITS,
-    AMSI_LINEAGE_BITMAP_BYTES, AMSI_MAX_PAYLOAD_BYTES, AMSI_VERDICT_ALLOW, AMSI_VERDICT_DETECTED,
-    AmsiFrameHeader,
+    AMSI_FAULT_MAGIC, AMSI_FORWARD_MAGIC, AMSI_HEADER_BYTES, AMSI_MAX_PAYLOAD_BYTES,
+    AMSI_VERDICT_ALLOW, AMSI_VERDICT_DETECTED, AmsiChunkPosition, AmsiFrameHeader,
 };
+pub use grdr_windows_wire::amsi_lineage::ProcessInstance;
 
 #[cfg(windows)]
-pub use crate::win_amsi_bitmap::AmsiLineageBitmapWriter;
+pub use crate::win_amsi_lineage::AmsiLineageWriter;
 #[cfg(windows)]
 pub use crate::win_amsi_sys::AmsiPipeServer;
 
@@ -43,7 +43,7 @@ pub fn probe_amsi_tamper_state() -> AmsiTamperState {
     #[cfg(windows)]
     {
         match load_windows_brand_config() {
-            Ok(brand) => crate::win_amsi_bitmap::read_amsi_tamper_registry(&brand.product_name),
+            Ok(brand) => crate::win_amsi_lineage::read_amsi_tamper_registry(&brand.product_name),
             Err(err) => AmsiTamperState {
                 self_unregistered: false,
                 crash_count_24h: 0,
@@ -135,11 +135,13 @@ mod tests {
         hdr.extend_from_slice(&AMSI_FORWARD_MAGIC.to_le_bytes());
         hdr.extend_from_slice(&4242u32.to_le_bytes());
         hdr.extend_from_slice(&1024u32.to_le_bytes());
+        hdr.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(
             parse_amsi_header(&hdr).unwrap(),
             AmsiFrameHeader::Scan {
                 pid: 4242,
-                content_bytes: 1024
+                content_bytes: 1024,
+                position: AmsiChunkPosition::Final,
             }
         );
 
@@ -150,6 +152,7 @@ mod tests {
         too_big.extend_from_slice(&AMSI_FORWARD_MAGIC.to_le_bytes());
         too_big.extend_from_slice(&4242u32.to_le_bytes());
         too_big.extend_from_slice(&512_000u32.to_le_bytes());
+        too_big.extend_from_slice(&0u32.to_le_bytes());
         assert!(parse_amsi_header(&too_big).is_err());
 
         let fault = amsi_fault_report_finding(7, "dev-1", "win", "sess-1");
@@ -170,17 +173,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn bitmap_writer_refcounts_collisions_and_rejects_squatting() {
-        let map_name = format!("Local\\GrdrUnitAmsiMap_{}", std::process::id());
-        let mut writer = AmsiLineageBitmapWriter::create_named(&map_name).expect("local bitmap");
-        assert!(AmsiLineageBitmapWriter::create_named(&map_name).is_err());
-        assert!(!writer.is_pid_active(4321));
-        writer.set_pid_active(4321, true);
-        writer.set_pid_active(4321 + 65_536, true);
-        assert!(writer.is_pid_active(4321));
-        writer.set_pid_active(4321, false);
-        assert!(writer.is_pid_active(4321));
-        writer.set_pid_active(4321 + 65_536, false);
-        assert!(!writer.is_pid_active(4321));
+    fn lineage_writer_keys_on_process_instance_and_rejects_squatting() {
+        let map_name = format!(r"Local\GrdrUnitAmsiMap_{}", std::process::id());
+        let mut writer = AmsiLineageWriter::create_named(&map_name).expect("local table");
+        assert!(AmsiLineageWriter::create_named(&map_name).is_err());
+        let low = ProcessInstance {
+            pid: 4,
+            creation_time_100ns: 7,
+        };
+        let high = ProcessInstance {
+            pid: 65_540,
+            creation_time_100ns: 7,
+        };
+        assert!(!writer.is_active(low));
+        writer.mark_active(high).expect("mark");
+        assert!(writer.is_active(high));
+        assert!(!writer.is_active(low), "65_540 must not alias 4");
+        assert!(writer.mark_ended(high));
+        assert!(!writer.is_active(high));
     }
 }

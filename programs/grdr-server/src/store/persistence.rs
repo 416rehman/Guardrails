@@ -26,7 +26,7 @@ use super::device_audit::AUDIT_KEY;
 use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
-mod lake_ops;
+pub(in crate::store) mod lake_ops;
 #[path = "persistence_lease.rs"]
 mod lease;
 #[path = "persistence_open.rs"]
@@ -42,11 +42,11 @@ const STORE_CONSUMER_GROUP: &str = "store";
 
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
-    pub(super) relational: ServerRelational,
+    pub(super) relational: Arc<ServerRelational>,
     bus: Arc<ServerBus>,
     events_stream: String,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: LakeStore<FilesystemBlobStore>,
+    lake: Arc<LakeStore<FilesystemBlobStore>>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: DirLock,
@@ -91,7 +91,7 @@ impl Drop for EmbeddedStorage {
 
 impl EmbeddedStorage {
     pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
-        match &self.relational {
+        match self.relational.as_ref() {
             ServerRelational::Postgres(store) => Some(store),
             ServerRelational::Sqlite(_) => None,
         }
@@ -121,17 +121,38 @@ impl EmbeddedStorage {
             ServerBus::Nats(_) => format!("{EVENTS_STREAM}-{}", org.as_str()),
             ServerBus::Log(_) => EVENTS_STREAM.into(),
         };
+        let relational = Arc::new(relational);
         let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
-        let lake = LakeStore::open_with_local_key(
+        let lake = Arc::new(LakeStore::open_with_local_key(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
             &LocalLakeKek::open(state_dir)?,
-        )?;
+        )?);
 
         let bus = Arc::new(bus);
+        let report_relational = Arc::clone(&relational);
+        let report_lake = Arc::clone(&lake);
+        let report_ctx = org_ctx.clone();
         let scope = LeaseScope {
             name: grdr_server_config::state_layout::event_store_lease(org.as_str()),
             stream: events_stream.clone(),
+            on_acquired: Some(Arc::new(move |holder, fence| {
+                if let Err(err) = lake_ops::mirror_lake_holds_snapshot(
+                    &report_relational,
+                    &report_lake,
+                    &report_ctx,
+                    holder,
+                    fence,
+                    jiff::Timestamp::now().as_millisecond(),
+                ) {
+                    tracing::warn!(
+                        organisation = %report_ctx.organisation_id(),
+                        holder = %holder,
+                        code = %err.code,
+                        "Lake holds were not mirrored after lease acquisition"
+                    );
+                }
+            })),
         };
         let lease = WriterLease::start(jobs.clone(), bus.clone(), lease, scope)?;
         Ok(Self {
@@ -154,6 +175,9 @@ impl EmbeddedStorage {
 
     /// Frees the event-store lease when the server stops, so its successor writes at once.
     pub(crate) fn release_store_writer(&self) {
+        if self.claim_store_writer().is_ok() {
+            let _ = self.report_lake_holds(jiff::Timestamp::now().as_millisecond());
+        }
         self.lease.release();
     }
 
@@ -168,6 +192,13 @@ impl EmbeddedStorage {
                 .checked_add(std::time::Duration::from_secs(3_600))
                 .unwrap_or_else(std::time::Instant::now),
         });
+    }
+
+    /// Makes this process a standby that another replica's writer lease keeps from writing.
+    #[cfg(test)]
+    pub(crate) fn force_standby_for_test(&self) {
+        self.lease.release();
+        self.lease.set_for_test(lease::StoreWriter::Standby);
     }
 
     pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
@@ -185,6 +216,19 @@ impl EmbeddedStorage {
         self.claim_store_writer()?;
         self.relational
             .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
+    }
+
+    /// Adds a record under a key nobody has used, on any replica. An insert that only succeeds
+    /// while the key is absent cannot overwrite or reorder anything another writer did, so it
+    /// needs no writer fence: a standby records what it serves (design/23 section 13).
+    pub(crate) fn kv_insert(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        self.relational
+            .put_kv_if_unchanged(&self.org_ctx, namespace, key, None, value)
     }
 
     pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
@@ -208,7 +252,7 @@ impl EmbeddedStorage {
     }
 
     pub(crate) fn check_schema_health(&self) -> Result<u32, CodedError> {
-        match &self.relational {
+        match self.relational.as_ref() {
             ServerRelational::Postgres(store) => store.check_runtime_schema_health(),
             ServerRelational::Sqlite(store) => {
                 let status = store.schema_status()?;

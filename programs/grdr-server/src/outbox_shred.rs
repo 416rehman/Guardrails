@@ -15,10 +15,11 @@ use grdr_ports::OrgId;
 use super::{OUTBOX_WORKERS, OutboxWorker, secrets};
 
 impl OutboxWorker {
-    /// Shreds the organisation from every worker. Every worker is visited even when one fails;
-    /// a worker that failed keeps the organisation's state, and the first failure is returned,
-    /// so the deletion sweep tries again with every credential still known.
-    pub(crate) async fn shred_organisation_workers(org_id: &OrgId) -> Result<(), CodedError> {
+    async fn visit_registered_workers<'a, F, Fut>(mut visit: F) -> Result<(), CodedError>
+    where
+        F: FnMut(Arc<Self>) -> Fut,
+        Fut: std::future::Future<Output = Result<(), CodedError>>,
+    {
         let Some(registry) = OUTBOX_WORKERS.get() else {
             return Ok(());
         };
@@ -27,14 +28,21 @@ impl OutboxWorker {
             .map(|guard| guard.values().cloned().collect())
             .unwrap_or_default();
         let mut first_error = None;
-        for worker in &workers {
-            if let Err(err) = worker.forget_organisation(org_id).await {
+        for worker in workers {
+            if let Err(err) = visit(worker).await {
                 first_error.get_or_insert(err);
             }
         }
         if let Some(err) = first_error {
             return Err(err);
         }
+        Ok(())
+    }
+
+    fn retire_owned_workers(org_id: &OrgId) {
+        let Some(registry) = OUTBOX_WORKERS.get() else {
+            return;
+        };
         if let Ok(mut guard) = registry.lock() {
             guard.retain(|_, worker| {
                 let owned = worker.owner_org.as_ref() == Some(org_id);
@@ -45,6 +53,26 @@ impl OutboxWorker {
                 !owned
             });
         }
+    }
+
+    /// Drops an organisation's in-memory delivery state and cached secrets across every worker
+    /// without deleting external keystore entries owned by another replica.
+    pub(crate) async fn evict_organisation_from_workers(org_id: &OrgId) -> Result<(), CodedError> {
+        Self::visit_registered_workers(|worker| async move { worker.evict_organisation(org_id) })
+            .await?;
+        Self::retire_owned_workers(org_id);
+        Ok(())
+    }
+
+    /// Shreds the organisation from every worker. Every worker is visited even when one fails;
+    /// a worker that failed keeps the organisation's state, and the first failure is returned,
+    /// so the deletion sweep tries again with every credential still known.
+    pub(crate) async fn shred_organisation_workers(org_id: &OrgId) -> Result<(), CodedError> {
+        Self::visit_registered_workers(
+            |worker| async move { worker.forget_organisation(org_id).await },
+        )
+        .await?;
+        Self::retire_owned_workers(org_id);
         Ok(())
     }
 
@@ -67,7 +95,6 @@ impl OutboxWorker {
             openbao: self.openbao.as_deref(),
         };
         secrets::delete_refs(stores, org_id, &refs.iter().collect::<Vec<_>>()).await?;
-        self.forget_cached_secrets(org_id)?;
         self.evict_organisation(org_id)
     }
 }

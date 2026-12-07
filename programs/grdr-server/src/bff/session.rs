@@ -237,7 +237,7 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
     let check_dir = app.organisation_directory.clone();
     let org_stream_open = move || {
         check_dir
-            .get(&check_org)
+            .current(&check_org)
             .is_ok_and(|org| org.is_some_and(|o| o.has_tenant_data()))
     };
     if !org_stream_open() {

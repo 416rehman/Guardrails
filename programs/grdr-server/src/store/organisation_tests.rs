@@ -362,7 +362,7 @@ async fn operator_lifecycle_is_separate_and_suspension_restricts_work() {
         post(&console, MUTATION, "console", json!({})).await.0,
         StatusCode::FORBIDDEN
     );
-    for route in [DEVICE_INGEST, "/v1/ingest"] {
+    for (idx, route) in [DEVICE_INGEST, "/v1/ingest"].into_iter().enumerate() {
         let req = endpoint.request(
             route,
             &json!({"deviceId": endpoint.id, "receipts": []}),
@@ -370,7 +370,110 @@ async fn operator_lifecycle_is_separate_and_suspension_restricts_work() {
         );
         let (status, body) = crate::device_auth_tests::post(&console, req).await;
         assert_eq!(status, StatusCode::OK, "{route}: {body}");
+
+        let spine = json!({
+            "deviceId": endpoint.id,
+            "attempts": [{
+                "id": format!("att_spine_{idx}"),
+                "sessionId": format!("ses_spine_{idx}"),
+                "deviceId": endpoint.id,
+                "deviceName": "endpoint-a",
+                "agentName": "Agent",
+                "actionClass": "ACTION_CLASS_EXEC",
+                "controlPoint": "CONTROL_POINT_HOOK",
+                "target": "agent-start",
+                "summary": "spine lifecycle",
+                "timestamp": Timestamp::now().to_string(),
+                "spanKind": "SPAN_KIND_INVOKE_AGENT"
+            }],
+            "receipts": []
+        });
+        let req = endpoint.request(route, &spine, None);
+        let (status, body) = crate::device_auth_tests::post(&console, req).await;
+        assert_eq!(status, StatusCode::OK, "spine {route}: {body}");
+
+        let evidence = json!({
+            "deviceId": endpoint.id,
+            "attempts": [{
+                "id": format!("att_ev_{idx}"),
+                "sessionId": format!("ses_ev_{idx}"),
+                "deviceId": endpoint.id,
+                "deviceName": "endpoint-a",
+                "agentName": "Agent",
+                "actionClass": "ACTION_CLASS_EXEC",
+                "controlPoint": "CONTROL_POINT_HOOK",
+                "target": "cat /etc/passwd",
+                "summary": "tool evidence",
+                "timestamp": Timestamp::now().to_string(),
+                "spanKind": "SPAN_KIND_EXECUTE_TOOL"
+            }],
+            "receipts": []
+        });
+        let req = endpoint.request(route, &evidence, None);
+        let resp = console.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let retry_after = resp.headers().get(axum::http::header::RETRY_AFTER).cloned();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "bulk/evidence {route} must be deferred while suspended: {body}"
+        );
+        assert!(
+            retry_after.is_some(),
+            "deferred ingest must set Retry-After"
+        );
+        assert_eq!(body["code"], "unavailable");
     }
+    assert_eq!(
+        post(
+            &console,
+            "/v1/ingest",
+            "console",
+            json!({"deviceId": endpoint.id})
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let next_endpoint = crate::device_auth_tests::TestEndpoint::named(&app, "dev-a-next");
+    let next_key = grdr_model::SigningKeypairExt::public_info_for(
+        &next_endpoint.key,
+        &grdr_model::KeyPurpose::DEVICE_REPORTED,
+    );
+    let rotate_payload = grdr_wire::device_request::next_device_key_payload(
+        app.fleet_replies.deployment_id(),
+        &endpoint.id,
+        endpoint.key.key_id(),
+        &next_key,
+    )
+    .unwrap();
+    let old_sig = endpoint.key.sign_bytes(
+        grdr_wire::device_request::NEXT_DEVICE_KEY_DOMAIN,
+        &rotate_payload,
+    );
+    let new_sig = next_endpoint.key.sign_bytes(
+        grdr_wire::device_request::NEXT_DEVICE_KEY_DOMAIN,
+        &rotate_payload,
+    );
+    let rotate_req = endpoint.request(
+        grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH,
+        &json!({
+            "deviceId": endpoint.id,
+            "newKey": next_key,
+            "oldKeySignatureB64": old_sig,
+            "newKeySignatureB64": new_sig,
+        }),
+        None,
+    );
+    let (status, body) = crate::device_auth_tests::post(&console, rotate_req).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "key rotation is admitted as Maintain while suspended: {body}"
+    );
     let record = app
         .organisation_directory
         .get(app.org_id())
@@ -1044,27 +1147,56 @@ async fn an_organisation_hint_without_a_credential_is_answered_like_no_hint() {
         ..Default::default()
     };
     let federation = crate::federation::FederationState::from_app(app.clone());
-    let console = crate::routes::build_tenant_listener(app, None, security, federation);
+    let console = crate::routes::build_tenant_listener(app.clone(), None, security, federation);
     let answer = |(status, body): (StatusCode, Value)| (status, body["message"].clone());
     let baseline = answer(post_with_headers(&console, PEOPLE, [], json!({})).await);
     assert_eq!(baseline.0, StatusCode::UNAUTHORIZED);
-    let unknown = "org_01jzzzzzzzzzzzzzzzzzzzzzzz";
+    let missing = "org_01jzzzzzzzzzzzzzzzzzzzzzzz";
     let hinted = post_with_headers(
         &console,
         PEOPLE,
-        [("x-grdr-org", unknown.into())],
+        [("x-grdr-org", missing.into())],
         json!({}),
     )
     .await;
     assert_eq!(answer(hinted), baseline);
     let queried = post_with_headers(
         &console,
-        &format!("{PEOPLE}?org_id={unknown}"),
+        &format!("{PEOPLE}?org_id={missing}"),
         [],
         json!({}),
     )
     .await;
     assert_eq!(answer(queried), baseline);
+
+    // An existing secondary organisation in the directory is never opened or leaked on an
+    // unauthenticated hint: both response and timing match an unknown identifier.
+    let mut existing =
+        Organisation::new("Existing Co", OwnerOfRecord::Customer, "opr".into()).unwrap();
+    existing.id = OrgId::new("org_existing_unopened").unwrap();
+    app.organisation_directory
+        .insert_test_organisation(&existing)
+        .unwrap();
+    let hinted_existing = post_with_headers(
+        &console,
+        PEOPLE,
+        [("x-grdr-org", existing.id.as_str().to_owned())],
+        json!({}),
+    )
+    .await;
+    assert_eq!(answer(hinted_existing), baseline);
+    let queried_existing = post_with_headers(
+        &console,
+        &format!("{PEOPLE}?org_id={}", existing.id),
+        [],
+        json!({}),
+    )
+    .await;
+    assert_eq!(answer(queried_existing), baseline);
+    assert!(
+        app.tenant_routers.lock().await.is_empty(),
+        "unauthenticated hint must never open secondary storage"
+    );
 }
 
 #[test]
@@ -1088,4 +1220,177 @@ fn the_directory_copy_follows_changes_made_on_this_replica() {
     let missing = OrgId::new("org_01jzzzzzzzzzzzzzzzzzzzzzzz").unwrap();
     assert!(directory.current(&missing).unwrap().is_none());
     assert_eq!(directory.confirm().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn lifecycle_services_follow_the_replicas_directory_copy() {
+    let app = tenant("Copy Co", "acc_copy");
+    let org = app.org_id().clone();
+    let federation = crate::federation::FederationState::from_app(app.clone());
+    let security = ServerSecurityConfig {
+        api_token: Some("console".into()),
+        ..Default::default()
+    };
+    let console = crate::routes::build_console_router_with_security(app.clone(), None, security);
+
+    // Warm the replica's TenancyTable copy as Active.
+    assert!(app.organisation_directory.current(&org).unwrap().is_some());
+
+    // Mutate the directory's backing storage directly without invalidating the replica copy:
+    // admission and service checks must keep reading the copy via current() without DB round-trips.
+    if let super::organisation::DirectoryBackend::Embedded(conn) =
+        &app.organisation_directory.backend
+    {
+        let suspended = app
+            .organisation_directory
+            .get(&org)
+            .unwrap()
+            .unwrap()
+            .apply(super::organisation::LifecycleChange::Suspend, "opr-other")
+            .unwrap()
+            .unwrap();
+        let json = serde_json::to_string(&suspended).unwrap();
+        super::organisation::lock(conn)
+            .unwrap()
+            .execute(
+                "UPDATE organisation SET record = ?2 WHERE organisation_id = ?1",
+                rusqlite::params![org.as_str(), json],
+            )
+            .unwrap();
+    }
+
+    assert!(
+        federation.ensure_org_active().is_ok(),
+        "federation active check must read replica TenancyTable copy"
+    );
+    assert!(federation.ensure_org_non_deleted().is_ok());
+    let (status, _) = post(
+        &console,
+        "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
+        "console",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Once the replica refreshes its copy, the updated state applies immediately everywhere.
+    app.organisation_directory.confirm().unwrap();
+    assert!(
+        federation.ensure_org_active().is_err(),
+        "refreshed TenancyTable Suspended state blocks federation token issuance"
+    );
+    assert!(federation.ensure_org_non_deleted().is_ok());
+
+    // Simulate Deleted behind the copy, verify GetHealth rejects after confirm.
+    if let super::organisation::DirectoryBackend::Embedded(conn) =
+        &app.organisation_directory.backend
+    {
+        let mut deleted = app.organisation_directory.get(&org).unwrap().unwrap();
+        deleted.state = super::organisation::OrganisationState::Deleted;
+        let json = serde_json::to_string(&deleted).unwrap();
+        super::organisation::lock(conn)
+            .unwrap()
+            .execute(
+                "UPDATE organisation SET record = ?2 WHERE organisation_id = ?1",
+                rusqlite::params![org.as_str(), json],
+            )
+            .unwrap();
+    }
+    app.organisation_directory.confirm().unwrap();
+    assert!(federation.ensure_org_non_deleted().is_err());
+    let (status, _) = post(
+        &console,
+        "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
+        "console",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn create_organisation_enforces_db_idempotency_and_list_uses_keyset_pages() {
+    let dir = std::env::temp_dir().join(format!("grdr-dir-page-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let directory = OrganisationDirectory::open_embedded(Some(&dir)).unwrap();
+    let org_a = Organisation::new("Alpha", OwnerOfRecord::Customer, "opr-1".into()).unwrap();
+    directory.insert_initial(&org_a).unwrap();
+
+    // Idempotent insert by (created_by, request_id) prevents duplicate concurrent rows.
+    let mut org_b = Organisation::new("Beta", OwnerOfRecord::Customer, "opr-1".into()).unwrap();
+    org_b.id = OrgId::new("org_page_b").unwrap();
+    org_b.request_id = Some("req-shared".into());
+    // Replace sole org scenario by seeding test records directly, then testing idempotency index.
+    let mut org_deleted = org_a.clone();
+    org_deleted.state = super::organisation::OrganisationState::Deleted;
+    if let super::organisation::DirectoryBackend::Embedded(conn) = &directory.backend {
+        let json = serde_json::to_string(&org_deleted).unwrap();
+        super::organisation::lock(conn)
+            .unwrap()
+            .execute(
+                "UPDATE organisation SET record = ?2 WHERE organisation_id = ?1",
+                rusqlite::params![org_a.id.as_str(), json],
+            )
+            .unwrap();
+    }
+
+    let first = directory.create_idempotent(&org_b).unwrap();
+    assert!(matches!(
+        first,
+        super::organisation_copy::CreateOutcome::Created(_)
+    ));
+
+    let mut concurrent_retry =
+        Organisation::new("Beta Retry", OwnerOfRecord::Customer, "opr-1".into()).unwrap();
+    concurrent_retry.id = OrgId::new("org_page_b_dup").unwrap();
+    concurrent_retry.request_id = Some("req-shared".into());
+    let second = directory.create_idempotent(&concurrent_retry).unwrap();
+    let super::organisation_copy::CreateOutcome::Existing(replayed) = second else {
+        panic!("expected idempotent replay");
+    };
+    assert_eq!(replayed.id, org_b.id);
+
+    // Keyset pagination scans in ID order with page limit+1 without reading whole table into RPC.
+    let mut org_c = Organisation::new("Gamma", OwnerOfRecord::Customer, "opr-2".into()).unwrap();
+    org_c.id = OrgId::new("org_page_c").unwrap();
+    directory.insert_test_organisation(&org_c).unwrap();
+    let page1 = directory.list_page(None, 1).unwrap();
+    assert_eq!(page1.len(), 2, "asks for limit+1 rows to detect next page");
+    let page2 = directory.list_page(Some(&page1[0].id), 1).unwrap();
+    assert!(page2.iter().all(|rec| rec.id > page1[0].id));
+    assert_eq!(page2[0].id, page1[1].id);
+
+    // Verify ListOrganisations Connect RPC pages cleanly via keyset nextPageToken.
+    let app = tenant("List RPC", "acc_list_rpc");
+    let app_dir = &app.organisation_directory;
+    let mut extra = Organisation::new("Extra", OwnerOfRecord::Customer, "opr".into()).unwrap();
+    extra.id = OrgId::new("org_zzz_extra").unwrap();
+    app_dir.insert_test_organisation(&extra).unwrap();
+    let operator = crate::routes::build_operator_router_with_security(
+        app,
+        None,
+        ServerSecurityConfig {
+            operator_token: Some("operator".into()),
+            ..Default::default()
+        },
+    );
+    let (st1, res1) = post(&operator, LIST, "operator", json!({"pageSize": 1})).await;
+    assert_eq!(st1, StatusCode::OK, "{res1}");
+    assert_eq!(res1["organisations"].as_array().unwrap().len(), 1);
+    let token = res1["nextPageToken"].as_str().unwrap();
+    assert!(!token.is_empty());
+    let (st2, res2) = post(
+        &operator,
+        LIST,
+        "operator",
+        json!({"pageSize": 10, "pageToken": token}),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "{res2}");
+    assert_eq!(
+        res2["organisations"][0]["organisationId"],
+        extra.id.as_str()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

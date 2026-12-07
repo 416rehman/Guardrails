@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
+use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
     FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, ProfileKind, SingleCtx,
     TenantCtx,
@@ -152,18 +153,19 @@ pub(super) fn connect(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
 ) -> Result<Targets, CodedError> {
+    let policy = BackendTransportPolicy::for_profile(profile)?;
     let dsn = opts.postgres_dsn.unwrap_or_default();
-    let config = PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(opts.ca_pem);
+    let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.ca_pem)?;
     let relational = Arc::new(PostgresRelationalStore::connect(config)?);
     relational.check_runtime_schema()?;
     let operator_dsn = opts.operator_postgres_dsn.unwrap_or_default();
     let organisations = Arc::new(PostgresOrganisationDirectory::connect(
-        PostgresConfig::parse_verified_dsn(operator_dsn)?.with_default_ca_cert_pem(opts.ca_pem),
+        PostgresConfig::parse_dsn_for_policy(operator_dsn, policy, opts.ca_pem)?,
     )?);
     let bus = match profile {
         ProfileKind::Distributed => {
             let url = opts.nats_url.unwrap_or_default();
-            let cfg = NatsConfig::for_server(url, opts.ca_pem, opts.nats_credentials)?;
+            let cfg = NatsConfig::for_policy(url, opts.ca_pem, opts.nats_credentials, policy)?;
             Some(NatsJetStreamBus::connect(cfg)?)
         }
         ProfileKind::Embedded | ProfileKind::Ha => None,
